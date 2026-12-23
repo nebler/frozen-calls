@@ -1,0 +1,38 @@
+/// An actor with bugs, as a customer or an AI might write it.
+namespace risky
+
+@derive(std.Json)
+pub struct Split { pub total: u64, pub people: u64 }
+
+@derive(std.Json)
+pub struct Share { pub each: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Risky {
+    fn split(input: Split) -> Share fails { rivet.Error };
+    /// Computes for `total` steps, forever for practical purposes when it is large.
+    fn busy(input: Split) -> Share fails { rivet.Error };
+}
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+pub fn config() -> rivet.Config {
+    rivet.Config { migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS splits (id INTEGER PRIMARY KEY, total INTEGER NOT NULL)"] }
+}
+
+pub layer RiskyLive: Risky needs { rivet.Sql } {
+    fn split(input: Split) -> Share fails { rivet.Error } {
+        // Nobody checked for zero people.
+        let each = input.total / input.people
+        rivet.sql"INSERT INTO splits (total) VALUES (${input.total})".exec()?
+        let row: Row = rivet.sql"SELECT COUNT(*) AS n FROM splits".one()?
+        Share { each: each + row.n * 0 }
+    }
+    fn busy(input: Split) -> Share fails { rivet.Error } {
+        let i: u64 = 0
+        let x: u64 = input.people
+        while i < input.total { x = (x / 3) + (i % 11); i += 1 }
+        Share { each: x }
+    }
+}

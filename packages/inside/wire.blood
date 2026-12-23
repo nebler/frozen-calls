@@ -1,0 +1,39 @@
+/// Flat lists of numbers and byte strings, the only thing that crosses the wall.
+namespace inside
+
+pub fn num(mut out: std.bytes.Bytes, value: u64) { out.push_u64_le(value) }
+
+pub fn text(mut out: std.bytes.Bytes, value: str) {
+    out.push_u64_le(value.len())
+    out.push_str(value)
+}
+
+pub fn blob(mut out: std.bytes.Bytes, value: Vec<u8>) {
+    out.push_u64_le(value.len())
+    out.push_bytes(value)
+}
+
+pub struct Reader { bytes: Vec<u8>, at: u64 }
+
+pub fn Reader.new(move bytes: Vec<u8>) -> Reader { Reader { bytes, at: 0 } }
+
+/// Zero past the end: what comes through the door is checked, not trusted.
+pub fn Reader.num(mut r: Reader) -> u64 {
+    if r.at > r.bytes.len() || r.bytes.len() - r.at < 8 { r.at = r.bytes.len(); return 0 }
+    let value = std.bytes.load_u64_le(r.bytes.view_of(), r.at)
+    r.at += 8
+    value
+}
+
+pub fn Reader.blob(mut r: Reader) -> Vec<u8> {
+    let len = r.num()
+    if len > r.bytes.len() - r.at { r.at = r.bytes.len(); return [] }
+    let from = r.at
+    r.at += len
+    r.bytes.view_of()[from..from + len].to_vec()
+}
+
+pub fn Reader.text(mut r: Reader) -> str {
+    let bytes = r.blob()
+    std.text.from_utf8_slice(bytes) catch { _ => "" }
+}

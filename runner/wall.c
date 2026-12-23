@@ -1,0 +1,241 @@
+// Runs actors, each call in a computer of its own. One VM and one processor per process, reset completely between
+// computers.
+#include <Hypervisor/Hypervisor.h>
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include "elf.h"
+#include "wall.h"
+#define OK(x)                                                                                                          \
+    do {                                                                                                               \
+        hv_return_t r_ = (x);                                                                                          \
+        if (r_) {                                                                                                      \
+            fprintf(stderr, "%s failed %x line %d\n", #x, r_, __LINE__);                                               \
+            exit(2);                                                                                                   \
+        }                                                                                                              \
+    } while (0)
+static u now(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+static hv_vcpu_t cpu;
+static hv_vcpu_exit_t *ex;
+static const hv_sys_reg_t SR[] = {
+    HV_SYS_REG_SP_EL1,    HV_SYS_REG_ELR_EL1,        HV_SYS_REG_SPSR_EL1,     HV_SYS_REG_VBAR_EL1,
+    HV_SYS_REG_TTBR0_EL1, HV_SYS_REG_TTBR1_EL1,      HV_SYS_REG_TCR_EL1,      HV_SYS_REG_MAIR_EL1,
+    HV_SYS_REG_SCTLR_EL1, HV_SYS_REG_TPIDR_EL0,      HV_SYS_REG_TPIDR_EL1,    HV_SYS_REG_TPIDRRO_EL0,
+    HV_SYS_REG_CPACR_EL1, HV_SYS_REG_SP_EL0,         HV_SYS_REG_ESR_EL1,      HV_SYS_REG_FAR_EL1,
+    HV_SYS_REG_PAR_EL1,   HV_SYS_REG_CONTEXTIDR_EL1, HV_SYS_REG_AFSR0_EL1,    HV_SYS_REG_AFSR1_EL1,
+    HV_SYS_REG_AMAIR_EL1, HV_SYS_REG_CNTKCTL_EL1,    HV_SYS_REG_CNTV_CTL_EL0, HV_SYS_REG_CNTV_CVAL_EL0,
+    HV_SYS_REG_CSSELR_EL1};
+enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = BOXALL - 64 };
+struct mail {
+    u len, trap, used, pad[5];
+    char box[BOXCAP];
+};
+static u regs0[RW], regs[RW], *W, *base, words, ro, rw;
+static char *ram;
+static struct chg tmp[1 << 19];
+u wall_image, wall_slice_ns = 5000000, wall_boot_ns, wall_heap_used;
+u wall_private_bytes(void) {
+    return rw;
+}
+u wall_code_bytes(void) {
+    return ro;
+}
+static _Atomic u started; // when the running computer got its turn, 0 when none runs
+static void *ticker(void *p) {
+    for (;;) {
+        usleep(1000);
+        u s = started;
+        if (s && now() - s > wall_slice_ns)
+            hv_vcpus_exit(&cpu, 1);
+    }
+    return 0;
+}
+static void rd(u *r) {
+    for (int i = 0; i < RG; i++)
+        hv_vcpu_get_reg(cpu, HV_REG_X0 + i, r + i);
+    for (int i = 0; i < 32; i++)
+        hv_vcpu_get_simd_fp_reg(cpu, HV_SIMD_FP_REG_Q0 + i, (hv_simd_fp_uchar16_t *)(r + RG + 2 * i));
+    for (int i = 0; i < NS; i++)
+        hv_vcpu_get_sys_reg(cpu, SR[i], r + RG + 64 + i);
+}
+static void wr(const u *r) {
+    for (int i = 0; i < RG; i++)
+        hv_vcpu_set_reg(cpu, HV_REG_X0 + i, r[i]);
+    for (int i = 0; i < 32; i++) {
+        hv_simd_fp_uchar16_t q;
+        memcpy(&q, r + RG + 2 * i, 16);
+        hv_vcpu_set_simd_fp_reg(cpu, HV_SIMD_FP_REG_Q0 + i, q);
+    }
+    for (int i = 0; i < NS; i++)
+        hv_vcpu_set_sys_reg(cpu, SR[i], r[RG + 64 + i]);
+}
+static int run(void) {
+    started = now();
+    OK(hv_vcpu_run(cpu));
+    started = 0;
+    if (ex->reason == HV_EXIT_REASON_CANCELED)
+        return -1;
+    if (ex->reason != HV_EXIT_REASON_EXCEPTION)
+        return -2;
+    u s = ex->exception.syndrome;
+    return s >> 26 == 0x16 ? (int)(s & 0xffff) : -100 - (int)(s >> 26);
+}
+void wall_boot(const char *f) {
+    OK(hv_vm_create(NULL));
+    OK(hv_vcpu_create(&cpu, &ex, NULL));
+    static char img[4 << 20];
+    FILE *o = fopen(f, "rb");
+    if (!o) {
+        perror(f);
+        exit(2);
+    }
+    fread(img, 1, sizeof img, o);
+    fclose(o);
+    Elf64_Ehdr *h = (void *)img;
+    Elf64_Phdr *p = (void *)(img + h->e_phoff);
+    char sym[999];
+    snprintf(sym, 999, "%s.map", f);
+    o = fopen(sym, "r");
+    u a, b, c;
+    if (!o || fscanf(o, "%llx %llx %llx", &a, &b, &c) != 3) {
+        perror(sym);
+        exit(2);
+    }
+    fclose(o);
+    ro = b - a;
+    rw = c - b;
+    ram = mmap(0, ro + rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    for (int i = 0; i < h->e_phnum; i++)
+        if (p[i].p_type == PT_LOAD)
+            memcpy(ram + p[i].p_vaddr - a, img + p[i].p_offset, p[i].p_filesz);
+    sys_icache_invalidate(ram, ro);
+    OK(hv_vm_map(ram, a, ro, HV_MEMORY_READ | HV_MEMORY_EXEC));
+    OK(hv_vm_map(ram + ro, b, rw, HV_MEMORY_READ | HV_MEMORY_WRITE));
+    OK(hv_vcpu_set_reg(cpu, HV_REG_PC, h->e_entry));
+    OK(hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3c5));
+    OK(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, 0x30d00980));
+    u t = now();
+    int e = run();
+    wall_boot_ns = now() - t;
+    if (e != 1) {
+        fprintf(stderr, "boot failed %d syndrome %llx addr %llx\n", e, ex->exception.syndrome,
+                ex->exception.physical_address);
+        exit(4);
+    }
+    W = (u *)(ram + ro);
+    words = rw / 8;
+    base = malloc(rw);
+    memcpy(base, W, rw);
+    rd(regs0);
+    u hh = 14695981039346656037ull;
+    for (u i = 0; i < (ro + rw) / 8; i++)
+        hh = (hh ^ ((u *)ram)[i]) * 1099511628211ull;
+    for (int i = 0; i < RW; i++)
+        hh = (hh ^ regs0[i]) * 1099511628211ull;
+    wall_image = hh;
+    pthread_t th;
+    pthread_create(&th, 0, ticker, 0);
+}
+// Puts the machine back to the freshly started one. With `c` it first writes down what was different.
+static void out(struct comp *c) {
+    uint32_t n = 0;
+    for (u i = BOXALL / 8; i < words; i += 16) {
+        u d = 0;
+        for (int j = 0; j < 16; j++)
+            d |= W[i + j] ^ base[i + j];
+        if (d) {
+            if (c)
+                for (int j = 0; j < 16; j++)
+                    if (W[i + j] != base[i + j]) {
+                        u x = W[i + j];
+                        tmp[n++] = (struct chg){(uint32_t)(i + j), (uint32_t)x, (uint32_t)(x >> 32)};
+                    }
+            memcpy(W + i, base + i, 128);
+        }
+    }
+    if (c) {
+        rd(regs);
+        for (int i = 0; i < RW; i++)
+            if (regs[i] != regs0[i])
+                tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
+        if (n > c->cap || n < c->cap / 2) {
+            free(c->c);
+            c->cap = n;
+            c->c = malloc(n * sizeof *tmp);
+        }
+        memcpy(c->c, tmp, n * sizeof *tmp);
+        c->n = n;
+    }
+    memset(W, 0, BOXALL);
+}
+void wall_step(struct comp *c, const char *in, size_t n) {
+    struct mail *m = (void *)W;
+    memcpy(regs, regs0, sizeof regs);
+    for (uint32_t i = 0; i < c->n; i++) {
+        u v = c->c[i].v0 | (u)c->c[i].v1 << 32;
+        if (c->c[i].i < words)
+            W[c->c[i].i] = v;
+        else
+            regs[c->c[i].i - words] = v;
+    }
+    if (c->state == W_PREEMPTED) {
+        if (c->len)
+            memcpy(W, c->box, c->len);
+    } else {
+        if (n > BOXCAP)
+            n = 0;
+        memcpy(m->box, in, n);
+        m->len = n;
+    }
+    free(c->box);
+    c->box = 0;
+    c->len = 0;
+    wr(regs);
+    u t = now();
+    int e = run();
+    c->cpu += now() - t;
+    c->why = 0;
+    if (e == -1) {
+        c->state = W_PREEMPTED;
+        c->box = malloc(BOXALL);
+        memcpy(c->box, W, BOXALL);
+        c->len = BOXALL;
+        out(c);
+        return;
+    }
+    if (e == 2 || (e == 3 && !m->trap)) {
+        u k = m->len;
+        if (k > BOXCAP)
+            k = 0;
+        c->state = e == 2 ? W_DOOR : W_DONE;
+        c->len = k;
+        c->box = malloc(k + 1);
+        memcpy(c->box, m->box, k);
+        if (m->used > wall_heap_used)
+            wall_heap_used = m->used;
+    } else {
+        c->state = W_CRASHED;
+        c->why = e == 3 ? (int)m->trap : e;
+    }
+    if (c->state == W_DOOR)
+        out(c);
+    else {
+        out(0);
+        free(c->c);
+        c->c = 0;
+        c->n = c->cap = 0;
+    }
+}
+void wall_drop(struct comp *c) {
+    free(c->c);
+    free(c->box);
+    memset(c, 0, sizeof *c);
+}

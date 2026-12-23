@@ -1,0 +1,209 @@
+/// The one way out of the computer.
+namespace inside
+
+/// Hands a request to the outside and freezes this computer until the answer is there.
+pub shareable extern service Door {
+    fn door(ask: [u8]) -> u64 = "wall_door";
+    fn take(mut answer: [u8]) = "wall_take";
+}
+
+/// Request number `op`. An answer starts with 0, or with 1 and an error.
+fn ask(op: u64, args: std.bytes.Bytes) -> Reader needs { Door } fails { rivet.Error } {
+    let out = std.bytes.Bytes.new()
+    num(mut out, op)
+    out.push_bytes(args.view_of())
+    let answer: Vec<u8> = []
+    answer.resize_u8(Door.door(out.view_of()), 0)
+    Door.take(mut answer)
+    let r = Reader.new(move answer)
+    if r.num() != 0 {
+        let group = r.text()
+        let code = r.text()
+        fail rivet.Error { group, code, message: r.text() }
+    }
+    r
+}
+
+fn none() -> std.bytes.Bytes { std.bytes.Bytes.new() }
+
+/// A statement and its values.
+fn query_args(query: rivet.Query) -> std.bytes.Bytes {
+    let out = none()
+    text(mut out, query.statement())
+    let values = query.values()
+    num(mut out, values.len())
+    for value in values {
+        match value {
+            .Null => num(mut out, 0),
+            .Int(n) => { num(mut out, 1); num(mut out, n.cast_unsigned()) },
+            .Real(x) => { num(mut out, 2); num(mut out, std.f64.to_bits(x)) },
+            .Text(t) => { num(mut out, 3); text(mut out, t) },
+            .Blob(b) => { num(mut out, 4); blob(mut out, b) },
+            .TooLarge(n) => { num(mut out, 5); num(mut out, n) },
+        }
+    }
+    out
+}
+
+pub layer SqlDoor: rivet.Sql needs { Door } {
+    fn run(query: rivet.Query) -> str fails { rivet.Error } {
+        let r = ask(1, query_args(query))?
+        r.text()
+    }
+    fn begin() fails { rivet.Error } { let _ = ask(2, none())? }
+    fn commit() fails { rivet.Error } { let _ = ask(3, none())? }
+    fn rollback() { let _ = try ask(4, none()) }
+}
+
+pub layer EventsDoor: rivet.Events needs { Door } {
+    fn send(name: str, json: str) fails { rivet.Error } {
+        let out = none()
+        text(mut out, name)
+        text(mut out, json)
+        let _ = ask(5, out)?
+    }
+}
+
+// --- Clients ---
+
+pub layer ConnectionsDoor: rivet.Connections needs { Door } {
+    fn list() -> Vec<rivet.Conn> fails { rivet.Error } {
+        let r = ask(6, none())?
+        let found: Vec<rivet.Conn> = []
+        for _ in 0..r.num() {
+            let id = r.text()
+            found.push(rivet.Conn.new(id, r.text()))
+        }
+        found
+    }
+    fn current() -> Option<rivet.Conn> fails { rivet.Error } {
+        let r = ask(7, none())?
+        if r.num() == 0 { return .None }
+        let id = r.text()
+        .Some(rivet.Conn.new(id, r.text()))
+    }
+    fn send(id: str, name: str, json: str) fails { rivet.Error } {
+        let out = none()
+        text(mut out, id)
+        text(mut out, name)
+        text(mut out, json)
+        let _ = ask(8, out)?
+    }
+    fn disconnect(id: str, reason: str) fails { rivet.Error } {
+        let out = none()
+        text(mut out, id)
+        text(mut out, reason)
+        let _ = ask(9, out)?
+    }
+}
+
+// --- Schedule ---
+
+pub layer ScheduleDoor: rivet.Schedule needs { Door } {
+    fn add(when: rivet.When, action: str, json: str) -> str fails { rivet.Error } {
+        let out = none()
+        text(mut out, action)
+        text(mut out, json)
+        match when {
+            .Now => num(mut out, 0),
+            .After { ms } => { num(mut out, 1); num(mut out, ms) },
+            .At { ms } => { num(mut out, 2); num(mut out, ms.cast_unsigned()) },
+            .Every { name, ms } => { num(mut out, 3); text(mut out, name); num(mut out, ms) },
+            .Cron { name, expression, timezone } => { num(mut out, 4); text(mut out, name); text(mut out, expression); text(mut out, timezone) },
+        }
+        let r = ask(10, out)?
+        r.text()
+    }
+    fn list() -> Vec<rivet.Scheduled> fails { rivet.Error } {
+        let r = ask(11, none())?
+        let found: Vec<rivet.Scheduled> = []
+        for _ in 0..r.num() {
+            let id = r.text()
+            let action = r.text()
+            found.push(rivet.Scheduled { id, action, run_at: r.num().cast_signed() })
+        }
+        found
+    }
+    fn cancel(id: str) -> bool fails { rivet.Error } {
+        let out = none()
+        text(mut out, id)
+        let r = ask(12, out)?
+        r.num() != 0
+    }
+    fn repeating() -> Vec<rivet.Repeating> fails { rivet.Error } {
+        let r = ask(13, none())?
+        let found: Vec<rivet.Repeating> = []
+        for _ in 0..r.num() {
+            let name = r.text()
+            let action = r.text()
+            let rule = r.text()
+            found.push(rivet.Repeating { name, action, rule, next_run_at: r.num().cast_signed() })
+        }
+        found
+    }
+    fn stop(name: str) -> bool fails { rivet.Error } {
+        let out = none()
+        text(mut out, name)
+        let r = ask(14, out)?
+        r.num() != 0
+    }
+}
+
+// --- Other actors, the actor itself, the time ---
+
+pub layer ActorsDoor: rivet.Actors needs { Door } {
+    fn send(actor: rivet.ActorRef, action: str, json: str) -> str fails { rivet.Error } {
+        let out = none()
+        text(mut out, actor.name)
+        num(mut out, actor.key.len())
+        for part in actor.key { text(mut out, part) }
+        text(mut out, actor.params)
+        text(mut out, actor.input)
+        text(mut out, actor.id)
+        num(mut out, if actor.may_create { 1 } else { 0 })
+        text(mut out, action)
+        text(mut out, json)
+        let r = ask(15, out)?
+        r.text()
+    }
+}
+
+pub layer ContextDoor: rivet.Context needs { Door } {
+    fn info() -> rivet.Info fails { rivet.Error } {
+        let r = ask(16, none())?
+        let id = r.text()
+        let name = r.text()
+        let datacenter = r.text()
+        let key: Vec<str> = []
+        for _ in 0..r.num() { key.push(r.text()) }
+        rivet.Info { id, name, key, datacenter }
+    }
+    fn sleep() fails { rivet.Error } { let _ = ask(17, none())? }
+    fn destroy() fails { rivet.Error } { let _ = ask(18, none())? }
+    fn keep_awake() -> u64 fails { rivet.Error } { let r = ask(19, none())?; r.num() }
+    fn allow_sleep(hold: u64) {
+        let out = none()
+        num(mut out, hold)
+        let _ = try ask(20, out)
+    }
+    fn cancelled() -> bool {
+        let r = ask(21, none()) catch { _ => return true }
+        r.num() != 0
+    }
+}
+
+pub layer ClockDoor: std.sys.Clock needs { Door } {
+    fn now() -> u64 { let r = ask(23, none()) catch { _ => return 0 }; r.num() }
+    fn wall() -> std.time.Timestamp { let r = ask(22, none()) catch { _ => return std.time.Timestamp { ns: 0 } }; std.time.Timestamp { ns: r.num().cast_signed() } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    /// The computer is frozen until the time has passed.
+    fn sleep(d: std.time.Duration) {
+        if d.ns <= 0 { return }
+        let out = none()
+        num(mut out, d.ns.cast_unsigned())
+        let _ = try ask(27, out)
+    }
+}
+
+/// Everything an actor may ask for, and nothing else.
+pub bundle Doors = { Door, SqlDoor, EventsDoor, ConnectionsDoor, ScheduleDoor, ActorsDoor, ContextDoor, ClockDoor }

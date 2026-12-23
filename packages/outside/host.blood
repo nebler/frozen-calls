@@ -1,0 +1,243 @@
+/// Rivet's `App`, answered by computers instead of by code in this program.
+namespace outside
+
+pub shareable extern service Lane {
+    fn open(path: std.ffi.CStr) = "wall_lane_open";
+    fn start(input: [u8]) -> u64 = "wall_lane_start";
+    fn answer(computer: u64, input: [u8]) = "wall_lane_answer";
+    fn state(computer: u64) -> i32 = "wall_lane_state";
+    fn why(computer: u64) -> i32 = "wall_lane_why";
+    fn len(computer: u64) -> u64 = "wall_lane_len";
+    fn take(computer: u64, mut out: [u8]) = "wall_lane_take";
+    fn end(computer: u64) = "wall_lane_end";
+}
+
+/// What an actor may reach outside its computer. The same services Rivet gives any actor.
+pub bundle Reach = { rivet.Sql, rivet.Events, rivet.Connections, rivet.Schedule, rivet.Actors, rivet.Context, std.sys.Clock }
+
+priv fn said(computer: u64) -> inside.Reader needs { Lane } {
+    let bytes: Vec<u8> = []
+    bytes.resize_u8(Lane.len(computer), 0)
+    Lane.take(computer, mut bytes)
+    inside.Reader.new(move bytes)
+}
+
+/// Runs one call in a fresh computer and answers what it asks for on the way.
+priv fn run(input: std.bytes.Bytes) -> inside.Reader needs { Lane, Reach } fails { rivet.Error } {
+    let computer = Lane.start(input.view_of())
+    defer { Lane.end(computer) }
+    while Lane.state(computer) == 1 {
+        let answer = reply_to(said(computer))
+        Lane.answer(computer, answer.view_of())
+    }
+    if Lane.state(computer) != 2 {
+        fail rivet.Error.user("actor_crashed", "the actor crashed in its own computer (reason ${Lane.why(computer)})")
+    }
+    let r = said(computer)
+    if r.num() != 0 {
+        let group = r.text()
+        let code = r.text()
+        fail rivet.Error { group, code, message: r.text() }
+    }
+    r
+}
+
+/// A query from the other side: its text with a `?` for each value.
+priv fn read_query(mut r: inside.Reader) -> rivet.Query fails { rivet.Error } {
+    let statement = r.text()
+    let count = r.num()
+    let parts = rivet.sql.begin(0, 0)
+    if count == 0 {
+        parts.lit(statement)
+        return (move parts).finish()
+    }
+    let pieces = std.text.split(statement, "?")
+    if pieces.len() != count + 1 { fail rivet.Error.new("wall", "bad_query", "a ? in the text and bound values do not mix here") }
+    for i in 0..count {
+        parts.lit(pieces[i])
+        match r.num() {
+            0 => { let nothing: Option<i64> = .None; parts.val(nothing) },
+            1 => parts.val(r.num().cast_signed()),
+            2 => parts.val(std.f64.from_bits(r.num())),
+            3 => parts.val(r.text()),
+            4 => parts.val(r.blob()),
+            _ => parts.val(r.num()),
+        }
+    }
+    parts.lit(pieces[count])
+    (move parts).finish()
+}
+
+priv fn reply_to(move r: inside.Reader) -> std.bytes.Bytes needs { Reach } {
+    let out = std.bytes.Bytes.new()
+    inside.num(mut out, 0)
+    try { serve(mut r, mut out)? } catch {
+        rivet.Error { group, code, message } => {
+            out = std.bytes.Bytes.new()
+            inside.num(mut out, 1)
+            inside.text(mut out, group)
+            inside.text(mut out, code)
+            inside.text(mut out, message)
+        },
+    }
+    out
+}
+
+priv fn push_conn(mut out: std.bytes.Bytes, conn: rivet.Conn) fails { rivet.Error } {
+    inside.text(mut out, conn.id)
+    let params: std.json.Value = conn.params()?
+    inside.text(mut out, std.json.encode(params))
+}
+
+priv fn serve(mut r: inside.Reader, mut out: std.bytes.Bytes) needs { Reach } fails { rivet.Error } {
+    match r.num() {
+        1 => inside.text(mut out, rivet.Sql.run(read_query(mut r)?)?),
+        2 => rivet.Sql.begin()?,
+        3 => rivet.Sql.commit()?,
+        4 => rivet.Sql.rollback(),
+        5 => {
+            let name = r.text()
+            rivet.Events.send(name, r.text())?
+        },
+        6 => {
+            let all = rivet.Connections.list()?
+            inside.num(mut out, all.len())
+            for conn in all { push_conn(mut out, conn)? }
+        },
+        7 => {
+            if rivet.Connections.current()? is .Some(conn) {
+                inside.num(mut out, 1)
+                push_conn(mut out, conn)?
+            } else { inside.num(mut out, 0) }
+        },
+        8 => {
+            let id = r.text()
+            let name = r.text()
+            rivet.Connections.send(id, name, r.text())?
+        },
+        9 => {
+            let id = r.text()
+            rivet.Connections.disconnect(id, r.text())?
+        },
+        10 => {
+            let action = r.text()
+            let json = r.text()
+            let kind = r.num()
+            let when: rivet.When = match kind {
+                0 => .Now,
+                1 => .After { ms: r.num() },
+                2 => .At { ms: r.num().cast_signed() },
+                3 => {
+                    let name = r.text()
+                    .Every { name, ms: r.num() }
+                },
+                _ => {
+                    let name = r.text()
+                    let expression = r.text()
+                    .Cron { name, expression, timezone: r.text() }
+                },
+            }
+            inside.text(mut out, rivet.Schedule.add(when, action, json)?)
+        },
+        11 => {
+            let all = rivet.Schedule.list()?
+            inside.num(mut out, all.len())
+            for one in all {
+                inside.text(mut out, one.id)
+                inside.text(mut out, one.action)
+                inside.num(mut out, one.run_at.cast_unsigned())
+            }
+        },
+        12 => inside.num(mut out, if rivet.Schedule.cancel(r.text())? { 1 } else { 0 }),
+        13 => {
+            let all = rivet.Schedule.repeating()?
+            inside.num(mut out, all.len())
+            for one in all {
+                inside.text(mut out, one.name)
+                inside.text(mut out, one.action)
+                inside.text(mut out, one.rule)
+                inside.num(mut out, one.next_run_at.cast_unsigned())
+            }
+        },
+        14 => inside.num(mut out, if rivet.Schedule.stop(r.text())? { 1 } else { 0 }),
+        15 => {
+            let name = r.text()
+            let key: Vec<str> = []
+            for _ in 0..r.num() { key.push(r.text()) }
+            let params = r.text()
+            let input = r.text()
+            let id = r.text()
+            let actor = rivet.ActorRef { name, key, params, input, id, may_create: r.num() != 0 }
+            let action = r.text()
+            inside.text(mut out, rivet.Actors.send(actor, action, r.text())?)
+        },
+        16 => {
+            let info = rivet.Context.info()?
+            inside.text(mut out, info.id)
+            inside.text(mut out, info.name)
+            inside.text(mut out, info.datacenter)
+            inside.num(mut out, info.key.len())
+            for part in info.key { inside.text(mut out, part) }
+        },
+        17 => rivet.Context.sleep()?,
+        18 => rivet.Context.destroy()?,
+        19 => inside.num(mut out, rivet.Context.keep_awake()?),
+        20 => rivet.Context.allow_sleep(r.num()),
+        21 => inside.num(mut out, if rivet.Context.cancelled() { 1 } else { 0 }),
+        22 => inside.num(mut out, std.sys.Clock.wall().ns.cast_unsigned()),
+        23 => inside.num(mut out, std.sys.Clock.now()),
+        27 => std.sys.Clock.sleep(std.time.Duration { ns: r.num().cast_signed() }),
+        _ => fail rivet.Error.new("wall", "no_such_door", "the actor asked for something that does not exist"),
+    }
+}
+
+priv fn input(kind: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    inside.num(mut out, kind)
+    out
+}
+
+/// The actors in the computer image. Provide it after `rivet.Live`, with a [[Lane]] that is open.
+pub layer Walled: rivet.App needs { rivet.App, Lane, Reach } {
+    fn actors() -> Vec<rivet.Hosted> {
+        let found: Vec<rivet.Hosted> = rivet.App.actors()
+        let r = run(input(3)) catch { _ => return found }
+        for _ in 0..r.num() {
+            let name = r.text()
+            let sleep_after_ms = r.num()
+            let action_timeout_ms = r.num()
+            let one_at_a_time = r.num() != 0
+            let migrations: Vec<rivet.Query> = []
+            for _ in 0..r.num() {
+                let parts = rivet.sql.begin(0, 0)
+                parts.lit(r.text())
+                migrations.push((move parts).finish())
+            }
+            let hooks: Vec<str> = []
+            for _ in 0..r.num() { hooks.push(r.text()) }
+            found.push(rivet.Hosted { name, config: rivet.Config { migrations, sleep_after_ms, action_timeout_ms, one_at_a_time }, hooks })
+        }
+        found
+    }
+    fn handle(call: rivet.Call) -> rivet.Reply fails { rivet.Error } {
+        let ask = input(1)
+        inside.text(mut ask, call.actor)
+        inside.text(mut ask, call.action)
+        inside.num(mut ask, if call.scheduled { 1 } else { 0 })
+        let args: std.json.Value = call.input()?
+        inside.text(mut ask, std.json.encode(args))
+        let r = run(ask)?
+        let result = std.json.decode<std.json.Value>(r.text()) catch { _ => fail rivet.Error.new("wall", "bad_reply", "the actor did not answer with JSON") }
+        rivet.Reply.json(result)
+    }
+    fn hook(call: rivet.Call) fails { rivet.Error } {
+        let ask = input(2)
+        inside.text(mut ask, call.actor)
+        inside.text(mut ask, call.action)
+        let args: std.json.Value = call.input()?
+        inside.text(mut ask, std.json.encode(args))
+        let _ = run(ask)?
+    }
+    fn request(name: str, request: rivet.Request) -> rivet.Response fails { rivet.Error } { fail rivet.Error.new("wall", "unsupported", "plain HTTP is not connected yet") }
+    fn socket(name: str, event: rivet.SocketEvent) fails { rivet.Error } { fail rivet.Error.new("wall", "unsupported", "plain WebSockets are not connected yet") }
+}

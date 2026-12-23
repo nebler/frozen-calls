@@ -1,0 +1,14 @@
+/// The same actors the way Rivet's kit runs them: all in this program.
+namespace all_plain
+
+pub fn main() -> u8 {
+    provide {
+        rivet.Live,
+        counter.CounterLive, counter.Counter.Host(counter.config()),
+        chat_room.ChatRoomLive, chat_room.ChatRoom.Host(chat_room.config()),
+        moderator.ModeratorLive, moderator.Moderator.Host(moderator.config()),
+        order.OrderLive, order.OrderActor.Host(order.config()),
+        reminders.RemindersLive, reminders.Reminders.Host(reminders.config()),
+        risky.RiskyLive, risky.Risky.Host(risky.config()),
+    } { rivet.serve() }
+}

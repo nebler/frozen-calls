@@ -1,0 +1,6 @@
+Package { name: "all-plain", entry: "all_plain.main", deps: [Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "counter", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "chat-room", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "order-machine", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "reminders", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "risky", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }] }

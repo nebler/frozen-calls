@@ -1,0 +1,168 @@
+/// The same doors for a host that speaks Rivet's own formats: CBOR and rows instead of JSON. The conversions
+/// are copied from Rivet's `native/wire.blood` and `native/live.blood`; here they run inside the computer.
+namespace inside
+
+/// Joins column names with row values, so a row reads as one JSON object.
+fn rows_to_json(move rows: Reader) -> str {
+    let columns: Vec<str> = []
+    for _ in 0..rows.num() { columns.push(rows.text()) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for r in 0..rows.num() {
+        out.push_str(if r > 0 { ",{" } else { "{" })
+        for c in 0..columns.len() {
+            if c > 0 { out.push_str(",") }
+            std.json.push_str(mut out, columns[c])
+            out.push_str(":")
+            push_json(mut out, read_cell(mut rows))
+        }
+        out.push_str("}")
+    }
+    out.push_str("]")
+    out.to_str() ?? "[]"
+}
+
+fn read_cell(mut rows: Reader) -> cbor.Value {
+    match rows.num() {
+        1 => cbor.Value.from_i64(rows.num().cast_signed()),
+        2 => .Float(std.f64.from_bits(rows.num())),
+        3 => .Text(rows.text()),
+        4 => .Bytes(rows.blob()),
+        _ => .Null,
+    }
+}
+
+// --- CBOR on the wire, JSON text at the typed edge: user types only derive `std.Json` ---
+
+fn field(key: str, move value: cbor.Value) -> cbor.MapEntry {
+    cbor.MapEntry { key: .Text(key.clone()), value: move value }
+}
+
+fn encode_cbor(value: cbor.Value) -> Vec<u8> { cbor.encode(value) ?? [] }
+
+fn decode_cbor(bytes: [u8]) -> cbor.Value {
+    if bytes.len() == 0 { return .Null }
+    cbor.decode(bytes) ?? cbor.Value.Null
+}
+
+fn push_json(mut out: std.bytes.Bytes, value: cbor.Value) {
+    match value {
+        .Unsigned(n) => out.push_u64(n),
+        .Negative(n) => {
+            if value.as_i64() is .Some(i) { out.push_i64(i) } else { push_float(mut out, -1.0 - n.to_f64()) }
+        },
+        .Text(s) => std.json.push_str(mut out, s),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Float(x) => push_float(mut out, x),
+        .Tag { value: inner, .. } => push_json(mut out, inner.view()),
+        .Array(items) => {
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                push_json(mut out, items[i])
+            }
+            out.push_str("]")
+        },
+        .Map(entries) => {
+            out.push_str("{")
+            for i in 0..entries.len() {
+                if i > 0 { out.push_str(",") }
+                let key = if entries[i].key is .Text(k) { k.clone() } else { "" }
+                std.json.push_str(mut out, key)
+                out.push_str(":")
+                push_json(mut out, entries[i].value)
+            }
+            out.push_str("}")
+        },
+        // JSON has no bytes. A list of numbers is what `Vec<u8>` reads.
+        .Bytes(bytes) => {
+            out.push_str("[")
+            for i in 0..bytes.len() {
+                if i > 0 { out.push_str(",") }
+                out.push_u64(bytes[i].to_u64())
+            }
+            out.push_str("]")
+        },
+        .Null | .Undefined | .Simple(_) => out.push_str("null"),
+    }
+}
+
+/// JavaScript sends large whole numbers as floats; write those without a fraction.
+fn push_float(mut out: std.bytes.Bytes, x: f64) {
+    if x > -9007199254740992.0 && x < 9007199254740992.0 {
+        let whole = x.to_i64()
+        if whole.to_f64() == x {
+            out.push_i64(whole)
+            return
+        }
+    }
+    let scratch: [u8; 32] = [0; 32]
+    let at: u64 = 0
+    std.json.put_f64(mut scratch, mut at, x)
+    out.push_bytes(scratch[0..at])
+}
+
+fn to_json(value: cbor.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    push_json(mut out, value)
+    out.to_str() ?? "null"
+}
+
+fn from_json(json: str) -> cbor.Value {
+    let value = std.json.decode<std.json.Value>(json) ?? std.json.Value.Null
+    json_to_cbor(value)
+}
+
+fn json_to_cbor(value: std.json.Value) -> cbor.Value {
+    match value {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Str(s) => .Text(s.clone()),
+        .Number(n) => {
+            if (try std.num.parse_i64(n.text)).ok() is .Some(i) { return cbor.Value.from_i64(i) }
+            if (try std.num.parse_u64(n.text)).ok() is .Some(u) { return .Unsigned(u) }
+            .Float(std.num.parse_f64(n.text) ?? 0.0)
+        },
+        .List(items) => {
+            let out: Vec<cbor.Value> = []
+            for i in 0..items.len() { out.push(json_to_cbor(items[i])) }
+            .Array(move out)
+        },
+        .Object { keys, values } => {
+            let out: Vec<cbor.MapEntry> = []
+            for i in 0..keys.len() { out.push(field(keys[i], json_to_cbor(values[i]))) }
+            .Map(move out)
+        },
+    }
+}
+
+/// The argument list of an action or an event: one payload, or none.
+fn encode_args(json: str) -> Vec<u8> {
+    let payload = from_json(json)
+    if payload is .Null { return encode_cbor(.Array([])) }
+    encode_cbor(.Array([move payload]))
+}
+
+/// The payload of an action or an event, as JSON.
+fn first_arg(body: [u8]) -> str {
+    if decode_cbor(body) is .Array(items) && items.len() > 0 { return to_json(items[0]) }
+    "null"
+}
+
+pub layer SqlRaw: rivet.Sql needs { Door } {
+    fn run(query: rivet.Query) -> str fails { rivet.Error } { rows_to_json(ask(26, query_args(query))?) }
+    fn begin() fails { rivet.Error } { let _ = ask(2, none())? }
+    fn commit() fails { rivet.Error } { let _ = ask(3, none())? }
+    fn rollback() { let _ = try ask(4, none()) }
+}
+
+pub layer EventsRaw: rivet.Events needs { Door } {
+    fn send(name: str, json: str) fails { rivet.Error } {
+        let out = none()
+        text(mut out, name)
+        blob(mut out, encode_args(json))
+        let _ = ask(25, out)?
+    }
+}
+
+pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleDoor, ActorsDoor, ContextDoor, ClockDoor }

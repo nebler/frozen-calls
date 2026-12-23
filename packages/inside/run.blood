@@ -1,0 +1,64 @@
+/// Runs one event against the actors built into this computer.
+namespace inside
+
+/// `input` is a kind and its fields, the result is 0 and the output, or 1 and an error.
+pub fn answer(input: [u8]) -> std.bytes.Bytes needs { rivet.App } {
+    let out = std.bytes.Bytes.new()
+    try {
+        let r = Reader.new(input.to_vec())
+        match r.num() {
+            1 => {
+                let actor = r.text()
+                let action = r.text()
+                let scheduled = r.num() != 0
+                let json = r.text()
+                let call = if scheduled { rivet.Call.from_schedule(actor, action, json) } else { rivet.Call.new(actor, action, json) }
+                let reply = rivet.App.handle(call)?
+                num(mut out, 0)
+                text(mut out, reply.text())
+            },
+            2 => {
+                let actor = r.text()
+                let hook = r.text()
+                rivet.App.hook(rivet.Call.from_hook(actor, hook, r.text()))?
+                num(mut out, 0)
+            },
+            4 => {
+                let actor = r.text()
+                let action = r.text()
+                let args = first_arg(r.blob())
+                let scheduled = r.num() != 0
+                let call = if scheduled { rivet.Call.from_schedule(actor, action, args) } else { rivet.Call.new(actor, action, args) }
+                let reply = rivet.App.handle(call)?
+                num(mut out, 0)
+                blob(mut out, encode_cbor(from_json(reply.text())))
+            },
+            _ => describe(mut out),
+        }
+    } catch {
+        rivet.Error { group, code, message } => {
+            num(mut out, 1)
+            text(mut out, group)
+            text(mut out, code)
+            text(mut out, message)
+        },
+    }
+    out
+}
+
+/// The actors in here and their settings.
+priv fn describe(mut out: std.bytes.Bytes) needs { rivet.App } {
+    num(mut out, 0)
+    let actors = rivet.App.actors()
+    num(mut out, actors.len())
+    for one in actors {
+        text(mut out, one.name)
+        num(mut out, one.config.sleep_after_ms)
+        num(mut out, one.config.action_timeout_ms)
+        num(mut out, if one.config.one_at_a_time { 1 } else { 0 })
+        num(mut out, one.config.migrations.len())
+        for query in one.config.migrations { text(mut out, query.statement()) }
+        num(mut out, one.hooks.len())
+        for hook in one.hooks { text(mut out, hook) }
+    }
+}

@@ -1,0 +1,5 @@
+namespace waiter_plain
+
+pub fn main() -> u8 {
+    provide { rivet.Live, waiter.WaiterLive, waiter.Waiter.Host(waiter.config()), counter.CounterLive, counter.Counter.Host(counter.config()) } { rivet.serve() }
+}

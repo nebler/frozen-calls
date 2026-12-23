@@ -1,0 +1,53 @@
+/// An actor that waits for something slow, such as an AI model, in the middle of a call.
+namespace waiter
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json)
+pub struct Answer { pub text: str, pub asked: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    fn ask(input: Question) -> Answer fails { rivet.Error };
+    /// One write, a long wait, a second write. It should never stop between the two.
+    fn order(input: Question) -> Answer fails { rivet.Error };
+    fn check() -> Totals fails { rivet.Error };
+}
+
+/// Orders that were started, those that were finished, and either one written twice.
+@derive(std.Json)
+pub struct Totals { pub started: u64, pub finished: u64, pub twice: u64 }
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS asked (id INTEGER PRIMARY KEY, text TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS finished (id INTEGER PRIMARY KEY, name TEXT NOT NULL, first INTEGER NOT NULL)"]
+    }
+}
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
+    fn ask(input: Question) -> Answer fails { rivet.Error } {
+        let words = "you asked: ${input.text}"
+        // Stands for the slow answer. Everything above is still needed below.
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        let row: Row = rivet.sql"INSERT INTO asked (text) VALUES (${input.text}) RETURNING id AS n".one()?
+        Answer { text: words, asked: row.n }
+    }
+    fn order(input: Question) -> Answer fails { rivet.Error } {
+        let begun: Row = rivet.sql"INSERT INTO started (name) VALUES (${input.text}) RETURNING id AS n".one()?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        let done: Row = rivet.sql"INSERT INTO finished (name, first) VALUES (${input.text}, ${begun.n}) RETURNING id AS n".one()?
+        Answer { text: "order ${input.text} was number ${begun.n}", asked: done.n }
+    }
+    fn check() -> Totals fails { rivet.Error } {
+        rivet.sql"""
+            SELECT (SELECT COUNT(*) FROM started) AS started,
+                   (SELECT COUNT(*) FROM finished f JOIN started s ON s.id = f.first AND s.name = f.name) AS finished,
+                   (SELECT COUNT(*) - COUNT(DISTINCT name) FROM started) + (SELECT COUNT(*) - COUNT(DISTINCT first) FROM finished) AS twice
+            """.one()?
+    }
+}

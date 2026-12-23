@@ -1,0 +1,52 @@
+/// A counter keeps counting while its neighbour crashes. Prints what the counter's caller sees.
+namespace risky_client
+
+fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// One increment. Returns the milliseconds it took, or the error.
+fn step(key: str) -> str needs { rivet.Actors, std.sys.Clock } {
+    try {
+        let r = counter.Counter.at(key).increment(counter.Increment { amount: 1 })?
+        "count ${r.count}"
+    } catch { rivet.Error { group, code, .. } => "FAILED $group.$code" }
+}
+
+fn bad(key: str, total: u64, people: u64, busy: bool) -> str needs { rivet.Actors } {
+    try {
+        let one = risky.Risky.at(key)
+        let input = risky.Split { total, people }
+        let r = if busy { one.busy(input)? } else { one.split(input)? }
+        "answer ${r.each}"
+    } catch { rivet.Error { group, code, message } => "$group.$code: $message" }
+}
+
+pub fn main() needs { std.sys.Env } {
+    provide { rivet.Network, rivet.Client(rivet.Gateway.from_env()) } {
+        let run = "${std.sys.Env.var("RIVET_POOL") ?? "x"}-${rivet.now_ms()}"
+        let good = "good-$run"
+        let buggy = "buggy-$run"
+        say("neighbour: ${step(good)}")
+        say("buggy, 10 over 2 people: ${bad(buggy, 10, 2, false)}")
+        say("buggy, 10 over 0 people: ${bad(buggy, 10, 0, false)}")
+        let from = std.sys.Clock.now()
+        let failed: u64 = 0
+        let ok: u64 = 0
+        let last = ""
+        let back: u64 = 0
+        while std.sys.Clock.now() - from < 12_000_000_000 {
+            last = step(good)
+            if last.starts_with("FAILED") {
+                failed += 1
+                if failed == 1 { say("neighbour, ${(std.sys.Clock.now() - from) / 1_000_000} ms after the crash: $last") }
+            } else {
+                ok += 1
+                if ok == 1 { back = (std.sys.Clock.now() - from) / 1_000_000 }
+            }
+            std.time.sleep(std.time.millis(50))
+        }
+        say("neighbour in the 12 seconds after the crash: $ok calls worked, $failed failed, first one that worked after $back ms, last: $last")
+        say("buggy, 10 over 5 people: ${bad(buggy, 10, 5, false)}")
+        say("buggy, endless work: ${bad(buggy, 1_000_000_000_000, 5, true)}")
+        say("neighbour: ${step(good)}")
+    }
+}

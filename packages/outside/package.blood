@@ -1,0 +1,9 @@
+/// Runs actors in computers of their own, under Rivet's kit.
+Package {
+    name: "outside"
+    deps: [Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "inside", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    ffi: Ffi {
+        symbols: ["wall_lane_*"]
+        macos: Link { c_sources: ["lane.c", "wall.c"], frameworks: ["Hypervisor"] }
+    }
+}

@@ -1,0 +1,2 @@
+Package { name: "all-walled", entry: "all_walled.main", deps: [Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "outside", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }] }

@@ -1,0 +1,22 @@
+/// Rivet's counter, chat room, order machine and reminders, unchanged, plus one actor with bugs.
+namespace all_inside
+
+@export("cell_call")
+pub fn cell_call(input: [u8], mut output: [u8]) -> u64 {
+    provide {
+        inside.Doors, rivet.App.Empty,
+        counter.CounterLive, counter.Counter.Host(counter.config()),
+        chat_room.ChatRoomLive, chat_room.ChatRoom.Host(chat_room.config()),
+        moderator.ModeratorLive, moderator.Moderator.Host(moderator.config()),
+        order.OrderLive, order.OrderActor.Host(order.config()),
+        reminders.RemindersLive, reminders.Reminders.Host(reminders.config()),
+        risky.RiskyLive, risky.Risky.Host(risky.config()),
+    } {
+        let out = inside.answer(input)
+        let bytes = out.view_of()
+        if bytes.len() > output.len() { return 0 }
+        let i: u64 = 0
+        while i < bytes.len() { output[i] = bytes[i]; i += 1 }
+        bytes.len()
+    }
+}

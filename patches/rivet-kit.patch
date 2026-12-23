@@ -1,0 +1,23 @@
+diff --git a/rivetkit-blood/rivet/package.blood b/rivetkit-blood/rivet/package.blood
+index b8b0dcd..a6fe18c 100644
+--- a/rivetkit-blood/rivet/package.blood
++++ b/rivetkit-blood/rivet/package.blood
+@@ -17,5 +17,6 @@ Package {
+             libs: ["rivetkit_ffi", "pthread", "m"]
+             lib_dirs: ["lib"]
+         }
++        macos: Link { frameworks: ["CoreFoundation", "Security", "SystemConfiguration"] }
+     }
+ }
+diff --git a/rivetkit-blood/workspace.blood b/rivetkit-blood/workspace.blood
+index e0f523c..885e5d2 100644
+--- a/rivetkit-blood/workspace.blood
++++ b/rivetkit-blood/workspace.blood
+@@ -3,6 +3,6 @@ Workspace {
+     members: [
+         "rivet", "pkg/*", "pkg/tls/io",
+         "examples/counter/*", "examples/chat-room/*", "examples/order-machine/*", "examples/multiplayer-agent/*",
+-        "examples/reminders/*", "e2e/*",
++        "examples/reminders/*", "e2e/*", "wall/*",
+     ]
+ }

@@ -1,0 +1,6 @@
+/// What runs inside an actor's own computer: Rivet's services, with every request sent through one door.
+Package {
+    name: "inside"
+    deps: [Dep { name: "cbor" }, Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    ffi: Ffi { symbols: ["wall_door", "wall_take"] }
+}

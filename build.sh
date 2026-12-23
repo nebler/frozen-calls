@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Builds the computers (build/images) and the programs that run them (build/bin). Run ./setup.sh first.
+set -euo pipefail
+cd "$(dirname "$0")"
+ROOT=$PWD; KIT=$ROOT/build/rivet/rivetkit-blood; INSIDE=$ROOT/build/inside; IMG=$ROOT/build/images; BIN=$ROOT/build/bin
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS="${BLOOD_JOBS:-2}"
+for t in blood zig ld.lld clang codesign; do command -v $t >/dev/null || { echo "missing: $t"; exit 1; }; done
+NM=$(command -v llvm-nm || ls /opt/homebrew/opt/llvm*/bin/llvm-nm 2>/dev/null | head -1 || true)
+[ -n "$NM" ] || { echo "missing: llvm-nm"; exit 1; }
+[ -e "$KIT/rivet/lib/librivetkit_ffi.a" ] || { echo "run ./setup.sh first"; exit 1; }
+mkdir -p "$IMG" "$BIN" build/logs build/obj
+
+# The kit is used twice: once as it is, for programs on the Mac, and once without its C parts, for inside a computer.
+rsync -a --delete --exclude .blood packages/ "$KIT/wall/"
+cp runner/wall.c runner/wall.h runner/elf.h "$KIT/wall/outside/"
+rsync -a --delete --exclude .blood --exclude /rivet/lib "$KIT/" "$INSIDE/"
+patch -s -d "$INSIDE" -p1 < patches/inside-kit.patch
+
+quiet() { local log=build/logs/build-$1.log; shift; "$@" > "$ROOT/$log" 2>&1 || { tail -30 "$ROOT/$log"; exit 1; }; }
+sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; }
+
+# usage: image PACKAGE NAME HEAP : builds one computer
+FREE="-target aarch64-freestanding-none"
+zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w -c runner/kernel.c -o build/obj/kernel.o
+zig cc $FREE -c runner/boot.S -o build/obj/boot.o
+image() {
+    (cd "$INSIDE" && quiet "$2" blood build "$1" --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$2.a")
+    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$3 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$2.a" -o "$IMG/$2.elf"
+    "$NM" "$IMG/$2.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$IMG/$2.elf.map"
+    echo "image $2"
+}
+image counter-inside counter 0x20000
+image waiter-inside waiter 0x20000
+image all-inside all 0x40000
+
+# usage: program NAMESPACE NAME : builds one ordinary Mac program with Rivet's kit
+program() { (cd "$KIT" && quiet "$2" blood build "$1" -o "$BIN/$2"); sign "$BIN/$2"; echo "program $2"; }
+program waiter_plain.main waiter-plain
+program counter_walled.main counter-walled
+program all_plain.main all-plain
+program all_walled.main all-walled
+program risky_client.main risky-client
+
+clang -O3 -mcpu=native -w runner/standalone.c runner/wall.c -framework Hypervisor -o "$BIN/standalone"
+sign "$BIN/standalone"
+clang -O3 -mcpu=native -w runner/server.c runner/wall.c -I"$KIT/rivet/native" "$KIT/rivet/lib/librivetkit_ffi.a" \
+    -framework Hypervisor -framework CoreFoundation -framework Security -framework SystemConfiguration \
+    -o "$BIN/server" 2> build/logs/build-server.log || { cat build/logs/build-server.log; exit 1; }
+sign "$BIN/server"
+echo "done"

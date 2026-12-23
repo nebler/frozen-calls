@@ -1,0 +1,9 @@
+/// Rivet's counter, each call in a computer of its own. Next to Rivet's `main.blood`, only `provide` changed.
+namespace counter_walled
+
+pub fn main() -> u8 {
+    provide { outside.Lane } {
+        outside.Lane.open(c"build/images/counter.elf")
+        provide { rivet.Live, outside.Walled } { rivet.serve() }
+    }
+}

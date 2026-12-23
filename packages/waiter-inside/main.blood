@@ -1,0 +1,17 @@
+/// Rivet's counter, chat room, order machine and reminders, unchanged, plus one actor with bugs.
+namespace waiter_inside
+
+@export("cell_call")
+pub fn cell_call(input: [u8], mut output: [u8]) -> u64 {
+    provide {
+        inside.RawDoors, rivet.App.Empty,
+        counter.CounterLive, counter.Counter.Host(counter.config()), waiter.WaiterLive, waiter.Waiter.Host(waiter.config()), risky.RiskyLive, risky.Risky.Host(risky.config()),
+    } {
+        let out = inside.answer(input)
+        let bytes = out.view_of()
+        if bytes.len() > output.len() { return 0 }
+        let i: u64 = 0
+        while i < bytes.len() { output[i] = bytes[i]; i += 1 }
+        bytes.len()
+    }
+}

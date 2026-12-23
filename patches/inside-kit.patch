@@ -1,0 +1,17 @@
+--- a/rivet/package.blood
++++ b/rivet/package.blood
+@@ -9,14 +9,5 @@
+     ]
+     ffi: Ffi {
+         symbols: ["rivet_blood_*"]
+-        common: Link {
+-            c_sources: ["native/host.c"]
+-            // The README copies the archive cargo builds (`-p rivetkit-ffi`) into `lib`. It becomes part
+-            // of every program, so a program runs from any folder. A shared library there would win over
+-            // the archive, and would only be found from some folders.
+-            libs: ["rivetkit_ffi", "pthread", "m"]
+-            lib_dirs: ["lib"]
+-        }
+-        macos: Link { frameworks: ["CoreFoundation", "Security", "SystemConfiguration"] }
+     }
+ }

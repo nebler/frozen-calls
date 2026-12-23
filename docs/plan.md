@@ -1,0 +1,41 @@
+# Tightening the primitive
+
+## The promise
+
+> Once a call is accepted, it finishes. Each of its writes happens once. It runs on the version it started on, and its answer can be collected later.
+
+Today only "each of its writes happens once" holds, plus "it finishes" if something wakes the actor. Everything below serves this one sentence. Anything that doesn't is left out.
+
+## In this order
+
+### 1. A test that kills at every point
+The current test kills the server at random moments. The stand-alone runner can do better: run a call, stop it at each possible point (before the write, between write and answer, after the answer, before the clean-up), continue it, and compare the database with a run that was never stopped. Every later change has to pass this.
+
+### 2. A call number and a kept answer
+The caller sends a call number. The first write saves that number together with the frozen call. If the caller loses the connection and asks again with the same number, it gets the running call or the finished answer, never a second run. The last save replaces the frozen call with its answer, which is kept for a set time.
+
+A call that never writes or waits needs none of this, because running it again is harmless. So ordinary reads stay as cheap as now.
+
+### 3. Old versions keep running
+Save each program image under its hash (about 0.7 MB). A frozen call names its image, and the server loads that image next to the new one. An image can be deleted when no frozen call uses it. `runner/wall.c` holds one image in global variables today, so this is the largest change to the runner.
+
+Database changes need a rule too: an old call may meet a table that a newer version changed. The first rule should be simple: refuse a migration that removes or renames something while old calls are frozen.
+
+### 4. Actors sleep while calls are frozen
+Stop keeping the actor awake. Set Rivet's alarm (`rk_actor_ctx_set_alarm`) to the earliest time a frozen call wants to continue. Waiting for a week then costs one database row, and a call continues after a crash without a visitor. Not tried yet: how the alarm behaves together with an actor's own schedules.
+
+### 5. One way to wait for the outside
+Waiting for time, a person, a payment or an AI model becomes the same request: "ask this, and freeze until the answer arrives". The question is saved before it is sent. It always carries the same key, made of the call number and the position in the call, so a service that supports such keys can ignore a repeat.
+
+A service without such keys can still receive a question twice after a crash. No design on our side removes that, and the documentation must say so.
+
+## Later
+
+- **Smaller saves.** The counter's frozen call is 3,612 bytes: about half stack, 42% heap, the rest registers and program data. Storing distances between positions makes it 2,715 bytes, and zlib makes that 754. Worth doing after the promise holds.
+- **Linux (KVM).** Needed before anybody can run this on a server. The interface of `runner/wall.h` is small, so the rest should not change much.
+- **Transactions, schedules, connections and HTTP in the server.**
+- **A security review** before running code from strangers.
+
+## Not now
+
+Copying a running call, rewinding it, moving it between machines, and TypeScript inside the computer. Each is interesting, and each depends on the promise above.

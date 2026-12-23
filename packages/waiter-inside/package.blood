@@ -1,0 +1,5 @@
+Package { name: "waiter-inside", deps: [Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "inside", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "counter", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "waiter", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "risky", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }], ffi: Ffi { symbols: ["cell_call", "wall_door", "wall_take"] } }
