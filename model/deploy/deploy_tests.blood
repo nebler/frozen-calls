@@ -1,0 +1,197 @@
+/// One actor with one call K, two machines, two builds, and a copy of the actor made at any moment.
+///
+/// A row names the build and the actor (namespace and ID) that made it. The images of builds are kept outside the actors, so
+/// "no call needs this image" and "delete this image" are not one transaction with an accept.
+/// Commits are single steps guarded by the life number (model 3). A machine that lost the actor may still try.
+namespace deploy.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, WrongBuild, SkipsInSilence, DeletesUsedImage, ChecksWithoutLife, CopyGoesOn, CopyChecksIdOnly }
+/// How the copy was made. `Space`: the whole namespace was forked, and actors keep their IDs.
+@derive(Eq, Copy)
+priv enum Fork { Actor, Space }
+/// K: NEW, 0, 1, END, CANCELLED.
+priv const NEW: u8 = 9
+priv const END: u8 = 2
+priv const CANCELLED: u8 = 3
+@derive(Eq, Ord, Hash, Copy)
+priv struct Server { priv life: u8, priv build: u8, priv runs: u8, priv place: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv life: u8, priv k: u8, priv k_build: u8, priv current: u8, priv image1: bool, priv forced: bool, priv s0: Server, priv s1: Server,
+    // The copy: does it exist, its row, is the row its own, does its server run it, and a call of its own.
+    priv copy: bool, priv ck: u8, priv own: bool, priv c_runs: bool, priv n: u8,
+    priv sends: u8, priv stops: u8, priv forks: u8, priv forces: u8,
+    priv accepted: bool, priv wrong_build: bool, priv copied_step: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Accept { i: u8 }, Load { i: u8 }, Save { i: u8 }, Stop { i: u8 }, Open { i: u8 }, Deploy, Delete, Force, Restore, Cancel,
+    Copy, Adopt, CopyLoad, CopySave, CopyOwn, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Accepted, Over, Copied, OwnOver, Adopted, CopyOver }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Change { priv bug: Bug, priv fork: Fork, priv allowed: bool, priv start: State }
+
+priv const OFF: Server = Server { life: 0, build: 0, runs: 0, place: 0 }
+priv fn srv(s: State, i: u8) -> Server { if i == 0 { s.s0 } else { s.s1 } }
+priv fn put(s: State, i: u8, v: Server) -> State { let n = s; if i == 0 { n.s0 = v } else { n.s1 = v }; n }
+priv fn is_bug(m: Change, b: Bug) -> bool { m.bug == b }
+priv fn is_open(k: u8) -> bool { k < END }
+priv fn image(s: State, build: u8) -> bool { build == 2 || s.image1 }
+
+priv fn next(m: Change, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Accept { i } => {
+            let v = srv(s, i)
+            if v.life == 0 || s.k != NEW || s.sends == 0 { return .None }
+            if v.life != s.life { return .Some(put(n, i, OFF)) }
+            n.sends -= 1
+            n.k = 0
+            n.k_build = v.build
+            n.accepted = true
+            .Some(n)
+        },
+        // The call runs in the image its row names. Without that image it stays where it is, and stays listed.
+        .Load { i } => {
+            let v = srv(s, i)
+            if v.life != s.life || v.runs != 0 || !is_open(s.k) { return .None }
+            v.place = s.k
+            // A machine has its own build in memory, also when the store no longer has it.
+            if image(s, s.k_build) || v.build == s.k_build { v.runs = s.k_build } else if is_bug(m, .WrongBuild) { v.runs = v.build } else {
+                if is_bug(m, .SkipsInSilence) { n.k = NEW; return .Some(n) }
+                return .None
+            }
+            .Some(put(n, i, v))
+        },
+        .Save { i } => {
+            let v = srv(s, i)
+            if v.runs == 0 { return .None }
+            if v.life != s.life { return .Some(put(n, i, OFF)) }
+            if v.place != s.k { v.runs = 0; return .Some(put(n, i, v)) }
+            if v.runs != s.k_build { n.wrong_build = true }
+            n.k = s.k + 1
+            v.place = n.k
+            if n.k == END { v.runs = 0 }
+            .Some(put(n, i, v))
+        },
+        .Stop { i } => { if srv(s, i).life == 0 || s.stops == 0 { return .None }; n.stops -= 1; .Some(put(n, i, OFF)) },
+        // A takeover: allowed while the other machine still runs. New machines run the current build.
+        .Open { i } => {
+            if srv(s, i).life != 0 || s.life >= 5 { return .None }
+            let other = srv(s, 1 - i)
+            if other.life == s.life && other.build == s.current { return .None }
+            n.life += 1
+            .Some(put(n, i, Server { life: n.life, build: s.current, runs: 0, place: 0 }))
+        },
+        .Deploy => { if s.current == 2 { return .None }; n.current = 2; .Some(n) },
+        // Delete the old image when nothing needs it. The question is asked under a new life of the actor, held by a machine of the
+        // new build: after that no older machine can accept a call for the old build.
+        .Delete => {
+            if s.current != 2 || !s.image1 { return .None }
+            let needed = is_open(s.k) && s.k_build == 1
+            let newest = (s.s0.life == s.life && s.s0.build == 2) || (s.s1.life == s.life && s.s1.build == 2)
+            if is_bug(m, .DeletesUsedImage) { if !newest { return .None } } else {
+                if needed || (!newest && !is_bug(m, .ChecksWithoutLife)) { return .None }
+            }
+            n.image1 = false
+            .Some(n)
+        },
+        // Somebody deletes it anyway. Then a person must bring it back or end the call.
+        .Force => { if s.current != 2 || !s.image1 || s.forces == 0 { return .None }; n.forces -= 1; n.image1 = false; n.forced = true; .Some(n) },
+        .Restore => { if !s.forced || s.image1 { return .None }; n.image1 = true; n.forced = false; .Some(n) },
+        .Cancel => { if !s.forced || s.image1 || !is_open(s.k) || s.k_build != 1 { return .None }; n.k = CANCELLED; .Some(n) },
+        .Copy => { if s.copy || s.forks == 0 { return .None }; n.forks -= 1; n.copy = true; n.ck = s.k; .Some(n) },
+        // The author allowed it: one commit makes the row the copy's own.
+        .Adopt => { if !s.copy || !m.allowed || s.own || !is_open(s.ck) { return .None }; n.own = true; .Some(n) },
+        .CopyLoad => {
+            if !s.copy || s.c_runs || !is_open(s.ck) { return .None }
+            let same = s.own || (is_bug(m, .CopyChecksIdOnly) && m.fork is .Space)
+            if !same && !is_bug(m, .CopyGoesOn) { return .None }
+            n.c_runs = true
+            .Some(n)
+        },
+        .CopySave => {
+            if !s.c_runs { return .None }
+            n.ck = s.ck + 1
+            if n.ck == END { n.c_runs = false }
+            if !m.allowed { n.copied_step = true }
+            .Some(n)
+        },
+        // Calls that the copy accepts itself are not held up by what it inherited.
+        .CopyOwn => { if !s.copy || s.n == END { return .None }; n.n = if s.n == NEW { 0 } else { s.n + 1 }; .Some(n) },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(m: Change, s: State, mut out: Vec<Act>) {
+    for i in 0u8..2u8 { for a in [Act.Accept { i }, .Load { i }, .Save { i }, .Stop { i }, .Open { i }] { if next(m, s, a) is .Some(_) { out.push(a) } } }
+    for a in [Act.Deploy, .Delete, .Force, .Restore, .Cancel, .Copy, .Adopt, .CopyLoad, .CopySave, .CopyOwn] { if next(m, s, a) is .Some(_) { out.push(a) } }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Change {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrong_build { broken.push(bad("A12", "a call went on in another build")) }
+        if s.accepted && s.k == NEW { broken.push(bad("A12", "a saved call is no longer listed")) }
+        if s.copied_step { broken.push(bad("A13", "a call of the original went on in the copy")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Change {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p {
+            .Accepted => s.accepted, .Over => s.k == END || s.k == CANCELLED, .Copied => s.copy, .OwnOver => s.n == END,
+            .Adopted => s.own, .CopyOver => s.ck == END,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Accepted, response: .Over })
+        props.push(.LeadsTo { trigger: .Copied, response: .OwnOver })
+        if m.allowed { props.push(.LeadsTo { trigger: .Adopted, response: .CopyOver }) }
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn story(stops: u8, forks: u8, forces: u8) -> State {
+    State {
+        life: 1, k: NEW, k_build: 0, current: 1, image1: true, forced: false, s0: Server { life: 1, build: 1, runs: 0, place: 0 }, s1: OFF,
+        copy: false, ck: NEW, own: false, c_runs: false, n: NEW, sends: 1, stops, forks, forces, accepted: false, wrong_build: false, copied_step: false,
+    }
+}
+priv fn proved(name: str, fork: Fork, allowed: bool, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Change, State, Act>(Change { bug: .None, fork, allowed, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: a deploy, a deleted image, a fork that stands still" { proved("deploy", .Space, false, story(2, 1, 1)) }
+test "proof: a fork whose author lets it go on" { proved("allowed fork", .Actor, true, story(1, 1, 0)) }
+
+priv fn caught(name: str, bug: Bug, rule: str, what: str, start: State) needs { std.test.Asserts } {
+    let v = verify.spec<Change, State, Act>(Change { bug, fork: .Space, allowed: false, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn never_ends(name: str, bug: Bug, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Change, State, Act>(Change { bug, fork: .Space, allowed: false, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true })
+    space.verdict.assert_proved()
+    let _ = dbg("$name: A1, an accepted call never ends".clone())
+    verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}
+test "planted: WrongBuild" { caught("WrongBuild", .WrongBuild, "A12", "a call went on in another build", story(0, 0, 1)) }
+test "planted: SkipsInSilence" { caught("SkipsInSilence", .SkipsInSilence, "A12", "a saved call is no longer listed", story(0, 0, 1)) }
+test "planted: DeletesUsedImage" { never_ends("DeletesUsedImage", .DeletesUsedImage, story(1, 0, 0)) }
+test "planted: ChecksWithoutLife" { never_ends("ChecksWithoutLife", .ChecksWithoutLife, story(1, 0, 0)) }
+test "planted: CopyGoesOn" { caught("CopyGoesOn", .CopyGoesOn, "A13", "a call of the original went on in the copy", story(0, 1, 0)) }
+test "planted: CopyChecksIdOnly" { caught("CopyChecksIdOnly", .CopyChecksIdOnly, "A13", "a call of the original went on in the copy", story(0, 1, 0)) }

@@ -1,0 +1,374 @@
+/// One actor with a table of calls, checked in every order of events.
+///
+/// Call X writes twice and answers. Call Y writes once and answers. Callers A and B send X with input 1, C sends X with
+/// input 2, D sends Y. Every request can be delayed, given up on and repeated; every commit reply can be lost.
+/// A failure id starts with the assertion of docs/contract.md that the state breaks.
+namespace table.tests
+
+/// How an outcome is forgotten. `Marker`: the number stays, only the answer goes. `Deadline`: a request carries the time
+/// until which it may be sent and accepted; after that the whole row can go.
+@derive(Eq, Copy)
+priv enum Keep { Marker, Deadline }
+@derive(Eq, Copy)
+priv enum Bug {
+    None, NoNumber, LookThenInsert, InputIgnored, AnswerBeforeSave, LostAckIsFailure, TrapForgets, TrapDropsNeighbour,
+    ForgetsEarly, LateRequestRuns, CancelDeletes, CancelIgnoredByRunning, CancelUnknownNotKept, FailureIsRetried, DoubtfulAcceptKeepsCaller, NoWake,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum St { Absent, Open, Ended, Retired }
+/// `out`: 0 none, 1 and 2 the answer for that input. The words a caller can hear besides: CONFLICT, GONE, FAILED, CANCELLED.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Row { priv st: St, priv place: u8, priv input: u8, priv out: u8 }
+/// What the server's memory holds of a call: nothing, its place, or a wrong belief that it failed.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Mem { Nothing, Runs { place: u8 }, Believes { out: u8 } }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Conn { Idle, Flying, Attached, Heard }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Caller { priv conn: Conn, priv stray: bool, priv heard: u8, priv left: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv x: Row, priv y: Row, priv up: bool, priv mx: Mem, priv my: Mem,
+    priv a: Caller, priv b: Caller, priv c: Caller, priv d: Caller,
+    priv late: bool, priv stops: u8, priv lost: u8, priv traps: u8, priv cancels: u8, priv told: u8,
+    // Requests that found no row and will insert one. Only a planted mistake lets time pass between the two.
+    priv looked: u8,
+    // What an outside observer remembers: writes that happened, the first outcome and input of each call.
+    priv x1: u8, priv x2: u8, priv y1: u8, priv first_x: u8, priv first_y: u8, priv input_x: u8, priv changed: bool,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Fate { Fine, Lost, Refused }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Act {
+    Send { c: u8 }, GiveUp { c: u8 }, Arrive { c: u8, fate: Fate }, Stray { c: u8 }, Reply { c: u8 }, Fetch { c: u8 },
+    Insert, Step { k: u8, fate: Fate }, Trap, Cancel, Stop, Start, Load { k: u8 }, Tick, Forget { k: u8 }, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { OpenX, OverX, OpenY, OverY, Wants { c: u8 }, Heard { c: u8 } }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Table { priv bug: Bug, priv keep: Keep, priv start: State }
+
+priv const CONFLICT: u8 = 6
+priv const GONE: u8 = 7
+priv const FAILED: u8 = 8
+priv const CANCELLED: u8 = 9
+priv const NO_ROW: Row = Row { st: .Absent, place: 0, input: 0, out: 0 }
+
+priv fn who(s: State, c: u8) -> Caller { match c { 0 => s.a, 1 => s.b, 2 => s.c, _ => s.d } }
+priv fn set(s: State, c: u8, v: Caller) -> State {
+    let n = s
+    match c { 0 => { n.a = v }, 1 => { n.b = v }, 2 => { n.c = v }, _ => { n.d = v } }
+    n
+}
+priv fn input_of(c: u8) -> u8 { if c == 2 { 2 } else { 1 } }
+priv fn key_of(c: u8) -> u8 { if c == 3 { 1 } else { 0 } }
+priv fn row(s: State, k: u8) -> Row { if k == 0 { s.x } else { s.y } }
+priv fn mem(s: State, k: u8) -> Mem { if k == 0 { s.mx } else { s.my } }
+priv fn set_row(s: State, k: u8, r: Row) -> State { let n = s; if k == 0 { n.x = r } else { n.y = r }; n }
+priv fn set_mem(s: State, k: u8, m: Mem) -> State { let n = s; if k == 0 { n.mx = m } else { n.my = m }; n }
+priv fn more(n: u8) -> u8 { if n >= 2 { 2 } else { n + 1 } }
+priv fn is_bug(m: Table, b: Bug) -> bool { m.bug == b }
+
+/// The commit that ends a call. The observer notices when a number gets a second outcome.
+priv fn end(s: State, k: u8, out: u8) -> State {
+    let r = row(s, k)
+    let n = set_row(s, k, Row { st: .Ended, place: r.place, input: r.input, out })
+    let first = if k == 0 { s.first_x } else { s.first_y }
+    if first == 0 { if k == 0 { n.first_x = out } else { n.first_y = out } } else if first != out { n.changed = true }
+    n
+}
+/// A commit has three fates. After a reply that says anything but "done", the server drops the call and reads the row again.
+priv fn commit(m: Table, before: State, after: State, k: u8, fate: Fate, then: Mem) -> Option<State> {
+    if fate is .Fine { return .Some(set_mem(after, k, then)) }
+    if before.lost == 0 { return .None }
+    let n = if fate is .Lost { after } else { before }
+    n.lost = before.lost - 1
+    .Some(set_mem(n, k, if is_bug(m, .LostAckIsFailure) { Mem.Believes { out: FAILED } } else { Mem.Nothing }))
+}
+priv fn accept(m: Table, s: State, k: u8, input: u8, fate: Fate) -> Option<State> {
+    let n = set_row(s, k, Row { st: .Open, place: 0, input, out: 0 })
+    if k == 0 && n.input_x == 0 { n.input_x = input }
+    commit(m, s, n, k, fate, Mem.Runs { place: 0 })
+}
+priv fn hear(s: State, c: u8, out: u8) -> State {
+    let me = who(s, c)
+    set(s, c, Caller { conn: .Heard, stray: me.stray, heard: out, left: 0 })
+}
+/// A request reaches the server. `attached`: its caller still waits for the reply.
+priv fn arrive(m: Table, s: State, c: u8, attached: bool, fate: Fate) -> Option<State> {
+    let k = key_of(c)
+    let r = row(s, k)
+    let input = input_of(c)
+    let n = s
+    if attached { let me = who(s, c); n = set(s, c, Caller { conn: .Attached, stray: me.stray, heard: 0, left: me.left }) }
+    let again = r.st is .Ended && ((is_bug(m, .FailureIsRetried) && r.out == FAILED) || is_bug(m, .NoNumber))
+    if r.st is .Absent || again {
+        if m.keep is .Deadline && s.late && !is_bug(m, .LateRequestRuns) {
+            if !(fate is .Fine) { return .None }
+            return .Some(if attached { hear(n, c, GONE) } else { n })
+        }
+        if mem(s, k) is .Believes { .. } { return .None }
+        if is_bug(m, .LookThenInsert) && k == 0 {
+            if !(fate is .Fine) { return .None }
+            n.looked += 1
+            return .Some(n)
+        }
+        // A doubtful accept: the row may or may not exist, and the next request may bring another input. So nobody may stay
+        // attached: this caller hears "unknown" and asks again.
+        if attached && !(fate is .Fine) && !is_bug(m, .DoubtfulAcceptKeepsCaller) && !is_bug(m, .LostAckIsFailure) { n = s; let me = who(s, c); n = set(n, c, Caller { conn: .Idle, stray: me.stray, heard: 0, left: me.left }) }
+        return accept(m, n, k, input, fate)
+    }
+    if !(fate is .Fine) { return .None }
+    if r.input != 0 && r.input != input && !is_bug(m, .InputIgnored) { return .Some(if attached { hear(n, c, CONFLICT) } else { n }) }
+    .Some(n)
+}
+priv fn last(k: u8) -> u8 { if k == 0 { 2 } else { 1 } }
+priv fn step(m: Table, s: State, k: u8, fate: Fate) -> Option<State> {
+    let .Runs { place } = mem(s, k) else { return .None }
+    let r = row(s, k)
+    if !(r.st is .Open) && !is_bug(m, .CancelIgnoredByRunning) { return .None }
+    let n = s
+    if place < last(k) {
+        if k == 1 { n.y1 = more(n.y1) } else if place == 0 { n.x1 = more(n.x1) } else { n.x2 = more(n.x2) }
+        n = set_row(n, k, Row { st: r.st, place: place + 1, input: r.input, out: r.out })
+        return commit(m, s, n, k, fate, Mem.Runs { place: place + 1 })
+    }
+    commit(m, s, end(s, k, if r.input == 0 { 1 } else { r.input }), k, fate, .Nothing)
+}
+priv fn known(m: Table, s: State, c: u8) -> u8 {
+    let k = key_of(c)
+    let r = row(s, k)
+    match r.st {
+        .Ended => r.out,
+        .Retired => GONE,
+        .Absent => if m.keep is .Deadline && s.late { GONE } else { 0 },
+        .Open => 0,
+    }
+}
+priv fn wants(s: State, c: u8) -> bool {
+    let me = who(s, c)
+    me.conn is .Idle && (me.left == 0 || s.late) && c < 2 && s.input_x == input_of(c)
+}
+priv fn next(m: Table, s: State, act: Act) -> Option<State> {
+    match act {
+        .Send { c } => {
+            let me = who(s, c)
+            if !(me.conn is .Idle) || me.left == 0 || (m.keep is .Deadline && s.late) { return .None }
+            .Some(set(s, c, Caller { conn: .Flying, stray: me.stray, heard: 0, left: me.left - 1 }))
+        },
+        // The caller stops waiting: "unknown, ask again with this number". Its request may still be on the way.
+        .GiveUp { c } => {
+            let me = who(s, c)
+            if me.conn is .Flying && !me.stray { return .Some(set(s, c, Caller { conn: .Idle, stray: true, heard: 0, left: me.left })) }
+            if me.conn is .Attached { return .Some(set(s, c, Caller { conn: .Idle, stray: me.stray, heard: 0, left: me.left })) }
+            .None
+        },
+        .Arrive { c, fate } => if s.up && who(s, c).conn is .Flying { arrive(m, s, c, true, fate) } else { .None },
+        .Stray { c } => {
+            let me = who(s, c)
+            if !s.up || !me.stray { return .None }
+            let n = set(s, c, Caller { conn: me.conn, stray: false, heard: me.heard, left: me.left })
+            arrive(m, n, c, false, .Fine)
+        },
+        .Reply { c } => {
+            if !s.up || !(who(s, c).conn is .Attached) { return .None }
+            let k = key_of(c)
+            if mem(s, k) is .Believes { out } { return .Some(hear(s, c, out)) }
+            if is_bug(m, .AnswerBeforeSave) && mem(s, k) is .Runs { place } && place == last(k) { return .Some(hear(s, c, input_of(c))) }
+            let out = known(m, s, c)
+            if out == 0 { .None } else { .Some(hear(s, c, out)) }
+        },
+        .Fetch { c } => {
+            if !s.up || !wants(s, c) { return .None }
+            let out = known(m, s, c)
+            if out == 0 { .None } else { .Some(hear(s, c, out)) }
+        },
+        .Insert => { if !s.up || s.looked == 0 { return .None }; let n = s; n.looked -= 1; accept(m, n, 0, 1, .Fine) },
+        .Step { k, fate } => if s.up { step(m, s, k, fate) } else { .None },
+        .Trap => {
+            if !s.up || s.traps == 0 || !(s.mx is .Runs { .. }) || !(s.x.st is .Open) { return .None }
+            let n = s
+            n.traps -= 1
+            if is_bug(m, .TrapForgets) { n.x = NO_ROW; n.mx = Mem.Believes { out: FAILED }; return .Some(n) }
+            n = end(n, 0, FAILED)
+            if is_bug(m, .TrapDropsNeighbour) && n.y.st is .Open { n.y = NO_ROW; n.my = .Nothing }
+            n.mx = .Nothing
+            .Some(n)
+        },
+        // Cancel takes a number. An unknown number gets a row too, so that a request still on its way finds it.
+        .Cancel => {
+            if !s.up || s.cancels == 0 || s.mx is .Believes { .. } { return .None }
+            let n = s
+            n.cancels -= 1
+            match s.x.st {
+                .Absent => {
+                    if m.keep is .Deadline && s.late { n.told = GONE; return .Some(n) }
+                    n.told = CANCELLED
+                    if !is_bug(m, .CancelUnknownNotKept) { n = end(n, 0, CANCELLED) }
+                },
+                .Open => {
+                    n.told = CANCELLED
+                    n = end(n, 0, CANCELLED)
+                    if is_bug(m, .CancelDeletes) { n.x = NO_ROW }
+                    if !is_bug(m, .CancelIgnoredByRunning) { n.mx = .Nothing }
+                },
+                .Ended => { n.told = s.x.out },
+                .Retired => { n.told = GONE },
+            }
+            .Some(n)
+        },
+        .Stop => {
+            if !s.up || s.stops == 0 { return .None }
+            let n = s
+            n.stops -= 1
+            n.up = false
+            n.looked = 0
+            n.mx = .Nothing
+            n.my = .Nothing
+            for c in 0u8..4u8 {
+                let me = who(n, c)
+                if me.conn is .Attached { n = set(n, c, Caller { conn: .Idle, stray: me.stray, heard: 0, left: me.left }) }
+            }
+            .Some(n)
+        },
+        .Start => {
+            if s.up { return .None }
+            let visited = false
+            for c in 0u8..4u8 { let me = who(s, c); if me.conn is .Flying || me.stray || wants(s, c) { visited = true } }
+            let due = (s.x.st is .Open || s.y.st is .Open) && !is_bug(m, .NoWake)
+            if !visited && !due { return .None }
+            let n = s
+            n.up = true
+            .Some(n)
+        },
+        .Load { k } => {
+            let r = row(s, k)
+            if s.up && r.st is .Open && mem(s, k) is .Nothing { .Some(set_mem(s, k, Mem.Runs { place: r.place })) } else { .None }
+        },
+        .Tick => if m.keep is .Deadline && !s.late { let n = s; n.late = true; .Some(n) } else { .None },
+        .Forget { k } => {
+            let r = row(s, k)
+            if !(r.st is .Ended) || !(mem(s, k) is .Nothing) { return .None }
+            if is_bug(m, .ForgetsEarly) { return .Some(set_row(s, k, NO_ROW)) }
+            if m.keep is .Marker { return .Some(set_row(s, k, Row { st: .Retired, place: 0, input: r.input, out: 0 })) }
+            if s.late { .Some(set_row(s, k, NO_ROW)) } else { .None }
+        },
+        .Rest => .Some(s),
+    }
+}
+priv fn try_act(m: Table, s: State, a: Act, mut out: Vec<Act>) { if next(m, s, a) is .Some(_) { out.push(a) } }
+priv fn all(m: Table, s: State, mut out: Vec<Act>) {
+    for c in 0u8..4u8 {
+        for a in [Act.Send { c }, .GiveUp { c }, .Stray { c }, .Reply { c }, .Fetch { c }] { try_act(m, s, a, mut out) }
+        for fate in [Fate.Fine, .Lost, .Refused] { try_act(m, s, .Arrive { c, fate }, mut out) }
+    }
+    for k in 0u8..2u8 {
+        for fate in [Fate.Fine, .Lost, .Refused] { try_act(m, s, .Step { k, fate }, mut out) }
+        try_act(m, s, .Load { k }, mut out)
+        try_act(m, s, .Forget { k }, mut out)
+    }
+    for a in [Act.Insert, .Trap, .Cancel, .Stop, .Start, .Tick] { try_act(m, s, a, mut out) }
+    if out.len() == 0 { out.push(.Rest) }
+}
+
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+
+impl verify.Model<State, Act> for Table {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.changed { broken.push(bad("A2", "an outcome changed")) }
+        if s.x1 > 1 || s.x2 > 1 || s.y1 > 1 { broken.push(bad("A3", "a write happened twice")) }
+        if s.x.st is .Open && (s.x1 != (if s.x.place >= 1 { 1 } else { 0 }) || s.x2 != (if s.x.place >= 2 { 1 } else { 0 })) {
+            broken.push(bad("A3", "the saved place and the data disagree"))
+        }
+        for c in 0u8..4u8 {
+            let me = who(s, c)
+            if !(me.conn is .Heard) { continue }
+            let first = if c == 3 { s.first_y } else { s.first_x }
+            if me.heard == CONFLICT {
+                if c == 3 || s.input_x == input_of(c) || s.input_x == 0 { broken.push(bad("A6", "the same input was called another input")) }
+            } else if me.heard < CONFLICT {
+                if me.heard != input_of(c) { broken.push(bad("A6", "another input got this answer")) }
+                if me.heard != first { broken.push(bad("A5", "heard an answer that is not recorded")) }
+            } else if me.heard != GONE && me.heard != first { broken.push(bad("A7", "heard a failure that is not recorded")) }
+        }
+        if s.told != 0 && s.told != GONE && s.told != s.first_x { broken.push(bad("A7", "cancel reported an outcome that is not recorded")) }
+        // A neighbour of a failed call keeps its row.
+        if s.y1 == 1 && s.first_y == 0 && !(s.y.st is .Open) { broken.push(bad("A8", "a neighbour lost its call")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Table {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p {
+            .OpenX => s.input_x != 0,
+            .OverX => s.first_x != 0,
+            .OpenY => s.y.st is .Open,
+            .OverY => s.first_y != 0,
+            .Wants { c } => s.input_x == input_of(c),
+            .Heard { c } => who(s, c).conn is .Heard,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .OpenX, response: .OverX })
+        props.push(.LeadsTo { trigger: .OpenY, response: .OverY })
+        // Fetching later: a caller that sent X and did not hear gets the outcome, or "gone", in the end.
+        for c in 0u8..2u8 { if who(m.start, c).left > 0 { props.push(.LeadsTo { trigger: .Wants { c }, response: .Heard { c } }) } }
+        fair.push(.Weak { law: .Go })
+    }
+}
+
+priv fn caller(sends: u8) -> Caller { Caller { conn: .Idle, stray: false, heard: 0, left: sends } }
+priv fn story(a: u8, b: u8, c: u8, d: u8, stops: u8, lost: u8, traps: u8, cancels: u8) -> State {
+    State {
+        x: NO_ROW, y: NO_ROW, up: false, mx: .Nothing, my: .Nothing, a: caller(a), b: caller(b), c: caller(c), d: caller(d), late: false,
+        stops, lost, traps, cancels, told: 0, looked: 0, x1: 0, x2: 0, y1: 0, first_x: 0, first_y: 0, input_x: 0, changed: false,
+    }
+}
+priv fn proved(name: str, keep: Keep, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Table, State, Act>(Table { bug: .None, keep, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: name.clone() }).assert_proved()
+}
+
+test "proof: a repeating caller, another input and a neighbour" { proved("repeat", .Marker, story(2, 0, 1, 1, 1, 1, 0, 0)) }
+test "proof: a repeating caller, a failure, a cancel" { proved("cancel", .Marker, story(2, 0, 0, 1, 1, 1, 1, 1)) }
+test "proof: two callers of one number" { proved("two callers", .Marker, story(2, 1, 1, 0, 1, 1, 1, 1)) }
+test "proof: forgetting after a deadline" { proved("deadline", .Deadline, story(2, 0, 1, 1, 1, 1, 0, 1)) }
+
+priv fn caught(name: str, bug: Bug, keep: Keep, rule: str, what: str, start: State) needs { std.test.Asserts } {
+    let v = verify.spec<Table, State, Act>(Table { bug, keep, start }).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn never_ends(name: str, bug: Bug, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Table, State, Act>(Table { bug, keep: .Marker, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    space.verdict.assert_proved()
+    let _ = dbg("$name: A1, an accepted call never ends".clone())
+    verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}
+
+test "planted: NoNumber" { caught("NoNumber", .NoNumber, .Marker, "A3", "the saved place and the data disagree", story(2, 0, 0, 0, 0, 0, 0, 0)) }
+test "planted: LookThenInsert" { caught("LookThenInsert", .LookThenInsert, .Marker, "A3", "the saved place and the data disagree", story(1, 1, 0, 0, 1, 1, 0, 0)) }
+test "planted: InputIgnored" { caught("InputIgnored", .InputIgnored, .Marker, "A6", "another input got this answer", story(1, 0, 1, 0, 0, 0, 0, 0)) }
+test "planted: AnswerBeforeSave" { caught("AnswerBeforeSave", .AnswerBeforeSave, .Marker, "A5", "heard an answer that is not recorded", story(1, 0, 0, 0, 0, 0, 0, 0)) }
+test "planted: LostAckIsFailure" { caught("LostAckIsFailure", .LostAckIsFailure, .Marker, "A7", "heard a failure that is not recorded", story(1, 0, 0, 0, 0, 1, 0, 0)) }
+test "planted: TrapForgets" { caught("TrapForgets", .TrapForgets, .Marker, "A7", "heard a failure that is not recorded", story(1, 0, 0, 0, 0, 0, 1, 0)) }
+test "planted: TrapDropsNeighbour" { caught("TrapDropsNeighbour", .TrapDropsNeighbour, .Marker, "A8", "a neighbour lost its call", story(1, 0, 0, 1, 0, 0, 1, 0)) }
+test "planted: ForgetsEarly" { caught("ForgetsEarly", .ForgetsEarly, .Marker, "A3", "the saved place and the data disagree", story(2, 0, 0, 0, 0, 0, 0, 0)) }
+test "planted: LateRequestRuns" { caught("LateRequestRuns", .LateRequestRuns, .Deadline, "A3", "the saved place and the data disagree", story(2, 0, 0, 0, 0, 0, 0, 0)) }
+test "planted: CancelDeletes" { caught("CancelDeletes", .CancelDeletes, .Marker, "A3", "the saved place and the data disagree", story(2, 0, 0, 0, 0, 0, 0, 1)) }
+test "planted: CancelIgnoredByRunning" { caught("CancelIgnoredByRunning", .CancelIgnoredByRunning, .Marker, "A2", "an outcome changed", story(1, 0, 0, 0, 0, 0, 0, 1)) }
+test "planted: CancelUnknownNotKept" { caught("CancelUnknownNotKept", .CancelUnknownNotKept, .Marker, "A7", "cancel reported an outcome that is not recorded", story(1, 0, 0, 0, 0, 0, 0, 1)) }
+test "planted: FailureIsRetried" { caught("FailureIsRetried", .FailureIsRetried, .Marker, "A3", "the saved place and the data disagree", story(2, 0, 0, 0, 0, 0, 1, 0)) }
+test "planted: DoubtfulAcceptKeepsCaller" { caught("DoubtfulAcceptKeepsCaller", .DoubtfulAcceptKeepsCaller, .Marker, "A6", "another input got this answer", story(1, 0, 1, 0, 0, 1, 0, 0)) }
+test "planted: NoWake" { never_ends("NoWake", .NoWake, story(1, 0, 0, 1, 1, 0, 0, 0)) }

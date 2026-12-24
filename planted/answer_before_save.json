@@ -1,0 +1,20 @@
+{
+ "what": "The answer leaves before its commit.",
+ "breaks": "A5",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        row = self.rows[call]",
+    "        self.change(op[\"kind\"]"
+   ],
+   "new": [
+    "        row = self.rows[call]",
+    "        if op[\"kind\"] == \"ended\":",
+    "            self.tell(call, (\"reply\", call, op.get(\"value\"), op.get(\"fault\")))",
+    "        self.change(op[\"kind\"]"
+   ]
+  }
+ ]
+}

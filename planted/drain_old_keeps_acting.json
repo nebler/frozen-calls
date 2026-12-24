@@ -1,0 +1,22 @@
+{
+ "what": "The machine says \"empty\" and keeps acting for the actor.",
+ "breaks": "A15",
+ "scenario": "drains",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "    def do_empty(self, actor, slot):",
+    "        self.drop(actor)",
+    ""
+   ],
+   "new": [
+    "    def do_empty(self, actor, slot):",
+    "        self.w.emptied(self.name, actor)",
+    "        slot[\"mind\"].over = slot[\"mind\"].draining = False",
+    "        self.release(actor, slot[\"gen\"])",
+    ""
+   ]
+  }
+ ]
+}

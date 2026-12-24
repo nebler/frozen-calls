@@ -1,0 +1,19 @@
+{
+ "what": "Sometimes the write is stored and the saved place is not.",
+ "breaks": "A3",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        row.update(step=c[\"step\"], state"
+   ],
+   "new": [
+    "        if kind == \"saved\" and self.w.rng.random() < 0.05:",
+    "            a[\"data\"].append({\"call\": c[\"call\"], \"step\": c[\"step\"], \"value_hash\": c[\"value\"]})",
+    "            return \"fenced\"",
+    "        row.update(step=c[\"step\"], state"
+   ]
+  }
+ ]
+}

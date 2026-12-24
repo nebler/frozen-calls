@@ -1,0 +1,16 @@
+{
+ "what": "Another input under a used number gets the first input's answer.",
+ "breaks": "A6",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "if row[\"input\"] is not None and row[\"input\"] != input:"
+   ],
+   "new": [
+    "if False:"
+   ]
+  }
+ ]
+}

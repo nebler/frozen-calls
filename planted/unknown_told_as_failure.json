@@ -1,0 +1,20 @@
+{
+ "what": "A lost reply to a commit is told to callers as a failure.",
+ "breaks": "A7",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        for call in list(self.waiting):",
+    "            self.tell(call, (\"unknown\", call))",
+    ""
+   ],
+   "new": [
+    "        for call in list(self.waiting):",
+    "            self.tell(call, (\"reply\", call, None, \"database error\"))",
+    ""
+   ]
+  }
+ ]
+}

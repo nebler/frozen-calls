@@ -1,0 +1,16 @@
+{
+ "what": "A failed call is recorded without its reason.",
+ "breaks": "A8",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "out[\"fault\"] = op[\"fault\"]"
+   ],
+   "new": [
+    "out[\"fault\"] = \"\""
+   ]
+  }
+ ]
+}
