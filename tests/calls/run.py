@@ -42,6 +42,7 @@ def cbor(v):
     return head(5, len(v)) + b"".join(cbor(k) + cbor(x) for k, x in v.items())
 
 
+def word(fault): return "damaged" if (fault or "").startswith("call.damaged") else fault  # the reason as the shared history names it
 def short(b): return hashlib.sha256(b).hexdigest()[:16]
 
 
@@ -167,16 +168,16 @@ class Story:
         if q("SELECT count(*) FROM sqlite_master WHERE name = '_calls'") == [(0,)]: db.close(); return sorted(set(out + ["the server keeps no record of its calls"]))
         rec = history.Recorder("calls", 1); at = dict(namespace="n", actor="a")
         for l in self.lines:
-            l = dict(l); w = l.pop("writer"); ev = l.pop("event"); srv = l.pop("server", None)
+            l = dict(l); l.update({"fault": word(l["fault"])} if "fault" in l else {}); w = l.pop("writer"); ev = l.pop("event"); srv = l.pop("server", None)
             if w == "driver": l["mono_ns"] = l["wall_ns"] - START
             if w == "driver" and ev == "stop": rec.add(w, ev, server=srv, **l)
             else: rec.add(w, ev, **(dict(server=srv) if w == "server" else {}), **at, **l)
         for ev, call, step, life, build, ih, vh, fault, ns, due, el in q("SELECT event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns FROM _sim_journal ORDER BY pos"):
-            rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=fault, wall_ns=ns, due_ns=due, elapsed_ns=el, **at)
+            rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=word(fault), wall_ns=ns, due_ns=due, elapsed_ns=el, **at)
             if ev == "waiting" and due - ns < WAIT: out.append("a wait is shorter than the program asked for")
         h = short; rows = []
         for num, state, ans, g, c, m, build in q("SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
-            rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=f"{g}.{c}: {m}" if state == 2 else None))
+            rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
         data = [dict(call=c, step=s, value_hash=v) for c, s, v in q("SELECT call, step, value_hash FROM _sim_data")]
         final = dict(builds=sorted({r["build"] for r in rows}) or ["none"], actors=[dict(at, data=data, calls=rows)])
         und = dict(calls=plain or {})

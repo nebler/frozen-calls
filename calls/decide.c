@@ -2,8 +2,9 @@
 #include "decide.h"
 #include <stdlib.h>
 #include <string.h>
-str DAMAGED_FAULT = "damaged", CANCELLED_FAULT = "cancelled", CONFLICT_FAULT = "conflict", REFUSED_FAULT = "refused", GONE_FAULT = "gone";
-bool decide_ends_damaged = true; // decision 5 of 2026-12-24. The simulator's storage does not allow it yet
+str DAMAGED_FAULT = "damaged", CANCELLED_FAULT = "cancelled", CONFLICT_FAULT = "conflict", REFUSED_FAULT = "refused", GONE_FAULT = "gone", BUSY_FAULT = "busy", DEADLINE_FAULT = "deadline";
+int64_t decide_most = INT64_MAX;
+bool decide_ends_damaged = true; // decision 5 of 2026-12-24
 bool decide_always_alarm = false; // the reference sets the alarm at every start, also when nothing is open
 static char *dup(str s) { return s ? strdup(s) : 0; }
 static bool same(str a, str b) { return a && b ? !strcmp(a, b) : a == b; }
@@ -146,7 +147,10 @@ static void go_on(struct decide *d) {
 
 // ---- the start of a life: every open call goes on from its row, asked for or not. T: Load, H: Start
 static void take_up(struct decide *d, struct entry *r) {
-    if (r->state == ASKING) ACT(A_REQUEST, .call = r->call, .child = r->child, .to = r->to, .input = r->child_input);
+    if (r->state == ASKING) {
+        ACT(A_REQUEST, .call = r->call, .child = r->child, .to = r->to, .input = r->child_input);
+        if (r->due) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
+    }
     else if (r->state == ENDED) { if (!r->parent) ACT(A_FORGET_AT, .call = r->call); }
     else if (!r->runnable) return; // the image of its build is gone: it stays, is listed, and keeps the alarm
     else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
@@ -172,14 +176,29 @@ void on_image_back(struct decide *d, str call) {
 }
 
 // ---- requests
+static bool idle(struct decide *d) { return !(d->running || d->ticket || d->queue || d->ready || d->held || d->draining || d->waiting); }
 static void accept_held(struct decide *d) { // first the alarm, then the row: H: Register before Accept
     if (d->alarm != SET) return;
     for (struct pair *p = d->held; p; p = p->next)
         if (!coming(d, p->call) && !decide_find(d, p->call)) change(d, (struct change){ACCEPTED, p->call, .input = p->input, .parent = p->parent});
 }
+static bool full(struct decide *d, str call, str parent) { // the callers of other actors' requests were accepted already: twice the room
+    int64_t n = 0;
+    if (has(d->held, call, 0)) return false;
+    for (struct entry *r = d->rows; r; r = r->next) n += r->mine && !over(r);
+    for (struct pair *p = d->held; p; p = p->next) n += !has(p->next, p->call, 0);
+    return parent ? n / 2 >= decide_most : n >= decide_most;
+}
+static void stay(struct decide *d) { if (d->resting) d->resting = false, d->alarm = ASKED, ACT(A_SET_ALARM); }
 static void ask(struct decide *d, str conn, str call, str input, str parent) { // T: Arrive
     if (d->draining) { ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call); return; }
+    stay(d);
     struct entry *r = decide_find(d, call);
+    if (!r && full(d, call, parent)) {
+        if (parent) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call); // it only asks again; "busy" would be recorded there
+        else ACT(A_REPLY, .conn = (char *)conn, .call = (char *)call, .fault = (char *)BUSY_FAULT);
+        return;
+    }
     if (!r) {
         add(&d->held, conn, call, input, parent);
         ask_alarm(d), accept_held(d);
@@ -212,8 +231,26 @@ void on_cancel(struct decide *d, str conn, str call) { // T: Cancel
 }
 void on_alarm_set(struct decide *d) {
     if (d->over) return;
+    if (d->resting) { idle(d) ? leave(d, A_ASLEEP) : stay(d); return; }
     if (d->alarm == ASKED) d->alarm = SET;
     accept_held(d), go_on(d);
+}
+
+// ---- sleeping: an actor whose calls all wait needs no server until the first of them is due
+void on_rest(struct decide *d, int64_t now) {
+    int64_t first = 0;
+    if (d->over || d->alarm != SET || !idle(d)) return;
+    for (struct entry *r = d->rows; r; r = r->next) {
+        if (!r->mine || over(r)) continue;
+        if (r->state != WAITING || !r->runnable || r->due <= now) return;
+        if (!first || r->due < first) first = r->due;
+    }
+    if (first) d->alarm = ASKED, d->resting = true, ACT(A_ALARM_AT, first);
+}
+void on_left(struct decide *d, str conn, str call) { // nobody waits there any more. The call goes on
+    if (d->over) return;
+    for (struct pair **l = &d->waiting, *p; (p = *l); l = &p->next)
+        if (!strcmp(p->call, call) && same(p->conn, conn)) { *l = p->next, drop(p); return; }
 }
 
 // ---- what became of a commit
@@ -251,6 +288,7 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
         else if (is_running(d, c.call)) stop_running(d);
         if (c.kind == WAIT) ACT(A_WAKE_AT, due, c.step, .call = c.call);
         if (c.kind == OUTGOING) ACT(A_REQUEST, .call = c.call, .child = c.child, .to = c.to, .input = c.input);
+        if (c.kind == OUTGOING && due) ACT(A_WAKE_AT, due, c.step, .call = c.call);
         if (c.kind == INCOMING) {
             ACT(A_THANKS, .child = child, .to = to);
             if (r->runnable) add(&d->ready, 0, c.call, 0, 0);
@@ -283,10 +321,13 @@ void on_unknown(struct decide *d, int64_t ticket) { // it may have happened, or 
 }
 
 // ---- time, answers of other actors, forgetting, leaving
-void on_due(struct decide *d, str call) {
+void on_due(struct decide *d, str call, int64_t step) {
     struct entry *r = decide_find(d, call);
-    if (d->over || !r || r->state != WAITING || !r->runnable || d->draining || has(d->ready, call, 0)) return;
-    add(&d->ready, 0, call, 0, 0), go_on(d);
+    if (d->over || d->draining || !r || r->step != step) return; // or it is the time of an earlier wait
+    if (r->state == ASKING && r->due && !coming(d, call)) // the deadline: the asker records an outcome of its own
+        change(d, (struct change){INCOMING, (char *)call, .child = r->child, .fault = (char *)DEADLINE_FAULT, .step = r->step + 1});
+    if (r->state != WAITING || !r->runnable || has(d->ready, call, 0)) return;
+    stay(d), add(&d->ready, 0, call, 0, 0), go_on(d);
 }
 void on_answer(struct decide *d, str call, str child, str value, str fault) {
     struct entry *r = decide_find(d, call);

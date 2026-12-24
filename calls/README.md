@@ -90,7 +90,7 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
 - A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet.
-- `cancel` and requests between actors exist in `decide.c`, but the shell does not offer them.
+- `cancel`, requests between actors with their deadlines, and sleeping exist in `decide.c`, but the shell does not offer them.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
 
@@ -102,6 +102,7 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
     tests/calls/planted.py            removes each check once; a test must turn red
     OUT=build/bin/everypoint STANDIN=tests/everypoint/rivet.c calls/build.sh    the same server for tests/everypoint
     node tests/calls/client.mjs       the client, with planted faults
-    cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide
+    cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide --sleeps
+    tests/calls/decide.py 5           decide.c gives the same histories as the reference, also asleep and at the limit of open calls
 
 The stand-in is not Rivet. Nothing here has run on Rivet's real engine yet.

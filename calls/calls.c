@@ -587,7 +587,7 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
 // ---- a call computes
 void calls_write(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){SAVED, .payload = "p"}), pump(k->a); }
 void calls_wait(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){WAIT, .payload = "p"}), pump(k->a); }
-void calls_due(struct call *k) { on_due(k->a->table->d, k->kept->number), pump(k->a); }
+void calls_due(struct call *k) { on_due(k->a->table->d, k->kept->number, k->kept->row.n[C_STEP]), pump(k->a); }
 static void take_outcome(struct kept *e, int failed, const struct buf *b) { // as `pend` holds it: the answer, or the three texts of an error
     e->failed = failed;
     if (!failed) { put(&e->out[0], b->p, b->n); return; }

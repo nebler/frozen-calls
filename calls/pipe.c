@@ -33,7 +33,7 @@ static const char *const KINDS[] = {"\"accepted\"", "\"saved\"", "\"waiting\"", 
 static const char *T(const char *t) { return t ? t : "null"; }
 static struct change change_of(char *o) {
     return (struct change){which(get(o, "kind"), KINDS), .child = get(o, "child"), .to = get(o, "to"), .input = get(o, "input"), .value = get(o, "value"),
-                           .fault = get(o, "fault"), .payload = get(o, "payload"), .wait = num(o, "wait")};
+                           .fault = get(o, "fault"), .payload = get(o, "payload"), .wait = num(o, "wait"), .dated = get(o, "wait") != 0};
 }
 static void print_change(struct change *c) {
     printf("{\"kind\": %s, \"call\": %s, \"step\": %lld", KINDS[c->kind], c->call, (long long)c->step);
@@ -41,6 +41,7 @@ static void print_change(struct change *c) {
     if (c->kind == SAVED) printf(", \"value\": %s, \"payload\": %s", T(c->value), T(c->payload));
     if (c->kind == WAIT) printf(", \"wait\": %lld, \"payload\": %s", (long long)c->wait, T(c->payload));
     if (c->kind == OUTGOING) printf(", \"child\": %s, \"to\": %s, \"input\": %s, \"payload\": %s", c->child, T(c->to), T(c->input), T(c->payload));
+    if (c->kind == OUTGOING) c->dated ? printf(", \"wait\": %lld", (long long)c->wait) : printf(", \"wait\": null");
     if (c->kind == INCOMING) printf(", \"child\": %s, \"value\": %s, \"fault\": %s", c->child, T(c->value), T(c->fault));
     if (c->kind == END) printf(", \"value\": %s, \"fault\": %s", T(c->value), T(c->fault));
     printf("}");
@@ -54,7 +55,7 @@ static void print_row(struct entry *r) {
 }
 static void print_acts(struct decide *d) {
     static const char *const NAME[] = {"commit", "run", "kill", "reply", "unknown", "wake_at", "forget_at", "request", "request_done", "thanks", "refuse_row",
-                                       "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty"};
+                                       "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty", "alarm_at", "asleep"};
     printf("[");
     int i = 0;
     for (struct todo *a; (a = decide_next(d)); decide_done(a)) {
@@ -71,7 +72,7 @@ static void print_acts(struct decide *d) {
         case A_REQUEST: printf(", %s, %s, %s, %s", a->call, a->child, T(a->to), T(a->input)); break;
         case A_REQUEST_DONE: printf(", %s", a->child); break;
         case A_THANKS: printf(", %s, %s", a->child, T(a->to)); break;
-        case A_CUT_AT: printf(", %lld", n); break;
+        case A_CUT_AT: case A_ALARM_AT: printf(", %lld", n); break;
         default: break;
         }
         printf("]");
@@ -98,8 +99,9 @@ static struct decide *new_actor(char *n) {
     return d;
 }
 int main(void) {
-    DAMAGED_FAULT = "\"damaged\"", CANCELLED_FAULT = "\"cancelled\"", CONFLICT_FAULT = "\"conflict\"", REFUSED_FAULT = "\"refused\"", GONE_FAULT = "\"gone\"";
-    decide_ends_damaged = getenv("ENDS_DAMAGED") != 0, decide_always_alarm = getenv("LIKE_THE_REFERENCE") != 0;
+    DAMAGED_FAULT = "\"damaged\"", CANCELLED_FAULT = "\"cancelled\"", CONFLICT_FAULT = "\"conflict\"", REFUSED_FAULT = "\"refused\"", GONE_FAULT = "\"gone\"", BUSY_FAULT = "\"busy\"", DEADLINE_FAULT = "\"deadline\"";
+    decide_always_alarm = getenv("LIKE_THE_REFERENCE") != 0;
+    decide_most = getenv("MOST") ? atoll(getenv("MOST")) : 1000;
     static struct decide *actors[1 << 20];
     char *line = 0;
     size_t cap = 0;
@@ -116,7 +118,9 @@ int main(void) {
         else if (IS("committed")) on_committed(*d, num(line, "ticket"), num(line, "due"));
         else if (IS("fenced")) on_fenced(*d, num(line, "ticket"));
         else if (IS("unknown")) on_unknown(*d, num(line, "ticket"));
-        else if (IS("due")) on_due(*d, call);
+        else if (IS("due")) on_due(*d, call, num(line, "step"));
+        else if (IS("rest")) on_rest(*d, num(line, "now"));
+        else if (IS("left")) on_left(*d, conn, call);
         else if (IS("answer")) on_answer(*d, call, get(line, "child"), get(line, "value"), get(line, "fault"));
         else if (IS("thanks")) on_thanks(*d, call);
         else if (IS("forget")) on_forget(*d, call);
