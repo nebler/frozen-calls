@@ -1,5 +1,6 @@
 // Every one-byte change and every shortened or lengthened form of a real saved call, read and then run.
-// usage: rowtest IMAGE ROW, or rowtest PROBE for the sizes at the wall alone   (built with the address checker, so any access outside a buffer ends the program)
+// usage: rowtest IMAGE ROW, or rowtest PROBE for the sizes at the wall alone   (built with the address checker, so any
+// access outside a buffer ends the program)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 #define LIMIT 1000000000ull
 static long tried, taken, wrong;
 static u words;
+static struct row mine; // whose row it is: what a server would expect
 static void bad(const char *what, size_t at, int value) {
     if (++wrong < 9)
         printf("  %s (byte %zu, value %d)\n", what, at, value);
@@ -15,7 +17,7 @@ static void bad(const char *what, size_t at, int value) {
 static void judge(const char *p, size_t n, size_t at, int value, int step) {
     char *exact = malloc(n);
     memcpy(exact, p, n);
-    struct row r;
+    struct row r = mine;
     tried++;
     if (!row_read(exact, n, LIMIT, &r)) {
         taken++;
@@ -27,7 +29,7 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
                 bad("took a change outside the computer", at, value);
             last = c.i;
         }
-        if (48 + (size_t)r.n * 12 + 8 + r.len != n || r.len > 65472 || r.cpu > LIMIT)
+        if (104 + (size_t)r.n * 12 + 8 + r.len != n || r.len > 65472 || r.cpu > LIMIT)
             bad("took a wrong length", at, value);
         if (step && !wrong) {
             struct comp c = {.state = W_DOOR, .n = r.n, .cap = r.n, .cpu = r.cpu, .c = malloc(r.n * 12 + 1)};
@@ -76,6 +78,7 @@ int main(int argc, char **argv) {
     FILE *f = fopen(argv[2], "rb");
     static char row[200000];
     size_t n = fread(row, 1, sizeof row / 2, f);
+    memcpy(&mine.owner, row + 8, 32), memcpy(&mine.id, row + 48, 8), memcpy(&mine.due, row + 56, 8);
     judge(row, n, 0, -1, 1);
     if (taken != 1)
         bad("the untouched row was refused", 0, -1);
@@ -96,14 +99,15 @@ int main(int argc, char **argv) {
         row[at] = was;
     }
     // Every place there is, in a row with one change of value 0.
-    u one[6] = {*(u *)row, 0, 0, 0, 0, 1};
-    char small[68] = {0};
+    char small[124] = {0};
+    u count = 1;
+    memcpy(small, row, 64), memcpy(small + 96, &count, 8);
     for (uint32_t place = 0; place < words + 300; place++) {
-        struct row r;
+        struct row r = mine;
         struct chg c = {place, 0, 0};
-        memcpy(small, one, 48), memcpy(small + 48, &c, 12);
+        memcpy(small + 104, &c, 12);
         int want = place >= 65536 / 8 && place < words; // memory after the box, and no register
-        if (!row_read(small, 68, LIMIT, &r) != want)
+        if (!row_read(small, 124, LIMIT, &r) != want)
             bad("wrong about a place", place, want);
         tried++;
     }

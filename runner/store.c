@@ -9,8 +9,17 @@
 // The frozen computer as one row in its actor's own database.
 static struct buf blob;
 static rk_status save(struct call *k, int answered) {
-    struct row r = {k->c.cpu,       k->clock, k->clock_at, answered,
-                    (char *)k->c.c, k->c.n,   k->pend.p,   answered ? k->pend.n : 0};
+    struct row r = {k->a->owner,
+                    k->id,
+                    k->due,
+                    k->c.cpu,
+                    k->clock,
+                    k->clock_at,
+                    answered,
+                    (char *)k->c.c,
+                    k->c.n,
+                    k->pend.p,
+                    answered ? k->pend.n : 0};
     blob.n = 0;
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
@@ -123,7 +132,7 @@ enum event store_event(const rk_completion *c, enum place at) {
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {
-    struct row r;
+    struct row r = {k->a->owner, (u)v[0].integer, (u)v[1].integer};
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
                       : v[2].kind != RK_SQL_BLOB ? "not_bytes"
                                                  : row_read(v[2].bytes.ptr, v[2].bytes.len, MOST_CPU_NS, &r);

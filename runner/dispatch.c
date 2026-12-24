@@ -383,7 +383,11 @@ void event(const rk_completion *c) {
         return;
     }
     if (c->kind == RK_EV_ON_WAKE && a) {
-        if (durable) // ready when its saved calls are known
+        if (durable && owner_ask(rt, a->h, &a->owner)) { // a start that fails is tried again
+            fprintf(stderr, "one: Rivet cannot name the actor yet: it does not start\n");
+            rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"),
+                           (rk_str){0}, 0);
+        } else if (durable) // ready when its saved calls are known
             submit(newcall(a, c->reply), AT_LOAD);
         else
             rk_reply_unit(rt, c->reply, 0);

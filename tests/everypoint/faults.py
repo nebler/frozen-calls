@@ -92,8 +92,8 @@ def every_damaged_byte_of_a_row(a):
 def a_damaged_row_harms_nobody_else(a):
     # The whole server with one damaged row among good ones: it stays up, and the other calls finish.
     rows = with_saved_calls(a); (victim, good) = rows[0]; saved = open(a.folder + "/db", "rb").read(); rnd = random.Random(1); wrong = []
-    far = struct.pack("<6QIIIQ", *struct.unpack("<Q", good[:8]), 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
-    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 47, 56, 200, len(good) - 1)]
+    far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
+    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
     for _ in range(40):
         k = rnd.randrange(8, len(good)); forms.append((f"byte {k}", good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]))
     for name, form in forms:
@@ -108,6 +108,33 @@ def a_damaged_row_harms_nobody_else(a):
         # A row that is refused stays, and is reported once. Some changed bytes make another valid row: those go on.
         elif left and a.err.count("saved call") != 1: wrong.append(f"{name}: {a.err.count('saved call')} reports for one refused row")
         elif not left and not name.startswith("byte"): wrong.append(f"{name}: the refused row is gone")
+    return wrong
+
+
+@test
+def saved_calls_belong_to_one_actor(a):
+    # A copied database, a row under another number, a changed time: not continued, told once each, left as they are.
+    with_saved_calls(a); saved = open(a.folder + "/db", "rb").read(); wrong = []
+    def check(name, why, change=(), all_=True, **env):
+        a.clean(); open(a.folder + "/db", "wb").write(saved)
+        for q in change: a.rows(q)
+        before = a.rows("SELECT * FROM _frozen ORDER BY id"); code = a.run(**env); left = a.rows("SELECT * FROM _frozen ORDER BY id")
+        want = before if all_ else before[-1:]
+        if code or left != want: wrong.append(f"{name}: exit {code}, {len(left)} of {len(before)} rows left, {len(want)} expected")
+        if a.err.count(f"refused a saved call: {why} ") != len(want): wrong.append(f"{name}: {a.err.count(why)} reports, {len(want)} expected")
+        if "SECRET" in a.err: wrong.append(f"{name}: a token was printed")
+        return code
+    check("another actor", "other_actor", ACTOR_ID="a2")
+    check("another namespace", "other_namespace", NAMESPACE="two")
+    check("names run together", "other_namespace", NAMESPACE="onea", ACTOR_ID="1")
+    last = "(SELECT max(id) FROM _frozen)"
+    check("another number", "number", [f"UPDATE _frozen SET id = id + 1 WHERE id = {last}"], False)
+    check("another time", "number", [f"UPDATE _frozen SET due = due + 1 WHERE id = {last}"], False)
+    # The right one still finishes them all, also when Rivet cannot name it at first.
+    for lives in (0, 1, 3):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(NAMELESS=lives)
+        if code or a.rows("SELECT 1 FROM _frozen") or (p := problems(a.folder)): wrong.append(f"the right actor, nameless for {lives} lives: exit {code}")
+        if a.err.count("cannot name") != lives: wrong.append(f"nameless for {lives} lives: {a.err.count('cannot name')} reports")
     return wrong
 
 
@@ -367,20 +394,16 @@ def limits_have_names(a):
 
 @test
 def computing_time_survives_a_restart(a):
-    # Three rounds of computing, each allowed, together too much. The server is killed after the first.
-    a.run("burn:30", image="probe", FROZEN_CPU_MS=100000); per = 0
-    for ms in [int(600 / 1.2 ** i) for i in range(22)]:
-        a.clean(); a.run("burn:30", image="probe", FROZEN_CPU_MS=ms)
-        if a.heard[0].startswith("error") and len(a.rows("SELECT 1 FROM log")) == 2: per = ms; break
-    if not per: return ["no limit found that is reached in the third round"]
-    kill = 1
-    while True:
-        a.clean(); code = a.run("burn:30", image="probe", FROZEN_CPU_MS=per, KILL=kill)
-        if code != 137: return ["never killed after the first round"]
-        if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and a.rows("SELECT 1 FROM log"): break
-        kill += 1
-    a.run(image="probe", FROZEN_CPU_MS=per)
-    return [] if a.recorded() == ["user.actor_crashed"] else [f"limit {per} ms: recorded {a.recorded()}, {len(a.rows('SELECT 1 FROM log'))} rounds"]
+    # Three rounds of computing. The server is killed after two, and the next one allows only what these two took, as the
+    # row says. The third round is then too much. On its own it would be half of what is allowed.
+    kill, used = 1, 0
+    while not used:
+        a.clean(); code = a.run("burn:30", image="probe", FROZEN_CPU_MS=100000, KILL=kill); kill += 1
+        if code != 137: return ["never killed after the second round"]
+        if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and len(a.rows("SELECT 1 FROM log")) == 2:
+            used, = struct.unpack("<Q", a.rows("SELECT computer FROM _frozen")[0][0][72:80])
+    limit = used // 1000000 + 1; a.run(image="probe", FROZEN_CPU_MS=limit)
+    return [] if a.recorded() == ["user.actor_crashed"] else [f"limit {limit} ms: recorded {a.recorded()}, {len(a.rows('SELECT 1 FROM log'))} rounds"]
 
 
 @test

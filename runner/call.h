@@ -1,6 +1,7 @@
 // An actor that runs here, and one call of it.
 #pragma once
 #include "codec.h"
+#include "owner.h"
 #include "step.h"
 struct type {
     rk_str name;
@@ -11,6 +12,7 @@ struct type {
 struct actor {
     u h;
     struct type *t;
+    struct owner owner;
     int calls, ended, stopping;
     long bytes;       // of its frozen calls
     u last;           // the last saved call that was read while it starts

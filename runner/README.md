@@ -9,6 +9,7 @@
 | `step.c` | what a call does next after each answer or failure of the storage. No clock, input or output |
 | `store.c` | the SQL: saving a call, reading it back, recording how it ended |
 | `row.c` | a saved call as bytes, and the checks when it is read |
+| `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
 | `queue.c` | who runs next. Knows no clock |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
@@ -41,7 +42,7 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 
 ## In the actor's database
 
-`_frozen` holds the saved calls. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
+`_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row stays as it is, with one line in the log: `format`, `other_namespace`, `other_actor`, `other_build`, `number`, or what is damaged. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
 
 ## Tests
 

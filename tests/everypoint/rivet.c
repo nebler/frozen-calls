@@ -12,7 +12,8 @@
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
-//   NOTX=1         breaks the promise on purpose: a write and its save are no longer one transaction
+//   ACTOR_ID=x NAMESPACE=y   what Rivet calls this actor (default a1 in one). NAMELESS=n: it cannot say in the first n
+//   lives NOTX=1         breaks the promise on purpose: a write and its save are no longer one transaction
 #include <sqlite3.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -504,6 +505,34 @@ rk_status rk_actor_factory_release(rk_runtime *r, uint64_t f, rk_error **e) {
 }
 rk_status rk_actor_ctx_release(rk_runtime *r, uint64_t a, rk_error **e) {
     return 0;
+}
+struct rk_buffer {
+    char b[500];
+};
+static rk_status named(uint64_t a, rk_buffer **o, rk_error **e, const char *before, const char *name,
+                       const char *after) {
+    if (a - LIFE != life || life <= atol(getenv("NAMELESS") ?: "0")) {
+        set_err("actor", "not_configured", "not yet");
+        if (e)
+            *e = &err;
+        return RK_STATUS_ERROR;
+    }
+    *o = calloc(1, sizeof **o);
+    snprintf((*o)->b, sizeof(*o)->b, "%s%s%s", before, name, after);
+    return 0;
+}
+rk_status rk_actor_ctx_actor_id(rk_runtime *r, uint64_t a, rk_buffer **o, rk_error **e) {
+    return named(a, o, e, "", getenv("ACTOR_ID") ?: "a1", "");
+}
+rk_status rk_actor_ctx_client_config_json(rk_runtime *r, uint64_t a, rk_buffer **o, rk_error **e) {
+    return named(a, o, e, "{\"endpoint\":\"http://x/\\\"namespace\\\":\\\"decoy\\\"\",\"namespace\":\"",
+                 getenv("NAMESPACE") ?: "one", "\",\"poolName\":\"default\",\"token\":\"SECRET\"}");
+}
+rk_bytes rk_buffer_bytes(const rk_buffer *b) {
+    return (rk_bytes){(const uint8_t *)b->b, strlen(b->b)};
+}
+void rk_buffer_free(rk_buffer *b) {
+    free(b);
 }
 rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b, rk_error **e) {
     return 0;
