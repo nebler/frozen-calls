@@ -55,8 +55,10 @@ static void child(struct proc *p, pid_t parent) {
     // Only direct system calls from here: other threads of the host may have held locks at the fork.
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(90);
     setpgid(0, 0); // a Ctrl-C in the terminal is not for the guest
-    struct rlimit none = {0, 0};
-    setrlimit(RLIMIT_CORE, &none);
+    // No core dump, and no helper for one either: where the system hands core dumps to a program, a limit of 0 still starts
+    // that program, as root and outside every limit of ours. Only exactly 1 stops it. Without rights, 0 cannot be raised to 1.
+    struct rlimit one = {1, 1}, none = {0, 0};
+    if (setrlimit(RLIMIT_CORE, &one)) setrlimit(RLIMIT_CORE, &none);
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(91);
     // The kernel writes into this record of the C library whenever it switches threads. Its memory goes away.
     char *rs = (char *)__builtin_thread_pointer() + __rseq_offset;

@@ -1,6 +1,14 @@
 # Proof for the locked-down Linux process: design
 
-**Status: on paper. Nothing here has been written or run. It needs the owner's approval first.**
+**Status (2026-12-24): approved, written in `lockdown/`, never run.** A second reader found the call list harmless and the launcher not ready. The files were corrected after that, but the corrected version has not been compiled or read by anybody else. Compiling the copies with holes was refused to the second reader by the server's permission mode, so the work stopped there. `lockdown/run.sh` refuses to start until both are done.
+
+What the reading changed:
+- The launcher would have left two entries in the machine's own root folder, because systemd drops a temporary root when it also protects the system. The test now gets a root folder of its own.
+- A child ended by the wall made this kind of system start its crash reporter, as root and outside every limit; a core limit of 0 does not stop that, only 1 does. This was a fault of the wall itself and is fixed in `runner/walls/process.c`.
+- The page of the host was made after the child, so reading it proved nothing.
+- For ten calls the kernel itself answers `EPERM` to an ordinary user. They do not show that the outer filter is there, and the output names them.
+
+Where the program differs from the design below: root starts the launcher, because only root can make these surroundings here (the test itself is an ordinary user from its first instruction). In the copy with open files, the guest's own memory file is open too. In the copy with the host's memory, the wall's own look at the child's memory is switched off as well.
 
 It replaces an earlier design that was not safe: that one ran as root and removed protections from copies of the wall, so a guest's system calls could really have happened on a shared machine.
 
