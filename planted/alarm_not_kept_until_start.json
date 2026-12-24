@@ -1,0 +1,19 @@
+{
+ "what": "The alarm of a sleeping actor is gone once it has rung, also if the server stops before it has started the actor.",
+ "scenario": "resting",
+ "breaks": "A1",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            if self.alarms.get(actor, (None,))[0] == token:",
+    "                self.want(actor)"
+   ],
+   "new": [
+    "            if self.alarms.get(actor, (None,))[0] == token:",
+    "                self.want(actor)",
+    "                del self.alarms[actor]"
+   ]
+  }
+ ]
+}

@@ -11,10 +11,11 @@ A proof here means: all reachable states of a **small** setting were visited. It
 
 | Model | Setting | Rules for the code that came out of it |
 |---|---|---|
-| `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying |
+| `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying, and say "failed" only for a recorded failure |
 | `table` | Two calls, up to three callers, repeats, other input, late requests, cancel, two ways to forget | See below |
 | `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage; a machine that hangs, schedules of the application, refusals told only as an error | See below |
-| `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides | See below |
+| `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides; a damaged row, a deadline, a receiver that never comes back | See below |
+| `sleep` | One actor whose two calls wait; it gives its server back until the first is due. Alarm messages that come late, asks, stops | See below |
 | `deploy` | Two builds with two formats of saved calls, a rollback, images kept outside the actors, a copy of the actor made at any moment | See below |
 
 **Table of calls**
@@ -23,6 +24,10 @@ A proof here means: all reachable states of a **small** setting were visited. It
 3. Cancelling an unknown number leaves a record. Otherwise its delayed request runs later.
 4. An answer may be forgotten if a marker with the number stays, or if every request carries a deadline that the server checks and the row is kept until then. The model has one clock for this deadline; two servers whose clocks differ are not covered.
 5. A recorded failure is an outcome. A repeat hears it and starts nothing.
+6. An accept may find that the row is already there, although this server did not know it. Then nothing is written, and the call goes on from that row, or its recorded outcome is the answer (planted `FoundRowRunsAgain`). The reply that says so can be lost like any other.
+7. The last write and the outcome may be saved in one commit. Then both are there or neither is (planted `EndForgetsLastWrite`).
+
+**What a server may tell its caller (P7, A7).** A server that was paused comes back, its commit is refused, and the call goes on elsewhere. If it tells its caller "failed", that is untrue: the call may still end well. It must say "unknown, ask again with this number". Planted: `RefusalIsFailure` in `first`, `planted/paused_server_tells_failure.json` in the simulator. Both are found.
 
 **Handover**
 1. Every save checks two things in its transaction: the life number, and that the saved place is the one the call started from. The second is needed even with one server: a commit whose reply was given up on can still arrive after the call was read again.
@@ -36,11 +41,15 @@ A proof here means: all reachable states of a **small** setting were visited. It
 7. The wake-up needs a place of its own. If the application's schedule can replace it, one stop after that schedule leaves the call asleep.
 8. An error that does not say whether the commit happened is treated as a doubtful commit, also when it was a refusal. Until the machine has opened the actor again under a new life, it takes no request and runs nothing.
 
+9. A start can happen twice: its reply is slow, the machine repeats it, and the first reply makes it act under a life that its own second start has ended. It is shut out like any other old owner and starts again. Found by replaying simulated histories; now in the model.
+
 **Moving on purpose (drain).** The machine takes no new call and loads none. A waiting call is already in its row, so it can go at once. A computing call goes at its next save, or is cut back to its last one. The machine says "empty" when it holds no call and has given up on or heard about every commit. Only then may another machine start the actor.
 - *How long?* For each running call at most one save or one cut, then the report. In time: the limit before a cut, plus the limit for a commit reply, plus the report. Without a cut there is no limit.
 - *What does the caller see?* "Moving, ask again with this number", never "failed".
 - *The machine stops during the drain.* The same as a loss: the rows are enough. A drain only makes it cheaper.
 - *A commit still on its way at the end.* It lands before the new life starts, or is refused.
+
+**Seen on the real engine** (the lab, not our proof): it refuses an old owner's commit by itself, and an old owner's attempt to remove the newer owner's wake-up job. A server that left without waiting until its actors were gone stranded 4 of 40 calls, one that waited none of 39. That is the reason for "empty" above, and for the alarm: an early exit is a stop like any other. Actors whose calls all wait must be let go at once; otherwise a move took 21 to 23 s.
 
 **Calls between actors**
 1. Save the request, with its number and input, before sending it. Then send exactly the saved bytes, again and again, until the reply is saved. A call that runs again may compute another input.
@@ -48,7 +57,9 @@ A proof here means: all reachable states of a **small** setting were visited. It
 3. The receiver replies only from its recorded outcome, and again for every repeat.
 4. Silence is not a failure. The sender waits, or records its own time limit as its own outcome, not as the receiver's.
 5. The receiver may drop the answer after the sender confirmed that it is saved, but keeps the number. An old copy of the request can still arrive.
-6. A waiting call gives the turn away. Otherwise a callback into the waiting actor never ends. (Two calls that wait for each other's *answers* still never end; only a time limit helps. Not modelled.)
+6. A damaged row ends as a recorded failure, `damaged`, and the asker hears it like any other outcome.
+7. A deadline is the asker's own outcome. It is recorded once, and a reply that comes later changes nothing. It says nothing about the receiver: that call goes on, and its number must stay known, or a late copy of the request runs again.
+8. A waiting call gives the turn away. Otherwise a callback into the waiting actor never ends. (Two calls that wait for each other's *answers* still never end; only a deadline helps.)
 
 **Deploys and forks**
 1. A call goes on in the image its row names. Without that image it stays, is listed, and a person brings the image back or ends the call.
@@ -61,3 +72,33 @@ A proof here means: all reachable states of a **small** setting were visited. It
 Nothing else depends on whether a saved call is a memory image or a frame made by the compiler. In all other models the payload does not occur.
 
 The deploy model has one actor. With many, the question in rule 2 must be asked of each. Database changes between builds are not modelled.
+
+**Sleeping**
+1. The one rule: the alarm outside the actor is never later than the earliest due time of a saved call.
+2. To sleep: set the alarm to that time, wait until it is confirmed, then give the actor back. Until then accept nothing. If somebody asks meanwhile, first set the alarm back to "always".
+3. Alarm messages carry life and number. The newest counts, not the last to arrive.
+4. The engine must keep an alarm that has rung until the started server has set a new one (planted `GoneAfterRinging`). Whether Rivet does is not known.
+
+## Replaying recorded histories (C12)
+
+`model/replay/replay.py FOLDER...` asks of each recorded call: is this a path that the handover model allows? The program puts a search behind the **unchanged source** of `model/handover`. The journal and each server keep their own order of lines; nothing is assumed between them. With `--planted` it also swaps every pair of neighbouring events in up to 300 allowed calls, and each result must be refused.
+
+Ran on 24 December 2026 with Blood 0.0.19:
+
+| Histories | Calls | Allowed | Swaps refused |
+|---|---|---|---|
+| Real `runner/server.c`, stopped at many moments (`history/real`), 214 stories | 462 | 264; **all 462** with `--deviation answers-first` | 5,814 of 5,814 |
+| Rivet's real engine between two machines (ten runs of the "Other machines" team) | 68 | 40; 62 with `answers-first`; **all 68** with `failures-told` too | 1,247 of 1,247 |
+| Rivet's real engine in the lab, 240 histories of 12 runs, up to 63 scenarios | 1,940 | 720; **1,927** with both options | 4,979 of 4,979 |
+| Simulator 4, 12 scenarios with 3 seeds each | 1,799 | 1,799 | 6,971 of 6,971 |
+
+- **Two differences between today's server and the model.** It answers the caller before the end of the call is committed (A5); `--deviation answers-first` permits exactly this. After a pause it tells "failed" for a call that goes on elsewhere (A7); `--deviation failures-told` leaves these replies out. When outcomes are recorded first and doubt is told as "unknown", neither option may be needed.
+- In the runs between two machines the server does not announce the saves of waits and ends. The replay takes these (156) from the journal, and 10 more that are known only because they failed. It prints both numbers.
+- Left out, and counted by the program: calls that were cancelled, whose row was damaged, or for which three servers acted at once. The model has no words for them.
+- **The 13 refused calls of the lab**, each looked at:
+  - 6 (`leave-whole`, one run): the server said "empty" 70 ms before the answer to its last commit. That is what A15 forbids. The lab has changed its meaning of "empty" since, and later runs are allowed.
+  - 5 (`guard-*`, `random3`, one run of an unfinished lab version): the call ended, was still in the table after a restart, and ended again (A2). None of the 1,130 calls that ended in the later runs did.
+  - 1 (`owner-stuck`): the old life hangs while the same process starts two newer lives, then it speaks again. In the model a server has one life of an actor at a time. The storage shut the old one out.
+  - 1 (`guard-random0`): the server's `loaded` line stands before its `woke` line. Read as disorder in the notes, not proved.
+  - Not replayed: 8 files without calls or in a note format from before the journal.
+- The replay found rule 9 of the handover, and a mistake in the simulator's own way of damaging a row.

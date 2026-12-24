@@ -12,7 +12,7 @@ SERVER = ("woke", "loaded", "refused_row", "accepting", "accepted", "saving", "s
 JOURNAL = ("woke", "accepted", "saved", "waiting", "due", "outgoing", "incoming", "ended", "forgotten")
 EVENTS = {"driver": DRIVER + FAULTS, "server": SERVER, "journal": JOURNAL}
 # A caller may hear these words in `fault` without a recorded outcome: the request was turned away, nothing ran.
-TURNED_AWAY = ("conflict", "refused")
+TURNED_AWAY = ("conflict", "refused", "busy")
 
 
 class Malformed(Exception):

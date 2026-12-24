@@ -1,0 +1,16 @@
+{
+ "what": "A damaged row is reported and then left as it is. Whoever asked for it waits for ever.",
+ "breaks": "A1",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                    self.change(\"ended\", call, row[\"step\"] + 1, value=None, fault=\"damaged\")"
+   ],
+   "new": [
+    "                    pass"
+   ]
+  }
+ ]
+}
