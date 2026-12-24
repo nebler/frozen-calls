@@ -154,3 +154,12 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 2. The receiver keeps the number of a request after it has dropped the answer, so that a late copy is refused and not run again.
 3. Before an old program image is deleted, check for open calls under a newer life of the actor.
 4. A saved call names its namespace and its actor. The actor's ID alone would let a forked namespace continue the original's calls.
+
+## Decisions of 2026-12-24
+
+1. A copy of an actor (a fork, or a restored backup) answers `refused` for call numbers it inherited. It does not continue the original's saved calls by itself.
+2. A saved call whose program image is missing keeps its wake-up, stays listed, and continues when the image is there again.
+3. An answer to a request from another actor is kept until the asker confirms that it has recorded it.
+4. A program image is deleted only when no machine of that build is left and every actor has closed the build.
+5. A damaged saved call ends as a recorded failure with the reason `damaged`. Its earlier writes stay, and an asker hears that failure.
+6. A request to another actor may carry a deadline. When it passes, the asker records the failure `deadline` on its own side and goes on. The request stays known at the receiver and is never run a second time. Without a deadline the asker waits, and the waiting call is listed and can be cancelled.
