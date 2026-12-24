@@ -6,26 +6,38 @@ usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for an
 """
 import asyncio, collections, fnmatch, os, random, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
-from lab import ROOT, Engine, Lab, Server, Wire, http
+from lab import ROOT, Engine, Lab, Server, Wire, http, now
 import judge
+
+
+def waking(how):
+    """The settings of a server. None: as it ships, with its own repeating job every 60 s. `own:ms`: the same, more often. `own-early`
+    and `own-late`: with a mistake planted in it. `off`: without it. Anything else: without it, and the lab's way of waking (lab/shim.c)."""
+    if not how: return {}
+    way, _, ms = how.partition(":")
+    if way.startswith("own"): return {"FROZEN_WAKE_MS": ms} | ({"LAB_OWN_WAKE": way[4:]} if way[4:] else {})
+    return {"LAB_OWN_WAKE": "off"} | ({"LAB_WAKE": how} if way != "off" else {})
+
+
+def job_ms(how): return int(how.partition(":")[2]) if how else 60000
 
 
 # ---- does a saved call continue when nobody visits?  (contract C9)
 def wake(how=None, visit=None, watch=32, gap=None, n=4):
     async def go(l):
         keys = [f"k{i}" for i in range(n)]
-        l.plan(end_s=watch - 2, expect=["a stop during a call"], guard_gone=how and how.startswith("guard:"))
-        more = {"LAB_WAKE": how} if how else {}
+        l.plan(end_s=watch - 2, expect=["a call continued by another life" if gap == "after_commit:1:kill" else "a stop during a call"], guard_gone=how and how.startswith("own:"))
+        more = waking(how)
         a = await Server(l, "A", **more, **({"LAB_HOLD": gap} if gap else {})).ready()
         async def caller(i, k):
-            await asyncio.sleep(0.03 * i if gap else 0)    # so that the moment finds the calls at different places
+            await asyncio.sleep((0.12 if gap.startswith("armed") else 0.03) * i if gap else 0)    # so that the moment finds the calls at different places
             await l.order(k, f"o-{k}", 2500)
         jobs = [asyncio.create_task(caller(*x)) for x in enumerate(keys)]
         if gap: await asyncio.to_thread(a.p.wait, 20)    # it kills itself at the chosen moment, before it can do more
         else:
             for k in keys:
                 if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("no order reached its wait")
-                if how and how[:3] != "raw" and not await l.h.until("arm_confirmed", 15, key=f'["{l.name}-{k}"]'): raise RuntimeError("the alarm was not confirmed")
+                if how and how[:3] not in ("raw", "off") and not await l.h.until("arm_confirmed", 15, key=f'["{l.name}-{k}"]'): raise RuntimeError("the alarm was not confirmed")
             await asyncio.sleep(0.5)    # an alarm needs a moment more to reach the engine, see wake-schedule-now
             a.fault("stop")
         await asyncio.gather(*jobs)
@@ -36,7 +48,7 @@ def wake(how=None, visit=None, watch=32, gap=None, n=4):
         l.h.write("watch_over", keys=keys, visited=visit)
         await asyncio.gather(*(l.visit(k) for k in keys))
         await asyncio.sleep(3.5 if gap else 1)    # after a gap the order's wait of 2.5 s starts again
-        await l.collect(keys)
+        await l.collect(keys, job_ms(how) if how and how.startswith("own:") else 0)
     return go
 
 
@@ -90,17 +102,17 @@ def split(how_long=None):
     return go
 
 
-def reply_first():
-    """A is stopped when the caller has its answer and before the end of the call is stored. A5: that answer was not yet true.
-    A server that stores first and answers then passes: it is stopped before it answers, and the call ends elsewhere."""
+def reply_first(hold="before_end:1:stuck"):
+    """A is stopped at the end of a call, before that end is stored, or when it is stored and before the caller has its answer.
+    The first server of this repository had answered by then: A5, an answer that was not yet true."""
     async def go(l):
-        l.plan(end_s=20, strict=["A5"], expect=["a stop during a call"])
-        a = await Server(l, "A", LAB_HOLD="before_end:1:stuck", LAB_WAKE="guard:5000").ready()
+        l.plan(end_s=20, strict=["A5"], expect=["a stop during a call"] if hold.startswith("before_end") else [])
+        a = await Server(l, "A", LAB_HOLD=hold, **waking("own:5000")).ready()
         job = asyncio.create_task(l.order("k", "o-1", 500, limit=10))
         if not await l.h.until("fault", 15, server="A"): raise RuntimeError("A never reached the end of the call")
         l.h.write("note", text="the caller had its answer before the end was stored" if await l.h.until("heard", 3) else "no answer yet")
         a.fault("stop")
-        await Server(l, "A2", LAB_WAKE="guard:5000").ready()
+        await Server(l, "A2", **waking("own:5000")).ready()
         await job
         await asyncio.sleep(25)
         l.h.write("watch_over", keys=["k"], visited=None)
@@ -108,25 +120,25 @@ def reply_first():
     return go
 
 
-def stale_remove(how, b_wakes="guard:5000"):
+def stale_remove(how, b_wakes="own:5000"):
     """A has no saved call left and stands still just before it removes its job. B takes the actor over, saves a call of its own and
     has set the job again. Then A goes on and removes. Does B's job survive? The proof: B is killed, and its call must go on in C
-    without a visit. With `guard-early` B removes its own job by mistake, and the call must be stranded (the control)."""
+    without a visit. With `own-early` B removes its own job by mistake, and the call must be stranded (the control)."""
     async def go(l):
-        l.plan(end_s=30, expect=["pause", "a stop during a call"] + (["a call continued by another life"] if b_wakes == "guard:5000" else []))
-        a = await Server(l, "A", LAB_WAKE="guard:5000", LAB_HOLD=f"before_remove:1:{how}").ready()
+        l.plan(end_s=30, expect=["pause", "a stop during a call"] + (["a call continued by another life"] if b_wakes == "own:5000" else []))
+        a = await Server(l, "A", **waking("own:5000"), LAB_HOLD=f"before_remove:1:{how}").ready()
         if how == "stuck": await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))
         await l.order("k", "o-1", 300)
         f = await l.h.until("fault", 15, server="A")
         if not f: raise RuntimeError("A never came to the removal")
-        b = await Server(l, "B", LAB_WAKE=b_wakes).ready()
+        b = await Server(l, "B", **waking(b_wakes)).ready()
         if how == "stuck":
             await asyncio.sleep(3)
             l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{f['actor']}/reschedule?namespace=default", {}))
         await l.visit("k", 90)
         late = asyncio.create_task(l.order("k", "o-2", 25000, limit=60))
         if not await l.h.until("waiting", 20, call="o-2", server="B"): raise RuntimeError("B never saved its call")
-        if b_wakes != "guard:5000":
+        if b_wakes != "own:5000":
             await l.order("k", "o-3", 300)
             await l.h.until("job_removed", 10, server="B")
         a.fault("go" if how == "stuck" else "heal")
@@ -135,7 +147,7 @@ def stale_remove(how, b_wakes="guard:5000"):
         l.h.write("jobs", rows=await l.sql("k", "SELECT event_id, interval_ms FROM _rivet_schedule_events"))
         a.fault("stop")
         b.fault("stop")
-        await Server(l, "C", LAB_WAKE="guard:5000").ready()
+        await Server(l, "C", **waking("own:5000")).ready()
         await asyncio.sleep(35)
         l.h.write("watch_over", keys=["k"], visited=None)
         await late
@@ -144,8 +156,8 @@ def stale_remove(how, b_wakes="guard:5000"):
 
 
 def false_failure(seconds):
-    """A is paused just before the last commit, loses its actor, and comes back. It then says "failed", but the call finishes in
-    another life. The server's word breaks A5 (nothing was committed); if it got through to the caller, A7 would be broken too."""
+    """A is paused just before the last commit, loses its actor, and comes back. It cannot know how the call ends, and the call goes
+    on in another life. The first server of this repository said "failed" here: A5, and A7 if that got through to the caller."""
     async def go(l):
         l.plan(end_s=20, strict=["A5"], expect=["pause"])
         a = await Server(l, "A", LAB_HOLD="before_commit:2:stop").ready()
@@ -214,39 +226,100 @@ def leave(then=None, n=10, after=25, **how):
 
 # ---- anything at any moment
 def anything(seed, n=8, watch=45):
-    """Three faults of three kinds at moments drawn from the seed, on servers with the guard, while orders arrive. Nobody visits."""
+    """Three faults of three kinds at moments drawn from the seed, on servers whose job comes every 5 s, while orders arrive. Nobody visits."""
     async def go(l):
         dice, keys = random.Random(seed), [f"k{i}" for i in range(n)]
         l.plan(end_s=watch - 10, seed=seed, guard_gone=True)
         w = await Wire().start(l, l.engine.port)
-        servers = [await Server(l, "A", port=w.port, LAB_WAKE="guard:5000").ready()]
+        servers = [await Server(l, "A", port=w.port, **waking("own:5000")).ready()]
         async def caller(k):
             for i in range(3):
                 await asyncio.sleep(dice.uniform(0, 1.5))
-                await l.order(k, f"o-{k}-{i}", int(dice.uniform(100, 3000)), limit=12)
+                await l.order(k, f"o-{k}-{i}", int(dice.uniform(150, 3000)), limit=12)
         jobs = [asyncio.create_task(caller(k)) for k in keys]
         kinds = dice.sample(["stop", "pause", "split"], 3)
         for i, kind in enumerate(kinds):
             await asyncio.sleep(dice.uniform(0.2, 2.5))
             s = servers[-1]
-            if kind != "stop": servers.append(await Server(l, f"S{i}", LAB_WAKE="guard:5000").ready())    # somebody else is there
+            if kind != "stop": servers.append(await Server(l, f"S{i}", **waking("own:5000")).ready())    # somebody else is there
             if kind == "split": w.cut()
             else: s.fault(kind)
-            if kind == "stop": servers.append(await Server(l, f"S{i}", LAB_WAKE="guard:5000").ready())
+            if kind == "stop": servers.append(await Server(l, f"S{i}", **waking("own:5000")).ready())
             else:
                 await asyncio.sleep(dice.choice([1, 4, 9, 14]) + dice.uniform(0, 1))    # shorter and longer than the engine's 7 s
                 w.heal() if kind == "split" else s.fault("heal")
         await asyncio.gather(*jobs)
         await asyncio.sleep(watch)
         l.h.write("watch_over", keys=keys, visited=None)
-        await l.collect(keys)
+        await l.collect(keys, 5000)
+    return go
+
+
+def second_stop(n, how):
+    """A dies while calls wait. B takes the actors over by itself and is stopped the moment the n-th `woke` is stored, before it has
+    read a saved call. C comes. Nobody visits."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(4)]
+        l.plan(end_s=55, expect=["a call continued by another life"], guard_gone=True)
+        a = await Server(l, "A", **waking("own:5000")).ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 2500)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("no order reached its wait")
+        a.fault("stop")
+        b = await Server(l, "B", LAB_HOLD=f"woke:{n}:{how}", **waking("own:5000")).ready()
+        if not await l.h.until("fault", 45, server="B", point="woke"): raise RuntimeError("B never took an actor over")
+        await Server(l, "C", **waking("own:5000")).ready()
+        if how == "stop": await asyncio.sleep(35); b.fault("heal")    # B comes back when C has long finished
+        await asyncio.sleep(57 if how == "kill" else 25)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys, 5000)
+    return go
+
+
+# ---- clocks that are wrong
+def clocks(first_ms, wait_ms, visit, watch):
+    """The clock of the first server is wrong by `first_ms`, the engine's and the second server's are right. How long does a wait of
+    `wait_ms` take, and when does the job bring the actor back? This measures; the judge only looks at the rest."""
+    async def go(l):
+        l.plan(end_s=watch - 2, expect=["a stop during a call"])
+        w = await Wire().start(l, l.engine.port)
+        a = await Server(l, "A", port=w.port, LAB_CLOCK=str(first_ms), **waking("own:5000")).ready()
+        job = asyncio.create_task(l.order("k", "o-1", wait_ms, limit=20))
+        if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
+        before = w.passed; await asyncio.sleep(4)
+        l.h.write("traffic", bytes=w.passed - before, seconds=4)
+        a.fault("stop")
+        await Server(l, "A2", **waking("own:5000")).ready()
+        if visit: await l.visit("k", 90)
+        await asyncio.sleep(watch)
+        l.h.write("watch_over", keys=["k"], visited=None)
+        await job
+        await l.collect(["k"])
+    return go
+
+
+def engine_time():
+    """Which time of the engine reaches a server? On the wire, and in the answer to an ordinary request."""
+    async def go(l):
+        l.plan(end_s=0)
+        w = await Wire().start(l, l.engine.port, hear=True)
+        await Server(l, "A", port=w.port).ready()
+        await l.order("k", "o-1", 8000)
+        for path in ("/health", "/metadata"):
+            r, out = await asyncio.open_connection("127.0.0.1", l.engine.port)
+            out.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer default\r\n\r\n".encode())
+            l.h.write("http_head", path=path, text=(await r.read()).decode(errors="replace")[:700]); out.close()
+        code, b = await http(l.engine.port, "GET", "/actors?namespace=default&name=waiter&limit=1")
+        l.h.write("actors_answer", value=b)
+        await l.collect(["k"])
     return go
 
 
 def awake(how=None):
     """Nothing fails. The alarm comes due while the actor is still busy waiting."""
     async def go(l):
-        await Server(l, "A", **({"LAB_WAKE": how} if how else {})).ready()
+        await Server(l, "A", **waking(how)).ready()
         await l.order("k", "o-1", 30000, limit=50)
         await asyncio.sleep(3)
         l.h.write("watch_over", keys=["k"], visited=None)
@@ -272,92 +345,142 @@ def takeover(what, late=0):
     return go
 
 
-# ---- the guard: a repeating job that exists while any saved call exists (lab/wake-up.md)
-def overlap(how, hold=None, seed=1, n=12, watch=32):
-    """Two orders on each actor. The second arrives about when the first ends, so it is saved while the job is being removed.
-    The server is killed at `hold`, or at a moment drawn from the seed."""
+# ---- the server's own repeating job, there while any saved call exists (lab/wake-up.md); `own` in the settings, `guard` in the names
+def overlap(how, hold=None, seed=1, n=24, watch=32, around=(-0.02, 0.05)):
+    """Two orders on each actor. The job removes itself at the first beat after the first order has ended, and the second order arrives
+    about then. The server is killed at `hold`, or at a moment drawn from the seed."""
     async def go(l):
         dice, keys = random.Random(seed), [f"k{i}" for i in range(n)]
-        l.plan(end_s=watch - 2, seed=seed, expect=[] if hold else ["a stop during a call"], guard_gone=True, removing=bool(hold))
-        a = await Server(l, "A", LAB_WAKE=how, **({"LAB_HOLD": hold} if hold else {})).ready()
+        l.plan(end_s=watch - 2, seed=seed, expect=[] if hold else ["a stop during a call"], guard_gone="keep" not in how, removing=bool(hold) and "remove" in hold)
+        a = await Server(l, "A", **waking(how), **({"LAB_HOLD": hold} if hold else {})).ready()
         async def two(k):
             first = asyncio.create_task(l.order(k, f"o-{k}-1", 500))
-            await l.h.until("waiting", 15, call=f"o-{k}-1")
-            await asyncio.sleep(max(0, 0.5 + dice.uniform(-0.03, 0.06)))
+            if how.startswith("own-early"):    # the job goes with the first order, while the second one waits
+                await l.h.until("waiting", 15, call=f"o-{k}-1")
+                await asyncio.sleep(0.2)
+            else:
+                x = await l.h.until("arm_confirmed", 15, key=f'["{l.name}-{k}"]')
+                if not x: return await first    # the server was killed before this actor had started
+                await asyncio.sleep(job_ms(how) / 1000 - (now() - x["mono_ns"]) / 1e9 + dice.uniform(*around))
             await asyncio.gather(first, l.order(k, f"o-{k}-2", 1500))
         jobs = [asyncio.create_task(two(k)) for k in keys]
         if hold: await asyncio.to_thread(a.p.wait, 30)
         else:
-            if not await l.h.until("ended", 30): raise RuntimeError("no call ended")
+            if how.startswith("own-early"):
+                for _ in range(400):
+                    if sum(x["event"] == "job_removed" for x in l.h.lines()) >= n / 2: break
+                    await asyncio.sleep(0.05)
+            elif not await l.h.until("tick", 30): raise RuntimeError("the job never came")
             await asyncio.sleep(dice.uniform(0, 0.9))
             a.fault("stop")
-        a2 = await Server(l, "A2", LAB_WAKE=how).ready()
+        a2 = await Server(l, "A2", **waking(how)).ready()
         await asyncio.sleep(watch)
         l.h.write("watch_over", keys=keys, visited=None)
         await asyncio.gather(*jobs)
-        await l.collect(keys)
+        await l.collect(keys, job_ms(how))
+    return go
+
+
+def alarm_lost(how, lose=True, n=8, first=False):
+    """The same gap as in `overlap`, without luck. The first orders are done and every job is removed. Then the messages that tell the
+    engine of a new alarm are lost on the way, second orders are saved, and the server is killed while they wait. `first`: the actors
+    are new, and it is their first alarm that is lost."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=30, expect=["a stop during a call"], guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        a = await Server(l, "A", port=w.port, **waking(how)).ready()
+        if not first: await asyncio.gather(*(l.order(k, f"o-{k}-1", 500) for k in keys))
+        for k in keys if not first else []:
+            if not await l.h.until("job_removed", 15, key=f'["{l.name}-{k}"]'): raise RuntimeError("a job was not removed")
+        await asyncio.sleep(0.5)
+        w.lose = lose
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+        await asyncio.sleep(0.5)    # far longer than the message needs
+        if w.lost != (n if lose else 0): raise RuntimeError(f"{w.lost} alarms were lost")
+        a.fault("stop")
+        await Server(l, "A2", **waking(how)).ready()
+        await asyncio.sleep(32)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys, job_ms(how))
     return go
 
 
 def idle(how, watch=100):
     """One order, nothing fails, and then nobody asks for anything. How often is the actor woken for nothing?"""
     async def go(l):
-        l.plan(end_s=0, guard_gone=how.startswith("guard:"))
-        await Server(l, "A", LAB_WAKE=how).ready()
+        l.plan(end_s=0, guard_gone=bool(how) and how.startswith("own:"))
+        await Server(l, "A", **waking(how)).ready()
         await l.order("k", "o-1", 500)
         await asyncio.sleep(watch)
         l.h.write("watch_over", keys=["k"], visited=None)
-        await l.collect(["k"])
+        await l.collect(["k"], job_ms(how) if how and how.startswith("own") else 0)
     return go
 
 
 def long_wait(how, wait=75):
-    """A call waits a long time and its server dies early. What does the guard cost until the wait ends, and how late does it end?"""
+    """A call waits a long time and its server dies early. What does the job cost until the wait ends, and how late does it end?"""
     async def go(l):
         l.plan(end_s=wait + 20, expect=["a stop during a call"], guard_gone=True)
-        a = await Server(l, "A", LAB_WAKE=how).ready()
+        a = await Server(l, "A", **waking(how)).ready()
         job = asyncio.create_task(l.order("k", "o-1", wait * 1000))
         if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
         a.fault("stop")
-        await Server(l, "A2", LAB_WAKE=how).ready()
+        await Server(l, "A2", **waking(how)).ready()
         await asyncio.sleep(wait + 25)
         l.h.write("watch_over", keys=["k"], visited=None)
         await job
-        await l.collect(["k"])
+        await l.collect(["k"], job_ms(how))
     return go
 
 
 FAST = dict(node_lost_threshold=7000, actor_stop_threshold=7000)    # start-engine.sh uses 7000 too
 ACK = dict(alarm_ack_timeout_ms=10000)
+PORT = int(os.environ.get("LAB_PORT", 27420))    # the lab uses 23 ports from here
 # name: (engine settings, scenario, what the judge must say)
 SCENARIOS = {
-    "wake-none": (FAST, wake(), "A1"), "wake-visited": (FAST, wake(visit="same", watch=5), "pass"),
-    "wake-neighbour": (FAST, wake(visit="other"), "A1"), "wake-raw": (FAST, wake("raw:5000"), "pass"),
+    "wake-none": (FAST, wake("off"), "A1"), "wake-ships": (FAST, wake(watch=75), "pass"), "wake-visited": (FAST, wake("off", visit="same", watch=5), "pass"),
+    "wake-neighbour": (FAST, wake("off", visit="other"), "A1"), "wake-raw": (FAST, wake("raw:5000"), "pass"),
     "wake-clobber": (FAST, wake("clobber:5000"), "A1"), "wake-schedule": (FAST, wake("schedule:5000"), "pass"),
     "wake-cron": (FAST, wake("cron:5000"), "pass"), "wake-gap": (FAST, wake("schedule:5000", gap="after_commit:4:kill"), "A1"),
     "wake-gap-cronfirst": (FAST, wake("cronfirst:5000", gap="after_commit:4:kill"), "pass"),
     "default-wake-schedule": ({}, wake("schedule:5000", watch=75), "pass"), "awake-raw": (ACK, awake("raw:3000"), "A1"),
-    "awake-none": (ACK, awake(), "pass"), "awake-cron": (ACK, awake("cron:5000"), "pass"),
+    "awake-none": (ACK, awake("off"), "pass"), "awake-own": (ACK, awake("own:5000"), "pass"), "awake-cron": (ACK, awake("cron:5000"), "pass"),
     **{f"wake-schedule-now{i}": (FAST, wake("schedule:5000", gap="armed:4:kill"), "any") for i in range(3)},    # a race: either may happen
     "owner-paused": (FAST, owner("before_commit:2:stop"), "pass"), "owner-paused-short": (FAST, owner("before_commit:2:stop", takeover=False, after=5), "pass"),
     "owner-paused-after": (FAST, owner("after_commit:1:stop"), "pass"),
     "owner-stuck": (FAST, owner("before_commit:2:stuck", "reschedule"), "pass"), "owner-stuck-short": (FAST, owner("before_commit:2:stuck", takeover=False, after=5), "pass"),
     "owner-split": (FAST, split(), "pass"), "owner-short-split": (FAST, split(4), "pass"),
-    "guard": (FAST, wake("guard:5000"), "pass"), "guard-15": (FAST, wake("guard:15000", watch=45), "pass"), "guard-30": (FAST, wake("guard:30000", watch=70), "pass"),
-    "guard-save": (FAST, wake("guard:5000", gap="after_commit:9:kill", n=16), "pass"), "guard-armed": (FAST, wake("guard:5000", gap="armed:20:kill", n=24), "pass"),
-    "guard-remove": (FAST, overlap("guard:5000", "before_remove:6:kill"), "pass"), "guard-removed": (FAST, overlap("guard:5000", "removed:6:kill"), "pass"),
-    **{f"guard-random{i}": (FAST, overlap("guard:5000", seed=i), "pass") for i in range(4)},
-    "guard-early": (FAST, overlap("guard-early:5000"), "A1"), "guard-late": (FAST, wake("guard-late:5000", gap="after_commit:9:kill", n=16), "A1"),
-    "idle-guard": (FAST, idle("guard:5000"), "pass"), "idle-cron5": (FAST, idle("cron:5000"), "pass"), "idle-cron45": (FAST, idle("cron:45000"), "pass"),
-    **{f"long-{i}": (FAST, long_wait(f"guard:{i}000"), "pass") for i in (5, 15, 45)},
-    "reply-first": (FAST, reply_first(), "A5"),    # today's runner answers first and stores the end of the call after that
+    "guard": (FAST, wake("own:5000"), "pass"), "guard-15": (FAST, wake("own:15000", watch=45), "pass"), "guard-30": (FAST, wake("own:30000", watch=70), "pass"),
+    "guard-save": (FAST, wake("own:5000", gap="after_commit:9:kill", n=16), "pass"), "guard-armed": (FAST, wake("own:5000", gap="armed:20:kill", n=24), "pass"),
+    "guard-remove": (FAST, overlap("own:5000", "before_remove:6:kill"), "pass"), "guard-removed": (FAST, overlap("own:5000", "removed:6:kill"), "pass"),
+    **{f"guard-random{i}": (FAST, overlap("own:5000", seed=i), "pass") for i in range(4)},
+    # Rivet confirms what a new actor writes at its start before it is stored. Is that also so for its first saved call?
+    **{f"first-save{i}": (FAST, wake("own:5000", gap="after_commit:1:kill"), "pass") for i in range(6)},
+    # killed at the first or second save after the job was removed and set again: has the engine got the new alarm?
+    **{f"again{i}": (FAST, overlap("own:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "any") for i in range(8)},
+    **{f"again-keep{i}": (FAST, overlap("own-keep:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "pass") for i in range(8)},
+    # the same without luck: exactly the new alarm is lost
+    "alarm-lost": (FAST, alarm_lost("own:5000"), "A1"), "alarm-lost-keep": (FAST, alarm_lost("own-keep:5000"), "pass"),
+    "alarm-lost-first": (FAST, alarm_lost("own:5000", first=True), "A1"), "alarm-lost-first-keep": (FAST, alarm_lost("own-keep:5000", first=True), "A1"),
+    "alarm-arrives": (FAST, alarm_lost("own:5000", lose=False), "pass"),
+    "guard-early": (FAST, overlap("own-early:5000"), "A1"), "guard-late": (FAST, wake("own-late:5000", gap="after_commit:9:kill", n=16), "A1"),
+    "idle-ships": (FAST, idle(None, 130), "pass"), "idle-guard": (FAST, idle("own:5000"), "pass"), "idle-cron5": (FAST, idle("cron:5000"), "pass"), "idle-cron45": (FAST, idle("cron:45000"), "pass"),
+    **{f"long-{i}": (FAST, long_wait(f"own:{i}000"), "pass") for i in (5, 15, 45)},
+    "reply-first": (FAST, reply_first(), "pass"), "reply-stored": (FAST, reply_first("before_reply:1:stuck"), "pass"),
     "stale-remove": (FAST, stale_remove("stop"), "pass"), "stale-remove-stuck": (FAST, stale_remove("stuck"), "pass"),
-    "stale-remove-control": (FAST, stale_remove("stop", "guard-early:5000"), "A1"),
-    # today's server says "failed" for a call that goes on; in our runs Rivet's gateway hid it from the caller
-    **{f"false-failure{i}": (FAST, false_failure(i), "A5 or A7") for i in (7, 10, 13)},
+    "stale-remove-control": (FAST, stale_remove("stop", "own-early:5000"), "A1"),
+    **{f"false-failure{i}": (FAST, false_failure(i), "pass") for i in (7, 10, 13)},
     "owner-back": (FAST, owner("before_commit:2:stop", takeover=False, hung=35), "pass"), "refused": (FAST, refused(), "pass"), "refused-not": (FAST, refused(False), "pass"),
-    "leave": (FAST, leave(), "A1"), "leave-whole": (FAST, leave(LAB_LEAVE="whole"), "pass"),    # the first: today's runner leaves too early
-    "leave-killed": (FAST, leave("stop", LAB_LEAVE="whole", LAB_WAKE="guard:5000"), "pass"), "leave-hung": (FAST, leave("pause", after=45, LAB_LEAVE="whole", LAB_WAKE="guard:5000"), "pass"),
+    "leave": (FAST, leave(), "A1"), "leave-ships": (FAST, leave(after=75), "pass"), "leave-whole": (FAST, leave(LAB_LEAVE="whole"), "pass"),    # the first: today's runner leaves too early
+    "leave-killed": (FAST, leave("stop", LAB_LEAVE="whole", **waking("own:5000")), "pass"), "leave-hung": (FAST, leave("pause", after=45, LAB_LEAVE="whole", **waking("own:5000")), "pass"),
+    **{f"second-stop{i}": (FAST, second_stop(i, "kill"), "pass") for i in (1, 2, 3)}, "second-pause": (FAST, second_stop(1, "stop"), "pass"),
+    "clock-fast": (FAST, clocks(20000, 5000, True, 40), "pass"), "clock-slow": (FAST, clocks(-20000, 60000, True, 60), "any"),
+    "clock-fast-job": (FAST, clocks(40000, 5000, False, 75), "pass"), "clock-slow-job": (FAST, clocks(-40000, 30000, False, 60), "any"),
+    "clock-right-job": (FAST, clocks(0, 30000, False, 60), "pass"), "engine-time": (FAST, engine_time(), "pass"),
     **{f"random{i}": (FAST, anything(i), "pass") for i in range(8)},
     "takeover-stop": (FAST, takeover("stop"), "pass"), "takeover-pause": (FAST, takeover("pause"), "pass"), "takeover-late": (FAST, takeover("stop", 20), "pass"),
     "default-takeover-stop": ({}, takeover("stop"), "pass"), "default-takeover-pause": ({}, takeover("pause"), "pass"),
@@ -374,7 +497,7 @@ def report(folder, names):
     for n in names:
         said, why, known = judge.verdict(f"{folder}/{n}.jsonl")
         want = ALL[n][2]
-        ok = said == want or want == "A5 or A7" and said == "broken" and all(w[:2] in ("A5", "A7") for w in why) or want == "any" and all(w.startswith("A1") for w in why) or (said == "broken" and all(w.startswith(want) for w in why))
+        ok = said == want or want == "any" and all(w.startswith("A1") for w in why) or (said == "broken" and all(w.startswith(want) for w in why))
         fine &= ok; seen += known; ticks = judge.wakes(f"{folder}/{n}.jsonl")
         t = judge.times(f"{folder}/{n}.jsonl")
         print(f"{'ok ' if ok else 'BAD'} {n:24} {said:15} expected {want:5}" + (f" fault to start elsewhere {t[0]:.1f} to {t[-1]:.1f} s" if t else "") + ticks)
@@ -390,7 +513,7 @@ async def main():
     for i, s in enumerate((FAST, {}, ACK)):
         if any(ALL[n][0] == s for n in names):
             os.makedirs(f"{folder}/engine{i}")
-            engines.append(Engine(f"{folder}/engine{i}", 27420 + 10 * i, **s))
+            engines.append(Engine(f"{folder}/engine{i}", PORT + 10 * i, **s))
     print("history in", folder, flush=True)
     room = asyncio.Semaphore(30)    # scenarios at the same time
     async def one(n):
