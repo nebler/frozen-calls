@@ -54,7 +54,9 @@ Found in reviews on 2026-12-24 and not fixed yet.
 - **A call that fails on a bug after it has written something loses its saved state**, and nobody is told.
 - **A wait longer than one hour returns after one hour.**
 - **`tests/everypoint/run.py` can print failed cases and still exit with success.** Read its output, not its exit code.
-- **Everything ran on one machine.** Whether a saved call continues on another machine has not been tested.
+- **Moves between machines are at an early stage.** On 2026-12-24, 2,000 saved calls of a small counter program moved each way between a Mac (Apple's hypervisor) and a Linux ARM server (an ordinary process, see `runner/walls/`), and all continued with the right result (`tools/move/`). That was at the level of files and test programs. The real server with its database, and Rivet's engine, have not been moved yet.
+- **The Linux process wall in `runner/walls/process.c` is not locked down or reviewed.** It exists to test moves. Don't use it to isolate anything.
+- **On Rivet's real engine a saved call does not continue by itself after a restart.** It continues when its actor is visited, or when the actor left a repeating job behind (`tests/real/RESULTS.md`).
 
 ## Run it
 
