@@ -10,7 +10,7 @@ INTERFACE.md describes every event, action and row field exactly.
 
 Events:   opened; ask(conn, call, input, parent); alarm_set; effect(call, run, op); committed(ticket, due); fenced(ticket);
           unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); forget(call); image_back(call);
-          cancel(conn, call); drain(limit); cut; rest(now);
+          cancel(conn, call); again(conn, call, successor); drain(limit); cut; rest(now);
           left(conn, call)
 Actions:  ("commit", ticket, change)     send one transaction: checks life and place, writes, moves the place
           ("run", call, run, row)        let the call compute from its saved place until its next request
@@ -34,6 +34,7 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
 
 OVER = ("ended", "forgotten")
 SLEEPS = True  # understands `rest` and `left`, so its actors may sleep
+AGAIN = True   # understands `again`
 
 
 class Actor:
@@ -226,6 +227,9 @@ class Actor:
                 if not row["parent"]:
                     self.out.append(("forget_at", call))
                 self.tell(call, ("reply", call, c.get("value"), c.get("fault")))
+                if c.get("successor"):
+                    self.rows[c["successor"]] = self.new_row(row["input"], None)
+                    self.ready.append(c["successor"])
                 for h in [h for h in self.held if h[1] == call]:
                     self.held.remove(h)
                     self.on_ask(*h)
@@ -289,12 +293,21 @@ class Actor:
         if row and row["state"] == "asking" and row["due"] is not None:  # the deadline: the asker records its own outcome
             if not self.draining and not self.busy(call):
                 self.change("incoming", call, row["step"] + 1, child=row["child"]["call"], value=None, fault="deadline")
+        elif self.busy(call):
+            return  # somebody cancels it: that commit is on its way. If it fails, this life is over, and the next one asks for the time again
         elif row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
             self.stay()
             self.ready.append(call)
             self.go_on()
 
-    def on_cancel(self, conn, call):
+    def on_again(self, conn, call, successor):
+        """Ends the call and starts its successor, in one commit. A repeat finds the outcome and starts nothing."""
+        if call not in self.rows or successor in self.rows and self.rows[call]["state"] not in OVER:
+            self.out.append(("unknown", conn, call))
+        else:
+            self.on_cancel(conn, call, successor)
+
+    def on_cancel(self, conn, call, successor=None):
         row = self.rows.get(call)
         if row and row["state"] == "ended":
             self.out.append(("reply", conn, call, row["value"], row["fault"]))
@@ -311,7 +324,7 @@ class Actor:
             if call in self.ready:
                 self.ready.remove(call)
             self.waiting.setdefault(call, []).append(conn)
-            self.change("ended", call, row["step"] + 1 if row else 1, value=None, fault="cancelled")
+            self.change("ended", call, row["step"] + 1 if row else 1, value=None, fault="cancelled", **({"successor": successor} if successor else {}))
 
     def start(self, call):
         self.runs += 1

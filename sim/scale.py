@@ -27,11 +27,11 @@ class Worker(C.Server):
         super().__init__(*args)
 
     # Starting actors, 64 at a time.
-    def on_start(self, actor, gen):
+    def on_start(self, actor, gen, default=None):
         if actor not in self.actors and len(self.opening) >= LOADED:
             self.to_open[actor] = gen
         else:
-            super().on_start(actor, gen)
+            super().on_start(actor, gen, default)
 
     def open(self, actor, gen, only_if):
         self.opening.add(actor)

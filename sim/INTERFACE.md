@@ -39,19 +39,20 @@ actions = on(actor, event, fields)
 | `opened` | | Once, first |
 | `ask` | `conn`, `call`, `input`, `parent` | A request arrived. `conn` names who waits for the answer |
 | `cancel` | `conn`, `call` | Somebody wants this call to end |
+| `again` | `conn`, `call`, `successor` | A person starts this call again on new code, under the number `successor`. Can come more than once. Optional, like `rest`. A program that does not know it gets `cancel` |
 | `alarm_set` | | The alarm of the last `set_alarm` is stored |
 | `effect` | `call`, `run`, `op` | The computing of this `run` reached its next request. At most once for each `run`, never after `kill` |
 | `committed` | `ticket`, `due` | The transaction happened. `due` for a wait or a request with a deadline, else null |
 | `fenced` | `ticket` | It was refused and **certainly did not happen**: another life, or the saved place has moved |
 | `unknown` | `ticket` | No answer in time, or an error that does not say whether it happened |
-| `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on |
+| `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, and the call must not get the turn (planted `wait_ends_during_its_cancel`) |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
 | `thanks` | `call` | The asker has saved our answer |
 | `forget` | `call` | The time to keep an outcome is over |
 | `image_back` | `call` | The missing image is here now |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
 | `cut` | | That time is over |
-| `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Optional, like `rest`: only sent to a program that says it knows both (`--sleeps`) |
+| `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Optional, like `rest`: only sent to a program that says it knows `rest`, `left` and `again` (`--sleeps`) |
 | `rest` | `now` | Nothing has happened for this actor for a while. `now`: wall time. May be sent at any time, or never. Optional |
 
 Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
@@ -93,24 +94,26 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `waiting` | `wait`, `payload` | `waiting`. The server computes `due` once, saves it, and returns it with `committed` |
 | `outgoing` | `child`, `to`, `input`, `wait`, `payload` | `asking`. The server computes `due` from `wait` once and saves it |
 | `incoming` | `child`, `value`, `fault` | `open`, with `reply`. The payload stays. The fault `deadline` is the asker's own: the time was over. A reply that comes later changes nothing |
-| `ended` | `value` or `fault` | `ended`, payload deleted. If there is no row yet (cancelled before it came), it is made |
+| `ended` | `value` or `fault`, and `successor` after `again` | `ended`, payload deleted. If there is no row yet (cancelled before it came), it is made. With `successor`: the fault is `cancelled`, and the **same transaction** makes the row of the successor, like `accepted`, with the old input and the newest image that can live with the actor's tables |
 | `forgotten` | | `forgotten`: the number stays, everything else goes |
 
 In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, otherwise the row's step is `step` - 1, and a damaged row can only get `ended` with a fault, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
 
 ## What stays with the server
 
-The decisions are only right if the server around them does this. For points 1 to 6 a planted mistake turns the simulator or a model red.
+The decisions are only right if the server around them does this. For points 1 to 8 a planted mistake turns the simulator or a model red.
 
 1. **The start transaction** refuses a placement number older than the last one, raises the life, and reads the rows. If the actor is placed here again under a newer number, forget the old object and start a new life.
 2. **The wake-up** lives outside the actor's database, stays until a server that was started by it has set a new one, and **has a place of its own that no schedule of the application can overwrite**.
 3. **A watchdog**: when the working thread hangs, the thread that reports to the cluster ends the process. Otherwise the cluster keeps the actor there, or puts it back there.
-4. **Images**: continue a call only in the image of its build and only if the payload's format is known here. Otherwise `runnable` is false. Then the call is listed and the alarm stays.
-5. **Deleting an image** needs both: no machine of that build is left, and every actor has closed the build in a transaction that found no open call for it. A build name is never used twice.
-6. **Time.** Every wall time (`due`, `began`, `now`) is the time of the placement service, not of this machine: ask for it with each report, take the middle between asking and hearing, and add the machine's own running time. Start no actor before the first answer. With clocks of their own that are ten minutes apart, machines cut waits short by up to a minute or make them many minutes longer. An alarm is given as "in 60 s", not as a time. Whether Rivet offers its time to a server is open.
-7. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
-8. **Elapsed time** of a call is saved with each commit and never falls.
-9. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+4. **Images** are apart from the server program. The server runs the image that the row names, also an old one, and only if it knows the payload's format. Otherwise `runnable` is false. Then the call is listed and the alarm stays. An image that is only *not fetched yet* is the same until it arrives, then `image_back`.
+5. **The image of a new call** is chosen inside the `accepted` transaction: the default, if it can live with the tables this actor has, otherwise the **newest** image that was written for them. Note that name at each start and accept; a name noted once can belong to an image that is gone (planted `fallback_is_the_oldest_image`). The default comes with every report and with every order to start an actor.
+6. **Changing the actor's tables** for a new image: one transaction asks whether every open call's image can live with the new tables, and makes the change. If one cannot, nothing changes and **the actor starts all the same**, on its old tables. Try again at the next start and at the next accept.
+7. **Deleting an image**: retire it (it is never the default again), wait until every server that gets actors knows a newer default, list all actors, then close the image in each. Closing is one transaction: no open call needs it, it is not the noted image for the tables, and a mark stays that every later accept reads. A sleeping actor must be opened for this. An image name is never used twice.
+8. **Time.** Every wall time (`due`, `began`, `now`) is the time of the placement service, not of this machine: ask for it with each report, take the middle between asking and hearing, and add the machine's own running time. Start no actor before the first answer. With clocks of their own that are ten minutes apart, machines cut waits short by up to a minute or make them many minutes longer. An alarm is given as "in 60 s", not as a time. Whether Rivet offers its time to a server is open.
+9. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
+10. **Elapsed time** of a call is saved with each commit and never falls.
+11. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
 
 ## Plugging in a program
 

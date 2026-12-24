@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 
 import history as H
 
-RULES = ["A%d" % i for i in range(1, 18)]
+RULES = ["A%d" % i for i in range(1, 20)]
 
 
 class Verdict:
@@ -70,7 +70,7 @@ class Judge:
         self.v, self.head, self.lines, self.undisturbed = v, head, lines, undisturbed.get("calls", {})
         self.damaged = {(x["namespace"], x["actor"], x["call"]) for x in lines if x["event"] == "damaged"}
         self.moves = undisturbed.get("moves", [])
-        self.builds = set(final["builds"])
+        self.builds, self.lives = set(final["builds"]), final.get("lives_with", {})
         self.final = {(a["namespace"], a["actor"]): a for a in final["actors"]}
         self.driver = [x for x in lines if x["writer"] == "driver"]
         self.servers, self.journal = defaultdict(list), defaultdict(list)
@@ -231,7 +231,8 @@ class Judge:
             self.v.checked["A6"] += 1
             known = first[key] is not None and asked.get("input_hash") is not None  # a cancel names no input
             if known and asked["input_hash"] != first[key]:
-                if x.get("fault") != "conflict":
+                # Whether the input is another one cannot be read from a damaged row. `damaged` is an error too, and it is the outcome.
+                if x.get("fault") != "conflict" and not (x.get("fault") == "damaged" and key in self.damaged):
                     self.bad("A6", x["call"], "another input under the same number did not get an error", asked, x)
             elif x.get("fault") == "conflict":
                 self.bad("A6", x["call"], "the same input was called another input", asked, x)
@@ -417,6 +418,32 @@ class Judge:
                 if end - t["told_ns"] > t["limit_ns"]:
                     self.bad("A17", None, "%s needed %s ns to give up %s, the limit is %d" % (t["server"], end - t["told_ns"], t["actor"], t["limit_ns"]))
 
+    def A18(self):
+        """No commit of a call on tables that its image cannot use."""
+        for (ns, actor, call), rows in self.calls.items():
+            for x in rows:
+                if "tables" not in x or x["event"] == "forgotten" or x.get("fault") in ("cancelled", "damaged"):
+                    continue
+                self.v.checked["A18"] += 1
+                if x["tables"] not in self.lives[x["build"]]:
+                    self.bad("A18", call, "build %s cannot use tables %s" % (x["build"], x["tables"]), x)
+                    break
+
+    def A19(self):
+        """A call that was started again has one successor, made in the commit that ended it."""
+        for where, rows in self.journal.items():
+            for i, x in enumerate(rows):
+                if x.get("successor"):
+                    self.v.checked["A19"] += 1
+                    after = rows[i + 1] if i + 1 < len(rows) else {}
+                    if x["event"] != "ended" or x.get("fault") != "cancelled" or (after.get("event"), after.get("call"), after.get("restart_of"), after.get("life")) != (
+                            "accepted", x["successor"], x["call"], x["life"]):
+                        self.bad("A19", x["call"], "started again, but its successor was not made in the same commit", x, after)
+                elif x.get("restart_of"):
+                    before = rows[i - 1] if i else {}
+                    if before.get("successor") != x["call"] or before.get("call") != x["restart_of"]:
+                        self.bad("A19", x["restart_of"], "a successor of a call that this commit did not end", x)
+
     def reached(self):
         m = self.v.moments
         if not self.calls:
@@ -426,10 +453,25 @@ class Judge:
                 m.add(x["event"])
             if x["event"] == "damaged":
                 m.add("a damaged row")
+            if x["event"] == "image_deleted":
+                m.add("an old image deleted")
             if x.get("fault") == "gone":
                 m.add("a caller too late for the outcome")
             if x.get("fault") == "conflict":
                 m.add("another input under a used number")
+        for rows in self.journal.values():
+            tables, open_calls = {x["tables"] for x in rows if "tables" in x}, {}
+            if len(tables) > 1:
+                m.add("an actor's tables changed")
+            for x in rows:
+                if x.get("restart_of"):
+                    m.add("a call started again")
+                if x["event"] == "accepted":
+                    open_calls[x["call"]] = x["build"]
+                    if len(set(open_calls.values())) > 1:
+                        m.add("calls of two images open in one actor")
+                elif x["event"] == "ended":
+                    open_calls.pop(x["call"], None)
         repeats = Counter((k[:3], x.get("input_hash")) for k, x in self.sent.items())
         if any(n > 1 for n in repeats.values()):
             m.add("a repeated call")
