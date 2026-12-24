@@ -170,3 +170,11 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 - **A15, replaced:** after a machine said "empty" for an actor, it writes no line for that actor until it starts it again under a new life.
 - **Sleeping:** an actor whose open calls all wait may give its server back, once a wake-up for the earliest due time is confirmed. Until then it accepts nothing. No call may be stranded by this (A1).
 - **Time:** machine clocks can differ. In a simulation with clocks 600 s apart, waits ran up to 56 s short or 1,124 s long on the machines' own clocks, and were right to 3 s on the placement service's time. Whether Rivet offers its time to a server is not known yet.
+
+## Deploys (added 2026-12-24, night)
+
+- **A18** No commit of a call finds tables that the call's program image cannot live with. Ending a call by hand is not a commit of the image.
+- **A19** A call that was started again on new code has exactly one successor, made in the same commit that ended it.
+- **Changing tables:** a change to an actor's tables that an image with open calls cannot live with is refused until those calls have ended or were ended by hand.
+- **The image of a new call** is chosen in the transaction that accepts it: the default image if it can live with the tables this actor has, otherwise the newest image that was written for them.
+- **Deleting an image** (decision 4 above) also waits for every restorable backup that holds calls of that image.
