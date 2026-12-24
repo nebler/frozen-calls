@@ -69,6 +69,19 @@ One run each on a busy machine: it shows that nothing was lost here, not how oft
 
 **Calls with numbers:** `--numbers` for `pool.py` and `load.py`, with a server that has `calls/` in `runner/server.files`. Callers without an answer ask again with the same number; every second one fetches the answer instead.
 
+Ran with the server of `t3/durable-call-idempotency` at 734b2de (row format 5) and this journal, both servers on Linux ARM64, `--deadline 7`:
+
+| Command | Result |
+|---|---|
+| `pool.py --numbers -n 3` | 42 of 42 runs passed; nothing lost, repeated or stranded; every caller got its answer |
+| `pool.py --numbers -n 8 leave commit paused-commit` | 50 of 50 runs passed (with the calm run of each direction) |
+| `load.py --numbers`, 600 s, 10 servers killed, 5 told to leave, 15 joined | 1,200 of 1,200 calls accepted, finished and answered; none lost or repeated; 24 callers asked more than once |
+| `pool.py --numbers commit wait` with `faults/accept-again.patch` | red, as it must be: `wait` breaks A2 and A4 in both directions |
+
+**Open:** in earlier runs, with an older journal, two server processes went silent for good with open calls (two in about 48 runs). It has not come back in the runs above, and the cause is not known.
+
+An error of the table reaches a caller over HTTP with its group and code, but without the metadata `frozen_call`. So `pool.py` takes the code of an error of the group `call` as the mark. A recorded failure has the author's group and code and cannot be told apart this way; no scenario here has one.
+
 **Clean-up:** the scripts stop only processes they started, by number, and delete only temporary folders they made themselves (`mktemp -d`).
 
 ## Rivet's library on Linux for ARM64
