@@ -11,6 +11,7 @@ rk_status j_begin(RT_ *, uint64_t, uint64_t, rk_str, uint64_t, ER_ **);
 rk_status j_tx_execute(RT_ *, uint64_t, rk_str, const rk_sql_value *, size_t, uint64_t, ER_ **);
 rk_status j_commit(RT_ *, uint64_t, uint64_t, ER_ **);
 rk_status j_reply_bytes(RT_ *, uint64_t, rk_bytes, ER_ **);
+rk_status j_shutdown(RT_ *, uint64_t, uint64_t, ER_ **);
 rk_status j_reply_error(RT_ *, uint64_t, rk_str, rk_str, rk_str, rk_str, ER_ **);
 #define rk_cq_wait j_wait
 #define rk_sql_execute j_execute
@@ -20,4 +21,5 @@ rk_status j_reply_error(RT_ *, uint64_t, rk_str, rk_str, rk_str, rk_str, ER_ **)
 #define rk_sql_tx_commit j_commit
 #define rk_reply_bytes j_reply_bytes
 #define rk_reply_error j_reply_error
+#define rk_registry_shutdown j_shutdown
 #endif

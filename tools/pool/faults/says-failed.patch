@@ -1,0 +1,11 @@
+--- a/runner/dispatch.c
++++ b/runner/dispatch.c
+@@ -312,7 +312,7 @@
+         return;
+     case GIVE_UP:
+         fprintf(stderr, "one: the storage does not answer; the actor stops and its saved calls stay\n");
+-        tell_error(k, S("wall"), S("unknown"), S("the storage does not answer: this call may still finish"));
++        tell_error(k, S("wall"), S("failed"), S("the call failed")); // a server that calls a call failed that goes on elsewhere
+         // A start that failed ends the actor by itself.
+         if (k->at != AT_LOAD && k->at != AT_WAKE_UP && !a->stopping) {
+             a->stopping = 1;

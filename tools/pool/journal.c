@@ -1,5 +1,6 @@
 // Between the server, which is not changed, and Rivet: writes the history of history/FORMAT.md.
 //   POOL_SERVER=name  this process in the history     POOL_RUN=id   POOL_SEED=n     one JSON line per event on descriptor POOL_OUT (3)
+//   POOL_STOP=n       this process stands still just before it sends its n-th commit, until somebody lets it go on
 //   POOL_KILL=n       kill this process when Rivet confirms its n-th commit, before the server hears of it
 //
 // Two places of a saved call are read here, as runner/row.c writes them: its build at byte 40, answered or not at byte 64.
@@ -41,7 +42,7 @@ static const char *SETUP[] = {
     "SELECT row, MAX(number), MAX(step) FROM _journal WHERE row IN (SELECT id FROM _frozen) GROUP BY row",
 };
 enum { LAST = sizeof SETUP / sizeof *SETUP - 1 };
-struct actor { uint64_t h; char id[100]; int64_t life; struct actor *next; };
+struct actor { uint64_t h; char id[100]; int64_t life; int open, gone, empty; struct actor *next; }; // open: commits on their way
 struct call { uint64_t k; struct actor *a; char number[80], value[600], table[40]; int64_t row; int op; struct call *next; }; // a request on its way
 struct row { int64_t id, step; char number[80]; struct actor *a; struct row *next; };                                          // a saved call
 struct inv { uint64_t inv, reply; struct actor *a; char number[80]; struct inv *next; };
@@ -82,6 +83,21 @@ static struct row *row_of(int64_t id, struct actor *a) {
     if (!r) r = calloc(1, sizeof *r), r->id = id, r->a = a, r->step = -1, r->next = rows, rows = r;
     return r;
 }
+// "Empty", only of a server that was told to leave: Rivet has ended the actor here and every commit is answered. Rivet can say
+// the first while the second is not true yet. Before that order an actor may end and come back, for example when it sleeps.
+static int leaving;
+static void emptied(struct actor *a) {
+    if (leaving && a && a->gone && !a->open && !a->empty) a->empty = 1, say("emptied", a, 0, -1, 0, 0);
+}
+rk_status j_shutdown(RT *rt, uint64_t registry, uint64_t k, ER **e) {
+    leaving = 1;
+    for (struct actor *a = actors; a; a = a->next) { // what is empty already; only the last life here counts
+        struct actor *newer = actors;
+        while (newer != a && strcmp(newer->id, a->id)) newer = newer->next;
+        newer == a ? emptied(a) : (void)(a->empty = 1);
+    }
+    return rk_registry_shutdown(rt, registry, k, e);
+}
 static struct own *own(int what, struct actor *a) {
     struct own *o = calloc(1, sizeof *o);
     o->what = what, o->a = a, o->next = owns;
@@ -116,11 +132,17 @@ rk_status j_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_value *v, size_
     if (starts(q, "INSERT INTO _frozen")) {
         struct call *c = call_of(k);
         c->op = WAITING, c->a = a, c->row = v[0].integer;
+        rk_status s = rk_sql_execute(rt, ctx, q, v, n, k, e);
+        if (!s) a->open++;
+        return s;
     } else if (starts(q, "DELETE FROM _frozen")) {
         struct own *o = own(ENDED, a);
         rk_bytes b = server_outcome(k);
         o->r = row_of(v[0].integer, a), o->k = k, k = (uint64_t)o;
         read_answer(b.ptr, b.len), strcpy(o->value, said);
+        rk_status s = rk_sql_execute(rt, ctx, q, v, n, k, e);
+        if (!s) a->open++;
+        return s;
     } else if (starts(q, "SELECT id, due, computer FROM _frozen WHERE id = ")) {
         // The server does not know whether its last commit happened. Neither does the journal: it asks its table first.
         struct own *o = own(STEP, a);
@@ -138,6 +160,9 @@ rk_status j_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t n, uin
         struct own *o = own(ENDED, actor_of(ctx));
         o->r = row_of(s[1].params[0].integer, o->a), o->k = k, k = (uint64_t)o;
         snprintf(o->fault, sizeof o->fault, "%.*s", (int)s[0].params[2].bytes.len, (char *)s[0].params[2].bytes.ptr);
+        rk_status r = rk_sql_execute_batch(rt, ctx, s, n, k, e);
+        if (!r) o->a->open++;
+        return r;
     }
     return rk_sql_execute_batch(rt, ctx, s, n, k, e);
 }
@@ -170,7 +195,12 @@ rk_status j_commit(RT *rt, uint64_t tx, uint64_t k, ER **e) {
     c->op = COMMIT;
     if (r->step < 0) strcpy(r->number, c->number);
     say("saving", c->a, r->number, r->step < 0 ? 1 : r->step + 1, 0, 0);
-    return rk_sql_tx_commit(rt, tx, k, e);
+    static int left = -1;
+    if (left < 0) left = atoi(getenv("POOL_STOP") ?: "0");
+    if (left && !--left) raise(SIGSTOP);
+    rk_status s = rk_sql_tx_commit(rt, tx, k, e);
+    if (!s) c->a->open++;
+    return s;
 }
 static struct inv *asked(uint64_t reply) {
     struct inv *i = invs;
@@ -257,6 +287,7 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         }
         c->user_data = o->k; // the end of the server's own migration, a little later than it was
     } else if (o->what == ENDED) {
+        o->a->open--;
         if (o->r->step >= 0 && c->status) say("save_unknown", o->a, o->r->number, o->r->step + 1, 0, 0);
         else if (o->r->step >= 0) say("ended", o->a, o->r->number, ++o->r->step, *o->value ? o->value : 0, *o->fault ? o->fault : 0);
         c->user_data = o->k;
@@ -264,6 +295,7 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         if (q && q->row_count) o->r->step = q->cells[0].kind == RK_SQL_INTEGER ? q->cells[0].integer : -1;
     } else table(rt, o, c);
     int pass = o->what == SET_UP || o->what == ENDED;
+    if (o->what == ENDED) emptied(o->a);
     for (struct own **p = &owns; *p; p = &(*p)->next) if (*p == o) { *p = o->next; break; }
     free(o);
     return pass;
@@ -284,6 +316,7 @@ static int seen(RT *rt, rk_completion *c) {
         }
         if (op == COMMIT || op == WAITING) {
             struct row *r = row_of(k->row, k->a);
+            k->a->open--;
             int first = r->step < 0;
             if (c->status) say("save_unknown", k->a, r->number, first ? 1 : r->step + 1, 0, 0);
             else {
@@ -292,9 +325,11 @@ static int seen(RT *rt, rk_completion *c) {
                 if (first) say("accepted", k->a, r->number, 0, 0, 0);
                 say(op == COMMIT ? "saved" : "waiting", k->a, r->number, r->step, op == COMMIT ? k->value : 0, 0);
             }
+            emptied(k->a);
         }
         return 1;
     }
+    if (c->kind == RK_EV_ACTOR_ENDED && a) a->gone = 1, emptied(a);
     if (c->kind == RK_EV_ACTOR_STARTING) {
         const rk_ev_actor_starting *s = c->payload;
         a = calloc(1, sizeof *a);
