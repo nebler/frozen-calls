@@ -45,7 +45,7 @@ static void print_change(struct change *c) {
     if (c->kind == END) printf(", \"value\": %s, \"fault\": %s", T(c->value), T(c->fault));
     printf("}");
 }
-static void print_row(struct row *r) {
+static void print_row(struct entry *r) {
     printf("{\"step\": %lld, \"input\": %s, \"parent\": %s, \"state\": %s, \"due\": ", (long long)r->step, T(r->input), T(r->parent), STATES[r->state]);
     r->due ? printf("%lld", (long long)r->due) : printf("null");
     printf(", \"value\": %s, \"fault\": %s, \"payload\": %s, \"runnable\": %s, \"reply\": ", T(r->value), T(r->fault), T(r->payload), r->runnable ? "true" : "false");
@@ -57,7 +57,7 @@ static void print_acts(struct decide *d) {
                                        "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty"};
     printf("[");
     int i = 0;
-    for (struct act *a; (a = decide_next(d)); decide_done(a)) {
+    for (struct todo *a; (a = decide_next(d)); decide_done(a)) {
         printf("%s[\"%s\"", i++ ? ", " : "", NAME[a->what]);
         long long n = a->n;
         switch (a->what) {
@@ -84,7 +84,7 @@ static struct decide *new_actor(char *n) {
     char *me = get(n, "me"), *rows = get(n, "rows");
     for (char *p = rows + 1; *p == '{';) {
         char *o = cut(p), *of = get(o, "of"), *child = get(o, "child"), *reply = get(o, "reply"), *r = get(o, "runnable");
-        struct row v = {get(o, "call"), get(o, "input"), get(o, "parent"), .value = get(o, "value"), .fault = get(o, "fault"), .payload = get(o, "payload"),
+        struct entry v = {get(o, "call"), get(o, "input"), get(o, "parent"), .value = get(o, "value"), .fault = get(o, "fault"), .payload = get(o, "payload"),
                         .step = num(o, "step"), .due = num(o, "due"), .state = which(get(o, "state"), STATES), .mine = !strcmp(of, me), .runnable = r && *r == 't'};
         if (child) v.child = get(child, "call"), v.to = get(child, "to"), v.child_input = get(child, "input");
         if (reply) {

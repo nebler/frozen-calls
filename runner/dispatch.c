@@ -9,6 +9,7 @@
 #include "queue.h"
 #include "settings.h"
 #include "store.h"
+#include "../calls/calls.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
@@ -30,7 +31,9 @@ static void tell_outcome(struct call *k) {
 }
 static void conclude(struct call *k) {
     wall_drop(&k->c);
-    if (k->saved)
+    if (k->kept)
+        calls_over(k);
+    else if (k->saved)
         submit(k, AT_RECORD);
     else // nothing was ever written for it
         tell_outcome(k);
@@ -84,7 +87,10 @@ static enum served serve(struct call *k) {
     num(&ans, 0);
     switch (op) {
     case 26:
-        if (k->id)
+        if (k->kept) {
+            frozen(k, 1);
+            calls_write(k);
+        } else if (k->id)
             submit(k, AT_BEGIN);
         else if (send_statement(k)) // answered here: an actor that repeats it must not make this stack grow
             return ANSWERED;
@@ -108,7 +114,10 @@ static enum served serve(struct call *k) {
             return WAITING;
         }
         k->due = wallclock() + ns;
-        if (k->id && ns > 100000000)
+        if (k->kept && ns > 100000000) {
+            frozen(k, 1);
+            calls_wait(k);
+        } else if (k->id && ns > 100000000)
             submit(k, AT_SAVE_WAIT);
         else
             wait_until(k, k->due, 0);
@@ -128,7 +137,7 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     }
 }
-static void go(struct call *k, const char *in, size_t n) {
+void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     frozen(k, 0);
     for (int asked = 1;; asked++) {
@@ -232,7 +241,7 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
     return q->row_count < set.page;
 }
 // The computers that were frozen when this actor last ran, continued where they were.
-static void continue_all(struct actor *a) {
+void started(struct actor *a) {
     for (struct call *k = a->all, *n; k; k = n) {
         n = k->sister;
         if (!k->held)
@@ -272,7 +281,11 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             submit(k, x.place);
         return;
     case DO_ANSWER:
-        answer(k);
+        if (k->job) {
+            drop(k);
+            calls_job(a, 1);
+        } else
+            answer(k);
         return;
     case DO_SLEEP:
         wait_until(k, k->due, 0);
@@ -285,8 +298,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             submit(k, AT_LOAD);
             return;
         }
-        rk_reply_unit(rt, k->reply, 0);
-        continue_all(a);
+        calls_opening(a, k->reply);
         drop(k);
         return;
     case DO_FORGET:
@@ -318,6 +330,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             a->stopping = 1;
             rk_actor_ctx_stop_with_error(rt, a->h, S("the storage does not answer"), 0);
         }
+        if (k->job)
+            calls_job(a, 0);
         drop(k);
         return;
     }
@@ -328,6 +342,8 @@ static void completed(struct call *k, const rk_completion *c) {
     if (k->dead) {
         if (k->at == AT_BEGIN && !c->status)
             rk_sql_tx_release(rt, o->handle, 0);
+        if (k->tx && !k->a->ended) // the actor goes on without this call
+            rk_sql_tx_rollback(rt, k->tx, 0, 0);
         drop(k);
         return;
     }
@@ -338,6 +354,10 @@ static void completed(struct call *k, const rk_completion *c) {
         }
         k->mig++;
         migrate(k);
+        return;
+    }
+    if (k->kept) {
+        calls_written(k, c);
         return;
     }
     enum event e = store_event(c, k->at);
@@ -363,14 +383,32 @@ static void woken(struct actor *a, const rk_completion *c) {
         rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel)
         rk_cancel_token_release(rt, c->cancel, 0);
-    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up != THERE)
+    calls_woken(a);
+    // Also when this server did not make the job itself: then an earlier one did.
+    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING || calls_open(a))
         return;
     a->wake_up = LEAVING;
     submit(newcall(a, 0), AT_NO_WAKE_UP);
 }
+void need_job(struct actor *a) {
+    if (a->ended || a->stopping || a->wake_up == THERE) {
+        calls_job(a, a->wake_up == THERE);
+        return;
+    }
+    struct call *k = newcall(a, 0);
+    k->job = 1;
+    if (a->wake_up == REMOVED)
+        submit(k, AT_WAKE_UP_AGAIN);
+    else
+        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+}
 void event(const rk_completion *c) {
     struct actor *a = c->actor ? *find(c->actor) : 0;
     if (c->kind == RK_EV_OP_COMPLETE) {
+        if (c->user_data & 1) {
+            calls_done(c);
+            return;
+        }
         struct call *k = (void *)c->user_data;
         if (!k)
             return;
@@ -399,10 +437,12 @@ void event(const rk_completion *c) {
         const rk_ev_action *v = c->payload;
         if (v->conn)
             rk_conn_release(rt, v->conn, 0);
-        if (durable && v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
+        if (v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
             woken(a, c);
             return;
         }
+        if (calls_action(c, a, v))
+            return;
         struct call *k = newcall(a, c->reply);
         k->inv = c->invocation;
         k->cancel = c->cancel;
@@ -432,19 +472,20 @@ void event(const rk_completion *c) {
         return;
     }
     if (c->kind == RK_EV_ON_WAKE && a) {
-        if (durable && owner_ask(rt, a->h, &a->owner)) { // a start that fails is tried again
+        if (owner_ask(rt, a->h, &a->owner)) { // a start that fails is tried again
             fprintf(stderr, "one: Rivet cannot name the actor yet: it does not start\n");
             rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"), (rk_str){0},
                            0);
         } else if (durable) // ready when its saved calls are known
             submit(newcall(a, c->reply), AT_WAKE_UP);
         else
-            rk_reply_unit(rt, c->reply, 0);
+            calls_opening(a, c->reply);
         return;
     }
     if (c->kind == RK_EV_ACTOR_ENDED && a) { // its calls stop here; what is saved may go on elsewhere
         a->ended = 1;
         a->calls++; // keeps `a` until the last one is let go
+        calls_closing(a);
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
             drop(k);
@@ -468,6 +509,10 @@ void run_some(void) {
     u t = wallclock();
     struct call *k;
     for (int i = 0; i < 64 && (k = due(t)); i++) {
+        if (k->kept && k->at == AT_SLEEP) {
+            calls_due(k);
+            continue;
+        }
         if (k->again) {
             submit(k, k->at);
             continue;

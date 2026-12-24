@@ -285,14 +285,14 @@ def m_fetch():
                 if s.heard(a.number) and any(not l.get("fault") for l in s.heard(a.number)): bad.append("an answer that was heard cannot be fetched")
             elif len(set(x)) != 1 or x[0] == "refused" or len(x) < 2: bad.append("the answer cannot be fetched after a restart")
         return bad
-    return [(k,) for k in range(1, n + 1)], play, ["a stop between commit and reply", "a call finished that nobody heard"]
+    return [(k,) for k in range(1, n + 1)], play, ["a stop between commit and reply"]
 
 
 FAILS = {
     "bug": [job("n-1", "a", 1, "bug"), job("n-2", "b", 3, "fine"), job("n-3", "c", 3, "bug")],
     "refuse": [job("n-1", "a", 2, "refuse"), job("n-2", "b", 3, "fine"), job("n-3", "c", 3, "refuse")],
     "endless": [job("n-1", "a", 1, "endless"), job("n-2", "b", 3, "fine")]}
-REASON = {"bug": "user.actor_crashed: the actor crashed in its own computer", "refuse": "user.no_money: the account is empty", "endless": "user.actor_crashed: the actor computed for more than a second"}
+REASON = {"bug": "user.actor_crashed: the actor crashed in its own computer", "refuse": "user.no_money: the account is empty", "endless": "user.actor_crashed: the call used up its computing time"}
 
 
 def m_fails():
@@ -352,7 +352,9 @@ def m_nobody():
     def play(s, k, k2, asks=ORDERS):
         s.run(again(s, asks), k)
         if k2: s.run([], k2)
+        idle = not [r for r in rows(s) if r[1] == 0]  # nothing is open: the job wakes the actor for nothing, and may do so only once
         s.run([], SETTLE=1); jobs = int(s.log["jobs"]); bad = []
+        if idle and s.ticks > 1: bad.append("the job woke an actor with nothing to do more than once")
         db = sqlite3.connect(s.f + "/db")
         table = db.execute("SELECT 1 FROM sqlite_master WHERE name = '_calls'").fetchall()
         nothing = not (table and db.execute("SELECT 1 FROM _calls").fetchall())
@@ -413,15 +415,29 @@ def counts(s):
     return dict(out)
 
 
+def forge(db, number):
+    """Breaks the place of a call and puts a right seal on it, as an actor could that writes to its own table."""
+    cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended".split(", ")
+    row = list(db.execute(f"SELECT {', '.join(cols)} FROM _calls WHERE number = ?", (number,)).fetchone())
+    place = bytearray(row[6]); place[104:108] = b"\xff\xff\xff\x7f"; row[6] = bytes(place)  # the first change now lies far outside the computer
+    b = b""
+    for c, v in zip(cols, row):
+        if c in ("state", "step", "due", "life", "accepted", "saved", "ended"): b += v.to_bytes(8, "little")
+        else: t = v.encode() if isinstance(v, str) else v or b""; b += len(t).to_bytes(8, "little") + t
+    db.execute("UPDATE _calls SET place = ?, seal = ? WHERE number = ?", (row[6], hashlib.sha256(b).digest(), number))
+
+
 def m_damaged():
-    n, _, known, _ = undisturbed(ORDERS); fields = ("place", "due", "step", "input")
+    n, _, known, _ = undisturbed(ORDERS); fields = ("place", "due", "step", "input", "forged")
     def play(s, k, field):
         s.run(again(s, ORDERS), k); before = counts(s); open_ = [r for r in rows(s) if r[1] == 0]
         if not open_:
             s.run(again(s, ORDERS), SETTLE=1); return s.judge(ORDERS, plain=known)
         hit = open_[k % len(open_)][0]; db = sqlite3.connect(s.f + "/db")
         # Written past the triggers of the stand-in, which belong to the server's connection.
-        if field in ("place", "input"):
+        if field == "forged" and not db.execute("SELECT step FROM _calls WHERE number = ?", (hit,)).fetchone()[0]: field = "place"  # before its first save a call has no computer
+        if field == "forged": forge(db, hit)
+        elif field in ("place", "input"):
             b = bytearray(db.execute(f"SELECT {field} FROM _calls WHERE number = ?", (hit,)).fetchone()[0]); b[len(b) * (k % 7) // 7] ^= 1 << k % 8
             db.execute(f"UPDATE _calls SET {field} = ? WHERE number = ?", (bytes(b), hit))
         else: db.execute(f"UPDATE _calls SET {field} = {field} + 1 WHERE number = ?", (hit,))

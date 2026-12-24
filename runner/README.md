@@ -14,6 +14,7 @@
 | `queue.c` | who runs next. Knows no clock |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |
+| `../calls/` | calls with a number of their caller: one recorded answer for as many requests as you like |
 | `wall.c`, `kernel.c`, `boot.S`, `link.ld` | the computers |
 
 ## Settings
@@ -45,7 +46,7 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 
 `_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`format`, `other_namespace`, `other_actor`, `other_build`) stays as it is. A damaged one ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. There is no checksum: damage that still makes a possible row goes unnoticed. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
 
-Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls. When it fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not.
+Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls, or before the first call with a number is accepted. When it fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not.
 
 ## Tests
 

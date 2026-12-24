@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include "life.h"
 #include "queue.h"
+#include "../calls/calls.h"
 rk_runtime *rt;
 struct counters count;
 static struct actor *tab[1 << 16];
@@ -24,6 +25,7 @@ void actor_gone(struct actor *a) {
         struct actor **p = find(a->h);
         *p = a->next;
         rk_actor_ctx_release(rt, a->h, 0);
+        free(a->table);
         free(a);
     }
 }

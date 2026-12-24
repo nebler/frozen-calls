@@ -6,4 +6,7 @@ extern struct type types[MAX_TYPES]; // the kinds of actor in the image
 extern int ntypes;
 extern int durable; // calls are saved
 void event(const rk_completion *);
+void go(struct call *, const char *in, size_t n); // lets its computer go on. The call can be over and gone after this
+void need_job(struct actor *);                    // answers with calls_job
+void started(struct actor *);                     // Rivet knows that the actor has started: its saved calls go on
 void run_some(void); // calls whose time has come, and one that is ready

@@ -8,6 +8,7 @@
 #include "clock.h"
 #include "dispatch.h"
 #include "queue.h"
+#include "../calls/calls.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -55,13 +56,14 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 2, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 6, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "
                               "computer BLOB NOT NULL)");
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_failed (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, "
                               "code TEXT NOT NULL, message TEXT NOT NULL)");
+        calls_tables(t);
         for (u h = rn(&r); h--;)
             rt_(&r);
         rk_actor_config c = {.has_database = true,

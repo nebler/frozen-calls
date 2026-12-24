@@ -5,11 +5,12 @@ A caller gives a call a number and may send it as often as it likes. The work is
 | File | What it is |
 |---|---|
 | `decide.c`, `decide.h` | The decisions, without input or output. The C counterpart of `sim/decisions.py` |
-| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface |
-| `wake.c` | The repeating job that wakes an actor with open calls |
-| `patches/hooks.patch` | Where `runner/server.c` calls the shell. `build.sh` applies it to a copy; `runner/` is unchanged |
+| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface and the parts of `runner/`: `store.c` sends the statements, `row.c` writes and checks a place, `owner.c` says whose it is |
 | `client.mjs` | The caller's side |
 | `pipe.c` | `decide.c` as a program that the simulator can ask |
+| `linux/` | what `runner/wall.c` takes from macOS, for `build.sh` on Linux |
+
+`runner/dispatch.c` hands a request with a number to `calls_action`. After that the call runs like any other, except that its statements, its long waits and its end go to the table (`calls.h`).
 
 ## What a caller and an author see
 
@@ -26,6 +27,7 @@ An error from the table carries `{"frozen_call": word}` as metadata. An error **
 | `gone` | `call.gone` | the call has ended and its answer is no longer kept |
 | `refused` | `call.refused` | this actor is a copy and inherited the number |
 | `not_found` | `call.not_found` | only when fetching: no such call here |
+| `too_large` | `call.too_large` | input over 65,472 bytes; nothing was run |
 | `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes |
 | `running`, `unknown` | `call.running`, `call.unknown` | not known now; ask again |
 
@@ -41,15 +43,15 @@ A call without a number works as before and has none of these promises.
 |---|---|
 | `number` | primary key |
 | `input` | SHA-256 over the action's name and the bytes of its first argument. The same bytes are the same input |
-| `owner` | SHA-256 over namespace and actor ID. A copy has another one |
+| `owner` | namespace and actor, as in `runner/owner.c`. A copy has another one |
 | `state` | 0 open, 1 answered, 2 failed, 3 forgotten |
 | `step` | how many saves the call has behind it |
 | `due` | when a wait ends, or 0 |
-| `place` | the frozen computer and what it gets when it goes on. Empty once the call has ended |
+| `place` | the frozen computer and what it gets when it goes on, in the form of `runner/row.c`. Before the first save: the input. Empty once the call has ended |
 | `answer`, `fault_group`, `fault_code`, `fault_message` | the outcome |
 | `life`, `build` | who wrote the row; the program image that can continue it |
-| `accepted`, `saved`, `ended`, `elapsed` | times. `elapsed` is what the call's own clock has seen and never falls |
-| `seal` | SHA-256 over all other columns: notices damage, does not protect from an attacker |
+| `accepted`, `saved`, `ended` | times of day |
+| `seal` | SHA-256 over all other columns: notices damage. An actor that writes to its own table can forge it, so the place is checked as well |
 
 ## Transitions
 
@@ -75,24 +77,26 @@ To know whether a write is the last one, a copy of the frozen computer runs on i
 
 ## Waking up
 
-Rivet does not start the actors of a lost server by itself. A repeating job named `_frozen_wake` (every 15 s, `CALL_WAKE_MS`, at least 5 s) is set and confirmed **before** the first accept or save. It is removed only when it fires and finds nothing open, nothing in memory and no commit in doubt. While the removal is on its way, whoever needs the job waits until it is set again. This also covers saved calls without a number (`DURABLE=1`).
+Rivet does not start the actors of a lost server by itself. The runner's repeating job `_frozen` (`FROZEN_WAKE_MS`) serves both kinds of saved calls. For the table it is set and confirmed **before** the first accept. It is removed only when it fires and finds nothing open, nothing in memory and no commit in doubt. While the removal is on its way, whoever needs the job waits until it is set again.
+
+If seven commits or starts in a row stay without a clear answer, the actor stops, because Rivet closes a database for good after some errors. Its open calls keep the job, so it starts again.
 
 ## Limits
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
-- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken every 15 s. Nothing here ends such a call yet.
+- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet.
 - `cancel` and requests between actors exist in `decide.c`, but the shell does not offer them.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing.
 - An older server ignores the number and runs the call each time.
 
 ## Tests
 
-    calls/build.sh                    the server against the stand-in for Rivet
+    calls/build.sh                    the server of runner/server.files against the stand-in for Rivet
     tests/calls/image.sh              the test program (KIT=Rivet's Blood kit)
     tests/calls/run.py                every mode; they are described in its first lines
     tests/calls/planted.py            removes each check once; a test must turn red
-    tests/calls/old.sh normal         the older modes for calls without a number
+    OUT=build/bin/everypoint STANDIN=tests/everypoint/rivet.c calls/build.sh    the same server for tests/everypoint
     node tests/calls/client.mjs       the client, with planted faults
     cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide
 

@@ -11,13 +11,13 @@ static void put(char **to, str s) { char *n = dup(s); free(*to); *to = n; }
 
 // ---- rows
 static unsigned bucket(str s) { unsigned h = 5381; while (*s) h = h * 33 ^ (unsigned char)*s++; return h & 255; }
-struct row *decide_find(struct decide *d, str call) {
-    struct row *r = d->by[bucket(call)];
+struct entry *decide_find(struct decide *d, str call) {
+    struct entry *r = d->by[bucket(call)];
     while (r && strcmp(r->call, call)) r = r->same;
     return r;
 }
-struct row *decide_row(struct decide *d, struct row v) {
-    struct row *r = malloc(sizeof *r);
+struct entry *decide_row(struct decide *d, struct entry v) {
+    struct entry *r = malloc(sizeof *r);
     *r = v;
     char **t = &r->call;
     for (int i = 0; i < 11; i++) t[i] = dup(t[i]);
@@ -25,26 +25,26 @@ struct row *decide_row(struct decide *d, struct row v) {
     r->same = d->by[bucket(r->call)], d->by[bucket(r->call)] = r;
     return r;
 }
-static void row_free(struct row *r) { char **t = &r->call; for (int i = 0; i < 11; i++) free(t[i]); free(r); }
-static bool over(struct row *r) { return r->state == ENDED || r->state == FORGOTTEN; }
+static void row_free(struct entry *r) { char **t = &r->call; for (int i = 0; i < 11; i++) free(t[i]); free(r); }
+static bool over(struct entry *r) { return r->state == ENDED || r->state == FORGOTTEN; }
 
 // ---- changes, actions, lists
 static struct change copy(struct change c) { char **t = &c.call; for (int i = 0; i < 8; i++) t[i] = dup(t[i]); return c; }
 static void clear(struct change *c) { char **t = &c->call; for (int i = 0; i < 8; i++) free(t[i]); memset(c, 0, sizeof *c); }
-static void act(struct decide *d, struct act a) {
-    struct act *n = malloc(sizeof *n);
+static void act(struct decide *d, struct todo a) {
+    struct todo *n = malloc(sizeof *n);
     *n = a, n->next = 0;
     char **t = &n->conn;
     for (int i = 0; i < 7; i++) t[i] = dup(t[i]);
     n->c = copy(a.c), *d->acts_end = n, d->acts_end = &n->next;
 }
-#define ACT(...) act(d, (struct act){__VA_ARGS__})
-struct act *decide_next(struct decide *d) {
-    struct act *a = d->acts;
+#define ACT(...) act(d, (struct todo){__VA_ARGS__})
+struct todo *decide_next(struct decide *d) {
+    struct todo *a = d->acts;
     if (a && !(d->acts = a->next)) d->acts_end = &d->acts;
     return a;
 }
-void decide_done(struct act *a) { char **t = &a->conn; for (int i = 0; i < 7; i++) free(t[i]); clear(&a->c); free(a); }
+void decide_done(struct todo *a) { char **t = &a->conn; for (int i = 0; i < 7; i++) free(t[i]); clear(&a->c); free(a); }
 static void add(struct pair **l, str conn, str call, str input, str parent) {
     struct pair *n = malloc(sizeof *n);
     *n = (struct pair){dup(conn), dup(call), dup(input), dup(parent), 0};
@@ -68,18 +68,18 @@ struct decide *decide_new(void) {
     return d;
 }
 void decide_free(struct decide *d) {
-    for (struct row *r = d->rows, *n; r; r = n) n = r->next, row_free(r);
-    for (struct act *a; (a = decide_next(d));) decide_done(a);
+    for (struct entry *r = d->rows, *n; r; r = n) n = r->next, row_free(r);
+    for (struct todo *a; (a = decide_next(d));) decide_done(a);
     for (struct job *j = d->queue, *n; j; j = n) n = j->next, clear(&j->c), free(j);
     struct pair **l[] = {&d->ready, &d->waiting, &d->held}, *p;
     for (int i = 0; i < 3; i++) while ((p = take(l[i], 0))) drop(p);
     clear(&d->flight), free(d->running), free(d);
 }
 void decide_drop(struct decide *d, str call) {
-    struct row **p = &d->rows, **s = &d->by[bucket(call)];
+    struct entry **p = &d->rows, **s = &d->by[bucket(call)];
     while (*p && strcmp((*p)->call, call)) p = &(*p)->next;
     if (!*p || (!over(*p) && (*p)->mine)) return;
-    struct row *r = *p;
+    struct entry *r = *p;
     if (!(*p = r->next)) d->rows_end = p;
     while (*s != r) s = &(*s)->same;
     *s = r->same, row_free(r);
@@ -107,7 +107,7 @@ static void change(struct decide *d, struct change c) {
 }
 static bool is_running(struct decide *d, str call) { return d->running && !strcmp(d->running, call); }
 static void stop_running(struct decide *d) { free(d->running), d->running = 0; }
-static void start(struct decide *d, struct row *r) {
+static void start(struct decide *d, struct entry *r) {
     put(&d->running, r->call);
     ACT(A_RUN, ++d->run, .call = r->call, .row = r);
 }
@@ -139,13 +139,13 @@ static void go_on(struct decide *d) {
         start(d, decide_find(d, p->call)), drop(p);
     }
     if (d->alarm != SET || d->running || d->ticket || d->held) return;
-    for (struct row *r = d->rows; r; r = r->next) if (r->mine && !over(r) && (r->state != DAMAGED || decide_ends_damaged)) return;
+    for (struct entry *r = d->rows; r; r = r->next) if (r->mine && !over(r) && (r->state != DAMAGED || decide_ends_damaged)) return;
     d->alarm = NO_ALARM;
     ACT(A_DROP_ALARM); // H: Retire. Only now: nothing is open, and no commit is in doubt in this life
 }
 
 // ---- the start of a life: every open call goes on from its row, asked for or not. T: Load, H: Start
-static void take_up(struct decide *d, struct row *r) {
+static void take_up(struct decide *d, struct entry *r) {
     if (r->state == ASKING) ACT(A_REQUEST, .call = r->call, .child = r->child, .to = r->to, .input = r->child_input);
     else if (r->state == ENDED) { if (!r->parent) ACT(A_FORGET_AT, .call = r->call); }
     else if (!r->runnable) return; // the image of its build is gone: it stays, is listed, and keeps the alarm
@@ -154,9 +154,9 @@ static void take_up(struct decide *d, struct row *r) {
 }
 static void ask_alarm(struct decide *d) { if (d->alarm == NO_ALARM) d->alarm = ASKED, ACT(A_SET_ALARM); }
 void on_opened(struct decide *d) {
-    for (struct row *r = d->rows; r; r = r->next) if (r->mine && !over(r)) ask_alarm(d);
+    for (struct entry *r = d->rows; r; r = r->next) if (r->mine && !over(r)) ask_alarm(d);
     if (decide_always_alarm) ask_alarm(d);
-    for (struct row *r = d->rows; r; r = r->next) {
+    for (struct entry *r = d->rows; r; r = r->next) {
         if (!r->mine) continue; // a copy of an actor stands still for what it inherited
         if (r->state != DAMAGED) { take_up(d, r); continue; }
         ACT(A_REFUSE_ROW, .call = r->call);
@@ -165,7 +165,7 @@ void on_opened(struct decide *d) {
     go_on(d);
 }
 void on_image_back(struct decide *d, str call) {
-    struct row *r = decide_find(d, call);
+    struct entry *r = decide_find(d, call);
     if (d->over || !r || r->runnable) return;
     r->runnable = true;
     if ((r->state == OPEN || r->state == WAITING) && r->mine && !d->draining) take_up(d, r), go_on(d);
@@ -179,7 +179,7 @@ static void accept_held(struct decide *d) { // first the alarm, then the row: H:
 }
 static void ask(struct decide *d, str conn, str call, str input, str parent) { // T: Arrive
     if (d->draining) { ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call); return; }
-    struct row *r = decide_find(d, call);
+    struct entry *r = decide_find(d, call);
     if (!r) {
         add(&d->held, conn, call, input, parent);
         ask_alarm(d), accept_held(d);
@@ -198,7 +198,7 @@ void on_ask(struct decide *d, str conn, str call, str input, str parent) {
     else ask(d, conn, call, input, parent);
 }
 void on_cancel(struct decide *d, str conn, str call) { // T: Cancel
-    struct row *r = decide_find(d, call);
+    struct entry *r = decide_find(d, call);
     if (!d->over && r && r->state == ENDED) SAY(r->value, r->fault);
     else if (!d->over && r && r->state == FORGOTTEN) SAY(0, GONE_FAULT);
     else if (d->over || (r && (r->state == DAMAGED || !r->mine)) || d->draining || d->ticket || d->queue || d->alarm != SET) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call);
@@ -231,8 +231,8 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
     if (d->over || d->ticket != ticket) return;
     struct change c = d->flight;
     memset(&d->flight, 0, sizeof c), d->ticket = 0;
-    struct row *r = decide_find(d, c.call);
-    if (!r) r = decide_row(d, (struct row){c.call, c.input, c.parent, .state = OPEN, .mine = true, .runnable = true});
+    struct entry *r = decide_find(d, c.call);
+    if (!r) r = decide_row(d, (struct entry){c.call, c.input, c.parent, .state = OPEN, .mine = true, .runnable = true});
     if (c.kind == ACCEPTED) {
         add(&d->ready, 0, c.call, 0, 0);
         ask_again(d, c.call);
@@ -264,7 +264,7 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
     }
     clear(&c), go_on(d);
 }
-void on_found(struct decide *d, int64_t ticket, struct row v) { // T: Arrive at a row that is there. Look and insert were one transaction
+void on_found(struct decide *d, int64_t ticket, struct entry v) { // T: Arrive at a row that is there. Look and insert were one transaction
     if (d->over || d->ticket != ticket) return;
     d->ticket = 0, clear(&d->flight);
     if (v.state == DAMAGED) { // a finished row that cannot be read. Its outcome was told once, so no other may be recorded
@@ -273,7 +273,7 @@ void on_found(struct decide *d, int64_t ticket, struct row v) { // T: Arrive at 
         go_on(d);
         return;
     }
-    struct row *r = decide_find(d, v.call);
+    struct entry *r = decide_find(d, v.call);
     if (!r) r = decide_row(d, v), r->mine && !over(r) && r->state != DAMAGED ? take_up(d, r) : (void)0;
     ask_again(d, r->call), go_on(d);
 }
@@ -284,17 +284,17 @@ void on_unknown(struct decide *d, int64_t ticket) { // it may have happened, or 
 
 // ---- time, answers of other actors, forgetting, leaving
 void on_due(struct decide *d, str call) {
-    struct row *r = decide_find(d, call);
+    struct entry *r = decide_find(d, call);
     if (d->over || !r || r->state != WAITING || !r->runnable || d->draining || has(d->ready, call, 0)) return;
     add(&d->ready, 0, call, 0, 0), go_on(d);
 }
 void on_answer(struct decide *d, str call, str child, str value, str fault) {
-    struct row *r = decide_find(d, call);
+    struct entry *r = decide_find(d, call);
     if (!d->over && r && r->state == ASKING && same(r->child, child) && !d->draining && !coming(d, call))
         change(d, (struct change){INCOMING, (char *)call, .child = (char *)child, .value = (char *)value, .fault = (char *)fault, .step = r->step + 1});
 }
 void on_forget(struct decide *d, str call) { // T: Forget. The answer goes, the number stays
-    struct row *r = decide_find(d, call);
+    struct entry *r = decide_find(d, call);
     if (!d->over && r && r->state == ENDED && r->mine && !d->draining && !coming(d, call)) change(d, (struct change){FORGET, (char *)call, .step = r->step + 1});
 }
 void on_thanks(struct decide *d, str call) { on_forget(d, call); }

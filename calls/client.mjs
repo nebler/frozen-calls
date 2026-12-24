@@ -12,7 +12,7 @@ class CallError extends Error {
 }
 /** The call ran and failed. This is recorded and final; its earlier writes stay. */
 export class CallFailed extends CallError {}
-/** Nothing was run for this request. `code`: conflict, gone, refused, not_found or bad_number. */
+/** Nothing was run for this request. `code`: conflict, gone, refused, not_found, too_large or bad_number. */
 export class CallRefused extends CallError {}
 /** The time is up and the outcome is not known. It may have happened: ask again with `number`. */
 export class CallUnknown extends CallError {}
