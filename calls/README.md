@@ -90,10 +90,10 @@ Rivet does not start the actors of a lost server by itself. A repeating job name
 
     calls/build.sh                    the server against the stand-in for Rivet
     tests/calls/image.sh              the test program (KIT=Rivet's Blood kit)
-    tests/calls/run.py                every mode; run.py --help is its first lines
+    tests/calls/run.py                every mode; they are described in its first lines
     tests/calls/planted.py            removes each check once; a test must turn red
     tests/calls/old.sh normal         the older modes for calls without a number
     node tests/calls/client.mjs       the client, with planted faults
-    sim/run.py --decisions build/bin/decide
+    cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide
 
 The stand-in is not Rivet. Nothing here has run on Rivet's real engine yet.
