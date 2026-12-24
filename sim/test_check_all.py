@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The gate must be red for every way in which a part can go wrong, also for the quiet ones."""
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -52,6 +53,17 @@ class Gate(unittest.TestCase):
             time.sleep(0.4)
             self.assertEqual(size, os.path.getsize(mark), "the child of the part still runs")
 
+    def test_a_gate_that_is_stopped_names_the_part(self):
+        code = "import sys; sys.path.insert(0, %r)\nfrom check_all import *\nstop_when_told()\nrun_all([Part('slow', 60, 'x', 'sleep', '60'), Part('later', 60, 'x', 'sleep', '60')], 1, sys.argv[1])"
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.Popen([sys.executable, "-c", code % os.path.dirname(os.path.abspath(__file__)), d], stdout=subprocess.PIPE, text=True)
+            time.sleep(1)
+            p.terminate()
+            text = p.communicate(timeout=10)[0]
+        self.assertEqual(p.returncode, 1)
+        self.assertRegex(text, "FAILED +slow .*still ran")
+        self.assertRegex(text, "RED: .*Not run: later")
+
     def test_a_command_that_is_not_there(self):
         good, text = self.gate(self.fine, Part("missing", 20, "x", "/no/such/program"))
         self.assertFalse(good, text)
@@ -76,7 +88,7 @@ class Gate(unittest.TestCase):
                 if os.path.exists(os.path.join(ROOT, "model", model, model + "_tests.blood")):
                     found = {n for n in names if n.startswith("model-" + model)}
                     self.assertTrue("model-" + model in found or {"model-%s-%s" % (model, x) for x in ("proof", "planted")} <= found
-                                    or model == "handover" and len(found) >= 6, (model, found))
+                                    or model == "handover" and len(found) >= 3, (model, found))
         self.assertIn("model-handover-only-our-life", names)
 
 

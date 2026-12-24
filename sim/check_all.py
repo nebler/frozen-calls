@@ -58,14 +58,14 @@ def parts(full):
     ]
     out += [Part("sim-" + s, 900 if full else 300, r"seeds 1 to %s: %s pass, 0 broken, 0 do not count" % (seeds[s], seeds[s]), PY, sim + "/run.py", s, "--seeds", seeds[s], "--jobs", "1")
             for s in run.SCENARIOS]
-    out += [Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py", *([] if full else ["--seeds", "2"])),
-            Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
+    out += [Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
             Part("sim-wake-table", 300, r"^as proved: every good way strands nothing", PY, sim + "/wake.py", "--seeds", "30" if full else "5", "--jobs", "1"),
-            Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", "busy", "query", "sparse"),
+            Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", *(["busy", "query", "sparse"] if full else ["busy"])),
             Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--only-planted", "--jobs", "1"),
             Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
             Part("planted-in-models-listed", 30, r"^[1-9]\d* planted mistakes in the models, all listed", PY, planted, "--listed")]
-    model, slow = os.path.join(ROOT, "model", "run.sh"), ("handover:only our life", "handover:only the storage", "handover:refused only")
+    model, slow = os.path.join(ROOT, "model", "run.sh"), ("handover:only our life", "handover:only the storage", "handover:refused only",
+                                                                    "handover:short notice", "handover:reply is lost", "handover:same machine")
     models = subprocess.run([model, "--list"], capture_output=True, text=True, check=True).stdout.splitlines()
     assert all(m in models for m in slow), "the slow proofs have other names now"
     if not full:  # both parts of a small model at once: most of their time goes into compiling
@@ -74,6 +74,7 @@ def parts(full):
     out += [Part("model-" + m.replace(" ", "-").replace(":", "-"), 300, r"executed=[1-9]\d* passed=[1-9]\d* failed=0 skipped=0", model, m, needs=blood)
             for m in models if full or m not in slow]
     if full:
+        out.append(Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py"))
         out += [Part("sim-new-seeds-" + s, 3000, r"0 broken, 0 do not count", PY, sim + "/run.py", s, "--first", str(day * 1000), "--seeds", "1000", "--jobs", "1")
                 for s in run.SCENARIOS]
         out.append(Part("sim-measure", 900, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5", "--jobs", "1"))
@@ -95,14 +96,14 @@ def run_part(p, logs=LOGS):
     with open(log, "w") as f:
         # A session of its own, so that everything the part has started ends with it.
         process = subprocess.Popen(p.command, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
-        RUNNING.add(process)
+        RUNNING[process] = (p.name, began)
         try:
             code = process.wait(p.seconds)
         except subprocess.TimeoutExpired:
             code = None
         finally:
             stop(process)
-            RUNNING.discard(process)
+            RUNNING.pop(process, None)
     took = time.time() - began
     with open(log, errors="replace") as f:
         text = f.read()
@@ -118,7 +119,7 @@ def run_part(p, logs=LOGS):
     return "ok", took, (found[0].group(0).splitlines()[-1].strip() if not times else "%d lines as they must be" % times)[:90]
 
 
-RUNNING = set()
+RUNNING = {}  # process: name of its part, when it began
 
 
 def stop(process):
@@ -144,9 +145,12 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
                 say("%-7s %-34s %5.0f s  %s" % (word, p.name, took, text))
         except KeyboardInterrupt:
             pool.shutdown(wait=False, cancel_futures=True)
-            for process in list(RUNNING):
+            for process, (name, since) in list(RUNNING.items()):
                 stop(process)
-            raise
+                say("FAILED  %-34s %5.0f s  still ran when the gate was stopped from outside" % (name, time.time() - since))
+            missing = [p.name for p in todo if p.name not in results and p.name not in {n for n, _ in RUNNING.values()}]
+            say("RED: stopped from outside. Not run: %s" % (", ".join(missing) or "none"))
+            os._exit(1)
     for p in todo:
         if p.name not in results:
             results[p.name] = ("FAILED", 0, "no result")
@@ -158,6 +162,11 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
     return good
 
 
+def stop_when_told():
+    """`timeout 300 ./check.sh` ends with the names of the parts that were still running."""
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("names", nargs="*", help="only the parts whose name begins so")
@@ -165,7 +174,7 @@ def main():
     a.add_argument("--jobs", type=int, default=2, help="parts at the same time")
     a.add_argument("--list", action="store_true")
     a = a.parse_args()
-    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+    stop_when_told()
     todo = parts(a.full)
     unknown = [n for n in a.names if not any(p.name.startswith(n) for p in todo)]
     if unknown:
@@ -175,7 +184,7 @@ def main():
         return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
     began = time.time()
     good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
-    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; three slow proofs run only with --full"))
+    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; six slow proofs of the handover, the table of clocks and the large tables of scale.py run only with --full"))
     sys.exit(0 if good else 1)
 
 

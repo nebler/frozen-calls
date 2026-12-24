@@ -2,5 +2,16 @@
  "what": "Elapsed time is the difference of two servers' clocks, and the largest value seen is not saved.",
  "breaks": "A11",
  "scenario": "leaving",
- "edits": [{"file": "sim/cluster.py", "old": ["max(about[\"elapsed\"], wall - about[\"began\"])"], "new": ["wall - about[\"began\"]"]}]
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "max(about[\"elapsed\"], wall - about[\"began\"])"
+   ],
+   "new": [
+    "wall - about[\"began\"]"
+   ]
+  }
+ ],
+ "first": 8
 }

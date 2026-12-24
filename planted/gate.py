@@ -4,7 +4,8 @@
   planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models] [--half 0|1] [--only-planted] [--listed]
 
 Each planted/NAME.json changes a few lines of the simulator or its decisions (`edits`) and names the rule that must break. The
-change is made in a copy. The unchanged copy must pass the same stories. With --models, every planted mistake written in the
+change is made in a copy. The unchanged copy must pass the same stories. `first` is the seed to begin with: one that was seen to
+find it, so that the gate does not search again every time. With --models, every planted mistake written in the
 models must be listed in planted/models.txt and be found; --listed only compares the lists. --half does one half of the work.
 --only-planted leaves out the unchanged copy, for check.sh, which tells the unchanged stories in other parts. Mistakes of the checker are in history/test_check.py."""
 import argparse
@@ -61,7 +62,7 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], [p["breaks"]], "scale.py")
         found = code == 1 and "BROKEN" in text
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1] if text else "")
-    code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
+    code, text = run_copy(p["edits"], [p["scenario"], "--first", str(p.get("first", 1)), "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)
 
