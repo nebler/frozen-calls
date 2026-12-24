@@ -6,12 +6,14 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "        row.update(step=c[\"step\"], state"
+    "        apply(row, c, c.get(\"due\"))",
+    "        row[\"elapsed\"]"
    ],
    "new": [
     "        if kind == \"saved\" and self.w.rng.random() < 0.05:",
     "            return \"committed\"",
-    "        row.update(step=c[\"step\"], state"
+    "        apply(row, c, c.get(\"due\"))",
+    "        row[\"elapsed\"]"
    ]
   }
  ]

@@ -51,3 +51,6 @@ deploy DeletesUsedImage
 deploy ChecksWithoutLife
 deploy CopyGoesOn
 deploy CopyChecksIdOnly
+handover NoWatchdog
+handover SharedAlarm
+deploy MisreadsFormat

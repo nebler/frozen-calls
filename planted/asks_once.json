@@ -1,0 +1,17 @@
+{
+ "what": "A saved request is sent once in a life and never repeated.",
+ "breaks": "A1",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            self.after(self.w.limits[\"repeat\"], self.say_request, actor, slot, call, child, to, input)",
+    ""
+   ],
+   "new": [
+    ""
+   ]
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "what": "A server whose working thread hangs goes on reporting that it is well.",
+ "breaks": "A1",
+ "scenario": "failing",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if self.hung_at is not None and self.w.now - self.hung_at > self.w.limits[\"watchdog\"]:"
+   ],
+   "new": [
+    "        if False:"
+   ]
+  }
+ ]
+}
