@@ -159,11 +159,11 @@ def saved_calls_belong_to_one_actor(a):
 @test
 def a_saved_call_has_a_wake_up(a):
     # Whenever the server stops, saved calls have a job that wakes their actor. An actor with none loses it.
-    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 15000, "_frozen")]
-    def every_moment(name, calls):
+    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 15000, "_frozen")]; asks = dict(FROZEN_SLEEP_REMOVES_JOB=1)
+    def every_moment(name, calls, **env):
         kill = saved = 0
         while True:
-            kill += 1; a.clean(); code = a.run(calls, KILL=kill, program="everypoint")
+            kill += 1; a.clean(); code = a.run(calls, KILL=kill, program="everypoint", **env)
             rows = a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen"); saved += bool(rows)
             if rows and a.rows(job) != there: wrong.append(f"{name}: stopped at {kill} with {len(rows)} saved calls and jobs {a.rows(job)}")
             if code != 137: break
@@ -177,14 +177,17 @@ def a_saved_call_has_a_wake_up(a):
     row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
     a.rows("UPDATE _frozen SET computer = ?", sealed(row[1][:40] + bytes(8) + row[1][48:])); a.run("_frozen:x")
     if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
-    a.run("sleep:idle")
+    a.run("sleep:idle", **asks)
     if a.rows(job) != there: wrong.append(f"a row of another build, asleep: jobs {a.rows(job)}")
-    # An actor that goes to sleep with nothing saved takes the job along, or it would be started once more for nothing.
-    every_moment("it sleeps in between", "order:a,sleep:idle,order:c")
-    every_moment("it is to sleep while calls run", "order:a,sleep:now,order:c")
-    a.clean(); code = a.run("order:a,sleep:idle")
+    # An actor that goes to sleep with nothing saved can take the job along, so that it is not started once more for
+    # nothing. Off unless asked for: the alarm of the next job can be lost with the server.
+    a.clean(); a.run("order:a,sleep:idle")
+    if a.rows(job) != there: wrong.append(f"asleep, as the server comes: jobs {a.rows(job)}")
+    every_moment("it sleeps in between", "order:a,sleep:idle,order:c", **asks)
+    every_moment("it is to sleep while calls run", "order:a,sleep:now,order:c", **asks)
+    a.clean(); code = a.run("order:a,sleep:idle", **asks)
     if code or a.rows(job) or a.heard != ["ok a"]: wrong.append(f"asleep with nothing saved: exit {code}, jobs {a.rows(job)}, heard {a.heard}")
-    a.clean(); code = a.run("order:a,sleep:idle", FAIL="unjob:1:before")
+    a.clean(); code = a.run("order:a,sleep:idle", FAIL="unjob:1:before", **asks)
     if code or a.rows(job) != there: wrong.append(f"asleep, the job cannot be removed: exit {code}, jobs {a.rows(job)}")
     # The storage fails while the job is made or removed.
     for what in ("job:1", "job:2", "unjob:1"):

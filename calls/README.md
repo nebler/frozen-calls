@@ -85,7 +85,7 @@ If seven commits or starts in a row stay without a clear answer, the actor stops
 
 **A confirmed job does not promise that the actor is woken.** Rivet confirms the job before its engine has the alarm. If the server dies in between, a saved call waits until somebody visits the actor (`tests/real/RESULTS.md`). Until there is a second safety net, a caller that needs the call to go on has to ask again with its number.
 
-**Sleep.** An actor that Rivet puts to sleep keeps the job as long as a call is open, a commit is in doubt or the rows are not read yet.
+**Sleep.** The job stays when Rivet puts the actor to sleep. With `FROZEN_SLEEP_REMOVES_JOB=1` it goes then if nothing is saved; it still stays as long as a call is open, a commit is in doubt or the rows are not read yet.
 
 ## When the machine under a computer fails
 

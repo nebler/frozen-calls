@@ -562,8 +562,8 @@ def m_sleeps():
     other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf")
     def play(s, k, image=None):
         if image:  # stopped, then a server without the program's image puts the actor to sleep: it cannot go on with the calls, but another server can
-            s.run(again(s, ORDERS), k); s.image = other; s.run([s.send(ORDERS[0], 0, "peek")], SLEEP="idle"); s.image = IMAGE
-        else: s.run(again(s, ORDERS), SLEEP=k)
+            s.run(again(s, ORDERS), k); s.image = other; s.run([s.send(ORDERS[0], 0, "peek")], SLEEP="idle", FROZEN_SLEEP_REMOVES_JOB=1); s.image = IMAGE
+        else: s.run(again(s, ORDERS), SLEEP=k, FROZEN_SLEEP_REMOVES_JOB=1)
         bad = []; open_ = [r for r in rows(s) if r[1] == 0]; jobs = int(s.log["jobs"])
         if "slept" not in open(s.f + "/log").read(): return ["the actor was not put to sleep"]
         if open_: s.moment_names = {"asleep with an open call"}

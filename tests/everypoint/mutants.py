@@ -30,6 +30,7 @@ MUTANTS = [
     ("the wake-up forgets other builds", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->calls ||", [F, "wake up"]),
     ("nobody hears that the actor sleeps", "runner/server.c", " | RK_CALLBACK_ON_SLEEP", "", [F, "wake up"]),
     ("sleep is answered before the job is gone", "runner/dispatch.c", "submit(newcall(a, reply), AT_NO_WAKE_UP);", "rk_reply_unit(rt, reply, 0); drop(newcall(a, 0));", [F, "wake up"]),
+    ("the job goes with sleep, unasked", "runner/settings.c", '"FROZEN_SLEEP_REMOVES_JOB", 0, 0, 1', '"FROZEN_SLEEP_REMOVES_JOB", 1, 0, 1', [F, "wake up"]),
     ("sleep is not answered", "runner/dispatch.c", "        if (k->reply)\n            rk_reply_unit(rt, k->reply, 0);\n", "", [F, "wake up"]),
     ("the wake-up never goes", "runner/dispatch.c", "    a->wake_up = LEAVING;", "    return;", [F, "wake up"]),
     ("a damaged row is left lying", "runner/dispatch.c", "if (why && row_stays(why))", "if (why)", [F, "belong to"]),
