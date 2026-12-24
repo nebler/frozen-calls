@@ -2,11 +2,13 @@
 ///
 /// A row names the build and the actor (namespace and ID) that made it. The images of builds are kept outside the actors, so
 /// "no call needs this image" and "delete this image" are not one transaction with an accept.
+/// Build 1 saves a call as a memory image, build 2 as a small frame made by the compiler. A machine of build 1 is older than frames.
+/// A deploy can be rolled back while calls of build 2 are open.
 /// Commits are single steps guarded by the life number (model 3). A machine that lost the actor may still try.
 namespace deploy.tests
 
 @derive(Eq, Copy)
-priv enum Bug { None, WrongBuild, SkipsInSilence, DeletesUsedImage, ChecksWithoutLife, CopyGoesOn, CopyChecksIdOnly }
+priv enum Bug { None, WrongBuild, SkipsInSilence, DeletesUsedImage, ChecksWithoutLife, CopyGoesOn, CopyChecksIdOnly, MisreadsFormat }
 /// How the copy was made. `Space`: the whole namespace was forked, and actors keep their IDs.
 @derive(Eq, Copy)
 priv enum Fork { Actor, Space }
@@ -21,12 +23,12 @@ priv struct State {
     priv life: u8, priv k: u8, priv k_build: u8, priv current: u8, priv image1: bool, priv forced: bool, priv s0: Server, priv s1: Server,
     // The copy: does it exist, its row, is the row its own, does its server run it, and a call of its own.
     priv copy: bool, priv ck: u8, priv own: bool, priv c_runs: bool, priv n: u8,
-    priv sends: u8, priv stops: u8, priv forks: u8, priv forces: u8,
-    priv accepted: bool, priv wrong_build: bool, priv copied_step: bool,
+    priv sends: u8, priv stops: u8, priv forks: u8, priv forces: u8, priv backs: u8,
+    priv accepted: bool, priv wrong_build: bool, priv copied_step: bool, priv misread: bool,
 }
 @derive(Eq, Ord, Hash, Copy, std.Show)
 priv enum Act {
-    Accept { i: u8 }, Load { i: u8 }, Save { i: u8 }, Stop { i: u8 }, Open { i: u8 }, Deploy, Delete, Force, Restore, Cancel,
+    Accept { i: u8 }, Load { i: u8 }, Save { i: u8 }, Stop { i: u8 }, Open { i: u8 }, Deploy, Rollback, Delete, Force, Restore, Cancel,
     Copy, Adopt, CopyLoad, CopySave, CopyOwn, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
@@ -41,6 +43,8 @@ priv fn srv(s: State, i: u8) -> Server { if i == 0 { s.s0 } else { s.s1 } }
 priv fn put(s: State, i: u8, v: Server) -> State { let n = s; if i == 0 { n.s0 = v } else { n.s1 = v }; n }
 priv fn is_bug(m: Change, b: Bug) -> bool { m.bug == b }
 priv fn is_open(k: u8) -> bool { k < END }
+/// The row names its format. Newer machines read both, older ones only what they know.
+priv fn reads(v: Server, row_build: u8) -> bool { v.build >= row_build }
 priv fn image(s: State, build: u8) -> bool { build == 2 || s.image1 }
 
 priv fn next(m: Change, s: State, act: Act) -> Option<State> {
@@ -61,6 +65,8 @@ priv fn next(m: Change, s: State, act: Act) -> Option<State> {
             let v = srv(s, i)
             if v.life != s.life || v.runs != 0 || !is_open(s.k) { return .None }
             v.place = s.k
+            // An unknown format is treated like a missing image: the call stays and is listed.
+            if !reads(v, s.k_build) { if !is_bug(m, .MisreadsFormat) { return .None }; n.misread = true }
             // A machine has its own build in memory, also when the store no longer has it.
             if image(s, s.k_build) || v.build == s.k_build { v.runs = s.k_build } else if is_bug(m, .WrongBuild) { v.runs = v.build } else {
                 if is_bug(m, .SkipsInSilence) { n.k = NEW; return .Some(n) }
@@ -80,15 +86,18 @@ priv fn next(m: Change, s: State, act: Act) -> Option<State> {
             .Some(put(n, i, v))
         },
         .Stop { i } => { if srv(s, i).life == 0 || s.stops == 0 { return .None }; n.stops -= 1; .Some(put(n, i, OFF)) },
-        // A takeover: allowed while the other machine still runs. New machines run the current build.
+        // A takeover: allowed while the other machine still runs. New machines run the current build. A machine that still holds an old
+        // life can get the actor again, or a new machine takes its place.
         .Open { i } => {
-            if srv(s, i).life != 0 || s.life >= 5 { return .None }
+            if srv(s, i).life == s.life || s.life >= 7 { return .None }
             let other = srv(s, 1 - i)
             if other.life == s.life && other.build == s.current { return .None }
             n.life += 1
             .Some(put(n, i, Server { life: n.life, build: s.current, runs: 0, place: 0 }))
         },
         .Deploy => { if s.current == 2 { return .None }; n.current = 2; .Some(n) },
+        // Only while the old image is still there. New machines are of the old build again; one more deploy brings the frames back to life.
+        .Rollback => { if s.current != 2 || !s.image1 || s.backs == 0 { return .None }; n.backs -= 1; n.current = 1; .Some(n) },
         // Delete the old image when nothing needs it. The question is asked under a new life of the actor, held by a machine of the
         // new build: after that no older machine can accept a call for the old build.
         .Delete => {
@@ -129,7 +138,7 @@ priv fn next(m: Change, s: State, act: Act) -> Option<State> {
 }
 priv fn all(m: Change, s: State, mut out: Vec<Act>) {
     for i in 0u8..2u8 { for a in [Act.Accept { i }, .Load { i }, .Save { i }, .Stop { i }, .Open { i }] { if next(m, s, a) is .Some(_) { out.push(a) } } }
-    for a in [Act.Deploy, .Delete, .Force, .Restore, .Cancel, .Copy, .Adopt, .CopyLoad, .CopySave, .CopyOwn] { if next(m, s, a) is .Some(_) { out.push(a) } }
+    for a in [Act.Deploy, .Rollback, .Delete, .Force, .Restore, .Cancel, .Copy, .Adopt, .CopyLoad, .CopySave, .CopyOwn] { if next(m, s, a) is .Some(_) { out.push(a) } }
     if out.len() == 0 { out.push(.Rest) }
 }
 priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
@@ -140,6 +149,7 @@ impl verify.Model<State, Act> for Change {
     fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
         if s.wrong_build { broken.push(bad("A12", "a call went on in another build")) }
         if s.accepted && s.k == NEW { broken.push(bad("A12", "a saved call is no longer listed")) }
+        if s.misread { broken.push(bad("A14", "a saved call was read in the wrong format")) }
         if s.copied_step { broken.push(bad("A13", "a call of the original went on in the copy")) }
     }
 }
@@ -159,10 +169,10 @@ impl verify.Temporal<State, Act, Pred, Law> for Change {
         fair.push(.Weak { law: .Go })
     }
 }
-priv fn story(stops: u8, forks: u8, forces: u8) -> State {
+priv fn story(stops: u8, forks: u8, forces: u8, backs: u8) -> State {
     State {
         life: 1, k: NEW, k_build: 0, current: 1, image1: true, forced: false, s0: Server { life: 1, build: 1, runs: 0, place: 0 }, s1: OFF,
-        copy: false, ck: NEW, own: false, c_runs: false, n: NEW, sends: 1, stops, forks, forces, accepted: false, wrong_build: false, copied_step: false,
+        copy: false, ck: NEW, own: false, c_runs: false, n: NEW, sends: 1, stops, forks, forces, backs, accepted: false, wrong_build: false, copied_step: false, misread: false,
     }
 }
 priv fn proved(name: str, fork: Fork, allowed: bool, start: State) needs { std.test.Asserts } {
@@ -174,8 +184,9 @@ priv fn proved(name: str, fork: Fork, allowed: bool, start: State) needs { std.t
     if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
     live.assert_proved()
 }
-test "proof: a deploy, a deleted image, a fork that stands still" { proved("deploy", .Space, false, story(2, 1, 1)) }
-test "proof: a fork whose author lets it go on" { proved("allowed fork", .Actor, true, story(1, 1, 0)) }
+test "proof: a deploy, a deleted image, a fork that stands still" { proved("deploy", .Space, false, story(2, 1, 1, 0)) }
+test "proof: a fork whose author lets it go on" { proved("allowed fork", .Actor, true, story(1, 1, 0, 0)) }
+test "proof: a rollback with both kinds of saved calls" { proved("rollback", .Space, false, story(1, 0, 1, 1)) }
 
 priv fn caught(name: str, bug: Bug, rule: str, what: str, start: State) needs { std.test.Asserts } {
     let v = verify.spec<Change, State, Act>(Change { bug, fork: .Space, allowed: false, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
@@ -189,9 +200,10 @@ priv fn never_ends(name: str, bug: Bug, start: State) needs { std.test.Asserts }
     let _ = dbg("$name: A1, an accepted call never ends".clone())
     verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
 }
-test "planted: WrongBuild" { caught("WrongBuild", .WrongBuild, "A12", "a call went on in another build", story(0, 0, 1)) }
-test "planted: SkipsInSilence" { caught("SkipsInSilence", .SkipsInSilence, "A12", "a saved call is no longer listed", story(0, 0, 1)) }
-test "planted: DeletesUsedImage" { never_ends("DeletesUsedImage", .DeletesUsedImage, story(1, 0, 0)) }
-test "planted: ChecksWithoutLife" { never_ends("ChecksWithoutLife", .ChecksWithoutLife, story(1, 0, 0)) }
-test "planted: CopyGoesOn" { caught("CopyGoesOn", .CopyGoesOn, "A13", "a call of the original went on in the copy", story(0, 1, 0)) }
-test "planted: CopyChecksIdOnly" { caught("CopyChecksIdOnly", .CopyChecksIdOnly, "A13", "a call of the original went on in the copy", story(0, 1, 0)) }
+test "planted: WrongBuild" { caught("WrongBuild", .WrongBuild, "A12", "a call went on in another build", story(0, 0, 1, 0)) }
+test "planted: SkipsInSilence" { caught("SkipsInSilence", .SkipsInSilence, "A12", "a saved call is no longer listed", story(0, 0, 1, 0)) }
+test "planted: DeletesUsedImage" { never_ends("DeletesUsedImage", .DeletesUsedImage, story(1, 0, 0, 0)) }
+test "planted: ChecksWithoutLife" { never_ends("ChecksWithoutLife", .ChecksWithoutLife, story(1, 0, 0, 0)) }
+test "planted: CopyGoesOn" { caught("CopyGoesOn", .CopyGoesOn, "A13", "a call of the original went on in the copy", story(0, 1, 0, 0)) }
+test "planted: CopyChecksIdOnly" { caught("CopyChecksIdOnly", .CopyChecksIdOnly, "A13", "a call of the original went on in the copy", story(0, 1, 0, 0)) }
+test "planted: MisreadsFormat" { caught("MisreadsFormat", .MisreadsFormat, "A14", "a saved call was read in the wrong format", story(1, 0, 0, 1)) }

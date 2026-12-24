@@ -1,0 +1,16 @@
+{
+ "what": "A call keeps its actor's turn while it waits for another actor. A request back to it never gets a turn.",
+ "breaks": "A1",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                self.running = None if self.running and self.running[0] == call else self.running"
+   ],
+   "new": [
+    "                self.running = None if self.running and self.running[0] == call and kind != \"outgoing\" else self.running"
+   ]
+  }
+ ]
+}

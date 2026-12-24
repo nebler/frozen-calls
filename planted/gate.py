@@ -19,9 +19,10 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing")
 
 
-def run_copy(edits, args):
+def run_copy(edits, args, script="run.py"):
     folder = tempfile.mkdtemp(prefix="planted-")
     try:
         for part in ("sim", "history"):
@@ -34,7 +35,7 @@ def run_copy(edits, args):
                 return None, "its lines occur %d times in %s: the mistake must be written again" % (text.count(old), e["file"])
             with open(path, "w") as f:
                 f.write(text.replace(old, new))
-        r = subprocess.run([sys.executable, os.path.join(folder, "sim", "run.py")] + args, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True)
         return r.returncode, (r.stdout.strip() or r.stderr.strip()[-600:])
     finally:
         shutil.rmtree(folder)
@@ -43,6 +44,10 @@ def run_copy(edits, args):
 def check(name, seeds):
     with open(os.path.join(HERE, name + ".json")) as f:
         p = json.load(f)
+    if p["scenario"] == "payload":
+        code, text = run_copy(p["edits"], ["2"], "test_payload.py")
+        found = code == 1 and text.endswith("differ")
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
     code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)
@@ -74,7 +79,8 @@ def main():
     names = a.names or sorted(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(HERE, "*.json")))
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in ("leaving", "drains", "crowded", "returning")]
+        clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in SCENARIOS]
+        clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
         for found, text in pool.map(lambda n: check(n, a.seeds), names):
             print(text, flush=True)
             bad += not found

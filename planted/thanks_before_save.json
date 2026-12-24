@@ -1,0 +1,17 @@
+{
+ "what": "The asker says thanks before the reply is saved in its own row.",
+ "breaks": "A10",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            self.change(\"incoming\","
+   ],
+   "new": [
+    "            self.out.append((\"thanks\", child, row[\"child\"][\"to\"]))",
+    "            self.change(\"incoming\","
+   ]
+  }
+ ]
+}

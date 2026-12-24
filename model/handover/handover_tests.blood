@@ -6,7 +6,9 @@
 ///
 /// Two fences are modelled apart: `session`, the storage's own check, and `life`, our number, raised when an actor starts
 /// and checked inside every save. Each must be enough alone.
-/// Rules A15 to A17 are proposals for docs/contract.md: A15 a machine that said "empty" acts no more, A16 in a planned move the
+/// Three things seen on the real engine: a machine whose working thread hangs keeps its place, because it still reports, and may
+/// even get the actor again; the actor's own schedules; and a refused commit that is only told as "internal error" (`vague`).
+/// Rules A15 to A17: A15 a machine that said "empty" acts no more, A16 in a planned move the
 /// old machine stops acting before the new one starts, A17 a drain ends after a fixed amount of work.
 namespace handover.tests
 
@@ -14,6 +16,7 @@ namespace handover.tests
 priv enum Bug {
     None, NoFence, LifeNotRaised, NoPlaceCheck, NoWake, OneTimeAlarm, AlarmAfterAccept, StaleRetire,
     ReportsEarly, OldKeepsAnswering, NewStartsFirst, DrainTakesNewWork, CutIsEnd, DrainForgetsAlarm, RetireAfterDoubt, KeepsOldMemory,
+    NoWatchdog, SharedAlarm,
 }
 /// A place in a call. K: NEW, 0 accepted, 1 written, END. W: 0 waits, END.
 priv const NEW: u8 = 9
@@ -33,6 +36,8 @@ priv struct Server {
     priv draining: bool, priv empty: bool, priv lost: bool, priv work: u8,
     // A commit of this life may still arrive.
     priv doubtful: bool,
+    // The working thread hangs. The thread that reports to the cluster goes on.
+    priv hung: bool,
 }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Conn { Idle, At { i: u8 }, Heard, Quit }
@@ -43,7 +48,9 @@ priv struct State {
     // The alarm lives outside the actor's storage and carries the life that registered it. 0: none.
     priv alarm: u8,
     priv s0: Server, priv s1: Server, priv late: Flight, priv caller: Conn, priv due: bool,
-    priv sends: u8, priv stops: u8, priv losses: u8, priv drains: u8, priv doubts: u8,
+    priv sends: u8, priv stops: u8, priv losses: u8, priv drains: u8, priv doubts: u8, priv hangs: u8, priv schedules: u8,
+    // A schedule that the application set for this actor. It wakes the actor once.
+    priv own: bool,
     // What an outside observer remembers.
     priv k0: u8, priv k1: u8, priv w0: u8, priv top: u8, priv old_commit: bool, priv overlap: bool,
 }
@@ -51,17 +58,17 @@ priv struct State {
 priv enum Act {
     Ask { i: u8 }, Reply { i: u8 }, GiveUp, Quit, Register { i: u8 }, Retire { i: u8 }, Load { i: u8, c: u8 }, Save { i: u8, c: u8 },
     Apply { i: u8 }, Ack { i: u8 }, Doubt { i: u8 }, Raise { i: u8 }, ApplyLate, Drain { i: u8 }, Cut { i: u8, c: u8 }, Empty { i: u8 }, Leave { i: u8 },
-    Stop { i: u8 }, Lose { i: u8 }, Open { i: u8 }, Time, Rest,
+    Stop { i: u8 }, Lose { i: u8 }, Open { i: u8 }, Hang { i: u8 }, Watchdog { i: u8 }, Schedule { i: u8 }, Fire, Time, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { OpenK, OverK, OpenW, OverW }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Law { Go }
 @derive(Copy)
-priv struct Move { priv bug: Bug, priv session_checked: bool, priv life_checked: bool, priv start: State }
+priv struct Move { priv bug: Bug, priv session_checked: bool, priv life_checked: bool, priv vague: bool, priv start: State }
 
 priv const NONE: Flight = Flight { at: .No, call: 0, from: 0, session: 0, life: 0 }
-priv const OFF: Server = Server { session: 0, life: 0, k: .No, w: .No, flight: NONE, draining: false, empty: false, lost: false, work: 0, doubtful: false }
+priv const OFF: Server = Server { session: 0, life: 0, k: .No, w: .No, flight: NONE, draining: false, empty: false, lost: false, work: 0, doubtful: false, hung: false }
 priv fn srv(s: State, i: u8) -> Server { if i == 0 { s.s0 } else { s.s1 } }
 priv fn put(s: State, i: u8, v: Server) -> State { let n = s; if i == 0 { n.s0 = v } else { n.s1 = v }; n }
 priv fn mem(v: Server, c: u8) -> Mem { if c == 0 { v.k } else { v.w } }
@@ -98,8 +105,21 @@ priv fn apply(m: Move, s: State, f: Flight, mut result: Sent) -> State {
 /// The caller of K wants something: a visit.
 priv fn visits(s: State) -> bool { s.caller is .Idle && (s.sends > 0 || s.k != NEW) }
 
+/// The machine whose working thread does this. Commits on their way, stops, losses and the cluster's starts need no such thread.
+priv fn worker(s: State, act: Act) -> bool {
+    match act {
+        .Ask { i } => srv(s, i).hung, .Reply { i } => srv(s, i).hung, .Register { i } => srv(s, i).hung, .Retire { i } => srv(s, i).hung,
+        .Load { i, .. } => srv(s, i).hung, .Save { i, .. } => srv(s, i).hung, .Ack { i } => srv(s, i).hung, .Doubt { i } => srv(s, i).hung,
+        .Raise { i } => srv(s, i).hung, .Drain { i } => srv(s, i).hung, .Cut { i, .. } => srv(s, i).hung, .Empty { i } => srv(s, i).hung,
+        .Leave { i } => srv(s, i).hung, .Schedule { i } => srv(s, i).hung, _ => false,
+    }
+}
+/// After an error that says nothing, only a new life may go on.
+priv fn must_raise(m: Move, v: Server) -> bool { m.vague && v.doubtful }
+
 priv fn next(m: Move, s: State, act: Act) -> Option<State> {
     let n = s
+    if worker(s, act) { return .None }
     match act {
         .Ask { i } => {
             let v = srv(s, i)
@@ -110,7 +130,7 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             n.caller = Conn.At { i }
             if s.k != NEW { return .Some(n) }
             if v.empty { n.sends -= 1; return .Some(n) }
-            if !(v.k is .No) || !(v.flight.at is .No) { return .None }
+            if !(v.k is .No) || !(v.flight.at is .No) || must_raise(m, v) { return .None }
             // First the alarm, then the row. Otherwise a stop between the two leaves a call that nothing wakes.
             if s.alarm != v.life && !is_bug(m, .AlarmAfterAccept) { return .None }
             n.sends -= 1
@@ -148,7 +168,7 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             let v = srv(s, i)
             let place = row(s, c)
             if v.session == 0 || v.empty || !(mem(v, c) is .No) || place == NEW || place == END || (c == 1 && !s.due) { return .None }
-            if v.draining && !is_bug(m, .DrainTakesNewWork) { return .None }
+            if (v.draining && !is_bug(m, .DrainTakesNewWork)) || must_raise(m, v) { return .None }
             // It never read the rows again, so it does not know what others saved.
             if is_bug(m, .KeepsOldMemory) && v.life != s.life { return .None }
             .Some(put(n, i, work(set_mem(v, c, Mem.Run { place }))))
@@ -181,7 +201,13 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
                     .Some(put(n, i, work(set_mem(v, f.call, if stays { Mem.No } else { Mem.Run { place: to } }))))
                 },
                 // Somebody else opened the actor: stop acting for it at once.
-                .Fenced => .Some(put(detach(n, i), i, OFF)),
+                .Fenced => {
+                    if !m.vague { return .Some(put(detach(n, i), i, OFF)) }
+                    v = set_mem(v, f.call, .No)
+                    v.flight = NONE
+                    v.doubtful = true
+                    .Some(put(detach(n, i), i, work(v)))
+                },
                 .Moved => { v.flight = NONE; .Some(put(n, i, work(set_mem(v, f.call, .No)))) },
                 _ => .None,
             }
@@ -201,7 +227,8 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
         // the machine opens the actor again, if it still owns it. Nothing sent under the old life can land after that.
         .Raise { i } => {
             let v = srv(s, i)
-            if !v.doubtful || v.empty || v.draining || !idle(v) || !passes(m, s, v.session, v.life) { return .None }
+            if !v.doubtful || v.empty || v.draining || !idle(v) { return .None }
+            if !passes(m, s, v.session, v.life) { return if m.vague { .Some(put(detach(n, i), i, OFF)) } else { .None } }
             n.session += 1
             n.life += 1
             v.session = n.session
@@ -260,11 +287,15 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             if busy && !(is_bug(m, .NewStartsFirst) && other.draining) { return .None }
             // Placed again on a machine that was given up on and still holds an old life: what it remembers is worth nothing.
             let old = srv(s, i)
+            let wanted = visits(s) || s.own || (s.alarm != 0 && !is_bug(m, .NoWake))
+            // Put back on a machine that hangs: the cluster is content, and nothing happens.
+            if old.hung { if !old.lost || busy || !wanted { return .None }; old.lost = false; return .Some(put(n, i, old)) }
             if old.session != 0 && (!old.lost || old.empty) { return .None }
             if old.session != 0 && is_bug(m, .KeepsOldMemory) && old.life != s.life { n = detach(n, 1 - i); old.lost = false; return .Some(put(put(n, 1 - i, OFF), i, old)) }
             if old.flight.at is .Way { if !(s.late.at is .No) { return .None }; n.late = old.flight }
             n = detach(n, i)
-            if !visits(s) && (s.alarm == 0 || is_bug(m, .NoWake)) { return .None }
+            if !wanted { return .None }
+            n.own = false
             if busy { n.overlap = true }
             n.session += 1
             if !is_bug(m, .LifeNotRaised) { n.life += 1 }
@@ -274,6 +305,30 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             v.life = n.life
             .Some(put(n, i, v))
         },
+        .Hang { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || v.hung || s.hangs == 0 { return .None }
+            n.hangs -= 1
+            v.hung = true
+            .Some(put(n, i, v))
+        },
+        // The reporting thread looks after the working thread. When that hangs, the whole process ends itself.
+        .Watchdog { i } => {
+            let v = srv(s, i)
+            if !v.hung || is_bug(m, .NoWatchdog) || (v.flight.at is .Way && !(s.late.at is .No)) { return .None }
+            if v.flight.at is .Way { n.late = v.flight }
+            .Some(put(detach(n, i), i, OFF))
+        },
+        .Schedule { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || v.empty || s.own || s.schedules == 0 { return .None }
+            n.schedules -= 1
+            n.own = true
+            if is_bug(m, .SharedAlarm) { n.alarm = 0 }
+            .Some(n)
+        },
+        // It fires while the actor runs: nothing to wake.
+        .Fire => { if !s.own || (s.s0.session == 0 && s.s1.session == 0) { return .None }; n.own = false; .Some(n) },
         .Time => { if s.due { return .None }; n.due = true; .Some(n) },
         .Rest => .Some(s),
     }
@@ -281,10 +336,10 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
 priv fn try_act(m: Move, s: State, a: Act, mut out: Vec<Act>) { if next(m, s, a) is .Some(_) { out.push(a) } }
 priv fn all(m: Move, s: State, mut out: Vec<Act>) {
     for i in 0u8..2u8 {
-        for a in [Act.Ask { i }, .Reply { i }, .Register { i }, .Retire { i }, .Apply { i }, .Ack { i }, .Doubt { i }, .Raise { i }, .Drain { i }, .Empty { i }, .Leave { i }, .Stop { i }, .Lose { i }, .Open { i }] { try_act(m, s, a, mut out) }
+        for a in [Act.Ask { i }, .Reply { i }, .Register { i }, .Retire { i }, .Apply { i }, .Ack { i }, .Doubt { i }, .Raise { i }, .Drain { i }, .Empty { i }, .Leave { i }, .Stop { i }, .Lose { i }, .Open { i }, .Hang { i }, .Watchdog { i }, .Schedule { i }] { try_act(m, s, a, mut out) }
         for c in 0u8..2u8 { for a in [Act.Load { i, c }, .Save { i, c }, .Cut { i, c }] { try_act(m, s, a, mut out) } }
     }
-    for a in [Act.GiveUp, .Quit, .ApplyLate, .Time] { try_act(m, s, a, mut out) }
+    for a in [Act.GiveUp, .Quit, .ApplyLate, .Fire, .Time] { try_act(m, s, a, mut out) }
     if out.len() == 0 { out.push(.Rest) }
 }
 
@@ -329,11 +384,19 @@ priv fn story(sends: u8, stops: u8, losses: u8, drains: u8, doubts: u8) -> State
     first.life = 1
     State {
         session: 1, life: 1, k: NEW, w: 0, alarm: 1, s0: first, s1: OFF, late: NONE, caller: .Idle, due: false,
-        sends, stops, losses, drains, doubts, k0: 0, k1: 0, w0: 0, top: 1, old_commit: false, overlap: false,
+        sends, stops, losses, drains, doubts, hangs: 0, schedules: 0, own: false, k0: 0, k1: 0, w0: 0, top: 1, old_commit: false, overlap: false,
     }
 }
-priv fn proved(name: str, session_checked: bool, life_checked: bool, start: State) needs { std.test.Asserts } {
-    let sp = verify.spec<Move, State, Act>(Move { bug: .None, session_checked, life_checked, start })
+/// The same with a machine that hangs and a schedule of the application.
+priv fn engine(stops: u8, losses: u8, doubts: u8, hangs: u8, schedules: u8) -> State {
+    let s = story(1, stops, losses, 0, doubts)
+    s.hangs = hangs
+    s.schedules = schedules
+    s
+}
+priv fn proved(name: str, session_checked: bool, life_checked: bool, start: State) needs { std.test.Asserts } { proved_as(name, session_checked, life_checked, false, start) }
+priv fn proved_as(name: str, session_checked: bool, life_checked: bool, vague: bool, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Move, State, Act>(Move { bug: .None, session_checked, life_checked, vague, start })
     let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
     dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
     space.verdict.assert_proved()
@@ -346,14 +409,16 @@ test "proof: loss, only the storage fences" { proved("loss, session", true, fals
 test "proof: a planned move with a late commit" { proved("drain", false, true, story(2, 0, 0, 1, 1)) }
 test "proof: short notice, the machine stops at any moment of its drain" { proved("notice", false, true, story(1, 1, 0, 1, 1)) }
 test "proof: loss and a drain of the same machine" { proved("drain and loss", false, true, story(1, 0, 1, 1, 0)) }
+test "proof: a machine that hangs and keeps its place" { proved_as("hang", false, true, true, engine(0, 1, 0, 1, 0)) }
+test "proof: refused only as an error, and the application's own schedules" { proved_as("vague", false, true, true, engine(1, 1, 0, 0, 1)) }
 
 priv fn caught(name: str, bug: Bug, rule: str, what: str, start: State) needs { std.test.Asserts } {
-    let v = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, start }).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) }).verdict
+    let v = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, vague: false, start }).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) }).verdict
     dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
     verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
 }
 priv fn never_ends(name: str, bug: Bug, start: State) needs { std.test.Asserts } {
-    let sp = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, start })
+    let sp = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, vague: false, start })
     let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
     space.verdict.assert_proved()
     let _ = dbg("$name: A1, an accepted call never ends".clone())
@@ -374,3 +439,5 @@ test "planted: StaleRetire" { never_ends("StaleRetire", .StaleRetire, story(1, 1
 test "planted: RetireAfterDoubt" { never_ends("RetireAfterDoubt", .RetireAfterDoubt, story(1, 1, 0, 0, 1)) }
 test "planted: KeepsOldMemory" { never_ends("KeepsOldMemory", .KeepsOldMemory, story(1, 1, 1, 0, 0)) }
 test "planted: DrainForgetsAlarm" { never_ends("DrainForgetsAlarm", .DrainForgetsAlarm, story(1, 0, 0, 1, 0)) }
+test "planted: NoWatchdog" { never_ends("NoWatchdog", .NoWatchdog, engine(0, 1, 0, 1, 0)) }
+test "planted: SharedAlarm" { never_ends("SharedAlarm", .SharedAlarm, engine(1, 0, 0, 0, 1)) }
