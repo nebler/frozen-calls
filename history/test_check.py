@@ -36,7 +36,7 @@ def woke(server, actor, life, build="b1", wall_ns=0):
 
 def good():
     """Actor `a`: c1 saves, waits, moves from server s1 to s2 and answers. c2 fails. c3 asks actor `b` (c3.1). s1 comes back
-    late and is refused. `x` is a copy of `a` made while c1 waited. c9 has a damaged row. c8 was saved by a build that is gone."""
+    late and is refused. `x` is a copy of `a` made while c1 waited. c9 has a damaged row and ends with that reason. c8 was saved by a build that is gone."""
     one, two = dict(life=1, build="b1"), dict(life=2, build="b1")
     old = dict(life=1, build="b0")
     return sum([
@@ -55,8 +55,9 @@ def good():
         [line("driver", "damaged", "a", "c9"), line("driver", "fork", "x", fault="copy of a"), line("driver", "pause", server="s1")],
         woke("s3", "x", 1),
         woke("s2", "a", 2),
-        [line("s2", "refused_row", "a", "c9", n="refused c9", life=2, build="b1", fault="checksum"),
-         line("s2", "loaded", "a", "c1", step=2, **two),
+        [line("s2", "refused_row", "a", "c9", n="refused c9", life=2, build="b1", fault="checksum")],
+        commit("s2", "ended", "a", "c9", step=1, fault="damaged", n="end c9", **two),
+        [line("s2", "loaded", "a", "c1", step=2, **two),
          line("driver", "gave_up", "a", "c1", attempt=1), line("driver", "gave_up", "a", "c9", attempt=1),
          line("driver", "heal", server="s1"),
          line("s1", "saving", "a", "c1", life=1, step=3), line("s1", "fenced", "a", "c1", life=1, step=3)],
@@ -95,7 +96,7 @@ def final():
         return {"namespace": "n", "actor": name, "data": [dict(call=c, step=s, value_hash=v) for c, s, v in data], "calls": calls}
     return {"builds": ["b1"], "actors": [
         actor("a", [("c1", 1, "v11"), ("c1", 4, "v14"), ("c2", 1, "v21")],
-              [row("c1", value_hash="r1"), row("c2", fault="divide by zero"), row("c3", value_hash="r3"), row("c9")]),
+              [row("c1", value_hash="r1"), row("c2", fault="divide by zero"), row("c3", value_hash="r3"), row("c9", fault="damaged")]),
         actor("b", [], [row("c3.1", value_hash="r31")]),
         actor("x", [("c1", 1, "v11")], [row("c1")]),
         actor("o", [("c8", 1, "v8")], [row("c8", build="b0")])]}
@@ -268,7 +269,39 @@ def other_request(s, f, k):
     next(x for x in s if x["who"] == "journal" and x["event"] == "outgoing")["input_hash"] = "i99"
 
 
-MORE = [(elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
+def deadline(s, f, k):
+    """Not a fault: c3's request had a deadline, it passed, and c3 went on with that and another answer. The late reply changes nothing."""
+    for x in s:
+        if x["event"] == "outgoing":
+            x.update(due_ns=20 * S, wall_ns=18 * S)
+        if x["event"] == "incoming":
+            x.update(fault="deadline", value_hash=None, wall_ns=20 * S)
+        if x["event"] in ("ended", "replied", "heard") and x.get("value_hash") == "r3":
+            x["value_hash"] = "other"
+    calls(f, "a")[2]["value_hash"] = "other"
+    k["calls"]["c3.1"] = {"steps": {}, "outcome": ["r31", None]}
+
+
+def deadline_too_early(s, f, k):
+    deadline(s, f, k)
+    s[find(s, "J incoming")]["wall_ns"] = 19 * S
+
+
+def deadline_never_saved(s, f, k):
+    deadline(s, f, k)
+    for x in s:
+        if x["event"] == "outgoing":
+            del x["due_ns"]
+
+
+def damaged_other_reason(s, f, k):
+    """The damaged call ended, and its record gives another reason."""
+    for n in ("J end c9", "S end c9"):
+        s[find(s, n)]["fault"] = "timeout"
+    calls(f, "a")[3]["fault"] = "timeout"
+
+
+MORE = [(deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]

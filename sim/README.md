@@ -17,7 +17,7 @@ planted/gate.py --models                               # every planted mistake m
 | `drains` | Machines only leave, with enough notice, so all limits must hold |
 | `returning` | A server is given up on, comes back, and gets its actors again |
 | `late_start` | A server hangs, and wakes with an old order to start actors while the next server is leaving with them |
-| `between` | Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only |
+| `between` | Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only. Some requests have deadlines, some go where nobody answers, some rows go bad |
 | `deploys` | A second build replaces the first. In every other story the old image is deleted by force, and sometimes put back |
 | `forks` | One actor is copied, then the whole namespace. Copies are asked for old and new numbers. Some rows go bad |
 | `failing` | Storage and placement service go away and come back, servers hang but still report, a refused commit is only told as an error, actors set schedules of their own |

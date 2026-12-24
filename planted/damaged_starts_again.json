@@ -1,0 +1,28 @@
+{
+ "what": "A damaged call is started again from its input.",
+ "breaks": "A14",
+ "scenario": "forks",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                if self.mine(row):",
+    "                    self.change(\"ended\", call, row[\"step\"] + 1, value=None, fault=\"damaged\")"
+   ],
+   "new": [
+    "                if self.mine(row):",
+    "                    row.update(state=\"open\", payload=None, step=0)",
+    "                    self.ready.append(call)"
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "or (row[\"state\"] == \"damaged\" and (kind != \"ended\" or not c.get(\"fault\"))):"
+   ],
+   "new": [
+    "and row[\"state\"] != \"damaged\":"
+   ]
+  }
+ ]
+}

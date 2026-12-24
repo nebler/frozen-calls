@@ -9,7 +9,7 @@ decision functions of the real runner can take its place:
 INTERFACE.md describes every event, action and row field exactly.
 
 Events:   opened; ask(conn, call, input, parent); alarm_set; effect(call, run, op); committed(ticket, due); fenced(ticket);
-          unknown(ticket); due(call); answer(call, child, value, fault); thanks(call); forget(call); image_back(call);
+          unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); forget(call); image_back(call);
           cancel(conn, call); drain(limit); cut
 Actions:  ("commit", ticket, change)     send one transaction: checks life and place, writes, moves the place
           ("run", call, run, row)        let the call compute from its saved place until its next request
@@ -59,6 +59,8 @@ class Actor:
         for call, row in self.rows.items():
             if row["state"] == "damaged":
                 self.out.append(("refuse_row", call))
+                if self.mine(row):
+                    self.change("ended", call, row["step"] + 1, value=None, fault="damaged")
             elif self.mine(row):
                 self.take_up(call, row)
         self.go_on()
@@ -70,6 +72,8 @@ class Actor:
     def take_up(self, call, row):
         if row["state"] == "asking":
             self.out.append(("request", call, row["child"]["call"], row["child"]["to"], row["child"]["input"]))
+            if row["due"] is not None:
+                self.out.append(("wake_at", call, row["due"], row["step"]))
         elif row["state"] == "ended":
             if not row["parent"]:
                 self.out.append(("forget_at", call))
@@ -94,9 +98,7 @@ class Actor:
             return
         row = self.rows.get(call)
         if row:
-            if row["state"] == "damaged":
-                self.out.append(("unknown", conn, call))
-            elif not self.mine(row):
+            if not self.mine(row):
                 self.out.append(("reply", conn, call, None, "refused"))
             elif row["input"] is not None and row["input"] != input:
                 self.out.append(("reply", conn, call, None, "conflict"))
@@ -170,6 +172,8 @@ class Actor:
                 self.out.append(("wake_at", call, due, c["step"]))
             if kind == "outgoing":
                 self.out.append(("request", call, c["child"], c["to"], c["input"]))
+                if due is not None:
+                    self.out.append(("wake_at", call, due, c["step"]))
             if kind == "incoming":
                 self.out.append(("thanks", before["call"], before["to"]))
                 if row["runnable"]:
@@ -234,9 +238,14 @@ class Actor:
         self.over = True
         self.out.append((how,))
 
-    def on_due(self, call):
+    def on_due(self, call, step):
         row = self.rows.get(call)
-        if row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
+        if row and row["step"] != step:
+            return  # the time of an earlier wait
+        if row and row["state"] == "asking" and row["due"] is not None:  # the deadline: the asker records its own outcome
+            if not self.draining and not self.busy(call):
+                self.change("incoming", call, row["step"] + 1, child=row["child"]["call"], value=None, fault="deadline")
+        elif row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
             self.ready.append(call)
             self.go_on()
 
@@ -273,7 +282,7 @@ class Actor:
         if not self.running and self.ready:
             self.start(self.ready.pop(0))
         if (self.alarm == "set" and not self.running and not self.flight and not self.held
-                and all(r["state"] in OVER or r["state"] == "damaged" or not self.mine(r) for r in self.rows.values())):
+                and all(r["state"] in OVER or not self.mine(r) for r in self.rows.values())):
             self.alarm = "none"
             self.out.append(("drop_alarm",))
 

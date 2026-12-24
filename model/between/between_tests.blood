@@ -1,18 +1,21 @@
 /// Actor A runs call P. P asks actor B for something (request R) and uses the reply. B may have to call back into A (call Q)
 /// before it can answer. Every message can be lost, late or repeated; both servers can stop at any moment.
 /// Each actor alone follows models 2 and 3, so a commit is one step here and a stop loses only memory.
+/// R's row at B can go bad while B is stopped: then R ends as a failure, `DAMAGED`, and A hears that. A request can have a deadline:
+/// when it passes, A records `DEADLINE` as its own outcome and goes on, whatever B does. `gone`: B never comes back.
 /// P computes R's input anew each time it runs, and may get another one (it read a clock, or data that changed).
 namespace between.tests
 
 @derive(Eq, Copy)
 priv enum Bug {
     None, SendsBeforeSave, FreshNumber, RepliesBeforeSave, ReceiverForgets, NoMarkerAfterThanks, SilenceIsFailure, NoResend, HoldsTurn,
+    DamagedWaits, LateReplyWins, DeadlineForgetsNumber,
 }
 /// P: 0 accepted, 1 request saved, 2 reply saved, 3 ended.
 @derive(Eq, Ord, Hash, Copy)
 priv enum Mem { No, Ready, Computed { input: u8 } }
 @derive(Eq, Ord, Hash, Copy)
-priv enum Row { Absent, Open, Asked, Back, Ended, Marker }
+priv enum Row { Absent, Open, Asked, Back, Ended, Marker, Damaged }
 @derive(Eq, Ord, Hash, Copy)
 priv struct State {
     // A's database: P's place, the request it saved, the reply it saved. Then A's memory.
@@ -26,11 +29,12 @@ priv struct State {
     priv stops: u8, priv losses: u8, priv repeats: u8,
     // An outside observer: how often B did R's work, and its first outcome.
     priv done: u8, priv first: u8, priv callback: bool,
+    priv damages: u8, priv deadline: bool, priv gone: bool, priv changed: bool,
 }
 @derive(Eq, Ord, Hash, Copy, std.Show)
 priv enum Act {
     Load, Compute { input: u8 }, SaveRequest, Send, LoseRequest, Arrive, RunR { fails: bool }, AskBack, RunQ, GotBack, Reply, LoseReply, SaveReply,
-    Thanks, Retire, EndP, Timeout, StopA, StopB, StartA, StartB, Rest,
+    Thanks, Retire, EndP, Pass, Damage, Refuse, Timeout, StopA, StopB, StartA, StartB, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { Always, Over }
@@ -41,6 +45,8 @@ priv struct Pair { priv bug: Bug, priv start: State }
 
 /// Outcomes of R: 1 and 2 the answer for that input, FAILED.
 priv const FAILED: u8 = 8
+priv const DAMAGED: u8 = 7
+priv const DEADLINE: u8 = 9
 priv fn is_bug(m: Pair, b: Bug) -> bool { m.bug == b }
 priv fn push(s: State, input: u8) -> Option<State> {
     let n = s
@@ -70,7 +76,7 @@ priv fn next(m: Pair, s: State, act: Act) -> Option<State> {
                 return push(n, input)
             }
             if s.p != 1 { return .None }
-            let quiet = s.way1 == 0 && s.reply == 0 && !s.asked && !(s.r is .Open | .Asked | .Back)
+            let quiet = s.way1 == 0 && s.reply == 0 && !s.asked && !(s.r is .Open | .Asked | .Back | .Damaged)
             if !quiet { if s.repeats == 0 { return .None }; n.repeats -= 1 }
             if is_bug(m, .NoResend) && s.number != 0 { return .None }
             if is_bug(m, .FreshNumber) && s.number < 2 { n.number += 1 } else if is_bug(m, .NoResend) { n.number = 1 }
@@ -120,6 +126,7 @@ priv fn next(m: Pair, s: State, act: Act) -> Option<State> {
             if !s.a_up || s.reply == 0 { return .None }
             n.reply = 0
             if s.p == 1 { n.p = 2; n.saved_reply = s.reply }
+            if is_bug(m, .LateReplyWins) && s.p == 2 && s.reply != s.saved_reply { n.saved_reply = s.reply; n.changed = true }
             .Some(n)
         },
         // After the reply is saved, A tells B that it will never ask again. B may then drop the answer, but keeps the number.
@@ -128,21 +135,32 @@ priv fn next(m: Pair, s: State, act: Act) -> Option<State> {
             if !s.b_up || !(s.r is .Ended) { return .None }
             if is_bug(m, .ReceiverForgets) { if s.repeats == 0 { return .None }; n.repeats -= 1; n.r = .Absent; return .Some(n) }
             if !s.thanks { return .None }
-            n.r = if is_bug(m, .NoMarkerAfterThanks) { Row.Absent } else { Row.Marker }
+            n.r = if is_bug(m, .NoMarkerAfterThanks) || (is_bug(m, .DeadlineForgetsNumber) && s.saved_reply == DEADLINE) { Row.Absent } else { Row.Marker }
             n.thanks = false
             .Some(n)
         },
         .EndP => { if !s.a_up || s.p != 2 { return .None }; n.p = 3; .Some(n) },
         .Timeout => { if !is_bug(m, .SilenceIsFailure) || !s.a_up || s.p != 1 { return .None }; n.p = 2; n.saved_reply = FAILED; .Some(n) },
+        // The clock is not in the model: the deadline can pass at any moment.
+        .Pass => { if !s.deadline || !s.a_up || s.p != 1 { return .None }; n.p = 2; n.saved_reply = DEADLINE; .Some(n) },
+        .Damage => { if s.b_up || s.gone || s.damages == 0 || !(s.r is .Open | .Asked | .Back) { return .None }; n.damages -= 1; n.r = .Damaged; .Some(n) },
+        // B finds the row, reports it, and records its end. R's work never took effect.
+        .Refuse => {
+            if !s.b_up || !(s.r is .Damaged) || is_bug(m, .DamagedWaits) { return .None }
+            n.r = .Ended
+            n.r_out = DAMAGED
+            if s.first == 0 { n.first = DAMAGED }
+            .Some(n)
+        },
         .StopA => { if !s.a_up || s.stops == 0 { return .None }; n.stops -= 1; n.a_up = false; n.mem = .No; .Some(n) },
         .StopB => { if !s.b_up || s.stops == 0 { return .None }; n.stops -= 1; n.b_up = false; n.asked = false; .Some(n) },
         .StartA => { if s.a_up { return .None }; n.a_up = true; .Some(n) },
-        .StartB => { if s.b_up { return .None }; n.b_up = true; .Some(n) },
+        .StartB => { if s.b_up || s.gone { return .None }; n.b_up = true; .Some(n) },
         .Rest => .Some(s),
     }
 }
 priv fn all(m: Pair, s: State, mut out: Vec<Act>) {
-    for a in [Act.Load, .Compute { input: 1 }, .Compute { input: 2 }, .SaveRequest, .Send, .LoseRequest, .Arrive, .RunR { fails: false }, .RunR { fails: true }, .AskBack, .RunQ, .GotBack, .Reply, .LoseReply, .SaveReply, .Thanks, .Retire, .EndP, .Timeout, .StopA, .StopB, .StartA, .StartB] {
+    for a in [Act.Load, .Compute { input: 1 }, .Compute { input: 2 }, .SaveRequest, .Send, .LoseRequest, .Arrive, .RunR { fails: false }, .RunR { fails: true }, .AskBack, .RunQ, .GotBack, .Reply, .LoseReply, .SaveReply, .Thanks, .Retire, .EndP, .Timeout, .Pass, .Damage, .Refuse, .StopA, .StopB, .StartA, .StartB] {
         if next(m, s, a) is .Some(_) { out.push(a) }
     }
     if out.len() == 0 { out.push(.Rest) }
@@ -154,8 +172,9 @@ impl verify.Model<State, Act> for Pair {
     fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
     fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
         if s.done > 1 || !(s.r2 is .Absent) { broken.push(bad("A10", "one request ran twice")) }
+        if s.changed { broken.push(bad("A10", "a late reply changed what the asker had recorded")) }
         if s.r_input != 0 && s.p >= 1 && s.r_input != s.saved_input { broken.push(bad("A10", "the receiver works on another request than the sender saved")) }
-        if s.saved_reply != 0 && s.saved_reply != s.first { broken.push(bad("A10", "the saved reply is not the outcome")) }
+        if s.saved_reply != 0 && s.saved_reply != s.first && s.saved_reply != DEADLINE && !s.changed { broken.push(bad("A10", "the saved reply is not the outcome")) }
     }
 }
 impl verify.Temporal<State, Act, Pred, Law> for Pair {
@@ -170,8 +189,16 @@ impl verify.Temporal<State, Act, Pred, Law> for Pair {
 priv fn story(stops: u8, losses: u8, repeats: u8, callback: bool) -> State {
     State {
         p: 0, saved_input: 0, saved_reply: 0, a_up: true, mem: .No, q: .Absent, r: .Absent, r_input: 0, r_out: 0, r2: .Absent, b_up: true,
-        told_early: false, asked: false, way1: 0, way2: 0, reply: 0, thanks: false, number: 0, stops, losses, repeats, done: 0, first: 0, callback,
+        told_early: false, asked: false, way1: 0, way2: 0, reply: 0, thanks: false, number: 0, stops, losses, repeats, done: 0, first: 0, callback, damages: 0, deadline: false, gone: false, changed: false,
     }
+}
+priv fn trouble(stops: u8, losses: u8, repeats: u8, damages: u8, deadline: bool, gone: bool) -> State {
+    let s = story(stops, losses, repeats, false)
+    s.damages = damages
+    s.deadline = deadline
+    s.gone = gone
+    if gone { s.b_up = false }
+    s
 }
 priv fn proved(name: str, start: State) needs { std.test.Asserts } {
     let sp = verify.spec<Pair, State, Act>(Pair { bug: .None, start })
@@ -184,6 +211,9 @@ priv fn proved(name: str, start: State) needs { std.test.Asserts } {
 }
 test "proof: one request to another actor" { proved("request", story(3, 3, 3, false)) }
 test "proof: the other actor calls back" { proved("callback", story(3, 3, 3, true)) }
+test "proof: the request's row is damaged" { proved("damaged", trouble(3, 2, 2, 1, false, false)) }
+test "proof: a deadline, and a damaged row" { proved("deadline", trouble(2, 2, 2, 1, true, false)) }
+test "proof: a deadline, and the other actor never comes back" { proved("gone", trouble(2, 1, 1, 0, true, true)) }
 
 priv fn caught(name: str, bug: Bug, what: str, start: State) needs { std.test.Asserts } {
     let v = verify.spec<Pair, State, Act>(Pair { bug, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
@@ -205,3 +235,6 @@ test "planted: NoMarkerAfterThanks" { caught("NoMarkerAfterThanks", .NoMarkerAft
 test "planted: SilenceIsFailure" { caught("SilenceIsFailure", .SilenceIsFailure, "the saved reply is not the outcome", story(0, 0, 0, false)) }
 test "planted: NoResend" { never_ends("NoResend", .NoResend, story(0, 1, 0, false)) }
 test "planted: HoldsTurn" { never_ends("HoldsTurn", .HoldsTurn, story(0, 0, 0, true)) }
+test "planted: DamagedWaits" { never_ends("DamagedWaits", .DamagedWaits, trouble(1, 0, 0, 1, false, false)) }
+test "planted: LateReplyWins" { caught("LateReplyWins", .LateReplyWins, "a late reply changed what the asker had recorded", trouble(0, 0, 0, 0, true, false)) }
+test "planted: DeadlineForgetsNumber" { caught("DeadlineForgetsNumber", .DeadlineForgetsNumber, "one request ran twice", trouble(0, 0, 1, 0, true, false)) }

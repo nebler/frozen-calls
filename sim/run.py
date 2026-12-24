@@ -21,7 +21,7 @@ import decisions  # noqa: E402
 import remote  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 2, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 3, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -47,6 +47,10 @@ def asking(rng, call, home, actors, depth=2):
             to = home if rng.random() < 0.2 else rng.choice(actors)
             ops.append({"kind": "outgoing", "compute": op["compute"], "child": child, "to": to,
                         "program": asking(rng, child, to, actors, depth - 1)})
+            if rng.random() < 0.15:  # nobody ever answers there
+                ops[-1].update(to="nowhere", within=rng.randint(500 * MS, 5 * S))
+            elif rng.random() < 0.25:
+                ops[-1]["within"] = int(100 * MS * 100 ** rng.random())
             ops.append({"kind": "incoming"})
         else:
             ops.append(op)
@@ -107,7 +111,7 @@ def finish(w, during, expect=()):
     w.heal()
     w.run(during + end)
     own = [(name, call, r) for name, a in w.storage.actors.items() for call, r in a["rows"].items() if r["of"] == C.where(name)]
-    if all(r["state"] in ("ended", "forgotten", "damaged") or r["build"] not in w.images for _, _, r in own):
+    if all(r["state"] in ("ended", "forgotten") or r["build"] not in w.images for _, _, r in own):
         for name, call, r in own:
             if r["input"] and not r["parent"]:
                 w.at(w.rng.randrange(S), w.ask, call, name, 1)
@@ -170,8 +174,15 @@ def late_start(seed, rules):
     return finish(w, 12 * S, ["pause", "a planned move", "A16"])
 
 
+def damage_one(w, actors):
+    rows = [(c, n) for n in actors for c, r in w.storage.actor(n)["rows"].items() if r["state"] in ("open", "waiting", "asking")]
+    if rows:
+        w.damage(*w.rng.choice(sorted(rows)))
+
+
 def between(seed, rules):
-    """Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only."""
+    """Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only.
+    Some requests have a deadline, some go to an actor that never answers, and some rows go bad."""
     w = C.World(seed, rules, servers=6, lost_reply=0.03, lost_message=0.03, payloads="mixed", limits={"keep": 5 * S})
     actors = ["a%d" % i for i in range(6)]
     for i in range(25):
@@ -181,6 +192,9 @@ def between(seed, rules):
         if w.rng.random() < 0.3:
             w.at(t + w.rng.randrange(25 * S), w.ask, call, home, 1)
     faults(w, 25 * S, 1 * S, True)
+    w.nowhere.add("nowhere")
+    for t in range(4, 25, 5):
+        w.at(t * S, damage_one, w, actors)
     return finish(w, 25 * S, ["A10", "a call between actors"])
 
 
@@ -217,11 +231,7 @@ def forks(seed, rules):
                 w.ask(call, name, 3)
     w.at(when + 1, ask_for_old)
 
-    def damage_one():
-        rows = [(c, n) for n in ("a0", "a1", "a2", "a3") for c, r in w.storage.actor(n)["rows"].items() if r["state"] in ("open", "waiting")]
-        if rows:
-            w.damage(*w.rng.choice(sorted(rows)))
-    w.at(12 * S, damage_one)
+    w.at(12 * S, damage_one, w, ["a0", "a1", "a2", "a3"])
     return finish(w, 18 * S, ["fork", "A13"])
 
 
@@ -251,7 +261,7 @@ MOMENTS = {
     "returning": ["a call continued by another life", "a wait that ended in another life", "split"],
     "late_start": ["a planned move", "pause"],
     "between": ["a call between actors", "a reply that reached another life", "an outcome forgotten", "a caller too late for the outcome",
-                "a call continued by another life"],
+                "a call continued by another life", "an asker heard: damaged", "an asker heard: deadline"],
     "deploys": ["deploy", "a call left without its build", "a call continued by another life"],
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],

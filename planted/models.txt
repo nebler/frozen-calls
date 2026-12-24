@@ -54,3 +54,6 @@ deploy CopyChecksIdOnly
 handover NoWatchdog
 handover SharedAlarm
 deploy MisreadsFormat
+between DamagedWaits
+between LateReplyWins
+between DeadlineForgetsNumber

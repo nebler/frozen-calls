@@ -109,7 +109,7 @@ class Storage:
                            parent_call=c.get("parent"), elapsed_ns=0)
             if kind == "accepted":
                 return "committed"
-        if c["step"] != row["step"] + 1 or row["state"] == "damaged":
+        if c["step"] != row["step"] + 1 or (row["state"] == "damaged" and (kind != "ended" or not c.get("fault"))):
             return "fenced"
         apply(row, c, c.get("due"))
         row["elapsed"] = c.get("elapsed", row["elapsed"])
@@ -175,7 +175,7 @@ class Placement:
                 self.w.send("placement", p["server"], "start", actor, p["gen"])
 
     def ensure(self, actor):
-        if actor in self.at or self.w.now < self.wait_until:
+        if actor in self.at or actor in self.w.nowhere or self.w.now < self.wait_until:
             return
         able = sorted(n for n in self.seen if n not in self.leaving)
         if able:
@@ -373,7 +373,7 @@ class Server:
     # What the decisions ask for.
     def do_commit(self, actor, slot, ticket, c):
         c, wall = dict(c), self.wall()
-        if c["kind"] == "waiting":  # the end of a wait is a wall time, computed once and saved
+        if c.get("wait") is not None:  # the end of a wait is a wall time, computed once and saved
             c["due"] = wall + c.pop("wait")
         # Clocks of servers differ, so the elapsed time a call has seen is saved with it and never falls.
         about = slot["calls"].setdefault(c["call"], {"build": self.build, "began": wall, "elapsed": 0})
@@ -411,7 +411,7 @@ class Server:
         if op["kind"] == "waiting":
             out["wait"] = op["wait"]
         elif op["kind"] == "outgoing":  # a call that runs again may ask for something else
-            out.update(child=op["child"], to=op["to"], input=digest("input", op["child"], self.w.rng.randrange(1000)))
+            out.update(child=op["child"], to=op["to"], wait=op.get("within"), input=digest("input", op["child"], self.w.rng.randrange(1000)))
         elif op["kind"] == "saved":
             out["value"] = digest("value", local)
         elif op.get("fault"):
@@ -476,7 +476,7 @@ class Server:
     def due(self, actor, slot, call, step):
         if self.actors.get(actor) is slot:
             self.line("due", actor, life=slot["life"], call=call, step=step)
-            self.tell(actor, slot["id"], "due", call=call)
+            self.tell(actor, slot["id"], "due", call=call, step=step)
 
     def do_set_alarm(self, actor, slot):
         self.serial += 1
@@ -560,6 +560,7 @@ class World:
         self.splits, self.slow = set(), {}
         self.servers, self.names = {}, 0
         self.computed_ns = self.useful_ns = 0
+        self.nowhere = set()  # actors that no server ever starts
         self.moves, self.drain_times, self.ended_at, self.sent_at = [], {}, {}, {}
         self.build, self.images, self.forced = "b1", {"b1"}, set()
         self.vague, self.payload_kind, self.parents = vague, payloads, {}
@@ -633,7 +634,7 @@ class World:
         self.rec.add("driver", event, mono_ns=self.now, **f)
 
     def work_done(self, actor, c, kind):
-        if c.get("fault") != "cancelled" and kind not in ("incoming", "forgotten"):
+        if c.get("fault") not in ("cancelled", "damaged") and kind not in ("incoming", "forgotten"):
             self.useful_ns += self.programs[c["call"]][c["step"] - 1]["compute"]
         if kind == "ended":
             self.ended_at.setdefault(c["call"], self.now)
@@ -747,7 +748,7 @@ class World:
     def damage(self, call, actor):
         """A row goes bad while its server is stopped: the next start must read it."""
         row = self.storage.actor(actor)["rows"].get(call)
-        if row and row["state"] in ("open", "waiting"):
+        if row and row["state"] in ("open", "waiting", "asking"):
             for name, server in list(self.servers.items()):
                 if actor in server.actors:
                     self.stop(name)

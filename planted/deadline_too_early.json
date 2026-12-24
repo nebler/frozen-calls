@@ -1,0 +1,18 @@
+{
+ "what": "A server that takes over a waiting request treats its deadline as passed.",
+ "breaks": "A11",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            if row[\"due\"] is not None:",
+    "                self.out.append((\"wake_at\", call, row[\"due\"], row[\"step\"]))"
+   ],
+   "new": [
+    "            if row[\"due\"] is not None:",
+    "                self.out.append((\"wake_at\", call, 0, row[\"step\"]))"
+   ]
+  }
+ ]
+}

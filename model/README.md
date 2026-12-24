@@ -14,7 +14,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying |
 | `table` | Two calls, up to three callers, repeats, other input, late requests, cancel, two ways to forget | See below |
 | `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage; a machine that hangs, schedules of the application, refusals told only as an error | See below |
-| `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides | See below |
+| `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides; a damaged row, a deadline, a receiver that never comes back | See below |
 | `deploy` | Two builds with two formats of saved calls, a rollback, images kept outside the actors, a copy of the actor made at any moment | See below |
 
 **Table of calls**
@@ -48,7 +48,9 @@ A proof here means: all reachable states of a **small** setting were visited. It
 3. The receiver replies only from its recorded outcome, and again for every repeat.
 4. Silence is not a failure. The sender waits, or records its own time limit as its own outcome, not as the receiver's.
 5. The receiver may drop the answer after the sender confirmed that it is saved, but keeps the number. An old copy of the request can still arrive.
-6. A waiting call gives the turn away. Otherwise a callback into the waiting actor never ends. (Two calls that wait for each other's *answers* still never end; only a time limit helps. Not modelled.)
+6. A damaged row ends as a recorded failure, `damaged`, and the asker hears it like any other outcome.
+7. A deadline is the asker's own outcome. It is recorded once, and a reply that comes later changes nothing. It says nothing about the receiver: that call goes on, and its number must stay known, or a late copy of the request runs again.
+8. A waiting call gives the turn away. Otherwise a callback into the waiting actor never ends. (Two calls that wait for each other's *answers* still never end; only a deadline helps.)
 
 **Deploys and forks**
 1. A call goes on in the image its row names. Without that image it stays, is listed, and a person brings the image back or ends the call.
