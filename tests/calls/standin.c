@@ -268,6 +268,12 @@ rk_status rk_reply_unit(rk_runtime *r, uint64_t reply, rk_error **e) { return us
 rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) { return use ? hear(reply, hash(b.ptr, b.len), 0) : base_reply_bytes(r, reply, b, e); }
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
     if (!use) return base_reply_error(r, reply, g, c, m, x, e);
+    if (reply >= 100 && life() > 0 && strcmp(open_req[reply - 100]->num, "-")) { // a caller with a number must see what kind of error it is
+        char want[60];
+        int own = g.len == 4 && !memcmp(g.ptr, "call", 4) && !(c.len == 7 && !memcmp(c.ptr, "damaged", 7));
+        snprintf(want, sizeof want, "{\"frozen_call\":\"%.*s\"}", own ? (int)c.len : 6, own ? c.ptr : "failed");
+        must(x.len == strlen(want) && !memcmp(x.ptr, want, x.len), "an error without its mark");
+    }
     static char b[600];
     snprintf(b, sizeof b, "%.*s.%.*s: %.*s", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
     return hear(reply, 0, b);

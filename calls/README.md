@@ -1,0 +1,99 @@
+# The table of calls
+
+A caller gives a call a number and may send it as often as it likes. The work is done once, and everybody who asks with that number gets the one recorded outcome, also after a restart.
+
+| File | What it is |
+|---|---|
+| `decide.c`, `decide.h` | The decisions, without input or output. The C counterpart of `sim/decisions.py` |
+| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface |
+| `wake.c` | The repeating job that wakes an actor with open calls |
+| `patches/hooks.patch` | Where `runner/server.c` calls the shell. `build.sh` applies it to a copy; `runner/` is unchanged |
+| `client.mjs` | The caller's side |
+| `pipe.c` | `decide.c` as a program that the simulator can ask |
+
+## What a caller and an author see
+
+**A caller** sends the number as a second argument of the action: `[input, {"frozen_call": "a number"}]`, a text of 1 to 200 bytes. Two reserved actions fetch: `_attach [number]` waits for the outcome, `_peek [number]` looks once. Neither starts anything. `client.mjs` does the retries.
+
+**An author** sees nothing new. The program never sees the number, and an error it fails with is recorded as the outcome.
+
+An error from the table carries `{"frozen_call": word}` as metadata. An error **without** this mark is trouble on the way: the outcome is not known, and the caller asks again.
+
+| Word | Error | Meaning |
+|---|---|---|
+| `failed` | the author's own, or `call.damaged` | the call ran and failed; final |
+| `conflict` | `call.conflict` | the number was used with another input; nothing was run |
+| `gone` | `call.gone` | the call has ended and its answer is no longer kept |
+| `refused` | `call.refused` | this actor is a copy and inherited the number |
+| `not_found` | `call.not_found` | only when fetching: no such call here |
+| `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes |
+| `running`, `unknown` | `call.running`, `call.unknown` | not known now; ask again |
+
+A call without a number works as before and has none of these promises.
+
+## The table
+
+`_life(one, life, who)` has one row. `life` rises with every start of the actor. `who` is a random name of that start, by which a server recognises its own start when the reply to it was lost.
+
+`_calls`, one row per number:
+
+| Column | Meaning |
+|---|---|
+| `number` | primary key |
+| `input` | SHA-256 over the action's name and the bytes of its first argument. The same bytes are the same input |
+| `owner` | SHA-256 over namespace and actor ID. A copy has another one |
+| `state` | 0 open, 1 answered, 2 failed, 3 forgotten |
+| `step` | how many saves the call has behind it |
+| `due` | when a wait ends, or 0 |
+| `place` | the frozen computer and what it gets when it goes on. Empty once the call has ended |
+| `answer`, `fault_group`, `fault_code`, `fault_message` | the outcome |
+| `life`, `build` | who wrote the row; the program image that can continue it |
+| `accepted`, `saved`, `ended`, `elapsed` | times. `elapsed` is what the call's own clock has seen and never falls |
+| `seal` | SHA-256 over all other columns: notices damage, does not protect from an attacker |
+
+## Transitions
+
+T: an action of `model/table`. H: an action of `model/handover`.
+
+| What happens | One transaction | Model |
+|---|---|---|
+| The actor starts | life + 1; then the open rows are read | T: Start, Load; H: Open, Load |
+| First request with a number | first the job is confirmed; then one statement looks and inserts | T: Arrive; H: Register, Save |
+| The same number again | nothing, or the same statement, which returns the row that is there | T: Arrive, Fetch |
+| A write | the write, the new place, step + 1 | T: Step |
+| The last write | the write **and the outcome**, step + 2 | T: Step, twice in one commit |
+| The end without a write before it | the outcome, step + 1 | T: Step, or Trap for a failure |
+| A wait | the place and `due`, step + 1 | T: Step |
+| The reply | none; only after the commit was confirmed | T: Reply |
+| A commit whose result is unknown | everything of the actor leaves memory; a new life; the rows are read again | T: Step with fate Lost or Refused; H: Doubt, Raise |
+| An answer was kept for 7 days | state 3, the answer goes, the number stays | T: Forget |
+| Nothing is open | the job is removed | H: Retire |
+
+Every save has three conditions in its `WHERE`: the newest life is this one, the row is at the step this server started from, and the call is open. If no row matches, somebody else has the actor: this server stops working for it and tells its callers "unknown".
+
+To know whether a write is the last one, a copy of the frozen computer runs on inside the open transaction. If it ends without asking for anything, write and outcome are committed together. Otherwise the copy is dropped and the call continues after the commit. So the code between two saves can compute twice; it can do nothing else.
+
+## Waking up
+
+Rivet does not start the actors of a lost server by itself. A repeating job named `_frozen_wake` (every 15 s, `CALL_WAKE_MS`, at least 5 s) is set and confirmed **before** the first accept or save. It is removed only when it fires and finds nothing open, nothing in memory and no commit in doubt. While the removal is on its way, whoever needs the job waits until it is set again. This also covers saved calls without a number (`DURABLE=1`).
+
+## Limits
+
+- Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
+- One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
+- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken every 15 s. Nothing here ends such a call yet.
+- `cancel` and requests between actors exist in `decide.c`, but the shell does not offer them.
+- The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing.
+- An older server ignores the number and runs the call each time.
+
+## Tests
+
+    calls/build.sh                    the server against the stand-in for Rivet
+    tests/calls/image.sh              the test program (KIT=Rivet's Blood kit)
+    tests/calls/run.py                every mode; run.py --help is its first lines
+    tests/calls/planted.py            removes each check once; a test must turn red
+    tests/calls/old.sh normal         the older modes for calls without a number
+    node tests/calls/client.mjs       the client, with planted faults
+    sim/run.py --decisions build/bin/decide
+
+The stand-in is not Rivet. Nothing here has run on Rivet's real engine yet.

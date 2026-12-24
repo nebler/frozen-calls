@@ -84,7 +84,14 @@ static const char *build_name(void) {
 static void hex(const uint8_t *p, char *out) { for (int i = 0; i < 32; i++) sprintf(out + 2 * i, "%02x", p[i]); }
 
 // ---- the callers
-static void reply_word(struct want *w, const char *code, const char *message) { rk_reply_error(rt, w->reply, S("call"), S(code), S(message), (rk_str){0}, 0); }
+// Every error of the table says so in its metadata: {"frozen_call": word}. An author may use any group and code, and Rivet has
+// its own; without the mark a caller could not tell a recorded failure ("failed") from trouble on the way.
+static void reply_marked(u reply, rk_str g, rk_str c, rk_str m, const char *word) {
+    char x[60];
+    snprintf(x, sizeof x, "{\"frozen_call\":\"%s\"}", word);
+    rk_reply_error(rt, reply, g, c, m, S(x), 0);
+}
+static void reply_word(struct want *w, const char *code, const char *message) { reply_marked(w->reply, S("call"), S(code), S(message), code); }
 static void want_done(struct want *w) {
     if (w->inv) rk_actor_ctx_release(rt, w->inv, 0);
     if (w->cancel) rk_cancel_token_release(rt, w->cancel, 0);
@@ -94,7 +101,7 @@ static void unknown(struct want *w) { reply_word(w, "unknown", "not known now; a
 static void gone(struct want *w) { reply_word(w, "gone", "this call has ended, and its answer is no longer kept"), want_done(w); }
 static void outcome(struct want *w, int failed, const struct buf *o) {
 #define T_(b) ((rk_str){(b).p, (b).n})
-    if (failed) rk_reply_error(rt, w->reply, T_(o[1]), T_(o[2]), T_(o[3]), (rk_str){0}, 0);
+    if (failed) reply_marked(w->reply, T_(o[1]), T_(o[2]), T_(o[3]), "failed");
     else rk_reply_bytes(rt, w->reply, (rk_bytes){(const uint8_t *)o[0].p, o[0].n}, 0);
     want_done(w);
 }
@@ -529,7 +536,7 @@ static int calls_action(const rk_completion *c, struct actor *a, const rk_ev_act
         if (!found) return 0; // an ordinary call
     }
     if (!good_number(number)) {
-        rk_reply_error(rt, c->reply, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes; nothing was run"), (rk_str){0}, 0);
+        reply_marked(c->reply, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes; nothing was run"), "bad_number");
         if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
         if (c->cancel) rk_cancel_token_release(rt, c->cancel, 0);
         return 1;
