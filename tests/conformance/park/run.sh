@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
-# run.sh RUNNER_DIR [flags]: tests that calls saved by this runner's wall.c, kernel.c and boot.S are memory only.
+# run.sh [RUNNER_DIR]: tests that calls saved by a runner's wall.c, kernel.c and boot.S are memory only (default: runner/).
 # On a Mac in Apple's hypervisor; on Linux against the pretend one, which cannot show how the real one behaves.
+# run.sh faults: the same with a guest that leaves a register behind, and with a check that takes every row. Both must fail.
 set -euo pipefail
-R=$(cd "$1" && pwd); shift
-cd "$(dirname "$0")"; OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
+H=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = faults ]; then
+    for f in "boot.S s/movi d.r, #0/fmov d\\\\r, #1.0/" "wall.c s/c.i < next || c.i >= words/0/"; do
+        C=$(mktemp -d); cp -R "$H/../../../runner" "$C/runner"; sed -i.old "${f#* }" "$C/runner/${f%% *}"
+        ! cmp -s "$C/runner/${f%% *}" "$C/runner/${f%% *}.old" || { echo "PARK wrong: nothing was planted in ${f%% *}"; exit 1; }
+        if "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "PARK wrong: nobody noticed the fault in ${f%% *}"; exit 1; fi
+        echo "ok   fault in ${f%% *} noticed: $(grep -v "^ok" "$C/log" | head -1)"; rm -rf "$C"
+    done; exit
+fi
+R=$(cd "${1:-$H/../../../runner}" && pwd)
+cd "$H"; OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
 FREE="--target=aarch64-none-elf -O2 -ffreestanding -fno-stack-protector -w"
 for f in "$R/kernel.c" "$R/boot.S" guest.c keep.S; do clang $FREE -c "$f" -o "$OUT/$(basename "$f").o"; done
 ld.lld -T "$R/link.ld" --defsym=BASE=0x40200000 --defsym=HEAP=0x20000 "$OUT"/*.o -o "$OUT/guest.elf"
 NM=$(command -v llvm-nm || command -v nm)
 "$NM" "$OUT/guest.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$OUT/guest.elf.map"
 if [ "$(uname -s)" = Darwin ]; then
-    clang -O2 -w -I"$R" "$@" test.c -framework Hypervisor -o "$OUT/test"; codesign -s - --entitlements "$R/ent.plist" -f "$OUT/test" 2>/dev/null
+    clang -O2 -w -I"$R" test.c -framework Hypervisor -o "$OUT/test"; codesign -s - --entitlements "$R/ent.plist" -f "$OUT/test" 2>/dev/null
 else
     # Apart, because the runner's own elf.h must not hide the system's here.
     clang -O2 -w -D_GNU_SOURCE -I../pretend-apple -c ../pretend-apple/pretend.c -o "$OUT/pretend.o"
-    clang -O2 -w -D_GNU_SOURCE -I../pretend-apple -I"$R" "$@" test.c "$OUT/pretend.o" -pthread -o "$OUT/test"
+    clang -O2 -w -D_GNU_SOURCE -I../pretend-apple -I"$R" test.c "$OUT/pretend.o" -pthread -o "$OUT/test"
 fi
 "$OUT/test" "$OUT/guest.elf"

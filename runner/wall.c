@@ -2,6 +2,7 @@
 // computers.
 #include <Hypervisor/Hypervisor.h>
 #include <libkern/OSCacheControl.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -20,10 +21,19 @@
             exit(2);                                                                                                   \
         }                                                                                                              \
     } while (0)
+// How long the processor has really worked for the computers: a busy machine does not count against a call.
+static hv_vcpu_t cpu;
+static u worked(void) {
+    static mach_timebase_info_data_t b;
+    u t = 0;
+    if (!b.denom)
+        mach_timebase_info(&b);
+    hv_vcpu_get_exec_time(cpu, &t);
+    return t * b.numer / b.denom;
+}
 static u now(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
-static hv_vcpu_t cpu;
 static hv_vcpu_exit_t *ex;
 static const hv_sys_reg_t SR[] = {
     HV_SYS_REG_SP_EL1,    HV_SYS_REG_ELR_EL1,        HV_SYS_REG_SPSR_EL1,     HV_SYS_REG_VBAR_EL1,
@@ -33,11 +43,12 @@ static const hv_sys_reg_t SR[] = {
     HV_SYS_REG_PAR_EL1,   HV_SYS_REG_CONTEXTIDR_EL1, HV_SYS_REG_AFSR0_EL1,    HV_SYS_REG_AFSR1_EL1,
     HV_SYS_REG_AMAIR_EL1, HV_SYS_REG_CNTKCTL_EL1,    HV_SYS_REG_CNTV_CTL_EL0, HV_SYS_REG_CNTV_CVAL_EL0,
     HV_SYS_REG_CSSELR_EL1};
-enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = BOXALL - 64 };
+enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = WALL_BOX };
 struct mail {
-    u len, trap, used, pad[5];
+    u len, trap, used, no_memory, pad[4];
     char box[BOXCAP];
 };
+enum { PC = 31, CPSR = 34 };
 static u regs0[RW], regs[RW], *W, *base, words, ro, rw;
 static char *ram;
 static struct chg tmp[1 << 19];
@@ -51,7 +62,7 @@ u wall_code_bytes(void) {
 static _Atomic u started; // when the running computer got its turn, 0 when none runs
 static void *ticker(void *p) {
     for (;;) {
-        usleep(1000);
+        usleep(wall_slice_ns < 1000000 ? 1 + wall_slice_ns / 1000 : 1000);
         u s = started;
         if (s && now() - s > wall_slice_ns)
             hv_vcpus_exit(&cpu, 1);
@@ -79,8 +90,10 @@ static void wr(const u *r) {
 }
 static int run(void) {
     started = now();
-    OK(hv_vcpu_run(cpu));
+    hv_return_t r = hv_vcpu_run(cpu);
     started = 0;
+    if (r)
+        return -3; // a state the processor does not accept: this computer ends, not the server
     if (ex->reason == HV_EXIT_REASON_CANCELED)
         return -1;
     if (ex->reason != HV_EXIT_REASON_EXCEPTION)
@@ -135,14 +148,36 @@ void wall_boot(const char *f) {
     base = malloc(rw);
     memcpy(base, W, rw);
     rd(regs0);
-    u hh = 14695981039346656037ull;
+    // The guest stops with all its registers parked in its memory. Every computer starts and continues from here.
+    for (int i = 0; i < RG + 65; i++)
+        if (regs0[i] && i != PC && i != CPSR) {
+            fprintf(stderr, "%s does not park its registers\n", f);
+            exit(4);
+        }
+    // These two read back the state of the hardware, not of the program.
+    for (int i = 0; i < NS; i++)
+        if (SR[i] == HV_SYS_REG_PAR_EL1 || SR[i] == HV_SYS_REG_CNTV_CTL_EL0)
+            regs0[RG + 64 + i] = 0;
+    // The program: where it lies, where it continues, and all of its memory. Equal in every kind of wall.
+    u hh = 14695981039346656037ull, at[] = {a, b, c, regs0[PC]};
+    for (int i = 0; i < 4; i++)
+        hh = (hh ^ at[i]) * 1099511628211ull;
     for (u i = 0; i < (ro + rw) / 8; i++)
         hh = (hh ^ ((u *)ram)[i]) * 1099511628211ull;
-    for (int i = 0; i < RW; i++)
-        hh = (hh ^ regs0[i]) * 1099511628211ull;
     wall_image = hh;
     pthread_t th;
     pthread_create(&th, 0, ticker, 0);
+}
+int wall_check(const void *changes, uint32_t n) {
+    u next = BOXALL / 8;
+    for (uint32_t i = 0; i < n; i++) {
+        struct chg c;
+        memcpy(&c, (const char *)changes + i * sizeof c, sizeof c);
+        if (c.i < next || c.i >= words)
+            return 0;
+        next = (u)c.i + 1;
+    }
+    return 1;
 }
 // Puts the machine back to the freshly started one. With `c` it first writes down what was different.
 static void out(struct comp *c) {
@@ -162,10 +197,13 @@ static void out(struct comp *c) {
         }
     }
     if (c) {
-        rd(regs);
-        for (int i = 0; i < RW; i++)
-            if (regs[i] != regs0[i])
-                tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
+        // Only a computer stopped in the middle of computing has registers of its own. It is never saved.
+        if (c->state == W_PREEMPTED) {
+            rd(regs);
+            for (int i = 0; i < RW; i++)
+                if (regs[i] != regs0[i])
+                    tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
+        }
         if (n > c->cap || n < c->cap / 2) {
             free(c->c);
             c->cap = n;
@@ -177,6 +215,11 @@ static void out(struct comp *c) {
     memset(W, 0, BOXALL);
 }
 void wall_step(struct comp *c, const char *in, size_t n) {
+    if (c->state != W_PREEMPTED && n > BOXCAP) { // nothing runs; this call is over
+        wall_drop(c);
+        c->state = W_TOO_LARGE;
+        return;
+    }
     struct mail *m = (void *)W;
     memcpy(regs, regs0, sizeof regs);
     for (uint32_t i = 0; i < c->n; i++) {
@@ -190,8 +233,6 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         if (c->len)
             memcpy(W, c->box, c->len);
     } else {
-        if (n > BOXCAP)
-            n = 0;
         memcpy(m->box, in, n);
         m->len = n;
     }
@@ -199,9 +240,9 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     c->box = 0;
     c->len = 0;
     wr(regs);
-    u t = now();
+    u t = worked();
     int e = run();
-    c->cpu += now() - t;
+    c->cpu += worked() - t;
     c->why = 0;
     if (e == -1) {
         c->state = W_PREEMPTED;
@@ -212,10 +253,11 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         return;
     }
     if (e == 2 || (e == 3 && !m->trap)) {
+        // Nothing at all means that it did not fit.
         u k = m->len;
-        if (k > BOXCAP)
+        c->state = !k || k > BOXCAP ? W_TOO_LARGE : e == 2 ? W_DOOR : W_DONE;
+        if (c->state == W_TOO_LARGE)
             k = 0;
-        c->state = e == 2 ? W_DOOR : W_DONE;
         c->len = k;
         c->box = malloc(k + 1);
         memcpy(c->box, m->box, k);
@@ -223,7 +265,7 @@ void wall_step(struct comp *c, const char *in, size_t n) {
             wall_heap_used = m->used;
     } else {
         c->state = W_CRASHED;
-        c->why = e == 3 ? (int)m->trap : e;
+        c->why = m->no_memory ? WHY_NO_MEMORY : e == 3 ? (int)m->trap : e;
     }
     if (c->state == W_DOOR)
         out(c);

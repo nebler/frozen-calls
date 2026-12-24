@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Puts each mistake back that was once fixed, or plants a new one, and checks that a test notices.
+
+usage: mutants.py [NAME]...     Exits with 1 if a mistake is not noticed, or if its place in the code is gone.
+Each one is built in a copy of this checkout. WORKERS=n (default 3) copies at a time.
+"""
+import os, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
+KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
+F, R = "tests/everypoint/faults.py", "tests/everypoint/run.py"
+# name, file, text, what replaces it, the test that must fail
+MUTANTS = [
+    ("start gives up when its turn ends", "runner/server.c", "while (d.state == W_PREEMPTED);", "while (0);", [F, "busy machine"]),
+    ("no range check", "runner/row.c", "if (!wall_check(change, (uint32_t)n))", "if (0)", [F, "every damaged"]),
+    ("no range check, whole server", "runner/row.c", "if (!wall_check(change, (uint32_t)n))", "if (0)", [F, "harms"]),
+    ("range one too far", "runner/wall.c", "u next = BOXALL / 8;", "u next = BOXALL / 8 - 1;", [F, "every damaged"]),
+    ("too much input is cut off", "runner/wall.c", "    if (c->state != W_PREEMPTED && n > BOXCAP) {", "    if (n > BOXCAP)\n        n = 0;\n    if (0) {", [F, "does not check"]),
+    ("registers accepted", "runner/wall.c", "c.i >= words)", "c.i >= words + 100)", [F, "every damaged"]),
+    ("order not checked", "runner/wall.c", "        next = (u)c.i + 1;\n", "", [F, "every damaged"]),
+    ("a copy continues the calls", "runner/row.c", "if (memcmp(p + 24, r->owner.actor, 16))", "if (0)", [F, "belong to"]),
+    ("a copied namespace continues the calls", "runner/row.c", "if (memcmp(p + 8, r->owner.space, 16))", "if (0)", [F, "belong to"]),
+    ("a row stands in for another", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 56) != r->due)", [F, "belong to"]),
+    ("a changed time goes unnoticed", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 48) != r->id)", [F, "belong to"]),
+    ("a nameless actor starts", "runner/dispatch.c", "if (durable && owner_ask(rt, a->h, &a->owner))", "if (durable && owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
+    ("no wake-up at the start", "runner/dispatch.c", "submit(newcall(a, c->reply), AT_WAKE_UP);", "submit(newcall(a, c->reply), AT_LOAD), a->wake_up = THERE;", [F, "wake up"]),
+    ("the wake-up is not put back", "runner/dispatch.c", "durable && a->wake_up != THERE", "0", [F, "wake up"]),
+    ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
+    ("the wake-up forgets other builds", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->calls ||", [F, "wake up"]),
+    ("the wake-up never goes", "runner/dispatch.c", "    a->wake_up = LEAVING;", "    return;", [F, "wake up"]),
+    ("a damaged row is left lying", "runner/dispatch.c", "if (why && row_stays(why))", "if (why)", [F, "belong to"]),
+    ("a copy's rows are recorded as damaged", "runner/dispatch.c", "if (why && row_stays(why))", "if (0)", [F, "belong to"]),
+    ("left-over bytes accepted", "runner/row.c", "if (len != size - at - 8)", "if (len > size - at - 8)", [F, "every damaged"]),
+    ("count not checked", "runner/row.c", "if (n > (size - HEAD - 8) / CHANGE)", "if (0)", [F, "every damaged"]),
+    ("large input is empty", "runner/dispatch.c", "if (in.n > WALL_BOX)", "if (in.n > WALL_BOX) in.n = 0; if (0)", [F, "input at"]),
+    ("large answer of the database is empty", "runner/answer.c", "if (ans.n > WALL_BOX)\n", "if (ans.n > WALL_BOX) ans.n = 0, num(&ans, 0); if (0)\n", [F, "database answer"]),
+    ("large request is dropped", "runner/kernel.c", "*(volatile u *)mail.box = 1;", "return 0;", [F, "request at"]),
+    ("large result looks fine", "runner/wall.c", "c->state = !k || k > BOXCAP ? W_TOO_LARGE :", "c->state = k > BOXCAP ? W_TOO_LARGE :", [F, "does not check"]),
+    ("impossible length looks fine", "runner/wall.c", "c->state = !k || k > BOXCAP ? W_TOO_LARGE :", "c->state = !k ? W_TOO_LARGE :", [F, "does not check"]),
+    ("lost commit is a failed write", "runner/dispatch.c", "    step(k, e, c);\n", "    if (k->at == AT_COMMIT && c->status) read_answer(c), k->pend.n = 0, raw(&k->pend, ans.p, ans.n), e = EV_DONE;\n    step(k, e, c);\n", [F, "each request done but reported"]),
+    ("lost commit is taken for done", "runner/step.c", "DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "DO_ANSWER, AT_COMPUTE, 0) : go_to(DO_ANSWER, AT_COMPUTE, 0);\n    case AT_SAVE_WAIT", [F, "each request not done"]),
+    ("write without a transaction", "runner/step.c", ": after_failure(AT_BEGIN, failures);", ": go_to(DO_SEND, AT_STATEMENT, failures);", [F, "no transaction"]),
+    ("a failed load means none", "runner/step.c", "DO_START, AT_COMPUTE, 0) : after_failure(AT_LOAD, failures);", "DO_START, AT_COMPUTE, 0) : go_to(DO_END, AT_COMPUTE, 0);", [F, "saved calls that"]),
+    ("commit forgets the save", "runner/step.c", "return go_to(DO_SEND, AT_SAVE, failures);", "return go_to(DO_SEND, AT_COMMIT, failures);", [F, "decisions"]),
+    ("storage failures shown to the actor", "runner/store.c", "                   ? EV_BROKEN\n", "                   ? EV_WRONG\n", [F, "each request not done"]),
+    ("a failure vanishes", "runner/store.c", "    if (!k->failed)\n        return rk_sql_execute", "    if (1)\n        return rk_sql_execute", [F, "after a write"]),
+    ("answer before it is recorded", "runner/dispatch.c", "    if (k->saved)\n        submit(k, AT_RECORD);", "    if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n    if (k->saved)\n        submit(k, AT_RECORD);", [F, "nobody hears"]),
+    ("long wait cut", "runner/dispatch.c", "if (ns > set.max_wait_ns) {", "if (ns > set.max_wait_ns) ns = set.max_wait_ns; if (0) {", [F, "hour"]),
+    ("clock of the machine", "runner/dispatch.c", "num(&ans, own_clock(k));", "num(&ans, now());", [F, "clock"]),
+    ("computing time starts again", "runner/store.c", "    k->c.cpu = r.cpu;", "    k->c.cpu = 0;", [F, "computing time"]),
+    ("requests do not give way", "runner/dispatch.c", "if (asked == 64)", "if (0)", [F, "many requests"]),
+    ("only the first page is read", "runner/dispatch.c", "    return q->row_count < set.page;", "    return 1;", [F, "pages"]),
+    ("no limit on calls", "runner/dispatch.c", "if (a->calls > set.actor_calls)", "if (0)", [F, "limits have"]),
+    ("no limit on memory", "runner/dispatch.c", "if (a->bytes > (long)set.actor_bytes)", "if (0)", [F, "limits have"]),
+    ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
+]
+
+
+def one(m):
+    name, file, old, new, how = m
+    with tempfile.TemporaryDirectory() as t:
+        for d in ("runner", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
+        s = open(f"{t}/{file}").read()
+        if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False
+        open(f"{t}/{file}", "w").write(s.replace(old, new))
+        env = dict(os.environ, KIT=KIT, WORKERS="2", STEP="27")
+        b = subprocess.run([t + "/tests/everypoint/build.sh"], env=env, capture_output=True, text=True)
+        if b.returncode: print(f"BAD {name}: does not build\n{b.stderr[-500:]}"); return False
+        p = subprocess.run([sys.executable, f"{t}/{how[0]}", *how[1:]], env=env, capture_output=True, text=True)
+        why = [l.strip() for l in p.stdout.splitlines() if l.startswith("      ") or l.startswith("FAILED")]
+        print(f"{'ok  noticed' if p.returncode else 'BAD NOT NOTICED'}: {name}" + (f" ({why[-1][:110]})" if why and p.returncode else ""), flush=True)
+        return p.returncode != 0
+
+
+if __name__ == "__main__":
+    todo = [m for m in MUTANTS if not sys.argv[1:] or any(w in m[0] for w in sys.argv[1:])]
+    with ThreadPoolExecutor(int(os.environ.get("WORKERS", 3))) as pool: done = list(pool.map(one, todo))
+    print(f"{sum(done)} of {len(done)} mistakes noticed"); sys.exit(not all(done) or not done)

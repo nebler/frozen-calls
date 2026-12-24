@@ -15,7 +15,7 @@ static inline uint64_t clock_gettime_nsec_np(clockid_t c) {
 }
 typedef int32_t hv_return_t;
 typedef uint64_t hv_vcpu_t;
-typedef uint8_t hv_simd_fp_uchar16_t __attribute__((ext_vector_type(16)));
+typedef uint8_t hv_simd_fp_uchar16_t __attribute__((vector_size(16)));
 typedef enum { HV_REG_X0, HV_REG_PC = 31, HV_REG_FPCR, HV_REG_FPSR, HV_REG_CPSR } hv_reg_t;
 typedef enum { HV_SIMD_FP_REG_Q0 } hv_simd_fp_reg_t;
 typedef enum {
@@ -30,7 +30,7 @@ enum { HV_EXIT_REASON_CANCELED, HV_EXIT_REASON_EXCEPTION, HV_EXIT_REASON_VTIMER_
 typedef struct { uint32_t reason; struct { uint64_t syndrome, virtual_address, physical_address; } exception; } hv_vcpu_exit_t;
 hv_return_t hv_vm_create(void *), hv_vm_destroy(void), hv_vm_map(void *, uint64_t, size_t, uint64_t);
 hv_return_t hv_vcpu_create(hv_vcpu_t *, hv_vcpu_exit_t **, void *), hv_vcpu_destroy(hv_vcpu_t), hv_vcpu_run(hv_vcpu_t);
-hv_return_t hv_vcpus_exit(hv_vcpu_t *, uint32_t);
+hv_return_t hv_vcpus_exit(hv_vcpu_t *, uint32_t), hv_vcpu_get_exec_time(hv_vcpu_t, uint64_t *);
 hv_return_t hv_vcpu_set_reg(hv_vcpu_t, hv_reg_t, uint64_t), hv_vcpu_get_reg(hv_vcpu_t, hv_reg_t, uint64_t *);
 hv_return_t hv_vcpu_set_sys_reg(hv_vcpu_t, hv_sys_reg_t, uint64_t), hv_vcpu_get_sys_reg(hv_vcpu_t, hv_sys_reg_t, uint64_t *);
 hv_return_t hv_vcpu_set_simd_fp_reg(hv_vcpu_t, hv_simd_fp_reg_t, hv_simd_fp_uchar16_t);

@@ -1,0 +1,15 @@
+--- a/runner/dispatch.c
++++ b/runner/dispatch.c
+@@ -30,8 +30,11 @@
+ }
+ static void conclude(struct call *k) {
+     wall_drop(&k->c);
+-    if (k->saved)
++    if (k->saved) {
++        if (!k->failed && k->reply)
++            rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;
+         submit(k, AT_RECORD);
++    }
+     else // nothing was ever written for it
+         tell_outcome(k);
+ }

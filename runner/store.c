@@ -1,0 +1,166 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "answer.h"
+#include "clock.h"
+#include "row.h"
+#include "settings.h"
+#include "store.h"
+// The frozen computer as one row in its actor's own database.
+static struct buf blob;
+static rk_status save(struct call *k, int answered) {
+    struct row r = {k->a->owner,
+                    k->id,
+                    k->due,
+                    k->c.cpu,
+                    k->clock,
+                    k->clock_at,
+                    answered,
+                    (char *)k->c.c,
+                    k->c.n,
+                    k->pend.p,
+                    answered ? k->pend.n : 0};
+    blob.n = 0;
+    room(&blob, row_size(&r));
+    row_write(&r, blob.p);
+    blob.n = row_size(&r);
+    rk_sql_value v[3] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id},
+                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->due},
+                         {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)blob.p, blob.n}}};
+    rk_str q = S("INSERT INTO _frozen (id, due, computer) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET due = "
+                 "excluded.due, computer = excluded.computer");
+    count.saves++;
+    count.saved_bytes += blob.n;
+    return k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, 3, (u)k, 0) : rk_sql_execute(rt, k->a->h, q, v, 3, (u)k, 0);
+}
+// The call is over. Its row goes, and in the same transaction the reason stays, if it failed.
+static rk_status record(struct call *k) {
+    rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
+    rk_str gone = S("DELETE FROM _frozen WHERE id = ?");
+    if (!k->failed)
+        return rk_sql_execute(rt, k->a->h, gone, &id, 1, (u)k, 0);
+    struct rd r = {k->pend.p, 0, k->pend.n};
+    rk_str g = rt_(&r), c = rt_(&r), m = rt_(&r);
+    char code[200];
+    snprintf(code, sizeof code, "%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
+    rk_sql_value v[4] = {id,
+                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)wallclock()},
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)code, strlen(code)}},
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)m.ptr, m.len}}};
+    rk_sql_statement s[2] = {
+        {S("INSERT INTO _frozen_failed (id, at, code, message) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"), v, 4},
+        {gone, &id, 1}};
+    return rk_sql_execute_batch(rt, k->a->h, s, 2, (u)k, 0);
+}
+// The statement in the box, in the transaction of this step if there is one. An event other than EV_DONE means that it
+// was not sent, and `ans` says why.
+enum event send_statement(struct call *k) {
+    struct rd r = {k->c.box, 8, k->c.len};
+    rk_error *e = 0;
+    rk_str q = rt_(&r);
+    u n = rn(&r);
+    if (n > 999) {
+        deny(S("wall"), S("bad_query"), S("too many values"));
+        return EV_WRONG;
+    }
+    rk_sql_value *v = calloc(n + 1, sizeof *v);
+    for (u i = 0; i < n; i++) {
+        v[i].kind = (rk_sql_value_kind)rn(&r);
+        if (v[i].kind == RK_SQL_INTEGER)
+            v[i].integer = rn(&r);
+        else if (v[i].kind == RK_SQL_FLOAT) {
+            u b = rn(&r);
+            memcpy(&v[i].real, &b, 8);
+        } else if (v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB) {
+            rk_str s = rt_(&r);
+            v[i].bytes = (rk_bytes){(const uint8_t *)s.ptr, s.len};
+        } else
+            v[i].kind = RK_SQL_NULL;
+    }
+    rk_status s = k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, n, (u)k, &e)
+                        : rk_sql_execute(rt, k->inv ? k->inv : k->a->h, q, v, n, (u)k, &e);
+    free(v);
+    if (!s)
+        return EV_DONE;
+    deny_with(e);
+    return s == RK_STATUS_INVALID_ARG ? EV_WRONG : EV_BROKEN;
+}
+enum event store_send(struct call *k, enum place p) {
+    enum event e = EV_DONE;
+    rk_status s = 0;
+    rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
+    if (p == AT_BEGIN)
+        s = rk_sql_begin_transaction(rt, k->inv ? k->inv : k->a->h, 0, S("step"), (u)k, 0);
+    else if (p == AT_STATEMENT) {
+        e = send_statement(k);
+        k->pend.n = 0;
+        raw(&k->pend, ans.p, ans.n);
+    } else if (p == AT_UNDO)
+        s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
+    else if (p == AT_SAVE || p == AT_SAVE_WAIT)
+        s = save(k, p == AT_SAVE);
+    else if (p == AT_COMMIT)
+        s = rk_sql_tx_commit(rt, k->tx, (u)k, 0);
+    else if (p == AT_READ_BACK)
+        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
+    else if (p == AT_RECORD)
+        s = record(k);
+    else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN)
+        s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)set.wake_ms, S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k, 0);
+    else if (p == AT_NO_WAKE_UP)
+        s = rk_cron_delete(rt, k->a->h, S(WAKE_UP), (u)k, 0);
+    else if (p == AT_LOAD) {
+        rk_sql_value page[2] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->a->last},
+                                {.kind = RK_SQL_INTEGER, .integer = (int64_t)set.page}};
+        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"),
+                           page, 2, (u)k, 0);
+    }
+    return s ? EV_BROKEN : e;
+}
+// What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
+// this list does not know counts as the statement's: undoing it then shows whether the storage still works.
+enum event store_event(const rk_completion *c, enum place at) {
+    if (!c->status)
+        return EV_DONE;
+    if (!c->error || c->status != RK_STATUS_ERROR)
+        return EV_BROKEN;
+    rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
+#define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
+    int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");
+    if (at == AT_STATEMENT)
+        return IS(g, "actor") || IS(g, "sqlite") && !too_large && !IS(d, "remote_execution_failed") &&
+                                     !IS(d, "invalid_bind_parameter")
+                   ? EV_BROKEN
+                   : EV_WRONG;
+    return at == AT_SAVE && too_large ? EV_WRONG : EV_BROKEN;
+}
+// Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
+const char *from_row(struct call *k, const rk_sql_value *v) {
+    struct row r = {k->a->owner, (u)v[0].integer, (u)v[1].integer};
+    const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
+                      : v[2].kind != RK_SQL_BLOB ? "not_bytes"
+                                                 : row_read(v[2].bytes.ptr, v[2].bytes.len, MOST_CPU_NS, &r);
+    if (why) { // the caller decides what becomes of it
+        count.refused++;
+        if (!strcmp(why, "other_build") || !strcmp(why, "format"))
+            k->a->waiting = 1;
+        fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
+        return why;
+    }
+    wall_drop(&k->c);
+    k->id = v[0].integer;
+    k->due = v[1].integer;
+    k->saved = 1;
+    k->c.cpu = r.cpu;
+    k->clock = r.clock;
+    k->clock_at = r.clock_at;
+    k->clock_up = 0;
+    k->c.n = k->c.cap = r.n;
+    k->c.c = malloc(r.n * sizeof(struct chg) + 1);
+    memcpy(k->c.c, r.change, r.n * sizeof(struct chg));
+    k->c.state = W_DOOR;
+    k->pend.n = 0;
+    if (r.answered)
+        raw(&k->pend, r.answer, r.len);
+    return 0;
+}
