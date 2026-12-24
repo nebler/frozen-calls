@@ -210,6 +210,8 @@ class Judge:
                 if x["event"] in ("ended", "loaded"):
                     known.add(key)
                 elif x["event"] == "replied" and x.get("fault") not in H.TURNED_AWAY + ("gone",):
+                    if x.get("fault") and outcome(x) not in [outcome(e) for e in self.ends.get(key[:3], [])]:
+                        continue  # A7 judges a failure that nobody recorded
                     self.v.checked["A5"] += 1
                     if key not in known:
                         self.bad("A5", x["call"], "the reply left before this server knew that the outcome was committed", x,
@@ -238,6 +240,14 @@ class Judge:
                     self.bad("A6", x["call"], "two callers heard different outcomes", heard[key], x)
 
     def A7(self):
+        for x in [x for rows in self.servers.values() for x in rows]:  # also if the caller had left by then
+            if x["event"] != "replied" or not x.get("fault") or x["fault"] in H.TURNED_AWAY + ("gone",):
+                continue
+            self.v.checked["A7"] += 1
+            if outcome(x) in [outcome(e) for e in self.ends.get((x["namespace"], x["actor"], x["call"]), [])]:
+                continue
+            self.bad("A7", x["call"], "a server told a failure that is not recorded: this is \"unknown\"", x,
+                     *self.ends.get((x["namespace"], x["actor"], x["call"]), []))
         for x in self.driver:
             if x["event"] == "heard" and x.get("fault") == "gone":
                 self.v.checked["A7"] += 1

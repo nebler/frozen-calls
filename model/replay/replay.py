@@ -3,7 +3,8 @@
 
   model/replay/replay.py FOLDER...            each folder is one history (history/FORMAT.md)
   model/replay/replay.py --planted FOLDER...  also swaps two events in each allowed story: the model must refuse the result
-  --deviation answers-first                   allow this one difference between today's runner and the model
+  --deviation answers-first                   today's runner answers before the end is committed: allow this
+  --deviation failures-told                   it tells "failed" when it only does not know: leave these replies out
 
 One call at a time is laid on the model's call K: every commit is one step, whatever its kind. The search itself is
 search.blood, behind the unchanged source of model/handover. A call is left out, and counted, if the model has no word for
@@ -24,6 +25,7 @@ import check  # noqa: E402
 import history as H  # noqa: E402
 
 NEW, END = 9, 100  # the model's name for "no row yet", and the place after the last commit
+ADDED = collections.Counter()
 COMMITS = ("accepted", "saved", "waiting", "outgoing", "incoming", "ended")
 
 
@@ -60,7 +62,7 @@ def owner(x):
     return check.owner_of_step(x)
 
 
-def translate(lines, where, call, early):
+def translate(lines, where, call, early, failures=False):
     """One call as three lists of words, for search.blood."""
     mine = [(n, x) for n, x in enumerate(lines) if (x.get("namespace"), x.get("actor")) == where]
     own = [(n, x) for n, x in mine if owner(x) == call and x["writer"] != "driver" and x["event"] != "forgotten"]
@@ -72,8 +74,14 @@ def translate(lines, where, call, early):
     # The lines about forgetting have the step after the end. They are not part of this story.
     last = max(x["step"] for x in commits)
     ended = any(x["event"] == "ended" for x in commits)
+    ends = [check.outcome(x) for x in commits if x["event"] == "ended"]
     own = [(n, x) for n, x in own if not (ended and x.get("step", 0) > last and x["event"] != "loaded")]
-    merged = not any(x["event"] == "accepting" for _, x in own)  # today's runner: the first save is also the accept
+    # Today's runner: the first save is also the accept. Its lines say so: no `accepting` at all, or the life that asks for the
+    # first save has neither an answer about the accept nor a row that it loaded.
+    said = [(x["event"], x.get("step"), x["life"]) for _, x in own if x["writer"] == "server"]
+    save = next((i for i, (e, step, _) in enumerate(said) if e == "saving" and step == 1), None)
+    merged = not any(e == "accepting" for e, _, _ in said) or save is not None and not any(
+        life == said[save][2] and (e in ("accepted", "loaded") or e in ("save_unknown", "fenced") and not step) for e, step, life in said[:save])
     total = last - (1 if merged else 0) + (0 if ended else 1)
     if total > 90 or not own:
         raise LeftOut("too long")
@@ -110,19 +118,31 @@ def translate(lines, where, call, early):
             word = "emptied"
         elif about and e == "loaded":
             word = "loaded:%d" % place(min(x["step"], last)) if n > begin else None
-        elif about and e == "accepting":
+        elif about and e == "accepting" and not merged:
             word = "accepting"
         elif about and e == "saving":
             word = "accepting" if place(x["step"] - 1) == NEW else "saving:%d" % place(x["step"] - 1)
         elif about and e in COMMITS and not (e == "accepted" and merged):
             word = "saved:%d" % place(x["step"] - 1)
         elif about and e in ("fenced", "save_unknown"):
+            if x.get("step") and not any(w == "saving:%d@%d" % (place(x["step"] - 1), x["life"]) for w in s[2]):
+                s[2].append("saving:%d@%d" % (place(x["step"] - 1), x["life"]))
+                ADDED["saves that are known only because they failed"] += 1
             word = {"fenced": "refused", "save_unknown": "unknown"}[e]
         elif about and e == "replied" and x.get("fault") not in H.TURNED_AWAY + ("gone",):
-            word = "early" if early else "replied"
+            untrue = x.get("fault") and check.outcome(x) not in ends
+            word = None if untrue and failures else "early" if early else "replied"
         if word:
             s[1] = max(s[1], n)
             s[2].append("%s@%d" % (word, x["life"]))
+    # Today's runner says nothing before it saves a wait or an end. That it began is known from the journal, not from its lines.
+    announced = {(x["server"], x["life"], x["step"]) for _, x in own if x["writer"] == "server" and x["event"] == "saving"}
+    for x in commits:
+        if x["event"] in ("waiting", "ended") and (x["server"], x["life"], x["step"]) not in announced and x["server"] in servers:
+            words, p, me = servers[x["server"]][2], place(x["step"] - 1), "@%d" % x["life"]
+            before = [i for i, w in enumerate(words) if w == "saved:%d%s" % (p, me)] or [i for i, w in enumerate(words) if w.endswith(me) and w.startswith(("unknown", "refused", "emptied"))]
+            words.insert(before[0] if before else len(words), "saving:%d%s" % (p, me))
+            ADDED["saves of a wait or an end that the server did not announce"] += 1
     for name, s in servers.items():
         if s[2] and stops.get(name, finish + 1) <= finish:
             s[1] = max(s[1], stops[name])
@@ -177,16 +197,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("folders", nargs="+")
     p.add_argument("--planted", action="store_true")
-    p.add_argument("--deviation", choices=["answers-first"])
+    p.add_argument("--deviation", action="append", default=[], choices=["answers-first", "failures-told"])
     p.add_argument("--show", type=int, default=2)
     a = p.parse_args()
-    early, out, stories = a.deviation == "answers-first", collections.Counter(), []
+    early, out, stories = "answers-first" in a.deviation, collections.Counter(), []
     for folder in a.folders:
         head, lines, _, _ = H.read(folder)
         H.validate(head, lines)
         for ns, actor, call in sorted({(x["namespace"], x["actor"], x["call"]) for x in lines if x["writer"] == "journal" and x["event"] == "accepted"}):
             try:
-                stories.append(("%s %s/%s %s" % (folder, ns, actor, call), translate(lines, (ns, actor), call, early)))
+                stories.append(("%s %s/%s %s" % (folder, ns, actor, call), translate(lines, (ns, actor), call, early, "failures-told" in a.deviation)))
             except LeftOut as e:
                 out[str(e)] += 1
     if not stories:
@@ -198,6 +218,8 @@ def main():
         bad = [(x, s) for x, (_, s) in zip(answers, stories) if x[1] != "true"]
         print("%d calls of %d histories: %d allowed, %d refused; left out: %s" % (len(stories), len(a.folders), len(stories) - len(bad), len(bad),
               ", ".join("%d %s" % (n, k) for k, n in out.items()) or "none"))
+        for what, n in ADDED.items():
+            print("  added from the journal: %d %s" % (n, what))
         reasons = collections.Counter()
         for x, s in bad:
             at = [w[int(i)] if int(i) < len(w) else "(end)" for w, i in zip(s[2:], x[2:5])]

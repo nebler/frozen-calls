@@ -5,6 +5,7 @@
 import os
 import re
 import sys
+import types
 
 import remote
 import run
@@ -27,12 +28,14 @@ def documented():
 
 
 def main(seeds=2, command=None):
+    reference = run.decisions if not command else types.SimpleNamespace(Actor=run.decisions.Actor)  # another program may not know how to sleep
+    sleeps = not command
     command = command or "%s %s" % (sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "remote.py"))
     bad = 0
     for scenario in sorted(run.SCENARIOS):
         for seed in range(1, seeds + 1):
-            far = remote.Remote(command)
-            a, b = run.SCENARIOS[scenario](seed, run.decisions), run.SCENARIOS[scenario](seed, far)
+            far = remote.Remote(command, sleeps)
+            a, b = run.SCENARIOS[scenario](seed, reference), run.SCENARIOS[scenario](seed, far)
             far.close()
             if a != b:
                 bad += 1

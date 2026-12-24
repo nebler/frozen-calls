@@ -63,3 +63,6 @@ sleep OldAlarmWins
 sleep NoAlarm
 sleep GoneAfterRinging
 sleep RestsUnasked
+table FoundRowRunsAgain
+table EndForgetsLastWrite
+first RefusalIsFailure

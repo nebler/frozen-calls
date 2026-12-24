@@ -35,7 +35,7 @@ Events beyond the first list of the contract:
 | server | `emptied` | Nothing of this actor is left on this server; it writes no more lines for it, unless it starts the actor again. An actor whose calls all wait does this too, to sleep |
 | server, journal | `forgotten` | The kept outcome was deleted on purpose, the number was kept. Later callers hear the fault `gone` |
 
-A caller that does not know writes `gave_up`, never `heard`. A server that answers from a kept outcome writes `loaded` with it before `replied`.
+A caller that does not know writes `gave_up`, never `heard`. The same holds for a server: `replied` with a `fault` says that this failure is recorded. If it is not, A7 is broken, also when the caller had left. Doubt is no `replied` line. A server that answers from a kept outcome writes `loaded` with it before `replied`.
 
 ## final.json and undisturbed.json
 
@@ -54,4 +54,4 @@ A15 reads the server's own lines. A16 and A17 compare times on one clock, so the
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
 
-`history.h` writes the lines from C. `test_check.py` holds a good story, 17 stories with one fault each, and the check that each rule is the only one that finds its fault.
+`history.h` writes the lines from C. `test_check.py` holds a good story, 17 stories with one fault each and some more, and the check that each rule is the only one that finds its fault.

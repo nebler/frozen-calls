@@ -73,7 +73,53 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 ## Machines that can be taken away: the economics
 
-The table of `sim/economics.py` follows; its run is not finished yet.
+**In one sentence:** cheap machines that can be taken away are safe for frozen calls and worth it whenever they cost clearly less, because even if each one lives only 20 minutes and vanishes without notice, every call still ends once, 2% of the work is done again, and the median call is not noticeably later.
+
+`sim/economics.py`, simulator 4, one seed for each row. 20 machines with one processor, busy for 60% of the time; a call computes 20 s in 1 to 5 parts and saves after each. A new machine is ordered when the old one gets its notice, or is taken, and needs 30 s to join. "Machines paid for" is the average number at one time, "redone" the part of the computing that was done again. The times are simulated and follow from these assumptions; they are not measurements of real machines.
+
+| one machine taken every | that is, each machine lives | notice | given up after | machines paid for | redone | later by, median | later by, 99 of 100 | waiting at half time | waiting at the end | keeps up |
+|---|---|---|---|---|---|---|---|---|---|---|
+| never | - | none | 46 s | 20.0 | 0.0% | 21 s | 137 s | 27 | 25 | yes |
+| 1 h | 20 h | 2 min | - | 20.0 | 0.0% | 18 s | 121 s | 34 | 23 | yes |
+| 1 h | 20 h | 30 s | - | 20.0 | 0.0% | 17 s | 129 s | 31 | 29 | yes |
+| 1 h | 20 h | 5 s | - | 20.0 | 0.0% | 17 s | 131 s | 34 | 30 | yes |
+| 1 h | 20 h | none | 46 s | 20.0 | 0.0% | 17 s | 141 s | 24 | 24 | yes |
+| 1 h | 20 h | none | 13 s | 20.0 | 0.0% | 17 s | 124 s | 25 | 28 | yes |
+| 5 min | 1.67 h | 2 min | - | 20.3 | 0.0% | 18 s | 151 s | 19 | 25 | yes |
+| 5 min | 1.67 h | 30 s | - | 20.0 | 0.0% | 19 s | 144 s | 34 | 38 | yes |
+| 5 min | 1.67 h | 5 s | - | 19.9 | 0.2% | 18 s | 159 s | 35 | 31 | yes |
+| 5 min | 1.67 h | none | 46 s | 19.9 | 0.2% | 18 s | 146 s | 37 | 32 | yes |
+| 5 min | 1.67 h | none | 13 s | 19.9 | 0.3% | 18 s | 129 s | 25 | 28 | yes |
+| 1 min | 20 min | 2 min | - | 21.4 | 0.0% | 19 s | 136 s | 30 | 17 | yes |
+| 1 min | 20 min | 30 s | - | 20.0 | 0.7% | 19 s | 182 s | 24 | 25 | yes |
+| 1 min | 20 min | 5 s | - | 19.6 | 1.0% | 20 s | 187 s | 44 | 31 | yes |
+| 1 min | 20 min | none | 46 s | 19.5 | 1.6% | 22 s | 178 s | 36 | 26 | yes |
+| 1 min | 20 min | none | 13 s | 19.5 | 1.7% | 20 s | 137 s | 36 | 33 | yes |
+| 20 s | 6.67 min | 2 min | - | 24.2 | 0.0% | 19 s | 139 s | 33 | 23 | yes |
+| 20 s | 6.67 min | 30 s | - | 20.0 | 1.1% | 19 s | 129 s | 28 | 31 | yes |
+| 20 s | 6.67 min | 5 s | - | 18.8 | 4.6% | 26 s | 228 s | 43 | 37 | yes |
+| 20 s | 6.67 min | none | 46 s | 18.5 | 2.9% | 29 s | 169 s | 42 | 31 | yes |
+| 20 s | 6.67 min | none | 13 s | 18.5 | 3.2% | 25 s | 161 s | 31 | 45 | yes |
+| 10 s | 3.33 min | 2 min | - | 28.4 | 0.0% | 18 s | 115 s | 25 | 27 | yes |
+| 10 s | 3.33 min | 30 s | - | 20.0 | 1.5% | 20 s | 143 s | 38 | 26 | yes |
+| 10 s | 3.33 min | 5 s | - | 17.5 | 17.0% | 73 s | 398 s | 85 | 95 | yes |
+| 10 s | 3.33 min | none | 46 s | 17.0 | 11.7% | 65 s | 378 s | 71 | 89 | yes |
+| 10 s | 3.33 min | none | 13 s | 17.0 | 10.7% | 52 s | 299 s | 70 | 69 | yes |
+| 5 s | 1.67 min | 2 min | - | 36.9 | 0.0% | 33 s | 159 s | 35 | 42 | yes |
+| 5 s | 1.67 min | 30 s | - | 20.0 | 16.7% | 58 s | 357 s | 67 | 82 | yes |
+| 5 s | 1.67 min | 5 s | - | 15.1 | 65.2% | 340 s | 1022 s | 229 | 552 | **no** |
+| 5 s | 1.67 min | none | 46 s | 14.1 | 45.9% | 265 s | 1033 s | 190 | 439 | **no** |
+| 5 s | 1.67 min | none | 13 s | 14.1 | 58.5% | 290 s | 1022 s | 207 | 515 | **no** |
+| 3 s | 1 min | 2 min | - | 48.1 | 0.9% | 42 s | 231 s | 46 | 31 | yes |
+| 3 s | 1 min | 30 s | - | 20.0 | 70.9% | 318 s | 1055 s | 214 | 540 | **no** |
+| 3 s | 1 min | 5 s | - | 11.8 | 89.7% | 552 s | 1142 s | 343 | 700 | **no** |
+| 3 s | 1 min | none | 46 s | 10.1 | 73.6% | 478 s | 1143 s | 304 | 648 | **no** |
+| 3 s | 1 min | none | 13 s | 10.1 | 87.9% | 545 s | 1150 s | 339 | 696 | **no** |
+
+- **Two minutes of notice cost machines, not time.** Old and new one are paid side by side: 7% more at 20 minutes of life, 42% more at 3.3 minutes. Nothing is redone.
+- **Little or no notice costs repeated work.** 1 to 2% at 20 minutes of life, 3 to 5% at 7 minutes, 11 to 17% at 3.3 minutes.
+- **It stops working** when machines live about as long as one part of a call computes (up to 20 s here) plus the 30 s that a new one needs: at 1.7 minutes of life without real notice, at 1 minute even with 30 s of notice. Two minutes of notice still kept up there. No rule was broken in any row.
+- Giving up on a silent machine after 13 s instead of 46 s makes the late calls less late, and changes little else.
 
 ## Many calls, many actors (A15 to A17)
 

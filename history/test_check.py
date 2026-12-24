@@ -294,6 +294,11 @@ def deadline_never_saved(s, f, k):
             del x["due_ns"]
 
 
+def untold_failure(s, f, k):
+    """A server tells the first caller, who has left, a failure. The call ended well."""
+    s.insert(find(s, "reply c1"), line("s2", "replied", "a", "c1", attempt=1, fault="internal", life=2))
+
+
 def damaged_other_reason(s, f, k):
     """The damaged call ended, and its record gives another reason."""
     for n in ("J end c9", "S end c9"):
@@ -301,7 +306,7 @@ def damaged_other_reason(s, f, k):
     calls(f, "a")[3]["fault"] = "timeout"
 
 
-MORE = [(deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
+MORE = [(deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]

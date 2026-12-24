@@ -312,7 +312,7 @@ class Server:
             return
         if self.hung_at is None:
             for actor, slot in list(self.actors.items()):
-                if slot["mind"] and self.w.now - slot["heard"] > self.w.limits["rest_after"]:
+                if self.w.sleeps and slot["mind"] and self.w.now - slot["heard"] > self.w.limits["rest_after"]:
                     self.tell(actor, slot["id"], "rest", now=self.wall())
                     if self.actors.get(actor) is not slot:
                         continue
@@ -593,7 +593,7 @@ class Server:
 
     def on_left(self, conn, actor, call):
         slot = self.actors.get(actor)
-        if slot and slot["mind"]:
+        if self.w.sleeps and slot and slot["mind"]:
             self.tell(actor, slot["id"], "left", conn=conn, call=call)
 
     def on_cancel(self, conn, actor, call):
@@ -642,7 +642,7 @@ class World:
         self.moves, self.drain_times, self.ended_at, self.sent_at = [], {}, {}, {}
         self.build, self.images, self.forced = "b1", {"b1"}, set()
         self.vague, self.payload_kind, self.parents = vague, payloads, {}
-        self.server_class = server
+        self.server_class, self.sleeps = server, getattr(decisions, "SLEEPS", False)
         self.storage, self.placement = Storage(self), placement(self)
         for _ in range(servers):
             self.add_server()
@@ -740,8 +740,9 @@ class World:
     def told(self, server, actor, cut):
         self.moves.append({"server": server, "actor": where(actor)[1], "namespace": where(actor)[0], "told_ns": self.now,
                            "limit_ns": cut + self.limits["commit"] * 2 + 50 * MS})
-        if server not in self.placement.seen:
-            self.moves[-1]["lost_ns"] = self.now
+        place = self.placement.at.get(actor)
+        if server not in self.placement.seen or not place or place["server"] != server:
+            self.moves[-1]["lost_ns"] = self.now  # given up earlier; what this server still has is an old copy
 
     def move(self, server, actor):
         return next((m for m in reversed(self.moves) if m["server"] == server and (m["namespace"], m["actor"]) == where(actor) and "empty_ns" not in m), None)

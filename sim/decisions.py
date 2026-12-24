@@ -33,6 +33,7 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
 """
 
 OVER = ("ended", "forgotten")
+SLEEPS = True  # understands `rest` and `left`, so its actors may sleep
 
 
 class Actor:

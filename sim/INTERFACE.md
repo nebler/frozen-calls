@@ -51,8 +51,8 @@ actions = on(actor, event, fields)
 | `image_back` | `call` | The missing image is here now |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
 | `cut` | | That time is over |
-| `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Without this event the actor never sleeps |
-| `rest` | `now` | Nothing has happened for this actor for a while. `now`: wall time. May be sent at any time, or never |
+| `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Optional, like `rest`: only sent to a program that says it knows both (`--sleeps`) |
+| `rest` | `now` | Nothing has happened for this actor for a while. `now`: wall time. May be sent at any time, or never. Optional |
 
 Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
 

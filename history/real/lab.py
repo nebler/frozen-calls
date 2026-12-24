@@ -9,7 +9,7 @@ What the lab's format does not say, and what is done here instead:
 - `loaded` says how many calls were read, not which and from where. Here it is the place that the journal had at that moment, so
   a server that loads an old place would not be noticed.
 - The journal numbers only the lives that wrote something. Here every start of an actor is a life, in the order of the one clock.
-- An error that the server told after a doubtful commit is no recorded outcome. Those replies are left out and counted."""
+- An error that a server told is written as the failure `error`. If nobody recorded it, rule A7 is broken."""
 import collections
 import json
 import os
@@ -88,10 +88,8 @@ def convert(lines, seed):
                 n = server_steps[mine]
                 r.add("server", {"saved": "saved" if n == 1 else "ended"}.get(e, e), step=n, **f)
             elif e == "replied" and call:
-                if x.get("ok"):
-                    r.add("server", "replied", attempt=1, value_hash="ok", **f)
-                else:
-                    told += 1
+                r.add("server", "replied", attempt=1, **f, **({"value_hash": "ok"} if x.get("ok") else {"fault": "error"}))
+                told += not x.get("ok")
             elif e == "fault":
                 r.add("driver", "stop" if x["fault"] == "kill" else "pause", mono_ns=at, server=x["server"])
     if not any(x["writer"] == "journal" for x in r.lines):
@@ -112,7 +110,7 @@ def main():
         if story:
             done += 1
             H.write(os.path.join(sys.argv[1], "%s-%d" % (os.path.basename(path)[:-6], i)), *story)
-    print("%d of %d histories hold a saved call; %d errors told after a doubtful commit were left out" % (done, len(sys.argv) - 2, errors))
+    print("%d of %d histories hold a saved call; the servers told %d errors" % (done, len(sys.argv) - 2, errors))
     return 0 if done else 3
 
 

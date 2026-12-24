@@ -141,6 +141,9 @@ def drains(seed, rules):
     """Machines are only told to leave, with enough notice, on a good network. So every limit must hold."""
     w = C.World(seed, rules, servers=5)
     callers(w, 60, 10, 20 * S)
+    for i in range(10):  # longer than a drain may take: the cut must end these
+        w.add_call("long%d" % i, "a%d" % i, [{"kind": "saved", "compute": 4 * S}, {"kind": "ended", "compute": 50 * MS}])
+        w.at(i * 2 * S + w.rng.randrange(S), w.ask, "long%d" % i, "a%d" % i, 20)
     for i in range(1, 10):
         w.at(i * 2 * S, lambda: (w.leave(w.rng.choice(sorted(w.servers)), 5 * S), w.add_server()))
     return finish(w, 21 * S, ["a planned move", "A15", "A16", "A17"])
@@ -324,7 +327,7 @@ def disturbed_moves(run):
 
 def one(job):
     scenario, seed, keep, command = job
-    rules = remote.Remote(command) if command else decisions
+    rules = remote.Remote(command.removeprefix("+"), command[0] == "+") if command else decisions
     try:
         run = SCENARIOS[scenario](seed, rules)
     finally:
@@ -355,7 +358,10 @@ def main():
     p.add_argument("--keep")
     p.add_argument("--decisions", metavar="COMMAND", help="a program that decides, over a pipe")
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
+    p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest` and `left`")
     a = p.parse_args()
+    if a.decisions and a.sleeps:
+        a.decisions = "+" + a.decisions
     if a.until:
         for seed in range(a.first, a.first + a.seeds):
             _, _, rules, text, _, _, _ = one((a.scenario, seed, None, a.decisions))
@@ -370,7 +376,7 @@ def main():
         words = [r[1] for r in results]
         moments = set().union(*[r[4] for r in results])
         checked = {rule: sum(r[5].get(rule, 0) for r in results) for rule in check.RULES}
-        missing = [m for m in MOMENTS[scenario] if m not in moments]
+        missing = [m for m in MOMENTS[scenario] if m not in moments and not (m == "an actor slept" and a.decisions and not a.sleeps)]
         print("%s, seeds %d to %d: %d pass, %d broken, %d do not count; %d lines" % (
             scenario, a.first, a.first + a.seeds - 1, words.count("pass"), words.count("broken"), words.count("does not count"),
             sum(r[6] for r in results)))

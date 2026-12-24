@@ -11,7 +11,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 
 | Model | Setting | Rules for the code that came out of it |
 |---|---|---|
-| `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying |
+| `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying, and say "failed" only for a recorded failure |
 | `table` | Two calls, up to three callers, repeats, other input, late requests, cancel, two ways to forget | See below |
 | `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage; a machine that hangs, schedules of the application, refusals told only as an error | See below |
 | `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides; a damaged row, a deadline, a receiver that never comes back | See below |
@@ -24,6 +24,10 @@ A proof here means: all reachable states of a **small** setting were visited. It
 3. Cancelling an unknown number leaves a record. Otherwise its delayed request runs later.
 4. An answer may be forgotten if a marker with the number stays, or if every request carries a deadline that the server checks and the row is kept until then. The model has one clock for this deadline; two servers whose clocks differ are not covered.
 5. A recorded failure is an outcome. A repeat hears it and starts nothing.
+6. An accept may find that the row is already there, although this server did not know it. Then nothing is written, and the call goes on from that row, or its recorded outcome is the answer (planted `FoundRowRunsAgain`). The reply that says so can be lost like any other.
+7. The last write and the outcome may be saved in one commit. Then both are there or neither is (planted `EndForgetsLastWrite`).
+
+**What a server may tell its caller (P7, A7).** A server that was paused comes back, its commit is refused, and the call goes on elsewhere. If it tells its caller "failed", that is untrue: the call may still end well. It must say "unknown, ask again with this number". Planted: `RefusalIsFailure` in `first`, `planted/paused_server_tells_failure.json` in the simulator. Both are found.
 
 **Handover**
 1. Every save checks two things in its transaction: the life number, and that the saved place is the one the call started from. The second is needed even with one server: a commit whose reply was given up on can still arrive after the call was read again.
@@ -82,9 +86,11 @@ Ran on 24 December 2026 with Blood 0.0.19:
 | Histories | Calls | Allowed | Swaps refused |
 |---|---|---|---|
 | Real `runner/server.c`, stopped at many moments (`history/real`), 214 stories | 462 | 264; **all 462** with `--deviation answers-first` | 5,814 of 5,814 |
+| Rivet's real engine between two machines (ten runs of the "Other machines" team) | 68 | 40; 62 with `answers-first`; **all 68** with `failures-told` too | 1,247 of 1,247 |
 | Simulator 4, 12 scenarios with 3 seeds each | 1,799 | 1,799 | 6,971 of 6,971 |
 
-- **One difference between today's server and the model:** the server answers the caller before the end of the call is committed. `answers-first` permits exactly this. When outcomes are recorded first, the option must no longer be needed.
+- **Two differences between today's server and the model.** It answers the caller before the end of the call is committed (A5); `--deviation answers-first` permits exactly this. After a pause it tells "failed" for a call that goes on elsewhere (A7); `--deviation failures-told` leaves these replies out. When outcomes are recorded first and doubt is told as "unknown", neither option may be needed.
+- In the runs between two machines the server does not announce the saves of waits and ends. The replay takes these (156) from the journal, and 10 more that are known only because they failed. It prints both numbers.
 - Left out, and counted by the program: calls that were cancelled, whose row was damaged, or for which three servers acted at once. The model has no words for them.
-- Histories of Rivet's real engine: `history/real/lab.py` converts them. They were not available yet; it is tested on simulated files in the same format.
+- The 28 lab scenarios: `history/real/lab.py` converts their files. The real files were not available; it is tested on simulated files in the same format (186 calls, all allowed with `failures-told`, 1,629 swaps refused).
 - The replay found rule 9 of the handover, and a mistake in the simulator's own way of damaging a row.
