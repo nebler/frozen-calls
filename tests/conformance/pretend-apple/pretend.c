@@ -33,7 +33,8 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
         im.entry = R.pc;
         im.start = ram[0];
         if (!(proc = process_machine.open(&im, &mem, err))) return 1;
-        if (mremap(mem, 0, all, MREMAP_MAYMOVE | MREMAP_FIXED, ram[0]) != ram[0]) return 2; // the same pages at the caller's address
+        // The same pages at the caller's address too. The machine keeps its own view: it needs it to start again after a crash.
+        if (mmap(ram[0], all, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ((struct proc *)proc)->fd, 0) != ram[0]) return 2;
     }
     uint64_t cpu;
     int e = process_machine.run(proc, &R, !started, 0, &stop_now, &cpu);

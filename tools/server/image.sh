@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# image.sh LIB.a OUT.elf [PATCH]...: links a Blood library with the runner's guest side, patches applied to a copy. OPT=-O1 gives
-# another build of the same program.
+# image.sh LIB.a OUT.elf [PATCH]...: links a Blood library with the runner's guest side,
+# patches applied to a copy.
+# OPT=-O1 gives another build of the same program.
 set -euo pipefail
 LIB=$1 OUT=$2; shift 2; HERE=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

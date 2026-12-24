@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # run.sh RUNNER_DIR [flags]: tests that calls saved by this runner's wall.c, kernel.c and boot.S are memory only.
 # On a Mac in Apple's hypervisor; on Linux against the pretend one, which cannot show how the real one behaves.
+# Without arguments: today's runner, which must fail, then a copy with tools/server/patches/park-registers.patch, which must pass.
 set -euo pipefail
+if [ $# = 0 ]; then
+    H=$(cd "$(dirname "$0")" && pwd); C=$(mktemp -d); trap 'rm -rf "$C"' EXIT
+    cp -R "$H/../../../runner" "$C/runner"; patch -s -d "$C" -p1 <"$H/../../../tools/server/patches/park-registers.patch"
+    echo "today:"; if "$H/run.sh" "$H/../../../runner" -DTODAY; then echo "PARK wrong: today's runner passed"; exit 1; fi
+    echo "with the patch:"; "$H/run.sh" "$C/runner"; echo "PARK as expected"; exit
+fi
 R=$(cd "$1" && pwd); shift
 cd "$(dirname "$0")"; OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
 FREE="--target=aarch64-none-elf -O2 -ffreestanding -fno-stack-protector -w"
