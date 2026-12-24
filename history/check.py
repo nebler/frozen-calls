@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""The one judge of all runs. check.py FOLDER...  Exit code: 0 all pass, 1 one is broken, 3 one does not count.
+
+`judge` takes a history, the final database and the values of an undisturbed run, and applies A1 to A14 of
+docs/contract.md and the proposed A15 to A17. A run passes only if every moment it promised to reach was reached."""
+import sys
+from collections import Counter, defaultdict
+
+import history as H
+
+RULES = ["A%d" % i for i in range(1, 18)]  # A15 to A17, moving on purpose, are proposals
+
+
+class Verdict:
+    def __init__(self):
+        self.broken, self.why, self.checked, self.moments = [], [], Counter(), set()
+
+    @property
+    def word(self):
+        return "broken" if self.broken else "does not count" if self.why else "pass"
+
+    @property
+    def rules(self):
+        return sorted({b[0] for b in self.broken}, key=RULES.index)
+
+    def text(self, most=5):
+        out = [self.word]
+        for rule, call, message, lines in self.broken[:most]:
+            out.append("  %s  call %s: %s" % (rule, call, message))
+            out += ["        " + show(line) for line in lines[:6]]
+        if len(self.broken) > most:
+            out.append("  and %d more" % (len(self.broken) - most))
+        out += ["  " + w for w in self.why]
+        out.append("  checked: " + (" ".join("%s:%d" % (r, self.checked[r]) for r in RULES if self.checked[r]) or "nothing"))
+        return "\n".join(out)
+
+
+def show(line):
+    return "%s#%s %s" % (H.source(line), line["seq"], " ".join(
+        "%s=%s" % (k, line[k]) for k in ("event", "life", "build", "call", "attempt", "step", "parent_call", "input_hash",
+                                         "value_hash", "fault") if line.get(k) is not None))
+
+
+def outcome(line):
+    return (line.get("value_hash"), line.get("fault"))
+
+
+def owner_of_step(line):
+    """A step of `outgoing` and `incoming` belongs to the call that asks, not to the call that is asked for."""
+    return line.get("parent_call") if line["event"] in ("outgoing", "incoming") else line.get("call")
+
+
+def judge(head, lines, final, undisturbed):
+    v = Verdict()
+    try:
+        H.validate(head, lines)
+    except H.Malformed as e:
+        v.why.append(str(e))
+        return v
+    try:
+        Judge(v, head, lines, final, undisturbed).run()
+    except (KeyError, TypeError, AttributeError) as e:
+        v.broken = []
+        v.why.append("a line or a file lacks what the checker needs: %s %s" % (type(e).__name__, e))
+    return v
+
+
+class Judge:
+    def __init__(self, v, head, lines, final, undisturbed):
+        self.v, self.head, self.lines, self.undisturbed = v, head, lines, undisturbed.get("calls", {})
+        self.damaged = {tuple(d) for d in undisturbed.get("damaged", [])}
+        self.moves = undisturbed.get("moves", [])
+        self.builds = set(final["builds"])
+        self.final = {(a["namespace"], a["actor"]): a for a in final["actors"]}
+        self.driver = [x for x in lines if x["writer"] == "driver"]
+        self.servers, self.journal = defaultdict(list), defaultdict(list)
+        for x in lines:
+            if x["writer"] == "server":
+                self.servers[x["server"]].append(x)
+            elif x["writer"] == "journal":
+                self.journal[x["namespace"], x["actor"]].append(x)
+        # One entry per call that this actor's own database accepted: its journal lines.
+        self.calls = {}
+        for where, rows in self.journal.items():
+            for x in rows:
+                if x["event"] == "accepted":
+                    self.calls.setdefault(where + (x["call"],), [])
+            for x in rows:
+                key = where + (owner_of_step(x),)
+                if key in self.calls:
+                    self.calls[key].append(x)
+        self.ends = {key: [x for x in rows if x["event"] == "ended"] for key, rows in self.calls.items()}
+        self.copies = {(x["namespace"], x["actor"]) for x in self.driver if x["event"] == "fork"}
+        self.sent = {}
+        for x in self.driver:
+            if x["event"] == "sent":
+                self.sent[x["namespace"], x["actor"], x["call"], x["attempt"]] = x
+        self.dues = defaultdict(list)
+        for x in lines:
+            if x["writer"] == "server" and x["event"] == "due":
+                self.dues[x["namespace"], x["actor"], x["call"], x["step"]].append(x)
+        self.stopped = {x["server"] for x in self.driver if x["event"] == "stop"}
+
+    def bad(self, rule, call, message, *lines):
+        self.v.broken.append((rule, call, message, [x for x in lines if x]))
+
+    def run(self):
+        for rule in RULES:
+            getattr(self, rule)()
+        self.reached()
+
+    def listed(self, where, call):
+        return next((c for c in self.final.get(where, {"calls": []})["calls"] if c["call"] == call), None)
+
+    def A1(self):
+        faults = [x["mono_ns"] for x in self.driver if x["event"] in H.FAULTS]
+        waited = max(self.driver[-1]["mono_ns"], self.head.get("ended_ns", 0)) - max(faults) if faults else None
+        for (ns, actor, call), rows in self.calls.items():
+            if (ns, actor, call) in self.damaged or rows[0].get("build") not in self.builds:
+                continue  # A12 and A14 say what must happen to these
+            self.v.checked["A1"] += 1
+            if self.ends[ns, actor, call]:
+                continue
+            if waited is not None and waited < self.head["end_ns"]:
+                self.v.why.append("call %s has no outcome, but the run ended %d ns after the last fault, before the set time"
+                                  % (call, waited))
+            else:
+                self.bad("A1", call, "accepted and never ended", rows[0], rows[-1])
+
+    def A2(self):
+        for (ns, actor, call), rows in self.calls.items():
+            self.v.checked["A2"] += 1
+            accepted = [x for x in rows if x["event"] == "accepted"]
+            ends = self.ends[ns, actor, call]
+            if len(accepted) > 1:
+                self.bad("A2", call, "the same number was accepted twice", *accepted)
+            if len(ends) > 1:
+                self.bad("A2", call, "two outcomes", *ends)
+            row = self.listed((ns, actor), call)
+            if ends and (row is None or not row["ended"] or (row.get("value_hash"), row.get("fault")) != outcome(ends[0])):
+                self.bad("A2", call, "the kept outcome is not the committed one: %s" % row, ends[0])
+
+    def A3(self):
+        for where, rows in self.journal.items():
+            want = Counter((x["call"], x["step"], x.get("value_hash")) for x in rows if x["event"] == "saved")
+            have = Counter((d["call"], d["step"], d["value_hash"]) for d in self.final.get(where, {"data": []})["data"])
+            self.v.checked["A3"] += len(want)
+            own = {c for ns, a, c in self.calls if (ns, a) == where}
+            if where in self.copies:  # what a copy inherited is not in its own journal
+                inherited = {(x["call"], x["step"], x.get("value_hash")) for w, r in self.journal.items() if w != where
+                             for x in r if x["event"] == "saved"}
+                for item, n in list(have.items()):
+                    if item[0] not in own and item in inherited and n == 1 and item not in want:
+                        del have[item]
+            for item in sorted((want - have).keys(), key=str):
+                self.bad("A3", item[0], "step %s is in the journal and not in the data" % item[1],
+                         *[x for x in rows if x.get("call") == item[0] and x["step"] == item[1]])
+            for item in sorted((have - want).keys(), key=str):
+                self.bad("A3", item[0], "step %s is in the data %d times, in the journal %d times" % (item[1], have[item], want[item]),
+                         *[x for x in rows if x.get("call") == item[0] and x["step"] == item[1]])
+        committed = {(w, x["event"], x["call"], x["step"], x["life"], outcome(x)) for w, r in self.journal.items() for x in r
+                     if x["event"] in ("accepted", "saved", "ended")}
+        for rows in self.servers.values():
+            for x in rows:
+                if x["event"] in ("accepted", "saved", "ended"):
+                    if ((x["namespace"], x["actor"]), x["event"], x["call"], x["step"], x["life"], outcome(x)) not in committed:
+                        self.bad("A3", x["call"], "a server was told that this commit happened, the journal does not have it", x)
+
+    def A4(self):
+        for (ns, actor, call), rows in self.calls.items():
+            steps = [x["step"] for x in rows if x["event"] != "accepted"]
+            self.v.checked["A4"] += len(steps)
+            if len([x for x in rows if x["event"] == "accepted"]) == 1 and steps != list(range(1, len(steps) + 1)):
+                self.bad("A4", call, "the steps are %s" % steps, *rows)
+                continue
+            plain = self.undisturbed.get(call)
+            if plain:
+                for x in rows:
+                    want = plain["steps"].get(str(x["step"]))
+                    if x["event"] == "saved" and want is not None and want != x.get("value_hash"):
+                        self.bad("A4", call, "step %s of an undisturbed run has the value %s" % (x["step"], want), x)
+
+    def A5(self):
+        for x in self.driver:
+            if x["event"] == "heard" and not x.get("fault"):
+                self.v.checked["A5"] += 1
+                ends = self.ends.get((x["namespace"], x["actor"], x["call"]), [])
+                if outcome(x) not in [outcome(e) for e in ends]:
+                    self.bad("A5", x["call"], "a caller heard an answer that is not the committed one", x, *ends)
+        for rows in self.servers.values():
+            known = set()
+            for x in rows:
+                key = (x.get("namespace"), x.get("actor"), x.get("call"), outcome(x))
+                if x["event"] in ("ended", "loaded"):
+                    known.add(key)
+                elif x["event"] == "replied" and x.get("fault") not in H.TURNED_AWAY:
+                    self.v.checked["A5"] += 1
+                    if key not in known:
+                        self.bad("A5", x["call"], "the reply left before this server knew that the outcome was committed", x,
+                                 *[y for y in rows if y.get("call") == x["call"] and y["event"] in ("saving", "ended")])
+
+    def A6(self):
+        first, heard = {}, {}
+        for (ns, actor, call), rows in self.calls.items():
+            first[ns, actor, call] = rows[0].get("input_hash")
+        for x in self.driver:
+            if x["event"] != "heard":
+                continue
+            key = (x["namespace"], x["actor"], x["call"])
+            asked = self.sent[key + (x["attempt"],)]
+            if key not in first:
+                continue
+            self.v.checked["A6"] += 1
+            known = first[key] is not None and asked.get("input_hash") is not None  # a cancel names no input
+            if known and asked["input_hash"] != first[key]:
+                if x.get("fault") != "conflict":
+                    self.bad("A6", x["call"], "another input under the same number did not get an error", asked, x)
+            elif x.get("fault") == "conflict":
+                self.bad("A6", x["call"], "the same input was called another input", asked, x)
+            elif x.get("fault") not in H.TURNED_AWAY:
+                if outcome(heard.setdefault(key, x)) != outcome(x):
+                    self.bad("A6", x["call"], "two callers heard different outcomes", heard[key], x)
+
+    def A7(self):
+        for x in self.driver:
+            if x["event"] == "heard" and x.get("fault") and x["fault"] not in H.TURNED_AWAY:
+                self.v.checked["A7"] += 1
+                ends = self.ends.get((x["namespace"], x["actor"], x["call"]), [])
+                if outcome(x) not in [outcome(e) for e in ends]:
+                    self.bad("A7", x["call"], "a caller heard a failure that is not recorded", x, *ends)
+
+    def A8(self):
+        failed = [e[0] for e in self.ends.values() if e and not e[0].get("value_hash")]
+        for x in failed:
+            self.v.checked["A8"] += 1
+            if not x.get("fault"):
+                self.bad("A8", x["call"], "it failed and no reason is recorded", x)
+        for (ns, actor, call), ends in self.ends.items():
+            plain = self.undisturbed.get(call, {}).get("outcome")
+            if ends and plain and ends[0].get("fault") != "cancelled" and outcome(ends[0]) != tuple(plain):
+                # Without a failure nearby, a wrong answer is a wrong local variable.
+                others = [x for x in failed if x["call"] != call]
+                self.bad("A8" if others else "A4", call, "an undisturbed run ends with %s" % plain, ends[0], *others[:1])
+
+    def A9(self):
+        for where, rows in self.journal.items():
+            top = None
+            for x in rows:
+                self.v.checked["A9"] += 1
+                if top and x["life"] < top["life"]:
+                    self.bad("A9", x.get("call"), "life %s committed after life %s" % (x["life"], top["life"]), top, x)
+                top = x if not top or x["life"] > top["life"] else top
+        lives = {}
+        for name, rows in self.servers.items():
+            for x in rows:
+                if x["event"] == "woke":
+                    other = lives.setdefault((x["namespace"], x["actor"], x["life"]), x)
+                    if other is not x:
+                        self.bad("A9", None, "two starts of one actor have the same life", other, x)
+
+    def A10(self):
+        accepted, requests = defaultdict(list), defaultdict(list)
+        for where, rows in self.journal.items():
+            for x in rows:
+                if x["event"] == "accepted" and x.get("parent_call"):
+                    accepted[x["call"]].append((where, x))
+                if x["event"] == "outgoing":
+                    requests[x["call"]].append(x)
+        for call in set(accepted) | set(requests):
+            self.v.checked["A10"] += 1
+            if len(accepted[call]) > 1:
+                self.bad("A10", call, "one request was accepted %d times" % len(accepted[call]), *[x for _, x in accepted[call]])
+            if len(requests[call]) != 1:
+                self.bad("A10", call, "the sender recorded this request %d times" % len(requests[call]),
+                         *(requests[call] + [x for _, x in accepted[call]]))
+        for rows in self.journal.values():
+            for x in rows:
+                if x["event"] == "incoming":
+                    ends = [e for where, a in accepted[x["call"]] for e in self.ends[where + (a["call"],)]]
+                    if outcome(x) not in [outcome(e) for e in ends]:
+                        self.bad("A10", x["call"], "the sender recorded a reply that is not the outcome at the receiver", x, *ends)
+
+    def A11(self):
+        # `waiting` carries the clock reading that the wait was computed from; the test knows how long each wait is.
+        for (ns, actor, call), rows in self.calls.items():
+            waits = self.undisturbed.get(call, {}).get("waits", {})
+            for a, b in zip(rows, rows[1:]):
+                length = waits.get(str(a["step"]))
+                if a["event"] == "waiting" and length is not None and b.get("fault") != "cancelled":
+                    self.v.checked["A11"] += 1
+                    if b["wall_ns"] < a["wall_ns"] + length:
+                        self.bad("A11", call, "a wait of %d ns ended after %d ns" % (length, b["wall_ns"] - a["wall_ns"]), a, b)
+
+        for (ns, actor, call), rows in self.calls.items():
+            for x in rows:
+                length = self.undisturbed.get(call, {}).get("waits", {}).get(str(x["step"]))
+                for d in self.dues.get((ns, actor, call, x["step"]), []) if x["event"] == "waiting" and length is not None else []:
+                    if d["wall_ns"] < x["wall_ns"] + length:
+                        self.bad("A11", call, "a wait of %d ns was ended after %d ns" % (length, d["wall_ns"] - x["wall_ns"]), x, d)
+
+    def A12(self):
+        for (ns, actor, call), rows in self.calls.items():
+            self.v.checked["A12"] += 1
+            build = rows[0].get("build")
+            for x in rows[1:]:
+                # A call whose build is gone can be ended by hand, from any build.
+                if x.get("build") != build and not (x["event"] == "ended" and x.get("fault") == "cancelled"):
+                    self.bad("A12", call, "saved by build %s, continued by build %s" % (build, x.get("build")), rows[0], x)
+                    break
+            if build not in self.builds and not self.ends[ns, actor, call] and not self.listed((ns, actor), call):
+                self.bad("A12", call, "its build is gone and the call is not listed", rows[0])
+
+    def A13(self):
+        for where in self.copies:
+            self.v.checked["A13"] += 1
+            if "/".join(where) in self.head.get("forks_continue", []):
+                continue
+            for x in self.journal.get(where, []):
+                call = owner_of_step(x)
+                if call and where + (call,) not in self.calls and any(k[2] == call for k in self.calls):
+                    self.bad("A13", call, "a call of the original went on in the copy", x)
+
+    def A14(self):
+        for ns, actor, call in self.damaged:
+            self.v.checked["A14"] += 1
+            reports = [(name, x) for name, rows in self.servers.items() for x in rows
+                       if x["event"] == "refused_row" and (x["namespace"], x["actor"], x["call"]) == (ns, actor, call)]
+            if not reports:
+                self.bad("A14", call, "the damaged row was not reported")
+                continue
+            for life, n in Counter(x["life"] for _, x in reports).items():
+                if n > 1:
+                    self.bad("A14", call, "%d reports in one life" % n, *[x for _, x in reports])
+            for name, x in reports:
+                if self.servers[name][-1] is x and name not in self.stopped:
+                    self.bad("A14", call, "the server went silent after the damaged row, and nobody stopped it", x)
+            row = self.listed((ns, actor), call)
+            lives = min(x["life"] for _, x in reports)
+            for x in self.calls.get((ns, actor, call), []):
+                if x["life"] >= lives and x["event"] != "accepted" and not (x["event"] == "ended" and x.get("fault")):
+                    self.bad("A14", call, "the damaged call went on", x)
+            if row is None:
+                self.bad("A14", call, "the damaged row is gone", *[x for _, x in reports])
+
+    # Moving on purpose. `moves` holds what the driver saw, on its own clock: told to leave, said "empty", next start elsewhere.
+    def A15(self):
+        for t in self.moves:
+            if "empty_seq" in t:
+                self.v.checked["A15"] += 1
+                for x in self.servers.get(t["server"], []):
+                    if x["seq"] > t["empty_seq"] and (x["namespace"], x["actor"]) == (t["namespace"], t["actor"]):
+                        self.bad("A15", x.get("call"), "%s said it is empty of %s and still acts" % (t["server"], t["actor"]), x)
+                        break
+
+    def A16(self):
+        for t in self.moves:
+            if "next_ns" in t:
+                self.v.checked["A16"] += 1
+                if t["next_ns"] < min(t.get(k, float("inf")) for k in ("empty_ns", "stopped_ns", "lost_ns")):
+                    self.bad("A16", None, "%s started elsewhere before %s was empty, stopped or lost" % (t["actor"], t["server"]))
+
+    def A17(self):
+        for t in self.moves:
+            if not t.get("disturbed"):
+                self.v.checked["A17"] += 1
+                end = min([t[k] for k in ("empty_ns", "stopped_ns", "lost_ns") if k in t] or [float("inf")])
+                if end - t["told_ns"] > t["limit_ns"]:
+                    self.bad("A17", None, "%s needed %s ns to give up %s, the limit is %d" % (t["server"], end - t["told_ns"], t["actor"], t["limit_ns"]))
+
+    def reached(self):
+        m = self.v.moments
+        if not self.calls:
+            self.v.why.append("no call was accepted")
+        for x in self.driver:
+            if x["event"] in ("fork", "deploy", "pause", "split"):
+                m.add(x["event"])
+            if x.get("fault") == "conflict":
+                m.add("another input under a used number")
+        repeats = Counter((k[:3], x.get("input_hash")) for k, x in self.sent.items())
+        if any(n > 1 for n in repeats.values()):
+            m.add("a repeated call")
+        if any("empty_ns" in t for t in self.moves):
+            m.add("a planned move")
+        if any("stopped_ns" in t and t["stopped_ns"] < t.get("empty_ns", float("inf")) for t in self.moves):
+            m.add("a machine gone before its drain ended")
+        steps = {(w, owner_of_step(x), x["step"], x["life"]) for w, r in self.journal.items() for x in r if x["event"] != "woke"}
+        for name, rows in self.servers.items():
+            open_ends, unfinished = set(), set()
+            for x in rows:
+                key = (x.get("actor"), x.get("call"))
+                if x["event"] == "ended":
+                    open_ends.add(key)
+                    unfinished.discard(key)
+                elif x["event"] == "replied":
+                    open_ends.discard(key)
+                elif x["event"] in ("accepted", "saved", "waiting"):
+                    unfinished.add(key)
+                elif x["event"] == "fenced":
+                    m.add("a stale commit refused")
+                elif x["event"] == "save_unknown":
+                    did = ((x["namespace"], x["actor"]), owner_of_step(x), x["step"], x["life"]) in steps
+                    m.add("a lost reply to a commit that happened" if did else "a lost reply to a commit that did not happen")
+                elif x["event"] == "refused_row":
+                    m.add("a damaged row refused")
+            if name in self.stopped:
+                if open_ends:
+                    m.add("a stop between commit and reply")
+                if unfinished:
+                    m.add("a stop during a call")
+        waiting_for = defaultdict(int)
+        for x in self.driver:
+            if x["event"] == "heard":
+                waiting_for[x["namespace"], x["actor"], x["call"]] += 1
+        for key, rows in self.calls.items():
+            if len({x["life"] for x in rows}) > 1:
+                m.add("a call continued by another life")
+                if any(a["event"] == "waiting" and a["life"] != b["life"] for a, b in zip(rows, rows[1:])):
+                    m.add("a wait that ended in another life")
+            if self.ends[key] and not waiting_for[key]:
+                m.add("a call finished that nobody heard")
+            if self.ends[key] and self.ends[key][0].get("fault"):
+                m.add("a cancelled call" if self.ends[key][0]["fault"] == "cancelled" else "a failed call")
+            if any(x["event"] == "incoming" for x in rows):
+                m.add("a call between actors")
+        for want in self.head.get("expect", []):
+            if want in RULES:
+                if not self.v.checked[want]:
+                    self.v.why.append("%s had nothing to check" % want)
+            elif want not in m:
+                self.v.why.append("never reached: %s" % want)
+
+
+def main(folders):
+    codes = {"pass": 0, "broken": 1, "does not count": 3}
+    worst = []
+    for folder in folders:
+        try:
+            verdict = judge(*H.read(folder))
+        except H.Malformed as e:
+            verdict = Verdict()
+            verdict.why.append(str(e))
+        print("%s: %s" % (folder, verdict.text()))
+        worst.append(codes[verdict.word])
+    return 1 if 1 in worst else max(worst)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    sys.exit(main(sys.argv[1:]))

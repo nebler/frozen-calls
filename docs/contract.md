@@ -135,3 +135,22 @@ After faults stop and servers run again, for every history:
 - **A13** After a fork, no step of an original's call appears in the copy unless allowed. *(P13)*
 - **A14** A damaged row gives one report and no other change; the server stays up. *(P14)*
 - **S (reached)** Each run states which moments must occur, such as "a stop between commit and reply". If one never does, the run does not count.
+
+### Moving on purpose
+
+Added on 2026-12-24. A machine can be told to leave (a drain), or be taken away at short notice. These hold besides A1 to A14.
+
+- **A15** After a machine said "empty" for an actor, it writes no line for that actor.
+- **A16** The next start of the actor comes after "empty", unless the old machine stopped or was given up on.
+- **A17** From "told to leave" to "empty" is never longer than the limit given with the order.
+
+The history records each move from the driver's side as described in `history/FORMAT.md` (`moves`, with the fields `told_ns`, `limit_ns`, `empty_ns`, `next_ns`), and the fields `due_ns` and `elapsed_ns` for waits.
+
+## Rules that the models added
+
+Found while checking the models in `model/`. Code that breaks one of them fails a planted-mistake test.
+
+1. A request to another actor is saved before it is sent. Its number never contains the attempt.
+2. The receiver keeps the number of a request after it has dropped the answer, so that a late copy is refused and not run again.
+3. Before an old program image is deleted, check for open calls under a newer life of the actor.
+4. A saved call names its namespace and its actor. The actor's ID alone would let a forked namespace continue the original's calls.

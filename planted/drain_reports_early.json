@@ -1,0 +1,32 @@
+{
+ "what": "The machine says \"empty\" while a call still computes there.",
+ "breaks": "A15",
+ "scenario": "drains",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        self.out.append((\"cut_at\", limit))",
+    ""
+   ],
+   "new": [
+    "        self.out.append((\"empty\",))",
+    ""
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "    def do_empty(self, actor, slot):",
+    "        self.drop(actor)",
+    ""
+   ],
+   "new": [
+    "    def do_empty(self, actor, slot):",
+    "        self.w.emptied(self.name, actor)",
+    "        self.release(actor, slot[\"gen\"])",
+    ""
+   ]
+  }
+ ]
+}

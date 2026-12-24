@@ -1,0 +1,20 @@
+{
+ "what": "A server that gets an actor back trusts what it remembers from before.",
+ "breaks": "A1",
+ "scenario": "returning",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if have and gen > have[\"gen\"]:",
+    ""
+   ],
+   "new": [
+    "        if have:",
+    "            have[\"gen\"] = max(gen, have[\"gen\"])",
+    "        if False:",
+    ""
+   ]
+  }
+ ]
+}

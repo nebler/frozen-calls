@@ -1,0 +1,19 @@
+{
+ "what": "The machine is told to leave and goes on as before.",
+ "breaks": "A17",
+ "scenario": "drains",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        self.draining = True",
+    "        self.tell_all_unknown()",
+    ""
+   ],
+   "new": [
+    "        return",
+    ""
+   ]
+  }
+ ]
+}
