@@ -6,7 +6,7 @@
 
 ## history.jsonl
 
-The first line describes the run: `run`, `seed`, `versions` (of everything), `lines` (number of lines of each writer, counted when the files are collected, so that a lost end is noticed), `expect` (moments or rules that must be reached), `end_ns` (how long after the last fault every call must have ended), `forks_continue` (copies, as `namespace/actor`, whose author allowed them to continue).
+The first line describes the run: `run`, `seed`, `versions` (of everything), `lines` (number of lines of each writer, counted when the files are collected, so that a lost end is noticed), `expect` (moments or rules that must be reached), `end_ns` (how long after the last fault every call must have ended), `ended_ns` (the driver's clock when the run ended), `forks_continue` (copies, as `namespace/actor`, whose author allowed them to continue).
 
 Every other line has `run`, `seed`, `writer`, `seq`, `event`, and the fields that make sense for it. `seq` counts 1, 2, 3 per driver, per `server`, and per actor's journal.
 
@@ -28,7 +28,15 @@ A caller that does not know writes `gave_up`, never `heard`. A server that answe
 ## final.json and undisturbed.json
 
 - `final.json`: `builds` (still available), and per actor `namespace`, `actor`, `data` (rows of `call`, `step`, `value_hash`) and `calls` (rows of `call`, `build`, `ended`, `value_hash`, `fault`).
-- `undisturbed.json`: `calls`, by number: `steps` (step to value), `outcome` (value and fault), `waits` (step of `waiting` to nanoseconds). `damaged`: rows the test damaged, as namespace, actor and call.
+- `undisturbed.json`: `calls`, by number: `steps` (step to value), `outcome` (value and fault), `waits` (step of `waiting` to nanoseconds). `damaged`: rows the test damaged, as namespace, actor and call. `moves`: see below.
+
+## Moving on purpose (proposed rules A15 to A17)
+
+The format has no events for "leave" and "empty", so the driver's view stands in `moves`: `server`, `namespace`, `actor`, `told_ns`, `limit_ns`, `empty_ns`, `empty_seq` (the server's last line when it said "empty"), `next_ns` (the next start elsewhere), `stopped_ns`, `lost_ns`, `disturbed` (the test hung or cut off this server, so A17 does not apply). All times are the driver's. Proposed events instead: driver `drain`, server `emptied`.
+
+- **A15** After a machine said "empty" for an actor, it writes no line for it.
+- **A16** The next start of the actor comes after "empty", unless the old machine stopped or was given up on.
+- **A17** From "told" to "empty" is never longer than the limit.
 
 ## Verdicts
 
@@ -41,4 +49,4 @@ A history that breaks the format or misses a line **does not count**, and nothin
 - That an outcome was forgotten on purpose. The checker treats every missing outcome as a break of A2, so a checked run must be shorter than the time outcomes are kept.
 - That a row was damaged on purpose. `undisturbed.json` says it.
 
-`history.h` writes the lines from C. `test_check.py` holds a good story, 14 stories with one fault each, and the check that each rule is the only one that finds its fault.
+`history.h` writes the lines from C. `test_check.py` holds a good story, 17 stories with one fault each, and the check that each rule is the only one that finds its fault.

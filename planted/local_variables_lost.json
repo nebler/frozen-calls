@@ -1,0 +1,16 @@
+{
+ "what": "A call goes on from its place with fresh local variables.",
+ "breaks": "A4",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "local = digest(row[\"local\"] or digest(\"start\", call), row[\"step\"] + 1)"
+   ],
+   "new": [
+    "local = digest(digest(\"start\", call), row[\"step\"] + 1)"
+   ]
+  }
+ ]
+}

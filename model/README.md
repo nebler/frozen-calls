@@ -28,6 +28,8 @@ A proof here means: all reachable states of a **small** setting were visited. It
 3. Register the alarm before the accept is committed. Keep it when it fires. Remove it only under the current life, with nothing open.
 4. After a doubtful commit, start a new life and read the rows again before removing the alarm. Otherwise a late accept lands after it, and nothing wakes that call.
 
+5. When an actor is placed on a server again, the server starts a new life, whatever it still remembers of an older one. Every start carries the placement's number, and the storage refuses a start older than the last. The simulator found both; the first is in the model.
+
 **Moving on purpose (drain).** The machine takes no new call and loads none. A waiting call is already in its row, so it can go at once. A computing call goes at its next save, or is cut back to its last one. The machine says "empty" when it holds no call and has given up on or heard about every commit. Only then may another machine start the actor.
 - *How long?* For each running call at most one save or one cut, then the report. In time: the limit before a cut, plus the limit for a commit reply, plus the report. Without a cut there is no limit.
 - *What does the caller see?* "Moving, ask again with this number", never "failed".

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The judge is judged: one good story passes, 14 stories with one fault each are broken by exactly the right rule, and a
+"""The judge is judged: one good story passes, 17 stories with one fault each are broken by exactly the right rule, and a
 story with missing lines, a missing writer or an unreached moment does not count."""
 import copy
 import os
@@ -101,7 +101,8 @@ def final():
         actor("o", [("c8", 1, "v8")], [row("c8", build="b0")])]}
 
 
-UNDISTURBED = {"damaged": [["n", "a", "c9"]], "calls": {
+UNDISTURBED = {"moves": [{"server": "s0", "namespace": "n", "actor": "o", "told_ns": 1, "limit_ns": 10, "empty_ns": 5, "empty_seq": 5,
+                          "next_ns": 6}], "damaged": [["n", "a", "c9"]], "calls": {
     "c1": {"steps": {"1": "v11", "4": "v14"}, "waits": {"2": 5 * S}, "outcome": ["r1", None]},
     "c3": {"steps": {}, "outcome": ["r3", None]}}}
 
@@ -136,39 +137,39 @@ def calls(f, actor):
     return next(a for a in f["actors"] if a["actor"] == actor)["calls"]
 
 
-# The fourteen faults. Each changes the good story in one way and must be found by exactly its own rule.
-def a1(s, f):
+# The faults, one for each rule; A15 to A17 are proposed rules. Each changes the good story in one way and must be found by exactly its own rule.
+def a1(s, f, k):
     """c3 loses its outcome, and its caller hears nothing."""
     i = find(s, "J end c3") - 1
     s[i:] = [line("driver", "gave_up", "a", "c3", attempt=1)]
     calls(f, "a")[2].update(ended=False, value_hash=None)
 
 
-def a2(s, f):
+def a2(s, f, k):
     """A second outcome is committed for c1, with the same value, so no caller can notice."""
     i = find(s, "S end c1") + 1
     s[i:i] = commit("s2", "ended", "a", "c1", step=6, value_hash="r1", life=2, build="b1")
 
 
-def a3(s, f):
+def a3(s, f, k):
     """The write of c1's first step is in the data twice."""
     data(f, "a").insert(0, dict(call="c1", step=1, value_hash="v11"))
 
 
-def a4(s, f):
+def a4(s, f, k):
     """After the move c1 computed with a wrong local variable."""
     for n in ("J save2 c1", "S save2 c1"):
         s[find(s, n)]["value_hash"] = "wrong"
     data(f, "a")[1]["value_hash"] = "wrong"
 
 
-def a5(s, f):
+def a5(s, f, k):
     """The server sends c1's answer before the commit."""
     reply = s.pop(find(s, "reply c1"))
     s.insert(find(s, "J end c1"), reply)
 
 
-def a6(s, f):
+def a6(s, f, k):
     """Another input under c1's number gets c1's answer."""
     i = find(s, "conflict c1")
     x = s.pop(i)
@@ -176,14 +177,14 @@ def a6(s, f):
     s.append(dict(x, value_hash="r1"))
 
 
-def a7(s, f):
+def a7(s, f, k):
     """A caller is told that c1 failed, though it only was unknown."""
     i = find(s, "conflict c1")
     s[i:i] = [line("driver", "sent", "a", "c4", attempt=1, input_hash="i4"),
               line("driver", "heard", "a", "c4", attempt=1, fault="database error")]
 
 
-def a8(s, f):
+def a8(s, f, k):
     """c2 fails and the record does not say why."""
     for n in ("J end c2", "S end c2"):
         s[find(s, n)]["fault"] = None
@@ -193,7 +194,7 @@ def a8(s, f):
     calls(f, "a")[1]["fault"] = None
 
 
-def a9(s, f):
+def a9(s, f, k):
     """The stale owner s1 commits a step of a call of its own after s2 took over."""
     i = find(s, "J due c1") - 1
     s[i:i] = sum([commit("s1", e, "a", "c5", life=1, build="b1", **k) for e, k in (
@@ -201,35 +202,50 @@ def a9(s, f):
     calls(f, "a").append(dict(call="c5", build="b1", ended=True, value_hash="r5"))
 
 
-def a10(s, f):
+def a10(s, f, k):
     """The sender records another reply than the receiver's outcome."""
     for n in ("J incoming", "S incoming"):
         s[find(s, n)]["value_hash"] = "r99"
 
 
-def a11(s, f):
+def a11(s, f, k):
     """c1's wait ends one nanosecond early."""
     for n in ("J due c1", "S due c1"):
         s[find(s, n)]["wall_ns"] = 15 * S - 1
 
 
-def a12(s, f):
+def a12(s, f, k):
     """The call of the build that is gone disappears in silence."""
     calls(f, "o").clear()
 
 
-def a13(s, f):
+def a13(s, f, k):
     """The copy goes on with c1."""
     i = find(s, "woke x 1") + 1
     s[i:i] = commit("s3", "due", "x", "c1", life=1, build="b1", step=3, wall_ns=15 * S)
 
 
-def a14(s, f):
+def a14(s, f, k):
     """The damaged row is skipped without a report."""
     del s[find(s, "refused c9")]
 
 
-FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14]
+def a15(s, f, k):
+    """s0 said it is empty of `o` and then tries to save."""
+    s.append(line("s0", "saving", "o", "c8", life=1, step=2))
+
+
+def a16(s, f, k):
+    """`o` starts elsewhere before s0 said it is empty."""
+    k["moves"][0]["next_ns"] = 4
+
+
+def a17(s, f, k):
+    """s0 needs longer than its limit."""
+    k["moves"][0].update(empty_ns=12, next_ns=13)
+
+
+FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]
@@ -243,23 +259,23 @@ class Judge(unittest.TestCase):
     def test_each_rule_finds_its_fault(self):
         for i, fault in enumerate(FAULTS, 1):
             with self.subTest(rule="A%d" % i, fault=fault.__doc__):
-                s, f = good(), copy.deepcopy(final())
-                fault(s, f)
-                v = check.judge(*build(s), f, UNDISTURBED)
+                s, f, k = good(), copy.deepcopy(final()), copy.deepcopy(UNDISTURBED)
+                fault(s, f, k)
+                v = check.judge(*build(s), f, k)
                 self.assertEqual((v.word, v.rules), ("broken", ["A%d" % i]), v.text())
-                self.assertTrue(v.broken[0][1], "the verdict must name the call")
+                self.assertTrue(v.broken[0][1] or i > 14, "the verdict must name the call")
 
     def test_each_rule_is_needed(self):
         """With its rule switched off, each fault gets through. So no fault is found by luck."""
         for i, fault in enumerate(FAULTS, 1):
             with self.subTest(rule="A%d" % i):
-                s, f = good(), copy.deepcopy(final())
-                fault(s, f)
+                s, f, k = good(), copy.deepcopy(final()), copy.deepcopy(UNDISTURBED)
+                fault(s, f, k)
                 name = "A%d" % i
                 saved = getattr(check.Judge, name)
                 setattr(check.Judge, name, lambda self: None)
                 try:
-                    v = check.judge(*build(s), f, UNDISTURBED)
+                    v = check.judge(*build(s), f, k)
                 finally:
                     setattr(check.Judge, name, saved)
                 self.assertEqual(v.word, "pass", v.text())
@@ -282,8 +298,8 @@ class Judge(unittest.TestCase):
         self.assertEqual(v.word, "does not count", v.text())
 
     def test_a_run_that_ends_too_soon_does_not_count(self):
-        s, f = good(), copy.deepcopy(final())
-        a1(s, f)
+        s, f, k = good(), copy.deepcopy(final()), copy.deepcopy(UNDISTURBED)
+        a1(s, f, k)
         v = check.judge(*build(s, last=0), f, UNDISTURBED)
         self.assertEqual(v.word, "does not count", v.text())
 
@@ -299,7 +315,7 @@ class Judge(unittest.TestCase):
             story, f = good(), copy.deepcopy(final())
             for want, expect in ((0, []), (3, ["split"]), (1, [])):
                 if want == 1:
-                    a3(story, f)
+                    a3(story, f, None)
                 head, lines = build(story, expect)
                 H.write(folder, head, lines, f, UNDISTURBED)
                 r = subprocess.run([sys.executable, os.path.join(HERE, "check.py"), folder], capture_output=True, text=True)

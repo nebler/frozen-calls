@@ -13,7 +13,7 @@ namespace handover.tests
 @derive(Eq, Copy)
 priv enum Bug {
     None, NoFence, LifeNotRaised, NoPlaceCheck, NoWake, OneTimeAlarm, AlarmAfterAccept, StaleRetire,
-    ReportsEarly, OldKeepsAnswering, NewStartsFirst, DrainTakesNewWork, CutIsEnd, DrainForgetsAlarm, RetireAfterDoubt,
+    ReportsEarly, OldKeepsAnswering, NewStartsFirst, DrainTakesNewWork, CutIsEnd, DrainForgetsAlarm, RetireAfterDoubt, KeepsOldMemory,
 }
 /// A place in a call. K: NEW, 0 accepted, 1 written, END. W: 0 waits, END.
 priv const NEW: u8 = 9
@@ -149,6 +149,8 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             let place = row(s, c)
             if v.session == 0 || v.empty || !(mem(v, c) is .No) || place == NEW || place == END || (c == 1 && !s.due) { return .None }
             if v.draining && !is_bug(m, .DrainTakesNewWork) { return .None }
+            // It never read the rows again, so it does not know what others saved.
+            if is_bug(m, .KeepsOldMemory) && v.life != s.life { return .None }
             .Some(put(n, i, work(set_mem(v, c, Mem.Run { place }))))
         },
         .Save { i, c } => {
@@ -256,7 +258,12 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             let other = srv(s, 1 - i)
             let busy = other.session != 0 && !other.empty && !other.lost
             if busy && !(is_bug(m, .NewStartsFirst) && other.draining) { return .None }
-            if srv(s, i).session != 0 { return .None }
+            // Placed again on a machine that was given up on and still holds an old life: what it remembers is worth nothing.
+            let old = srv(s, i)
+            if old.session != 0 && (!old.lost || old.empty) { return .None }
+            if old.session != 0 && is_bug(m, .KeepsOldMemory) && old.life != s.life { n = detach(n, 1 - i); old.lost = false; return .Some(put(put(n, 1 - i, OFF), i, old)) }
+            if old.flight.at is .Way { if !(s.late.at is .No) { return .None }; n.late = old.flight }
+            n = detach(n, i)
             if !visits(s) && (s.alarm == 0 || is_bug(m, .NoWake)) { return .None }
             if busy { n.overlap = true }
             n.session += 1
@@ -365,4 +372,5 @@ test "planted: OneTimeAlarm" { never_ends("OneTimeAlarm", .OneTimeAlarm, story(1
 test "planted: AlarmAfterAccept" { never_ends("AlarmAfterAccept", .AlarmAfterAccept, story(1, 1, 0, 0, 0)) }
 test "planted: StaleRetire" { never_ends("StaleRetire", .StaleRetire, story(1, 1, 1, 0, 0)) }
 test "planted: RetireAfterDoubt" { never_ends("RetireAfterDoubt", .RetireAfterDoubt, story(1, 1, 0, 0, 1)) }
+test "planted: KeepsOldMemory" { never_ends("KeepsOldMemory", .KeepsOldMemory, story(1, 1, 1, 0, 0)) }
 test "planted: DrainForgetsAlarm" { never_ends("DrainForgetsAlarm", .DrainForgetsAlarm, story(1, 0, 0, 1, 0)) }

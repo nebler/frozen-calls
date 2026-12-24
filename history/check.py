@@ -2,13 +2,13 @@
 """The one judge of all runs. check.py FOLDER...  Exit code: 0 all pass, 1 one is broken, 3 one does not count.
 
 `judge` takes a history, the final database and the values of an undisturbed run, and applies A1 to A14 of
-docs/contract.md. A run passes only if every moment it promised to reach was reached."""
+docs/contract.md and the proposed A15 to A17. A run passes only if every moment it promised to reach was reached."""
 import sys
 from collections import Counter, defaultdict
 
 import history as H
 
-RULES = ["A%d" % i for i in range(1, 15)]
+RULES = ["A%d" % i for i in range(1, 18)]  # A15 to A17, moving on purpose, are proposals
 
 
 class Verdict:
@@ -69,6 +69,7 @@ class Judge:
     def __init__(self, v, head, lines, final, undisturbed):
         self.v, self.head, self.lines, self.undisturbed = v, head, lines, undisturbed.get("calls", {})
         self.damaged = {tuple(d) for d in undisturbed.get("damaged", [])}
+        self.moves = undisturbed.get("moves", [])
         self.builds = set(final["builds"])
         self.final = {(a["namespace"], a["actor"]): a for a in final["actors"]}
         self.driver = [x for x in lines if x["writer"] == "driver"]
@@ -94,6 +95,10 @@ class Judge:
         for x in self.driver:
             if x["event"] == "sent":
                 self.sent[x["namespace"], x["actor"], x["call"], x["attempt"]] = x
+        self.dues = defaultdict(list)
+        for x in lines:
+            if x["writer"] == "server" and x["event"] == "due":
+                self.dues[x["namespace"], x["actor"], x["call"], x["step"]].append(x)
         self.stopped = {x["server"] for x in self.driver if x["event"] == "stop"}
 
     def bad(self, rule, call, message, *lines):
@@ -109,7 +114,7 @@ class Judge:
 
     def A1(self):
         faults = [x["mono_ns"] for x in self.driver if x["event"] in H.FAULTS]
-        waited = self.driver[-1]["mono_ns"] - max(faults) if faults else None
+        waited = max(self.driver[-1]["mono_ns"], self.head.get("ended_ns", 0)) - max(faults) if faults else None
         for (ns, actor, call), rows in self.calls.items():
             if (ns, actor, call) in self.damaged or rows[0].get("build") not in self.builds:
                 continue  # A12 and A14 say what must happen to these
@@ -206,7 +211,8 @@ class Judge:
             if key not in first:
                 continue
             self.v.checked["A6"] += 1
-            if asked["input_hash"] != first[key]:
+            known = first[key] is not None and asked.get("input_hash") is not None  # a cancel names no input
+            if known and asked["input_hash"] != first[key]:
                 if x.get("fault") != "conflict":
                     self.bad("A6", x["call"], "another input under the same number did not get an error", asked, x)
             elif x.get("fault") == "conflict":
@@ -280,10 +286,17 @@ class Judge:
             waits = self.undisturbed.get(call, {}).get("waits", {})
             for a, b in zip(rows, rows[1:]):
                 length = waits.get(str(a["step"]))
-                if a["event"] == "waiting" and length is not None:
+                if a["event"] == "waiting" and length is not None and b.get("fault") != "cancelled":
                     self.v.checked["A11"] += 1
                     if b["wall_ns"] < a["wall_ns"] + length:
                         self.bad("A11", call, "a wait of %d ns ended after %d ns" % (length, b["wall_ns"] - a["wall_ns"]), a, b)
+
+        for (ns, actor, call), rows in self.calls.items():
+            for x in rows:
+                length = self.undisturbed.get(call, {}).get("waits", {}).get(str(x["step"]))
+                for d in self.dues.get((ns, actor, call, x["step"]), []) if x["event"] == "waiting" and length is not None else []:
+                    if d["wall_ns"] < x["wall_ns"] + length:
+                        self.bad("A11", call, "a wait of %d ns was ended after %d ns" % (length, d["wall_ns"] - x["wall_ns"]), x, d)
 
     def A12(self):
         for (ns, actor, call), rows in self.calls.items():
@@ -329,6 +342,31 @@ class Judge:
             if row is None:
                 self.bad("A14", call, "the damaged row is gone", *[x for _, x in reports])
 
+    # Moving on purpose. `moves` holds what the driver saw, on its own clock: told to leave, said "empty", next start elsewhere.
+    def A15(self):
+        for t in self.moves:
+            if "empty_seq" in t:
+                self.v.checked["A15"] += 1
+                for x in self.servers.get(t["server"], []):
+                    if x["seq"] > t["empty_seq"] and (x["namespace"], x["actor"]) == (t["namespace"], t["actor"]):
+                        self.bad("A15", x.get("call"), "%s said it is empty of %s and still acts" % (t["server"], t["actor"]), x)
+                        break
+
+    def A16(self):
+        for t in self.moves:
+            if "next_ns" in t:
+                self.v.checked["A16"] += 1
+                if t["next_ns"] < min(t.get(k, float("inf")) for k in ("empty_ns", "stopped_ns", "lost_ns")):
+                    self.bad("A16", None, "%s started elsewhere before %s was empty, stopped or lost" % (t["actor"], t["server"]))
+
+    def A17(self):
+        for t in self.moves:
+            if not t.get("disturbed"):
+                self.v.checked["A17"] += 1
+                end = min([t[k] for k in ("empty_ns", "stopped_ns", "lost_ns") if k in t] or [float("inf")])
+                if end - t["told_ns"] > t["limit_ns"]:
+                    self.bad("A17", None, "%s needed %s ns to give up %s, the limit is %d" % (t["server"], end - t["told_ns"], t["actor"], t["limit_ns"]))
+
     def reached(self):
         m = self.v.moments
         if not self.calls:
@@ -338,9 +376,13 @@ class Judge:
                 m.add(x["event"])
             if x.get("fault") == "conflict":
                 m.add("another input under a used number")
-        repeats = Counter((k[:3], x["input_hash"]) for k, x in self.sent.items())
+        repeats = Counter((k[:3], x.get("input_hash")) for k, x in self.sent.items())
         if any(n > 1 for n in repeats.values()):
             m.add("a repeated call")
+        if any("empty_ns" in t for t in self.moves):
+            m.add("a planned move")
+        if any("stopped_ns" in t and t["stopped_ns"] < t.get("empty_ns", float("inf")) for t in self.moves):
+            m.add("a machine gone before its drain ended")
         steps = {(w, owner_of_step(x), x["step"], x["life"]) for w, r in self.journal.items() for x in r if x["event"] != "woke"}
         for name, rows in self.servers.items():
             open_ends, unfinished = set(), set()

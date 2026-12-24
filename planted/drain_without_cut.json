@@ -1,0 +1,16 @@
+{
+ "what": "A drain waits for a computing call without a limit.",
+ "breaks": "A17",
+ "scenario": "drains",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        self.after(limit, self.tell, actor, slot[\"id\"], \"cut\")"
+   ],
+   "new": [
+    "        pass"
+   ]
+  }
+ ]
+}
