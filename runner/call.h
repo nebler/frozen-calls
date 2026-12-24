@@ -23,10 +23,10 @@ struct call {
     u due;  // when its wait ends, on the wall clock
     u wake; // when to take it from the heap: `due`, or the next try after a failure of the storage
     enum place at;
-    int failures, saved, failed; // failed: `pend` holds an error as its outcome, not an answer
+    int failures, saved, failed;   // failed: `pend` holds an error as its outcome, not an answer
     int sent, queued, again, dead; // sent: a request is on its way. again: taken from the heap, it sends once more
-    size_t mig, slot; // slot: its place in the heap, counted from 1
-    long counted;     // bytes in frozen_bytes
+    size_t mig, slot;              // slot: its place in the heap, counted from 1
+    long counted;                  // bytes in frozen_bytes
     struct call *next, *sister, **me;
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };

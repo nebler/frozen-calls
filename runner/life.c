@@ -1,0 +1,70 @@
+#include <stdlib.h>
+#include "life.h"
+#include "queue.h"
+rk_runtime *rt;
+struct counters count;
+static struct actor *tab[1 << 16];
+struct actor **find(u h) {
+    struct actor **a = &tab[(h * 11400714819323198485ull) >> 48];
+    while (*a && (*a)->h != h)
+        a = &(*a)->next;
+    return a;
+}
+// Counts the memory of a call while it is frozen.
+void frozen(struct call *k, int yes) {
+    long n = yes ? (long)(k->c.n * 12 + k->c.len + sizeof *k) : 0;
+    count.frozen_bytes += n - k->counted;
+    k->counted = n;
+    if (count.frozen_bytes > count.peak_bytes)
+        count.peak_bytes = count.frozen_bytes;
+}
+void actor_gone(struct actor *a) {
+    if (a->ended && !a->calls) {
+        struct actor **p = find(a->h);
+        *p = a->next;
+        rk_actor_ctx_release(rt, a->h, 0);
+        free(a);
+    }
+}
+struct call *newcall(struct actor *a, u reply) {
+    struct call *k = calloc(1, sizeof *k);
+    k->a = a;
+    k->reply = reply;
+    k->mig = ~0ull;
+    k->sister = a->all;
+    k->me = &a->all;
+    if (a->all)
+        a->all->me = &k->sister;
+    a->all = k;
+    a->calls++;
+    if (++count.live > count.peak)
+        count.peak = count.live;
+    return k;
+}
+// Lets go of a call. This sends nothing for it and changes nothing that is saved.
+void drop(struct call *k) {
+    frozen(k, 0);
+    if (k->slot)
+        not_later(k);
+    if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back
+        k->dead = 1;
+        return;
+    }
+    if (k->tx)
+        rk_sql_tx_release(rt, k->tx, 0);
+    if (k->awake)
+        rk_region_end(rt, k->awake, 0);
+    if (k->inv)
+        rk_actor_ctx_release(rt, k->inv, 0);
+    if (k->cancel)
+        rk_cancel_token_release(rt, k->cancel, 0);
+    *k->me = k->sister;
+    if (k->sister)
+        k->sister->me = k->me;
+    k->a->calls--;
+    actor_gone(k->a);
+    wall_drop(&k->c);
+    free(k->pend.p);
+    free(k);
+    count.live--;
+}

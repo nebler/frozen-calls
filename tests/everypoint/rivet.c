@@ -63,7 +63,7 @@ struct op {
     size_t len, n;
     rk_sql_value *v;
     long life;
-    int fail; // 0, or 'b' (not done) or 'a' (done, reported as failed)
+    int fail;               // 0, or 'b' (not done) or 'a' (done, reported as failed)
     struct op *more, *next; // more: the other statements of a batch
 };
 static struct op *ops;
@@ -75,13 +75,16 @@ static long life, fail_n, fail_times, failed_ops, seen;
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
 static int is_kind(const struct op *o, const char *w) {
-    const char *k = o->what == BEGIN ? "begin" : o->what == COMMIT ? "commit" : o->what == ROLLBACK ? "rollback"
-                    : o->what == BATCH ? "end"
+    const char *k = o->what == BEGIN                               ? "begin"
+                    : o->what == COMMIT                            ? "commit"
+                    : o->what == ROLLBACK                          ? "rollback"
+                    : o->what == BATCH                             ? "end"
                     : !strncmp(o->sql, "INSERT INTO _frozen ", 20) ? (o->tx ? "save" : "wait")
-                    : !strncmp(o->sql, "DELETE FROM _frozen", 19) ? "delete"
-                    : strstr(o->sql, "FROM _frozen WHERE") ? "again"
-                    : strstr(o->sql, "FROM _frozen") ? "load"
-                    : strstr(o->sql, "CREATE TABLE") ? "table" : "statement";
+                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)  ? "delete"
+                    : strstr(o->sql, "FROM _frozen WHERE")         ? "again"
+                    : strstr(o->sql, "FROM _frozen")               ? "load"
+                    : strstr(o->sql, "CREATE TABLE")               ? "table"
+                                                                   : "statement";
     return !strcmp(w, "any") ? strcmp(k, "table") != 0 : !strcmp(w, k);
 }
 // Takes a request. Returns the status of a request that is refused at once.
@@ -516,8 +519,7 @@ rk_str rk_error_code(const rk_error *e) {
 rk_str rk_error_message(const rk_error *e) {
     return (rk_str){e->m, strlen(e->m)};
 }
-void rk_error_free(rk_error *e) {
-}
+void rk_error_free(rk_error *e) {}
 rk_status rk_sql_tx_release(rk_runtime *r, uint64_t tx, rk_error **e) {
     return 0;
 }

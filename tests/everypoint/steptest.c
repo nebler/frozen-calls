@@ -1,0 +1,39 @@
+// Every place, event and count of failures through next_step: what must hold whatever the storage does.
+#include <stdio.h>
+#include "step.h"
+static int wrong;
+#define MUST(x, what)                                                                                                  \
+    if (!(x) && ++wrong)                                                                                               \
+    printf("%s: place %d, event %d, failures %d, saved %d -> act %d, place %d\n", what, p, e, f, saved, n.act, n.place)
+int main(void) {
+    int tried = 0;
+    for (int p = AT_BEGIN; p <= AT_LOAD; p++)
+        for (int e = EV_DONE; e <= EV_BAD_ROW; e++)
+            for (int f = 0; f <= MAX_FAILURES; f++)
+                for (int saved = 0; saved < 2; saved++) {
+                    if (p == AT_SLEEP || e >= EV_NO_ROW && p != AT_READ_BACK) // nothing is on its way there
+                        continue;
+                    struct next n = next_step(p, e, f, saved);
+                    int send = n.act == DO_SEND;
+                    tried++;
+                    MUST(!(send && n.place == AT_STATEMENT) || p == AT_BEGIN && e == EV_DONE,
+                         "a statement without a transaction");
+                    MUST(!(send && n.place == AT_COMMIT) || p == AT_SAVE && e == EV_DONE, "a commit without the save");
+                    MUST(!(send && n.place == AT_SAVE) || p == AT_STATEMENT && e == EV_DONE,
+                         "a save without the statement");
+                    MUST(n.act != DO_ANSWER || e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO),
+                         "the actor hears of a step that is not settled");
+                    MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE, "an outcome that is not recorded");
+                    MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
+                    MUST(n.act != TELL_NOTHING_SAVED || p == AT_READ_BACK && e == EV_NO_ROW && !saved,
+                         "told that nothing is saved");
+                    MUST(e != EV_BROKEN || n.act == GIVE_UP || send && n.pause_ms > 0 && n.failures == f + 1,
+                         "a failure that is not counted");
+                    MUST(e != EV_BROKEN || f + 1 < MAX_FAILURES || n.act == GIVE_UP, "it never gives up");
+                    MUST(n.failures >= f ||
+                             e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT || p == AT_RECORD || p == AT_LOAD),
+                         "failures forgotten without progress");
+                }
+    printf("%d steps, %d wrong\n", tried, wrong);
+    return wrong != 0;
+}

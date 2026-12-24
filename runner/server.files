@@ -1,1 +1,1 @@
-runner/server.c runner/codec.c runner/clock.c runner/queue.c runner/row.c runner/step.c runner/answer.c runner/store.c runner/wall.c
+runner/server.c runner/dispatch.c runner/life.c runner/codec.c runner/clock.c runner/queue.c runner/row.c runner/step.c runner/answer.c runner/store.c runner/wall.c

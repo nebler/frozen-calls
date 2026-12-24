@@ -23,15 +23,15 @@ enum event {
     EV_BAD_ROW, // read back: what is saved cannot be continued
 };
 enum act {
-    DO_SEND,       // send the request of `place`, after `pause_ms`
-    DO_ANSWER,     // hand the kept answer to the computer and let it run
-    DO_SLEEP,      // wait for the call's time
-    DO_CONTINUE,   // go on from the row that was read
-    DO_START,      // the actor is ready; continue its saved calls
-    DO_END,        // tell the caller the outcome, which is recorded now
+    DO_SEND,            // send the request of `place`, after `pause_ms`
+    DO_ANSWER,          // hand the kept answer to the computer and let it run
+    DO_SLEEP,           // wait for the call's time
+    DO_CONTINUE,        // go on from the row that was read
+    DO_START,           // the actor is ready; continue its saved calls
+    DO_END,             // tell the caller the outcome, which is recorded now
     TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
-    TELL_LOST,     // something was saved, and is gone or damaged
-    GIVE_UP,       // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
+    TELL_LOST,          // something was saved, and is gone or damaged
+    GIVE_UP,            // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
 };
 struct next {
     enum act act;

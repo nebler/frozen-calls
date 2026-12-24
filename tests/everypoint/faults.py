@@ -66,6 +66,11 @@ def with_saved_calls(a):
 
 
 @test
+def the_decisions_alone(a):
+    p = subprocess.run([ROOT + "/build/bin/steptest"], capture_output=True, text=True); return p.stdout.splitlines() if p.returncode else []
+
+
+@test
 def every_damaged_byte_of_a_row(a):
     # rowtest reads and runs all of them with the address checker on.
     ps = []
