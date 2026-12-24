@@ -1,0 +1,48 @@
+/// Calls that fail after some of their writes, as real ones do.
+namespace careless
+
+/// `after` writes happen, then the call fails: `how` is "bug" (a division by zero), "refuse" (an error of the author) or
+/// "endless" (it computes without end). Any other word: it does not fail.
+@derive(std.Json)
+pub struct Job { pub text: str, pub wait_ms: i64, pub after: u64, pub how: str }
+
+@derive(std.Json)
+pub struct Done { pub text: str, pub total: u64 }
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Careless {
+    /// Three writes with a wait after the first.
+    fn work(input: Job) -> Done fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS done (id INTEGER PRIMARY KEY, name TEXT NOT NULL, step INTEGER NOT NULL)"]
+    }
+}
+
+fn go_wrong(how: str, zero: u64) -> u64 fails { rivet.Error } {
+    if how == "bug" { return 1 / zero }
+    if how == "refuse" { fail rivet.Error { group: "user", code: "no_money", message: "the account is empty" } }
+    let x: u64 = zero
+    while how == "endless" { x = (x + 7) % 1_000_003 }
+    x
+}
+
+pub layer CarelessLive: Careless needs { rivet.Sql, std.sys.Clock } {
+    fn work(input: Job) -> Done fails { rivet.Error } {
+        let total: u64 = 0
+        for i in 0u64..3u64 {
+            if i == input.after { total += go_wrong(input.how, i - input.after)? }
+            let row: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, ${i}) RETURNING step AS n".one()?
+            total += row.n + 1
+            if i == 0 { std.sys.Clock.sleep(std.time.millis(input.wait_ms)) }
+        }
+        if input.after == 3 { total += go_wrong(input.how, input.after - 3)? }
+        Done { text: input.text.clone(), total }
+    }
+}

@@ -1,0 +1,443 @@
+// The stand-in for Rivet of tests/everypoint, with callers that carry call numbers, commits whose reply is lost, and Rivet's
+// repeating jobs. It uses tests/everypoint/rivet.c as it is and replaces only its callers. Without SCRIPT it is the old one.
+//   DB, KILL, NOTX, LOG   as in rivet.c
+//   SCRIPT=file   one request per line: WHEN KIND CALL ATTEMPT ACTION ARGS NUMBER   (fields separated by a tab)
+//                 WHEN: a moment (0: at the start), or "+N": N milliseconds after the actor is awake
+//                 KIND: send | attach | peek;  ARGS: the action's input as hex of CBOR;  NUMBER: "-" for none
+//   HIST=file     lines of the driver and the server for the history (history/FORMAT.md); run.py adds what is missing
+//   SERVER=name   this process in the history        CLOCK=ns  where the clock starts
+//   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
+//                 lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
+//   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time
+//   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
+#define rk_cq_wait base_cq_wait
+#define rk_reply_unit base_reply_unit
+#define rk_reply_bytes base_reply_bytes
+#define rk_reply_error base_reply_error
+#define rk_runtime_new base_runtime_new
+#define rk_error_group base_error_group
+#define rk_error_code base_error_code
+#define rk_error_message base_error_message
+#include "../everypoint/rivet.c"
+#undef rk_cq_wait
+#undef rk_reply_unit
+#undef rk_reply_bytes
+#undef rk_reply_error
+#undef rk_runtime_new
+#undef rk_error_group
+#undef rk_error_code
+#undef rk_error_message
+#include <stdarg.h>
+#include "walls/sha256.h"
+#ifdef __linux__ // the part of SQLite's stable interface that tools/server/include leaves out
+typedef struct sqlite3_context sqlite3_context;
+typedef struct sqlite3_value sqlite3_value;
+int sqlite3_create_function(sqlite3 *, const char *, int, int, void *, void (*)(sqlite3_context *, int, sqlite3_value **),
+                            void (*)(sqlite3_context *, int, sqlite3_value **), void (*)(sqlite3_context *));
+const void *sqlite3_value_blob(sqlite3_value *);
+const unsigned char *sqlite3_column_text(sqlite3_stmt *, int);
+int sqlite3_value_bytes(sqlite3_value *);
+void sqlite3_result_text(sqlite3_context *, const char *, int, void (*)(void *)), sqlite3_result_int64(sqlite3_context *, long long);
+#define SQLITE_UTF8 1
+#define SQLITE_TRANSIENT ((void (*)(void *)) - 1)
+#endif
+rk_str rk_error_group(const rk_error *e) { return (rk_str){"sqlite", 6}; }
+rk_str rk_error_code(const rk_error *e) { return (rk_str){"internal_error", 14}; }
+rk_str rk_error_message(const rk_error *e) { return (rk_str){"the stand-in lost the reply", 27}; }
+
+// ---- the history
+static FILE *hist;
+static const char *server;
+static const char *hash(const void *p, size_t n) {
+    static char out[4][20];
+    static int at;
+    uint8_t h[32];
+    sha256(p, n, h);
+    char *o = out[at++ & 3];
+    for (int i = 0; i < 8; i++) sprintf(o + 2 * i, "%02x", h[i]);
+    return o;
+}
+static const char *esc(const char *s) { // one text field; quotes and control characters become '?'
+    static char out[4][400];
+    static int at;
+    char *o = out[at++ & 3];
+    int i = 0;
+    for (; s && s[i] && i < 399; i++) o[i] = s[i] < 32 || s[i] == '"' || s[i] == '\\' ? '?' : s[i];
+    o[i] = 0;
+    return o;
+}
+static void say(const char *writer, const char *event, const char *f, ...) {
+    if (!hist) return;
+    char b[2048];
+    int n = snprintf(b, sizeof b, "{\"writer\":\"%s\",\"event\":\"%s\",\"server\":\"%s\",\"wall_ns\":%llu", writer, event, server, sim_clock(0));
+    va_list v;
+    va_start(v, f);
+    n += vsnprintf(b + n, sizeof b - n, f, v);
+    va_end(v);
+    fprintf(hist, "%s}\n", b);
+    fflush(hist);
+}
+static void sql_hash(sqlite3_context *c, int n, sqlite3_value **v) {
+    sqlite3_result_text(c, hash(sqlite3_value_blob(v[0]), sqlite3_value_bytes(v[0])), -1, SQLITE_TRANSIENT);
+}
+static void sql_now(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_result_int64(c, sim_clock(0)); }
+// The journal is written by triggers, so inside the transaction of the commit it tells about, and the server knows nothing
+// of it. A write of the actor belongs to the call whose place is saved in the same transaction.
+static const char *journal =
+    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns);"
+    "CREATE TABLE IF NOT EXISTS _sim_data (n INTEGER PRIMARY KEY, call, step, value_hash);"
+    "CREATE TABLE IF NOT EXISTS _sim_jobs (name TEXT PRIMARY KEY, action, every, next, known);";
+#define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE call = NEW.number)"
+#define ENDED "SELECT 'ended', NEW.number, " NEXT ", NEW.life, NEW.build, CASE NEW.state WHEN 1 THEN sim_hash(NEW.answer) END, " \
+    "CASE NEW.state WHEN 2 THEN NEW.fault_group || '.' || NEW.fault_code || ': ' || NEW.fault_message END, sim_now()"
+static const char *triggers[] = {
+    "_calls", "CREATE TEMP TRIGGER sim_accept AFTER INSERT ON _calls BEGIN "
+    "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now()); END",
+    "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
+    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now() "
+    "WHERE NEW.state = 0 AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); "
+    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now() FROM _sim_data WHERE call IS NULL; "
+    "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3; END",
+    "_life", "CREATE TEMP TRIGGER sim_life AFTER INSERT ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
+    "_life", "CREATE TEMP TRIGGER sim_life2 AFTER UPDATE ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
+    "started", "CREATE TEMP TRIGGER sim_started AFTER INSERT ON started BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('started ' || NEW.name)); END",
+    "finished", "CREATE TEMP TRIGGER sim_finished AFTER INSERT ON finished BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('finished ' || NEW.name)); END",
+    "steps", "CREATE TEMP TRIGGER sim_steps AFTER INSERT ON steps BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('step ' || NEW.name || NEW.step)); END",
+    "done", "CREATE TEMP TRIGGER sim_done AFTER INSERT ON done BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('done ' || NEW.name || NEW.step)); END",
+    0};
+static sqlite3_stmt *ask(const char *q) {
+    sqlite3_stmt *s;
+    must(!sqlite3_prepare_v2(db, q, -1, &s, 0), q);
+    return s;
+}
+static long long number(const char *q) {
+    sqlite3_stmt *s = ask(q);
+    long long n = sqlite3_step(s) == SQLITE_ROW ? sqlite3_column_int64(s, 0) : -1;
+    sqlite3_finalize(s);
+    return n;
+}
+static void watch(void) { // puts the triggers on every table that exists by now
+    static char on[16];
+    for (int i = 0; triggers[2 * i]; i++) {
+        char q[200];
+        snprintf(q, sizeof q, "SELECT count(*) FROM main.sqlite_master WHERE type = 'table' AND name = '%s'", triggers[2 * i]);
+        if (!on[i] && number(q) == 1) {
+            // sim_save uses both tables; a server without a life number gets no journal
+            if (!strcmp(triggers[2 * i], "_calls") && number("SELECT count(*) FROM main.sqlite_master WHERE name = '_life'") != 1) continue;
+            must(!sqlite3_exec(db, triggers[2 * i + 1], 0, 0, 0), triggers[2 * i + 1]);
+            on[i] = 1;
+        }
+    }
+}
+static long long seen_to; // journal rows up to here were told to the server
+static void lines(const char *event) { // the server's lines for the commits it is about to make, or was just told about
+    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault FROM _sim_journal WHERE pos > ? ORDER BY pos");
+    sqlite3_bind_int64(s, 1, seen_to);
+    while (sqlite3_step(s) == SQLITE_ROW) {
+        const char *e = (const char *)sqlite3_column_text(s, 0), *call = (const char *)sqlite3_column_text(s, 1), *build = (const char *)sqlite3_column_text(s, 4);
+        char x[900];
+        int n = 0;
+        *x = 0;
+        if (*call) n += snprintf(x + n, sizeof x - n, ",\"call\":\"%s\",\"step\":%lld,\"build\":\"%s\"", esc(call), sqlite3_column_int64(s, 2), esc(build));
+        if (sqlite3_column_type(s, 5) != 5) n += snprintf(x + n, sizeof x - n, ",\"input_hash\":\"%s\"", esc((const char *)sqlite3_column_text(s, 5)));
+        if (sqlite3_column_type(s, 6) != 5) n += snprintf(x + n, sizeof x - n, ",\"value_hash\":\"%s\"", esc((const char *)sqlite3_column_text(s, 6)));
+        if (sqlite3_column_type(s, 7) != 5) n += snprintf(x + n, sizeof x - n, ",\"fault\":\"%s\"", esc((const char *)sqlite3_column_text(s, 7)));
+        if (event && !*call) continue;
+        say("server", event ? (!strcmp(event, "try") ? (!strcmp(e, "accepted") ? "accepting" : "saving") : event) : e, ",\"life\":%lld%s", sqlite3_column_int64(s, 3), x);
+    }
+    sqlite3_finalize(s);
+}
+static void told_all(void) { seen_to = number("SELECT coalesce(max(pos), 0) FROM _sim_journal"); }
+static long long life(void) { return number("SELECT count(*) FROM main.sqlite_master WHERE name = '_life'") == 1 ? number("SELECT max(life) FROM _life") : 0; }
+// A row of a call that has ended, read by the server: it knows the outcome from now on.
+static void loaded(void) {
+    int at[7] = {-1, -1, -1, -1, -1, -1, -1};
+    const char *want[7] = {"number", "state", "answer", "fault_group", "fault_code", "fault_message", "step"};
+    for (size_t i = 0; i < res.column_count; i++)
+        for (int j = 0; j < 7; j++) if (!strcmp(res.columns[i].ptr, want[j])) at[j] = i;
+    if (at[0] < 0 || at[1] < 0 || at[2] < 0) return;
+    for (size_t r = 0; r < res.row_count; r++) {
+        const rk_sql_value *v = res.cells + r * res.column_count;
+        if (v[at[1]].integer == 1)
+            say("server", "loaded", ",\"call\":\"%s\",\"life\":%lld,\"value_hash\":\"%s\"", esc((char *)v[at[0]].bytes.ptr), life(), hash(v[at[2]].bytes.ptr, v[at[2]].bytes.len));
+        if (v[at[1]].integer == 2)
+            say("server", "loaded", ",\"call\":\"%s\",\"life\":%lld,\"fault\":\"%s.%s: %s\"", esc((char *)v[at[0]].bytes.ptr), life(), esc((char *)v[at[3]].bytes.ptr), esc((char *)v[at[4]].bytes.ptr), esc((char *)v[at[5]].bytes.ptr));
+    }
+}
+
+// ---- the callers
+struct req { long at; double ms; char kind[8], call[64], action[32], num[256]; uint8_t *args; size_t nargs; int attempt, tries, sent; struct req *next; };
+static struct req *reqs, *open_req[4096];
+static int nreq, use, retry, settle, nojobs, dead, awake;
+static long lose, commits;
+static char how_lost[20];
+static long long awake_at;
+static void script(const char *f) {
+    FILE *o = fopen(f, "r");
+    must(o != 0, "no SCRIPT");
+    char line[9000], *p;
+    struct req **end = &reqs;
+    while (fgets(line, sizeof line, o)) {
+        struct req *r = calloc(1, sizeof *r);
+        p = line;
+        p[strcspn(p, "\n")] = 0;
+        char *w = strsep(&p, "\t");
+        if (*w == '+') r->at = -1, r->ms = atof(w + 1);
+        else r->at = atol(w);
+        strcpy(r->kind, strsep(&p, "\t")), strcpy(r->call, strsep(&p, "\t")), r->attempt = atoi(strsep(&p, "\t"));
+        strcpy(r->action, strsep(&p, "\t"));
+        char *h = strsep(&p, "\t");
+        r->nargs = strcmp(h, "-") ? strlen(h) / 2 : 0, r->args = calloc(1, r->nargs + 1);
+        for (size_t i = 0; i < r->nargs; i++) sscanf(h + 2 * i, "%2hhx", r->args + i);
+        strcpy(r->num, p);
+        *end = r, end = &r->next;
+    }
+    fclose(o);
+}
+static size_t text_(uint8_t *p, const char *s) {
+    size_t n = strlen(s), k = 0;
+    if (n < 24) p[k++] = 0x60 + n;
+    else p[k++] = 0x78, p[k++] = n;
+    memcpy(p + k, s, n);
+    return k + n;
+}
+// What the input is hashed over: the action's name and its first argument. See calls/README.md.
+static const char *input_hash(struct req *r) {
+    static uint8_t b[10000];
+    uint64_t n = strlen(r->action);
+    memcpy(b, &n, 8), memcpy(b + 8, r->action, n), memcpy(b + 8 + n, r->args, r->nargs);
+    return hash(b, 8 + n + r->nargs);
+}
+static void deliver(struct req *r, rk_completion *c) {
+    static uint8_t b[10000];
+    size_t k = 0;
+    int send = !strcmp(r->kind, "send"), numbered = strcmp(r->num, "-");
+    if (send) {
+        b[k++] = numbered ? 0x82 : 0x81;
+        memcpy(b + k, r->args, r->nargs), k += r->nargs;
+        if (numbered) b[k++] = 0xa1, k += text_(b + k, "frozen_call"), k += text_(b + k, r->num);
+        say("driver", "sent", ",\"call\":\"%s\",\"attempt\":%d,\"input_hash\":\"%s\"", esc(r->call), r->attempt, input_hash(r));
+    } else {
+        b[k++] = 0x81, k += text_(b + k, r->num);
+        say("driver", "sent", ",\"call\":\"%s\",\"attempt\":%d", esc(r->call), r->attempt);
+    }
+    static char name[40];
+    strcpy(name, send ? r->action : !strcmp(r->kind, "attach") ? "_attach" : "_peek");
+    must(nreq < 4000, "too many requests");
+    open_req[nreq] = r, r->sent = 1, open_replies++;
+    c->kind = RK_EV_ACTION, c->reply = 100 + nreq++;
+    ev_act = (rk_ev_action){.name = {name, strlen(name)}, .args = {b, k}};
+    c->payload = &ev_act;
+}
+static rk_status hear(uint64_t reply, const char *value, const char *fault) {
+    if (reply < 100) {
+        if (reply == 1) answered = 1;
+        return 0;
+    }
+    struct req *r = open_req[reply - 100];
+    must(r != 0, "a second reply to one request");
+    point();
+    const char *mine = 0;
+    if (fault && !strncmp(fault, "call.", 5)) // the words of the table of calls itself
+        mine = !strncmp(fault, "call.conflict", 13) ? "conflict" : !strncmp(fault, "call.gone", 9) ? "gone" : !strncmp(fault, "call.unknown", 12) || !strncmp(fault, "call.running", 12) ? "" : "refused";
+    const char *w = mine ? mine : fault;
+    if (!w || *w) {
+        say("server", "replied", ",\"call\":\"%s\",\"attempt\":%d,\"life\":%lld,\"%s\":\"%s\"", esc(r->call), r->attempt, life(), w ? "fault" : "value_hash", w ? esc(w) : value);
+        say("driver", "heard", ",\"call\":\"%s\",\"attempt\":%d,\"%s\":\"%s\"", esc(r->call), r->attempt, w ? "fault" : "value_hash", w ? esc(w) : value);
+    } else {
+        say("driver", "gave_up", ",\"call\":\"%s\",\"attempt\":%d", esc(r->call), r->attempt);
+        if (retry && r->tries < 8 && !dead) {
+            struct req *n = calloc(1, sizeof *n), **e = &reqs;
+            *n = *r, n->next = 0, n->sent = 0, n->tries++, n->attempt += 1000, n->at = -1, n->ms = (clock_ns - awake_at) / 1e6 + 20;
+            while (*e) e = &(*e)->next;
+            *e = n;
+        }
+    }
+    open_req[reply - 100] = 0, open_replies--;
+    point();
+    return 0;
+}
+rk_status rk_reply_unit(rk_runtime *r, uint64_t reply, rk_error **e) { return use ? hear(reply, "", 0) : base_reply_unit(r, reply, e); }
+rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) { return use ? hear(reply, hash(b.ptr, b.len), 0) : base_reply_bytes(r, reply, b, e); }
+rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
+    if (!use) return base_reply_error(r, reply, g, c, m, x, e);
+    static char b[600];
+    snprintf(b, sizeof b, "%.*s.%.*s: %.*s", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
+    return hear(reply, 0, b);
+}
+
+// ---- Rivet's repeating jobs. A confirmed job is known to the engine only a moment later: when the next request to the
+// database is worked off, or when time passes (tests/real/RESULTS.md: "confirmed is not yet known to the engine").
+enum { JOB = 10, NOJOB };
+static int fresh_job;
+rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool h, int64_t mh, uint64_t u, rk_error **e) {
+    rk_sql_value v[3] = {{.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)name.ptr, name.len}}, {.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)action.ptr, action.len}}, {.kind = RK_SQL_INTEGER, .integer = ms}};
+    if (ms < 5000) return 1; // Rivet's shortest interval
+    push(JOB, 0, (rk_str){"job", 3}, v, 3, u);
+    return 0;
+}
+rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
+    rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)name.ptr, name.len}};
+    push(NOJOB, 0, (rk_str){"no job", 6}, &v, 1, u);
+    return 0;
+}
+static void known(void) {
+    if (fresh_job) must(!sqlite3_exec(db, "UPDATE _sim_jobs SET known = 1", 0, 0, 0), "jobs");
+    fresh_job = 0;
+}
+static int job(struct op *o) {
+    char q[400];
+    if (!use) return 0;
+    if (o->what == NOJOB || nojobs) snprintf(q, sizeof q, "DELETE FROM _sim_jobs WHERE name = '%s'", (char *)o->v[0].bytes.ptr);
+    else snprintf(q, sizeof q, "INSERT OR REPLACE INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0)", (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
+    if (o->what == JOB) fresh_job = 1;
+    return sqlite3_exec(db, q, 0, 0, 0);
+}
+static long long next_job(void) { return use ? number("SELECT coalesce(min(next), -1) FROM _sim_jobs WHERE known = 1") : -1; }
+
+rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
+    rk_status s = base_runtime_new(w, b, o, e);
+    if (getenv("CLOCK")) clock_ns = atoll(getenv("CLOCK")) - 1800000000000000000ll;
+    if (!getenv("SCRIPT")) return s;
+    use = 1, retry = getenv("RETRY") != 0, settle = getenv("SETTLE") != 0, nojobs = getenv("NOJOBS") != 0;
+    server = getenv("SERVER") ?: "s1";
+    must((hist = fopen(getenv("HIST"), "a")) != 0, "no HIST");
+    char *l = getenv("LOSE");
+    if (l) must(sscanf(l, "%ld:%19s", &lose, how_lost) == 2, "LOSE");
+    script(getenv("SCRIPT"));
+    sqlite3_create_function(db, "sim_hash", 1, SQLITE_UTF8, 0, sql_hash, 0, 0);
+    sqlite3_create_function(db, "sim_now", 0, SQLITE_UTF8, 0, sql_now, 0, 0);
+    must(!sqlite3_exec(db, journal, 0, 0, 0), "journal");
+    watch(), told_all();
+    return s;
+}
+static int is_commit(struct op *o) { return o->what == COMMIT || (o->what == RUN && !o->tx && strncmp(o->sql, "SELECT", 6) && strncmp(o->sql, "CREATE", 6)); }
+rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, uint64_t ms, size_t *n, uint64_t *id, rk_error **e) {
+    if (!use) {
+        // Only the jobs are new for the old callers: they are confirmed at once, and nothing else happens.
+        for (struct op **p = &ops; *p; p = &(*p)->next)
+            if ((*p)->what >= JOB) {
+                struct op *o = *p;
+                *p = o->next;
+                memset(c, 0, sizeof *c), memset(&out, 0, sizeof out);
+                c->actor = 7, c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out, *n = 1;
+                return 0;
+            }
+        return base_cq_wait(r, q, c, cap, ms, n, id, e);
+    }
+    static long long limit;
+    static int ticking;
+    if (!limit) limit = clock_ns + 600000000000ll;
+    memset(c, 0, sizeof *c);
+    *n = 1, c->actor = 7;
+    if (phase == READY) {
+        phase = START;
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_READY, c->payload = &ev_reg;
+        return 0;
+    }
+    if (phase == START) {
+        // An actor starts when somebody asks for it, or when a job that the engine knows is due.
+        if (!reqs) {
+            long long j = next_job();
+            if (j < 0) goto over;
+            if (j * 1000000 > (long long)sim_clock(0)) clock_ns += j * 1000000 - sim_clock(0);
+        }
+        phase = MIGRATE;
+        c->kind = RK_EV_ACTOR_STARTING, ev_start.name = (rk_str){getenv("ACTOR") ?: "waiter", 0}, ev_start.name.len = strlen(ev_start.name.ptr), c->payload = &ev_start;
+        return 0;
+    }
+    if (phase == MIGRATE && answered) {
+        phase = WAKE, answered = 0;
+        c->kind = RK_EV_ON_MIGRATE, c->reply = 1;
+        return 0;
+    }
+    if (phase == WAKE && answered) {
+        phase = SEND, answered = 0;
+        c->kind = RK_EV_ON_WAKE, c->reply = 1;
+        return 0;
+    }
+    if (phase >= SEND && answered) {
+        if (phase == SEND) phase = REST, awake_at = clock_ns;
+        for (struct req *q = reqs; q; q = q->next)
+            if (!q->sent && (q->at >= 0 ? moment >= q->at : clock_ns - awake_at >= q->ms * 1e6)) {
+                deliver(q, c);
+                point();
+                return 0;
+            }
+        long long j = next_job();
+        if (j >= 0 && j * 1000000 <= (long long)sim_clock(0) && !dead) {
+            static char action[64];
+            sqlite3_stmt *s = ask("SELECT action FROM _sim_jobs WHERE known = 1 ORDER BY next LIMIT 1");
+            sqlite3_step(s), strcpy(action, (const char *)sqlite3_column_text(s, 0)), sqlite3_finalize(s);
+            if (!open_tx) {
+                char q[200];
+                snprintf(q, sizeof q, "UPDATE _sim_jobs SET next = next + every * ((%llu - next) / every + 1) WHERE known = 1 AND next <= %llu", sim_clock(0) / 1000000, sim_clock(0) / 1000000);
+                must(!sqlite3_exec(db, q, 0, 0, 0), "jobs");
+                static uint8_t none[] = {0x80};
+                c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {action, strlen(action)}, .args = {none, 1}}, c->payload = &ev_act;
+                fprintf(lg, "tick\n"), fflush(lg);
+                return 0;
+            }
+        }
+    }
+    for (struct op **p = &ops; *p; p = &(*p)->next) {
+        struct op *o = *p;
+        if (open_tx && o->tx != open_tx) continue;
+        *p = o->next;
+        memset(&out, 0, sizeof out);
+        if (!open_tx) known();
+        point();
+        int bad = 0, fail = dead, commit = is_commit(o);
+        if (commit && !fail && ++commits == lose) {
+            fail = 1;
+            if (!strncmp(how_lost, "lost", 4)) fail = 2; // it happens, and nobody hears it
+            if (strstr(how_lost, "dead")) dead = 1;
+        }
+        if (o->what == COMMIT && !dead) lines("try");
+        if (fail == 1) {
+            if (o->what == COMMIT) lines("save_unknown"), bad = sql("ROLLBACK");
+            else if (open_tx) bad = sql("ROLLBACK");
+            if (o->what != RUN || dead) open_tx = 0;
+        } else if (o->what == RUN) {
+            bad = execute(o);
+            if (!strncmp(o->sql, "CREATE", 6)) watch();
+            if (!bad) loaded();
+        } else if (o->what == BEGIN) bad = sql("BEGIN IMMEDIATE"), out.kind = RK_OP_HANDLE, out.handle = open_tx = ++last_tx;
+        else if (o->what >= JOB) bad = job(o);
+        else bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK"), open_tx = 0;
+        must(!bad, o->sql);
+        point();
+        if (commit && !fail) lines(0);
+        if (fail == 2) lines("save_unknown");
+        if (commit) told_all();
+        c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = fail ? 0 : &out;
+        if (fail) c->status = 1, c->error = &err;
+        return 0;
+    }
+    int left = 0;
+    for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0) left = 1;
+    if (phase == REST && !left && !open_replies && !regions && (!settle || number("SELECT count(*) FROM _sim_jobs") == 0 || clock_ns > limit)) {
+    over:
+        fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs"));
+        fflush(lg);
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
+        return 0;
+    }
+    // Nothing to do now: time passes, up to the next thing that is due.
+    known();
+    long long to = clock_ns + (ms ? ms : 1) * 1000000, j = next_job();
+    if (j >= 0 && j * 1000000 - 1800000000000000000ll < to) to = j * 1000000 - 1800000000000000000ll;
+    for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0 && awake_at + q->ms * 1e6 < to) to = awake_at + q->ms * 1e6;
+    clock_ns = to > clock_ns ? to : clock_ns + 1000000;
+    if (dead && clock_ns > awake_at + 3000000000ll) goto over; // the database is closed for good: the server gives up
+    if (clock_ns > limit + 60000000000ll) {
+        fprintf(lg, "stuck\n");
+        say("driver", "gave_up", ",\"call\":\"-\",\"attempt\":0");
+        goto over;
+    }
+    *n = 0;
+    return 0;
+}
