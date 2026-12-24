@@ -1,0 +1,39 @@
+{
+ "normal STEP=9": {
+  "kinds": {},
+  "moments": 107,
+  "stories": 1284,
+  "wrong": 0
+ },
+ "nosave": {
+  "kinds": {
+   "order stopped halfway": 10,
+   "tour ended wrong": 2,
+   "tour stopped halfway": 16
+  },
+  "moments": 39,
+  "stories": 39,
+  "wrong": 20
+ },
+ "notx STEP=9": {
+  "kinds": {
+   "a tour step is missing or repeated": 111,
+   "order finished twice": 67,
+   "order stopped halfway": 48,
+   "tour ended wrong": 46,
+   "tour stopped halfway": 24
+  },
+  "moments": 107,
+  "stories": 1284,
+  "wrong": 283
+ },
+ "retry": {
+  "kinds": {
+   "a tour step is missing or repeated": 76,
+   "order started twice": 54
+  },
+  "moments": 111,
+  "stories": 111,
+  "wrong": 84
+ }
+}
