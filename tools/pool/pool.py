@@ -319,12 +319,13 @@ async def scenario(r, undisturbed):
 
 class Caller:
     """caller.mjs, one process for all callers. Started with the first of them."""
-    def __init__(self, engine): self.engine, self.p, self.open = engine, None, {}
+    def __init__(self, engine): self.engine, self.p, self.open, self.lock = engine, None, {}, asyncio.Lock()
 
     async def ask(self, url, action, input_, number, how, seconds):
-        if not self.p:
-            self.p = await asyncio.create_subprocess_exec("node", ROOT + "/tools/pool/caller.mjs", str(self.engine), stdin=subprocess.PIPE, stdout=subprocess.PIPE, limit=1 << 24)
-            self.reader = asyncio.create_task(self.read())
+        async with self.lock:
+            if not self.p:
+                self.p = await asyncio.create_subprocess_exec("node", ROOT + "/tools/pool/caller.mjs", str(self.engine), stdin=subprocess.PIPE, stdout=subprocess.PIPE, limit=1 << 24)
+                self.reader = asyncio.create_task(self.read())
         q = asyncio.Queue(); i = len(self.open); self.open[i] = q
         self.p.stdin.write((json.dumps(dict(id=i, url=url, action=action, input=input_, number=number, how=how, ms=seconds * 1000)) + "\n").encode())
         while True:
