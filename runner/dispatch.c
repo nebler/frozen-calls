@@ -248,6 +248,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         k->tx = 0;
     }
     k->failures = x.failures;
+    if (e == EV_DONE && (k->at == AT_WAKE_UP || k->at == AT_WAKE_UP_AGAIN))
+        a->wake_up = THERE;
     switch (x.act) {
     case DO_SEND:
         k->at = x.place;
@@ -274,6 +276,15 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         continue_all(a);
         drop(k);
         return;
+    case DO_FORGET:
+        a->wake_up = REMOVED;
+        for (struct call *i = a->all, *n; i; i = n) { // calls that came in the meantime
+            n = i->sister;
+            if (i->at == AT_WAKE_UP_AGAIN)
+                submit(i, AT_WAKE_UP_AGAIN);
+        }
+        drop(k);
+        return;
     case DO_END:
         tell_outcome(k);
         return;
@@ -290,7 +301,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         fprintf(stderr, "one: the storage does not answer; the actor stops and its saved calls stay\n");
         tell_error(k, S("wall"), S("unknown"), S("the storage does not answer: this call may still finish"));
         // A start that failed ends the actor by itself.
-        if (k->at != AT_LOAD && !a->stopping) {
+        if (k->at != AT_LOAD && k->at != AT_WAKE_UP && !a->stopping) {
             a->stopping = 1;
             rk_actor_ctx_stop_with_error(rt, a->h, S("the storage does not answer"), 0);
         }
@@ -329,6 +340,21 @@ static void completed(struct call *k, const rk_completion *c) {
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
     step(k, e, c);
 }
+// The repeating job has woken the actor: its saved calls go on by themselves. With none left the job goes, or the actor
+// would be woken for ever.
+static void woken(struct actor *a, const rk_completion *c) {
+    static const uint8_t null = 0xf6; // CBOR
+    if (c->reply)
+        rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0);
+    if (c->invocation)
+        rk_actor_ctx_release(rt, c->invocation, 0);
+    if (c->cancel)
+        rk_cancel_token_release(rt, c->cancel, 0);
+    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up != THERE)
+        return;
+    a->wake_up = LEAVING;
+    submit(newcall(a, 0), AT_NO_WAKE_UP);
+}
 void event(const rk_completion *c) {
     struct actor *a = c->actor ? *find(c->actor) : 0;
     if (c->kind == RK_EV_OP_COMPLETE) {
@@ -360,6 +386,10 @@ void event(const rk_completion *c) {
         const rk_ev_action *v = c->payload;
         if (v->conn)
             rk_conn_release(rt, v->conn, 0);
+        if (durable && v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
+            woken(a, c);
+            return;
+        }
         struct call *k = newcall(a, c->reply);
         k->inv = c->invocation;
         k->cancel = c->cancel;
@@ -377,7 +407,13 @@ void event(const rk_completion *c) {
             fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
         else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
-        else
+        else if (durable && a->wake_up != THERE) {
+            raw(&k->pend, in.p, in.n);
+            if (a->wake_up == REMOVED)
+                submit(k, AT_WAKE_UP_AGAIN);
+            else
+                k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+        } else
             go(k, in.p, in.n);
         free(in.p);
         return;
@@ -385,10 +421,10 @@ void event(const rk_completion *c) {
     if (c->kind == RK_EV_ON_WAKE && a) {
         if (durable && owner_ask(rt, a->h, &a->owner)) { // a start that fails is tried again
             fprintf(stderr, "one: Rivet cannot name the actor yet: it does not start\n");
-            rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"),
-                           (rk_str){0}, 0);
+            rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"), (rk_str){0},
+                           0);
         } else if (durable) // ready when its saved calls are known
-            submit(newcall(a, c->reply), AT_LOAD);
+            submit(newcall(a, c->reply), AT_WAKE_UP);
         else
             rk_reply_unit(rt, c->reply, 0);
         return;

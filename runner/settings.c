@@ -22,5 +22,6 @@ void settings_read(void) {
     set.max_wait_ns = number("FROZEN_MAX_WAIT_MS", 3600000, 1, 10ull * 365 * 86400000) * 1000000;
     set.actor_calls = number("FROZEN_ACTOR_CALLS", 10000, 1, 100000000);
     set.actor_bytes = number("FROZEN_ACTOR_BYTES", 256ull << 20, 1, 1ull << 40);
+    set.wake_ms = number("FROZEN_WAKE_MS", 60000, 5000, 86400000); // 5 s is the least that Rivet takes
     set.page = number("FROZEN_PAGE", 500, 1, 100000);
 }

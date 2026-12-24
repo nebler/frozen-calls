@@ -27,6 +27,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
 | `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
 | `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
+| `FROZEN_WAKE_MS` | 60000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
@@ -43,6 +44,8 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 ## In the actor's database
 
 `_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row stays as it is, with one line in the log: `format`, `other_namespace`, `other_actor`, `other_build`, `number`, or what is damaged. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
+
+Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls. When it fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not.
 
 ## Tests
 

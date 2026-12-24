@@ -105,6 +105,10 @@ enum event store_send(struct call *k, enum place p) {
         s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
     else if (p == AT_RECORD)
         s = record(k);
+    else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN)
+        s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)set.wake_ms, S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k, 0);
+    else if (p == AT_NO_WAKE_UP)
+        s = rk_cron_delete(rt, k->a->h, S(WAKE_UP), (u)k, 0);
     else if (p == AT_LOAD) {
         rk_sql_value page[2] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->a->last},
                                 {.kind = RK_SQL_INTEGER, .integer = (int64_t)set.page}};
@@ -138,6 +142,8 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
                                                  : row_read(v[2].bytes.ptr, v[2].bytes.len, MOST_CPU_NS, &r);
     if (why) { // it stays where it is
         count.refused++;
+        if (!strcmp(why, "other_build") || !strcmp(why, "format"))
+            k->a->waiting = 1;
         fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
         return why;
     }

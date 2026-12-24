@@ -4,7 +4,7 @@
 //   CALLS=a,b      actions to send, in order: action:text, action:text*n for a text of n bytes, action:n for risky
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
 //   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
-//                  what: any begin statement save wait commit rollback load again end delete
+//                  what: job unjob any begin statement save wait commit rollback load again end delete
 //                  how: refuse (at once, not done), before (later, not done), after (done, but reported as failed)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
@@ -82,7 +82,8 @@ static long life, fail_n, fail_times, failed_ops, seen;
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
 static int is_kind(const struct op *o, const char *w) {
-    const char *k = o->what == BEGIN                               ? "begin"
+    const char *k = o->what == RUN && strstr(o->sql, " _job")      ? (*o->sql == 'D' ? "unjob" : "job")
+                    : o->what == BEGIN                             ? "begin"
                     : o->what == COMMIT                            ? "commit"
                     : o->what == ROLLBACK                          ? "rollback"
                     : o->what == BATCH                             ? "end"
@@ -130,7 +131,7 @@ static rk_op_result out;
 static long pad;
 // What the actor's own code sends, as opposed to the server's own statements.
 static int of_actor(struct op *o) {
-    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, "CREATE TABLE");
+    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") && !strstr(o->sql, "CREATE TABLE");
 }
 static int execute(struct op *o) {
     memset(&res, 0, sizeof res);
@@ -436,6 +437,20 @@ rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement
     }
     return 0;
 }
+// Repeating jobs, as a table. They never fire by themselves here: a test sends the action.
+rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool h,
+                        int64_t history, uint64_t u, rk_error **e) {
+    rk_sql_value v[3] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
+                         {.kind = RK_SQL_INTEGER, .integer = ms},
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}}};
+    const char *q = "INSERT OR REPLACE INTO _job (name, every_ms, action) VALUES (?, ?, ?)";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 3, u);
+}
+rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
+    rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}};
+    const char *q = "DELETE FROM _job WHERE name = ?";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, &v, 1, u);
+}
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
     fprintf(lg, "stopped\n");
     fflush(lg);
@@ -462,6 +477,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
     must(!sqlite3_open(getenv("DB"), &db), "no DB");
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
+    sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action)", 0, 0, 0);
     return 0;
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {

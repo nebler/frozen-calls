@@ -1,6 +1,7 @@
 // What is kept in the actor's own database: its saved calls (_frozen) and the calls that failed (_frozen_failed).
 #pragma once
 #include "call.h"
+#define WAKE_UP "_frozen" // the name of the repeating job, and of the action that it calls
 // Sends the request of a place. EV_DONE: it is on its way. Anything else: it was not sent.
 enum event store_send(struct call *, enum place);
 // Sends the statement in the computer's box. If it was not sent, `ans` says why.

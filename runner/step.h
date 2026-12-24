@@ -9,11 +9,14 @@ enum place {
     AT_UNDO,      // the statement was wrong: ends the transaction, then the actor is told
     AT_SAVE,      // the call's new place in the code, in the same transaction
     AT_COMMIT,
-    AT_SAVE_WAIT, // the call's place, before a wait
-    AT_SLEEP,     // until its time
-    AT_READ_BACK, // nobody knows what the storage did: reads what is saved about this call
-    AT_RECORD,    // the call is over: removes it, and keeps the reason if it failed
-    AT_LOAD,      // the actor starts: reads its saved calls
+    AT_SAVE_WAIT,     // the call's place, before a wait
+    AT_SLEEP,         // until its time
+    AT_READ_BACK,     // nobody knows what the storage did: reads what is saved about this call
+    AT_RECORD,        // the call is over: removes it, and keeps the reason if it failed
+    AT_LOAD,          // the actor starts: reads its saved calls
+    AT_WAKE_UP,       // the actor starts: makes sure that something wakes it if this server dies
+    AT_WAKE_UP_AGAIN, // the same before a call starts, because it had been removed
+    AT_NO_WAKE_UP,    // nothing is saved: removes it
 };
 enum event {
     EV_DONE,
@@ -31,6 +34,7 @@ enum act {
     DO_END,             // tell the caller the outcome, which is recorded now
     TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
     TELL_LOST,          // something was saved, and is gone or damaged
+    DO_FORGET,          // the wake-up is gone, or may be
     GIVE_UP,            // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
 };
 struct next {

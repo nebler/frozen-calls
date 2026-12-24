@@ -138,6 +138,35 @@ def saved_calls_belong_to_one_actor(a):
     return wrong
 
 
+@test
+def a_saved_call_has_a_wake_up(a):
+    # Whenever the server stops, saved calls have a job that wakes their actor. An actor with none loses it.
+    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 60000, "_frozen")]
+    def every_moment(name, calls):
+        kill = saved = 0
+        while True:
+            kill += 1; a.clean(); code = a.run(calls, KILL=kill, program="everypoint")
+            rows = a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen"); saved += bool(rows)
+            if rows and a.rows(job) != there: wrong.append(f"{name}: stopped at {kill} with {len(rows)} saved calls and jobs {a.rows(job)}")
+            if code != 137: break
+        if code or not saved or (p := problems(a.folder)): wrong.append(f"{name}: exit {code}, {saved} stories with saved calls")
+    every_moment("from the start", "order:a,order:c")
+    every_moment("the job fires first", "_frozen:x,order:a,order:c")
+    every_moment("the job fires in between", "order:a,_frozen:x,order:c")
+    a.clean(); a.run("order:a"); kept = a.rows(job); code = a.run("_frozen:x")
+    if code or kept != there or a.rows(job) or a.heard != ["ok x"]: wrong.append(f"nothing saved: jobs {kept}, then {a.rows(job)}, heard {a.heard}")
+    # Another build cannot continue the row, but the right one may come: the actor has to go on waking.
+    row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
+    a.rows("UPDATE _frozen SET computer = ?", row[1][:40] + bytes(8) + row[1][48:]); a.run("_frozen:x")
+    if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
+    # The storage fails while the job is made or removed.
+    for what in ("job:1", "job:2", "unjob:1"):
+        for how in ("refuse", "before", "after"):
+            a.clean(); code = a.run("_frozen:x,order:a", FAIL=f"{what}:{how}")
+            if code or a.heard != ["ok x", "ok a"] or a.rows(job) != there or (p := problems(a.folder)): wrong.append(f"{what} {how}: exit {code}, heard {a.heard}, jobs {a.rows(job)}")
+    return wrong
+
+
 def sizes(a, kind, before, **env):
     """One below, at and one above the limit: the right data, or the error too_large and nothing else."""
     wrong = []

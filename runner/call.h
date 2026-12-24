@@ -9,11 +9,14 @@ struct type {
     size_t nmig;
     rk_str *mig;
 };
+enum wake_up { REMOVED, THERE, LEAVING }; // the repeating job that wakes an actor with saved calls
 struct actor {
     u h;
     struct type *t;
     struct owner owner;
     int calls, ended, stopping;
+    enum wake_up wake_up;
+    int waiting;      // a saved call that this build cannot continue, but another can
     long bytes;       // of its frozen calls
     u last;           // the last saved call that was read while it starts
     struct call *all; // its calls, linked by `sister`

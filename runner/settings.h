@@ -7,6 +7,7 @@ struct settings {
     u max_wait_ns; // FROZEN_MAX_WAIT_MS: the longest single wait
     u actor_calls; // FROZEN_ACTOR_CALLS: calls of one actor at the same time
     u actor_bytes; // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
+    u wake_ms;     // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
     u page;        // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };
 enum { MOST_CPU_S = 3600 };

@@ -36,6 +36,12 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
         return e == EV_DONE ? go_to(DO_END, AT_COMPUTE, 0) : after_failure(AT_RECORD, failures);
     case AT_LOAD: // the actor may not serve anybody before it knows its saved calls
         return e == EV_DONE ? go_to(DO_START, AT_COMPUTE, 0) : after_failure(AT_LOAD, failures);
+    case AT_WAKE_UP: // before the saved calls are read, so that none continues without it
+        return e == EV_DONE ? go_to(DO_SEND, AT_LOAD, failures) : after_failure(AT_WAKE_UP, failures);
+    case AT_WAKE_UP_AGAIN: // before the call computes, so before its first save
+        return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_WAKE_UP_AGAIN, failures);
+    case AT_NO_WAKE_UP: // the next call makes a new one either way
+        return go_to(DO_FORGET, AT_COMPUTE, 0);
     default: // AT_DIRECT, and places that wait for nothing
         return go_to(DO_ANSWER, AT_COMPUTE, 0);
     }
