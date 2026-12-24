@@ -2,18 +2,25 @@
 // moment at which the process dies. Everything happens in a fixed order, so every run can be repeated.
 //   DB=file        the actor's database            KILL=n   die at the n-th moment (0: never)
 //   CALLS=a,b      actions to send, in order: action:text, action:text*n for a text of n bytes, action:n for risky
+//                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
 //   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
 //                  what: job unjob any begin statement save wait commit rollback load again end delete
 //                  how: refuse (at once, not done), before (later, not done), after (done, but reported as failed)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
+//   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
+//   cut
+//                  off. "early": it was ready to go while the storage still owed it an answer
+//   DEAF=1         Rivet never says that serving has ended
+//   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
 //   ACTOR_ID=x NAMESPACE=y   what Rivet calls this actor (default a1 in one). NAMELESS=n: it cannot say in the first n
 //   lives NOTX=1         breaks the promise on purpose: a write and its save are no longer one transaction
+#include <signal.h>
 #include <sqlite3.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,14 +32,29 @@
 #include "rivetkit.h"
 static sqlite3 *db;
 static FILE *lg;
-static long moment, die, end_at, clock_ns;
+static long moment, die, end_at, leave_at, clock_ns;
+// Leaving: when the server was told, what it has not heard yet, and until when its actor may finish.
+static long told_at, tell_done, tell_abort, grace_end;
 static int must_end;
 static int notx;
+int hv_vcpu_run(uint64_t);
+int test_run(uint64_t c) {
+    static long runs, first, last;
+    if (!runs++ && getenv("WALL"))
+        last = sscanf(getenv("WALL"), "%ld:%ld", &first, &last) == 2 ? first + last : first + 1;
+    if (runs < first || runs >= last)
+        return hv_vcpu_run(c);
+    if (lg)
+        fprintf(lg, "fault the wall\n"), fflush(lg);
+    return 1;
+}
 static void point(void) {
     if (++moment == die)
         _exit(137);
     if (moment == end_at)
         must_end = 1;
+    if (moment == leave_at)
+        raise(SIGTERM);
 }
 unsigned long long sim_clock(int which) {
     static long up = -1, wall;
@@ -89,7 +111,7 @@ static int is_kind(const struct op *o, const char *w) {
                     : o->what == BATCH                             ? "end"
                     : !strncmp(o->sql, "INSERT INTO _frozen ", 20) ? (o->tx ? "save" : "wait")
                     : !strncmp(o->sql, "DELETE FROM _frozen", 19)  ? "delete"
-                    : strstr(o->sql, "FROM _frozen WHERE id =")         ? "again"
+                    : strstr(o->sql, "FROM _frozen WHERE id =")    ? "again"
                     : strstr(o->sql, "FROM _frozen")               ? "load"
                     : strstr(o->sql, "CREATE TABLE")               ? "table"
                                                                    : "statement";
@@ -200,9 +222,10 @@ static int sql(const char *q) {
 }
 // What the actor's life looks like: it starts, moves its tables forward, wakes, and gets its calls.
 enum { READY, START, MIGRATE, WAKE, SEND, REST };
-static int phase = -1, answered = 1, asked, open_replies, regions;
+enum { SLEEP_REPLY = 2 };
+static int phase = -1, answered = 1, asked, open_replies, regions, sleeping, hears_sleep;
 static char *calls;
-static char names[64][64], waits[64];
+static char names[200][64], waits[200];
 static uint8_t args[200000]; // the longest text a test may ask for
 static const char *actor;
 static rk_ev_registry ev_reg;
@@ -227,6 +250,38 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     memset(c, 0, sizeof *c);
     *n = 1;
     c->actor = LIFE + life;
+    if (tell_done) { // comes at once, long before the actors are gone
+        tell_done = 0;
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
+        return 0;
+    }
+    if (tell_abort) {
+        tell_abort = 0;
+        c->kind = RK_EV_ACTOR_ABORTED;
+        return 0;
+    }
+    if (told_at && phase == START) {
+        if (getenv("DEAF")) {
+            *n = 0;
+            clock_ns += ms * 1000000;
+            must(clock_ns < 3600000000000, "the server never ends");
+            return 0;
+        }
+        fprintf(lg, "left %ld\nmoments %ld\n", (clock_ns - told_at) / 1000000, moment);
+        fflush(lg);
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
+        return 0;
+    }
+    if (grace_end && !ending && phase > START) {
+        int free = answered && !open_replies && !regions;
+        if (free && ops)
+            fprintf(lg, "early %s\n", ops->sql);
+        if (!free && clock_ns > grace_end)
+            fprintf(lg, "cut\n");
+        fflush(lg);
+        if (free || clock_ns > grace_end)
+            ending = 1;
+    }
     // The actor ends: what it asked for and was not done yet comes back as an error, then the end itself.
     if (must_end && phase > START)
         must_end = 0, ending = 1;
@@ -244,7 +299,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (waits[i])
                 fprintf(lg, "unanswered %s\n", names[i]), waits[i] = 0;
         fflush(lg);
-        open_tx = ending = closed = open_replies = regions = 0, answered = 1, phase = START, gone = 1;
+        open_tx = ending = closed = open_replies = regions = sleeping = 0, answered = 1, phase = START, gone = 1;
         c->kind = RK_EV_ACTOR_ENDED;
         return 0;
     }
@@ -270,7 +325,19 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->kind = RK_EV_ON_WAKE, c->reply = 1;
         return 0;
     }
-    if (phase == SEND && answered) {
+    // An actor falls asleep: it is told, and calls may still come before it has answered.
+    int sleep_next = phase == SEND && answered && calls && !strncmp(calls, "sleep:", 6);
+    if (sleep_next && (!open_replies && !regions || !strncmp(calls, "sleep:now", 9))) {
+        strsep(&calls, ",");
+        if (hears_sleep) {
+            must(!sleeping, "asleep twice");
+            sleeping = 1, c->kind = RK_EV_ON_SLEEP, c->reply = SLEEP_REPLY;
+            point();
+            return 0;
+        }
+        sleep_next = 0;
+    }
+    if (phase == SEND && answered && !sleep_next) {
         char *s = strsep(&calls, ",");
         if (s && *s) {
             // "action:name" with a wait of 150 ms, long enough to be saved
@@ -351,12 +418,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out;
         return 0;
     }
-    if (phase == REST && !open_replies && !regions) {
+    if (phase == REST && !open_replies && !regions && !sleeping) {
         fprintf(lg, "moments %ld\n", moment);
         fflush(lg);
-        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
     }
+    must(ms, "the server waits for ever"); // that is what 0 means to Rivet
     clock_ns += ms * 1000000;
     must(clock_ns < atol(getenv("HOURS") ?: "1") * 3600000000000, "a call never finished");
     *n = 0;
@@ -365,6 +433,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
 static rk_status told(uint64_t reply, const char *how, const char *why) {
     if (!reply)
         return RK_STATUS_INVALID_ARG;
+    if (reply == SLEEP_REPLY) {
+        must(sleeping || gone, "answered a sleep nobody asked for");
+        sleeping = 0;
+        return 0;
+    }
     if (reply < 100) {
         answered = 1;
         if (*how == 'e') // a start that failed: the actor ends and is tried again
@@ -465,6 +538,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     die = k ? atol(k) : 0;
     notx = getenv("NOTX") != 0;
     end_at = atol(getenv("END") ?: "0");
+    leave_at = atol(getenv("LEAVE") ?: "0");
     char how[20] = "";
     fail_times = 1;
     if (getenv("FAIL"))
@@ -498,6 +572,9 @@ rk_status rk_registry_serve(rk_runtime *r, uint64_t g, const rk_serve_config *c,
     return 0;
 }
 rk_status rk_registry_shutdown(rk_runtime *r, uint64_t g, uint64_t u, rk_error **e) {
+    told_at = clock_ns + 1, tell_done = 1;
+    if (phase > START)
+        tell_abort = 1, grace_end = clock_ns + atol(getenv("GRACE") ?: "15000") * 1000000;
     return 0;
 }
 rk_status rk_registry_new(rk_runtime *r, uint64_t q, uint64_t *o, rk_error **e) {
@@ -514,6 +591,7 @@ rk_status rk_cq_release(rk_runtime *r, uint64_t q, uint64_t b, rk_error **e) {
 }
 rk_status rk_actor_factory_new(rk_runtime *r, uint64_t q, const rk_actor_config *c, uint64_t m, uint64_t *o,
                                rk_error **e) {
+    hears_sleep = (m & RK_CALLBACK_ON_SLEEP) != 0;
     return 0;
 }
 rk_status rk_actor_factory_release(rk_runtime *r, uint64_t f, rk_error **e) {

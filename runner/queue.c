@@ -1,22 +1,38 @@
 #include <stdlib.h>
 #include "queue.h"
-// Calls that wait for their turn, first come first served.
-static struct call *head, *tail;
+// Actors with calls that wait for their turn. They take turns, and so do the calls of each: an actor with many busy
+// calls delays another actor by one turn, not by all of them.
+static struct actor *head, *tail;
+static void line_up(struct actor *a) {
+    a->after = 0;
+    if (tail)
+        tail->after = a;
+    else
+        head = a;
+    tail = a;
+}
 void ready(struct call *k) {
+    struct actor *a = k->a;
     k->queued = 1;
     k->next = 0;
-    if (tail)
-        tail->next = k;
-    else
-        head = k;
-    tail = k;
+    if (a->ready_first) {
+        a->ready_last->next = k;
+        a->ready_last = k;
+    } else {
+        a->ready_first = a->ready_last = k;
+        line_up(a);
+    }
 }
 struct call *next_ready(void) {
-    struct call *k = head;
-    if (k && !(head = k->next))
+    struct actor *a = head;
+    if (!a)
+        return 0;
+    if (!(head = a->after))
         tail = 0;
-    if (k)
-        k->queued = 0;
+    struct call *k = a->ready_first;
+    if ((a->ready_first = k->next))
+        line_up(a);
+    k->queued = 0;
     return k;
 }
 int any_ready(void) {

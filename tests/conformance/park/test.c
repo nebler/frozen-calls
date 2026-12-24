@@ -1,9 +1,5 @@
-// A saved call must be memory only. Built around the runner's own wall.c. With -DTODAY it runs against a wall that has no
-// wall_check, to show what this test finds there.
+// A saved call must be memory only. Built around the runner's own wall.c.
 #include "wall.c"
-#ifdef TODAY
-int wall_check(const struct chg *c, uint32_t n) { return 1; } // what the server does today: it looks at the length only
-#endif
 static int failed, checks;
 static void ok(int good, const char *what) {
     checks++;

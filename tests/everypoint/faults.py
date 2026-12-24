@@ -4,7 +4,7 @@
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
-import os, random, sqlite3, struct, subprocess, sys, tempfile, time
+import collections, os, random, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
 
@@ -59,11 +59,24 @@ def a_busy_machine_does_not_stop_the_start(a):
 BOX = 65472  # what fits in the box between a computer and the server
 
 
+def sealed(row):
+    """The row with the right sum at its end, as an actor could write it itself."""
+    m = 2**64 - 1; body = row[:-8]; h = len(body)
+    for i in range(0, len(body) // 8 * 8 + 1, 8):
+        h = (h ^ int.from_bytes(body[i:i + 8], "little")) * 0x9E3779B97F4A7C15 & m; h ^= h >> 32
+    return body + struct.pack("<Q", h)
+
+
 def with_saved_calls(a):
     """An actor whose server died while several calls were saved."""
     a.run("order:a,tour:b,order:c", KILL=60); rows = a.rows("SELECT id, computer FROM _frozen ORDER BY id")
     assert len(rows) >= 2, f"only {len(rows)} saved calls"
     return rows
+
+
+@test
+def turns_go_round_the_actors(a):
+    p = subprocess.run([ROOT + "/build/bin/queuetest"], capture_output=True, text=True); return p.stdout.splitlines() + p.stderr.splitlines()[:3] if p.returncode else []
 
 
 @test
@@ -93,10 +106,11 @@ def every_damaged_byte_of_a_row(a):
 def a_damaged_row_harms_nobody_else(a):
     # The whole server with one damaged row among good ones: it stays up, and the other calls finish.
     rows = with_saved_calls(a); (victim, good) = rows[0]; saved = open(a.folder + "/db", "rb").read(); rnd = random.Random(1); wrong = []
-    far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
-    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
+    far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0) + bytes(8); assert sealed(good) == good
+    forms = [("far away", sealed(far)), ("another format", sealed(good[:4] + b"\x63" + good[5:])), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
     for _ in range(int(os.environ.get("BYTES", 40))):
-        k = rnd.randrange(8, len(good)); forms.append((f"byte {k}", good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]))
+        k = rnd.randrange(8, len(good) - 8); bad = good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]
+        forms += [(f"damaged byte {k}", bad), (f"forged byte {k}", sealed(bad))]
     for name, form in forms:
         for f in os.listdir(a.folder):
             if f.startswith("db"): os.remove(f"{a.folder}/{f}")
@@ -107,9 +121,9 @@ def a_damaged_row_harms_nobody_else(a):
         if code: wrong.append(f"{name}: the server ended with {code}")
         elif any(i != victim for i in left): wrong.append(f"{name}: another call did not finish")
         # Told once. A damaged call ends as a recorded failure. A row that may be somebody else's, or another build's, stays.
-        # Some changed bytes make another valid row, as there is no checksum: that call goes on, and may fail in any way, once.
+        # Behind a right sum some changes make another valid row: that call goes on, and may fail in any way, once.
         told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace"))
-        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("byte"):
+        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("forged"):
             wrong.append(f"{name}: {told} reports, {len(left)} rows left, recorded {a.recorded()}")
     return wrong
 
@@ -145,7 +159,7 @@ def saved_calls_belong_to_one_actor(a):
 @test
 def a_saved_call_has_a_wake_up(a):
     # Whenever the server stops, saved calls have a job that wakes their actor. An actor with none loses it.
-    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 60000, "_frozen")]
+    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 15000, "_frozen")]
     def every_moment(name, calls):
         kill = saved = 0
         while True:
@@ -161,8 +175,17 @@ def a_saved_call_has_a_wake_up(a):
     if code or kept != there or a.rows(job) or a.heard != ["ok x"]: wrong.append(f"nothing saved: jobs {kept}, then {a.rows(job)}, heard {a.heard}")
     # Another build cannot continue the row, but the right one may come: the actor has to go on waking.
     row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
-    a.rows("UPDATE _frozen SET computer = ?", row[1][:40] + bytes(8) + row[1][48:]); a.run("_frozen:x")
+    a.rows("UPDATE _frozen SET computer = ?", sealed(row[1][:40] + bytes(8) + row[1][48:])); a.run("_frozen:x")
     if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
+    a.run("sleep:idle")
+    if a.rows(job) != there: wrong.append(f"a row of another build, asleep: jobs {a.rows(job)}")
+    # An actor that goes to sleep with nothing saved takes the job along, or it would be started once more for nothing.
+    every_moment("it sleeps in between", "order:a,sleep:idle,order:c")
+    every_moment("it is to sleep while calls run", "order:a,sleep:now,order:c")
+    a.clean(); code = a.run("order:a,sleep:idle")
+    if code or a.rows(job) or a.heard != ["ok a"]: wrong.append(f"asleep with nothing saved: exit {code}, jobs {a.rows(job)}, heard {a.heard}")
+    a.clean(); code = a.run("order:a,sleep:idle", FAIL="unjob:1:before")
+    if code or a.rows(job) != there: wrong.append(f"asleep, the job cannot be removed: exit {code}, jobs {a.rows(job)}")
     # The storage fails while the job is made or removed.
     for what in ("job:1", "job:2", "unjob:1"):
         for how in ("refuse", "before", "after"):
@@ -319,6 +342,26 @@ def a_call_that_fails_after_a_write_is_recorded(a):
 
 
 @test
+def nobody_hears_of_an_end_that_is_not_committed(a):
+    # The server stops at every moment, also between the commit of the end and the answer. Whoever heard the outcome can
+    # rely on it: the end is in the database. And an end that nobody heard is not run again.
+    wrong = []
+    for call, image, end in (("order:a", "waiter", "SELECT 1 FROM finished"), ("fail:1", "probe", "SELECT 1 FROM _frozen_failed WHERE code = 'shop.sold_out'")):
+        kill = between = 0
+        while True:
+            kill += 1; a.clean(); code = a.run(call, image=image, KILL=kill, program="everypoint")
+            try: open_, ended = len(a.rows("SELECT 1 FROM _frozen")), len(a.rows(end))
+            except sqlite3.OperationalError: open_, ended = 1, 0 # stopped before the tables were there
+            if a.heard and (open_ or ended != 1): wrong.append(f"{call}, stopped at {kill}: heard {a.heard} with {open_} saved calls and {ended} ends")
+            if code != 137: break
+            if ended and not open_ and not a.heard:
+                between += 1; a.run(image=image, program="everypoint")
+                if len(a.rows(end)) != 1 or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{call}, stopped at {kill}: ended {len(a.rows(end))} times")
+        if not between: wrong.append(f"{call}: never stopped between the commit and the answer")
+    return wrong
+
+
+@test
 def nobody_hears_an_answer_before_it_is_recorded(a):
     wrong = []
     for how in ("refuse", "before", "after"):
@@ -382,6 +425,84 @@ def an_actor_that_ends_while_it_starts(a):
 
 
 @test
+def the_wall_itself_fails(a):
+    # The machine under the computers fails, not the call. Nobody is told that the actor crashed, no failure is recorded,
+    # and what was saved goes on: at once, or after a restart when it keeps failing.
+    def sweep(times):
+        wrong = []; heard = collections.Counter(); n = 2 # 1 starts the computers, 2 asks the image about itself
+        while True:
+            n += 1; a.clean(); code = a.run(CALLS, WALL=f"{n}:{times}")
+            if not any(l.startswith("fault") for l in a.log): break
+            heard.update(h.split(" ", 2)[2] if h.startswith("error") else h.split()[0] for h in a.heard)
+            wrong += after_a_fault(a, code, f"run {n}, {times} times")
+        return wrong, n - 3, heard
+    wrong, n, heard = sweep(1)
+    if n < 10 or set(heard) != {"ok", "wall.not_saved"}: wrong.append(f"once: {n} runs, heard {dict(heard)}")
+    more, n, heard = sweep(12)
+    if n < 10 or "wall.unknown" not in heard: wrong.append(f"12 times: {n} runs, heard {dict(heard)}")
+    # Without saving, nobody can say what was written.
+    a.clean(); a.run("ask:100", image="probe", DURABLE=None, WALL=4)
+    if a.heard != ["error 100 wall.unknown"]: wrong.append(f"not saved: heard {a.heard}")
+    return wrong + more
+
+
+def left(a):
+    """How long the server took to leave, in ms, and what it did wrong while leaving."""
+    ms = [int(l.split()[1]) for l in a.log if l.startswith("left")]
+    return ms[0] if ms else None, [l for l in a.log if l.split()[0] in ("early", "cut", "after_end", "unanswered")]
+
+
+def leaves_at_every_moment(a, most, **env):
+    """It is told to stop at every moment. It ends only when Rivet says that its actor has left, the actor leaves only
+    when the storage owes it no answer, every caller hears something true, and the next server finishes the rest."""
+    wrong = []; handed = 0; a.run(CALLS)
+    for n in range(1, a.moments() + 1):
+        a.clean(); code = a.run(CALLS, LEAVE=n, **env); ms, bad = left(a); where = f"told to stop at {n}"; handed += sum("wall.unknown" in h for h in a.heard)
+        if ms is None or ms > most or bad: wrong.append(f"{where}: exit {code}, left after {ms} ms, {bad}")
+        wrong += after_a_fault(a, code, where)
+    return wrong, handed
+
+
+@test
+def a_server_that_leaves_at_once_strands_nothing(a):
+    wrong, handed = leaves_at_every_moment(a, 200, FROZEN_FINISH_MS=0)
+    return wrong + ([] if handed else ["no call was ever handed on"])
+
+
+@test
+def a_server_that_leaves_lets_short_calls_finish(a):
+    wrong, handed = leaves_at_every_moment(a, 1500)
+    return wrong + ([f"{handed} calls were handed on"] if handed else [])
+
+
+@test
+def a_call_that_waits_does_not_hold_its_actor(a):
+    # One call waits for 20 s, another is still busy for up to 270 ms. Both are done, or saved and told so.
+    wrong = []
+    def check(name, calls, moment, heard, most, log, **env):
+        a.clean(); code = a.run(calls, image="probe", LEAVE=moment, **env); ms, bad = left(a)
+        if code or ms is None or ms > most or bad or a.heard != heard: wrong.append(f"{name}: exit {code}, left after {ms} ms, {bad}, heard {a.heard}")
+        a.run(image="probe"); got = sorted(w for w, in a.rows("SELECT what FROM log"))
+        if got != log or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{name}: then {got}")
+    # The moment from which on it waits: saved, and long before its next statement.
+    waits = next(k for k in range(1, 60) if a.clean() or a.run("wait:20000", image="probe", KILL=k) == 137 and a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen WHERE due > 0"))
+    unknown = "error 20000 wall.unknown"
+    check("one that waits", "wait:20000", waits, [unknown], 50, ["after", "before"])
+    check("a wait that ends in time", "wait:1000", waits, ["ok 1000"], 1300, ["after", "before"])
+    check("a wait that ends too late", "wait:7000", waits, ["error 7000 wall.unknown"], 50, ["after", "before"])
+    both = ["after", "before", "clock ok", "clock ok", "clock ok"]
+    check("beside one that finishes", "wait:20000,clock:90", waits, ["ok 90", unknown], 400, both)
+    check("beside one that takes too long", "wait:20000,clock:90", waits, ["error 90 wall.unknown", unknown], 150, both, FROZEN_FINISH_MS=50)
+    return wrong
+
+
+@test
+def a_server_ends_without_rivet(a):
+    code = a.run("order:a", LEAVE=20, DEAF=1); wrong = [] if code == 1 and "ends itself" in a.err else [f"exit {code}: {a.err[-200:]}"]
+    return wrong + after_a_fault(a, 0, "ended by itself")
+
+
+@test
 def the_clock_never_runs_backwards(a):
     # The call moves to a machine that started ten days later, whose time of day is 2 s behind or ahead.
     wrong = []
@@ -397,12 +518,13 @@ def the_clock_never_runs_backwards(a):
 
 @test
 def a_wait_of_25_hours_ends_once_and_not_early(a):
-    wrong = []; ms = 90000000
+    wrong = []; ms = 90000000; a.run(image="probe"); start = a.moments() # counted: another start has other moments
+    a.clean(); a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms); waits = a.moments() - 7
     for kill in (0, 1):
-        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * 26)
+        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * waits)
         if kill: # the second server starts 24 h later, then one 25 h later
             assert code == 137 and a.rows("SELECT 1 FROM _frozen WHERE due > 1800000000000000000 + 89999000000000"), "not saved while it waits"
-            a.run(image="probe", WALL_S=86400, KILL=6); log = a.rows("SELECT what FROM log")
+            a.run(image="probe", WALL_S=86400, KILL=start - 4); log = a.rows("SELECT what FROM log")
             if log != [("before",)]: wrong.append(f"after 24 h: {log}")
             code = a.run(image="probe", WALL_S=90001)
         log = [w for w, in a.rows("SELECT what FROM log")]
@@ -443,6 +565,13 @@ def computing_time_survives_a_restart(a):
 def many_requests_do_not_hold_up_others(a):
     a.run("flood:20000,input:x", image="probe", DURABLE=None, FROZEN_TURN_US=1000000) # the clock never ends its turn
     return [] if a.heard == ["ok x", "ok 20000"] else [f"heard {a.heard}"]
+
+
+@test
+def a_crowd_whose_time_has_come(a):
+    # More waits end at the same moment than are taken at once. Nothing else happens then, so the server has to look by itself.
+    n = 150; code = a.run(",".join(["nap:50"] * n), image="probe", DURABLE=None)
+    return [] if code == 0 and a.heard == ["ok 50"] * n else [f"exit {code}, {len(a.heard)} heard, {a.err[-200:]}"]
 
 
 @test

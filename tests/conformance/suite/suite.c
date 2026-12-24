@@ -248,6 +248,22 @@ static void stopped_from_another_thread(void) {
 }
 static void stop_with_nothing_running(void) { for (int i = 0; i < 100; i++) { wall_stop(w); struct wall_call *c = 0; NEED(start(&c, G_ASK, 1, 0) == WALL_ASKS); wall_stop(w); go_on(&c, 1); } }
 static void *stop_storm(void *x) { (void)x; while (__atomic_load_n(&waiting, __ATOMIC_SEQ_CST)) { wall_stop(w); usleep(50); } return 0; }
+static void stops_while_it_starts_again(void) { // after a fault the machine may need a new process: a stop may not break that
+    pthread_t t;
+    waiting = 1;
+    int bad = 0;
+    NEED(!pthread_create(&t, 0, stop_storm, 0));
+    for (int i = 0; i < 100 && !bad; i++) {
+        struct wall_call *c = 0;
+        enum wall_result r = start(&c, G_READ, 0, 0);
+        while (r == WALL_TURN_OVER) r = wall_run(w, &c, 0, 0, 0);
+        bad = r != WALL_TRAPPED;
+        wall_drop(&c);
+    }
+    __atomic_store_n(&waiting, 0, __ATOMIC_SEQ_CST);
+    pthread_join(t, 0);
+    NEED(!bad);
+}
 static void a_storm_of_stops(void) { // every call still ends right, however often it is stopped
     pthread_t t;
     waiting = 1;
@@ -479,7 +495,7 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(fifty_calls_mixed), C(clock_goes_on), C(drop_while_it_asks), C(reports_a_trap), C(ends_itself), C(unknown_doors), C(reads_wild_memory),
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
-    C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
+    C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(stops_while_it_starts_again), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
     C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(damaged_rows_refused)};
 enum { N = sizeof all / sizeof *all };
 static int one(const char *name) {

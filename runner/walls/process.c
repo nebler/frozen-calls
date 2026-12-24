@@ -55,8 +55,10 @@ static void child(struct proc *p, pid_t parent) {
     // Only direct system calls from here: other threads of the host may have held locks at the fork.
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(90);
     setpgid(0, 0); // a Ctrl-C in the terminal is not for the guest
-    struct rlimit none = {0, 0};
-    setrlimit(RLIMIT_CORE, &none);
+    // No core dump, and no helper for one either: where the system hands core dumps to a program, a limit of 0 still starts
+    // that program, as root and outside every limit of ours. Only exactly 1 stops it. Without rights, 0 cannot be raised to 1.
+    struct rlimit one = {1, 1}, none = {0, 0};
+    if (setrlimit(RLIMIT_CORE, &one)) setrlimit(RLIMIT_CORE, &none);
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(91);
     // The kernel writes into this record of the C library whenever it switches threads. Its memory goes away.
     char *rs = (char *)__builtin_thread_pointer() + __rseq_offset;
@@ -70,14 +72,15 @@ static void child(struct proc *p, pid_t parent) {
     if (mmap(at, code, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED_NOREPLACE, p->fd, 0) != at) _exit(93);
     if (mmap((char *)at + code, p->all - code, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, p->fd, code) != (char *)at + code) _exit(94);
     if (syscall(SYS_close_range, 0, ~0u, 0)) _exit(95);
-    // A tick for each millisecond the guest computes, so that the host can end its turn without a thread of its own.
-    struct itimerval tick = {{0, 1000}, {0, 1000}};
-    if (setitimer(ITIMER_VIRTUAL, &tick, 0)) _exit(96);
     sigset_t all;
     sigemptyset(&all);
     sigprocmask(SIG_SETMASK, &all, 0);
     if (ptrace(PTRACE_TRACEME, 0, 0, 0)) _exit(97);
     syscall(SYS_kill, getpid(), SIGSTOP);
+    // A tick for each millisecond the guest computes, so that the host can end its turn without a thread of its own.
+    // Only once the host watches: a tick before that would end this process.
+    struct itimerval tick = {{0, 1000}, {0, 1000}};
+    if (setitimer(ITIMER_VIRTUAL, &tick, 0)) _exit(96);
     ((void (*)(uint64_t, uint64_t, uint64_t, uint64_t))p->im.entry)(p->im.base, p->im.end, 1ull << 48,
                                                                     p->im.entry + (frozen_seal_filter - frozen_seal_begin));
     _exit(98);
@@ -87,14 +90,17 @@ static int stopped(pid_t pid, int *st) {
     while ((r = waitpid(pid, st, __WALL)) < 0 && errno == EINTR) {}
     return r == pid;
 }
+static void kill_child(pid_t pid) {
+    int st;
+    kill(pid, SIGKILL);
+    while (stopped(pid, &st) && !WIFEXITED(st) && !WIFSIGNALED(st)) {}
+}
 static void end_child(struct proc *p) {
     pid_t pid = p->pid;
     if (!pid) return;
-    int st;
     pthread_mutex_lock(&p->lock);
     p->pid = 0;
-    kill(pid, SIGKILL);
-    while (stopped(pid, &st) && !WIFEXITED(st) && !WIFSIGNALED(st)) {}
+    kill_child(pid);
     pthread_mutex_unlock(&p->lock);
 }
 // The child must hold exactly the guest's memory. Read from outside, after the child sealed itself.
@@ -132,7 +138,6 @@ static int new_child(struct proc *p, char err[256]) {
     if (!pid) child(p, me);
     int st = 0, ok = 0;
     if (pid > 0) {
-        p->pid = pid;
         ok = stopped(pid, &st) && WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP && !ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_EXITKILL);
         while (ok) {
             ok = !ptrace(PTRACE_CONT, pid, 0, 0) && stopped(pid, &st) && WIFSTOPPED(st);
@@ -145,9 +150,12 @@ static int new_child(struct proc *p, char err[256]) {
     }
     memcpy(p->mem, old, k);
     __builtin___clear_cache(p->mem, p->mem + k);
-    if (ok) return 0;
+    if (ok) { // known to p_kick only now: until it is locked down, a signal would end it. A stop is seen at its first tick.
+        p->pid = pid;
+        return 0;
+    }
     if (err) snprintf(err, 256, "cannot lock down a child process (status %x)", st);
-    end_child(p);
+    if (pid > 0) kill_child(pid);
     return -1;
 }
 static void p_close(void *m) {
