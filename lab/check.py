@@ -153,7 +153,7 @@ def planted(L):
     def old_life(D): c = find(D, "commit", step=2); c["life"] = find(D, "commit", step=1)["life"] - 1
     def left(D): find(D, "final")["tables"]["frozen"].append([1, 2])
     def lie(D): D.append(dict(find(D, "sent"), event="heard", ok=True, value={"text": "", "asked": 99}))
-    def forgot(D): j = find(D, "commit", step=2); D.append(dict(find(D, "saved"), row=j["row"], life="B/0/9"))
+    def forgot(D): j = find(D, "commit", step=2); D.append(dict(next(l for l in D if l["event"] == "saved" and l["key"].endswith(f"-{j['key']}\"]")), row=j["row"], life="B/0/9"))
     def silent(D): D[:] = [l for l in D if not (l["event"] in ("released", "ended", "watch_over"))]
     def only_ended(D): find(D, "commit", step=2)["at_ms"] = find(D, "watch_over")["wall_ns"] // 10**6 + 5
     def elsewhere(D): f = find(D, "fault"); return next(l for l in D if l["event"] == "woke" and l["life"].split("/")[1] != f["victim"] and l["mono_ns"] < f["mono_ns"])
