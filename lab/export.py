@@ -17,6 +17,7 @@ sys.path.insert(0, ROOT + "/history")
 import history as H
 
 UNKNOWN = ("request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result")    # answers that say "may have happened"
+TURNED_AWAY = ("actor_stopped_while_waiting",)    # Rivet: "stopped before accepting the request"; the format calls that refused
 hashed = lambda v: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -89,9 +90,10 @@ def convert(raw):
             add("journal", event, **f)
 
     leaving = {}    # server -> what is known about its departure; moving on purpose, rules A15 to A17
-    moves, owner = {}, {}
+    moves, owner, unanswered, ended, left = {}, {}, {}, set(), None
     keyname = lambda k: json.loads(k)[0][len(run) + 1:] if k else None
-    for l in sorted(raw, key=lambda l: l["mono_ns"]):
+    for l in sorted(raw, key=lambda l: l["mono_ns"]) + [dict(end, writer="none")]:
+        if left: left[0].update(empty_ns=left[1]["mono_ns"], empty_seq=seqs.get("server/" + left[0]["server"], 0)); left = None    # with its last line counted
         if l["mono_ns"] > end["mono_ns"]: break
         e, w = l["event"], l["writer"]
         t = dict(mono_ns=l["mono_ns"], wall_ns=l["wall_ns"])
@@ -101,6 +103,7 @@ def convert(raw):
             elif e == "gave_up": add(w, e, **c, **t)
             elif e == "heard":
                 if l["ok"]: add(w, e, value_hash=hashed(l["value"]), **c, **t)
+                elif isinstance(l["value"], dict) and l["value"].get("code") in TURNED_AWAY: add(w, e, fault="refused", **c, **t)
                 elif isinstance(l["value"], dict) and l["value"].get("code") not in UNKNOWN: add(w, e, fault="%s.%s" % (l["value"].get("group"), l["value"].get("code")), **c, **t)
                 else: add(w, "gave_up", **c, **t)
             elif e == "fault" and l["fault"] == "drain":
@@ -109,7 +112,9 @@ def convert(raw):
                     if owner.get(key) == l["server"]: moves[key] = dict(server=l["server"], namespace="default", actor=key, told_ns=l["mono_ns"], limit_ns=int(plan["limit_s"] * 1e9))
             elif e == "exited" or e == "fault" and l["fault"] in ("stop", "pause") and l["server"] in leaving:
                 for m in moves.values():
-                    if m["server"] == l["server"]: m.setdefault("stopped_ns", l["mono_ns"]) if l.get("fault") != "pause" else m.update(disturbed=True)
+                    if m["server"] == l["server"] and l.get("fault") != "pause": m.setdefault("stopped_ns", l["mono_ns"])
+                    # A hung server is given up when the engine's time for it is over, not earlier.
+                    elif m["server"] == l["server"]: m.update(disturbed=True, lost_ns=l["mono_ns"] + versions["engine_settings"].get("node_lost_threshold", 40000) * 10**6)
             if e == "fault" and l["fault"] != "drain": add(w, {"go": "heal"}.get(l["fault"], l["fault"]), server=l.get("server"), **t)
         elif w == "server":
             row, life = l["row"], lives.get(l["life"])
@@ -118,8 +123,12 @@ def convert(raw):
             if e == "starting":
                 owner[f["actor"]] = l["server"]
                 if m and l["server"] != m["server"]: m.setdefault("next_ns", l["mono_ns"])
-            if e == "actor_ended" and m and l["server"] == m["server"] and "empty_ns" not in m:    # Rivet says: this server has given the actor up
-                m.update(empty_ns=l["mono_ns"], empty_seq=seqs.get("server/" + l["server"], 0))
+            # Empty: Rivet has ended the actor here, and every commit that the server sent for it has been answered.
+            at = (l["server"], f["actor"])
+            unanswered[at] = unanswered.get(at, 0) + {"saving": 1, "ending": 1, "saved": -1, "save_unknown": -1, "ended": -1, "end_failed": -1}.get(e, 0)
+            if e == "starting": ended.discard(at); unanswered[at] = 0
+            if e == "actor_ended": ended.add(at)
+            if m and l["server"] == m["server"] and "empty_ns" not in m and at in ended and unanswered[at] <= 0: left = m, l
             known = commits.get((l["life"], row, l["step"]))
             c = dict(call=numbers.get(row) or l["call"] or None, step=l["step"])
             if e == "fault":    # what a server did to itself on the driver's order is the driver's fault
@@ -151,15 +160,18 @@ def convert(raw):
         calls = [dict(call=numbers.get(str(i), str(i)), build=build, ended=False) for i, _ in t["frozen"]]
         calls += [dict(call=n, build=build, ended=False) for n in sorted(done, key=str) if n and n not in {c["call"] for c in calls}]
         actors.append(dict(namespace="default", actor=key, data=data, calls=calls))
-    alone = {key: len([1 for r in t["journal"] if r[1] == "accepted"]) == 1 for key, t in finals.items()}
+    # What an undisturbed run gives: an order remembers the number of its own row in `started` over its wait,
+    # and answers with it and with the number of its row in `finished`.
+    first = {n.strip("#"): i for t in finals.values() for i, n in t["started"]}
+    last = {n.strip("#"): i for t in finals.values() for i, n, _ in t["finished"]}
     calls = {}
     for l in raw:
         if l["event"] == "sent":
             n, u = f"#{l['call']}#", {"steps": {}, "waits": {"2": waits[l["call"]]}}
             u["steps"]["1"] = hashed(n)
-            if alone.get(l["key"]):    # an actor's only order always gets number 1
-                u["steps"]["3"] = hashed(n + "|1")
-                u["outcome"] = [hashed(dict(text=f"order {n} was number 1", asked=1)), None]
+            if l["call"] in first:
+                u["steps"]["3"] = hashed(f"{n}|{first[l['call']]}")
+                if l["call"] in last: u["outcome"] = [hashed(dict(text=f"order {n} was number {first[l['call']]}", asked=last[l["call"]])), None]
             calls[l["call"]] = u
     undisturbed = dict(calls=calls, moves=list(moves.values()))
     h = H.header(lines, run, plan.get("seed", 0), versions, plan.get("expect", ()), int(plan.get("end_s", 0) * 10**9))

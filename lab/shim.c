@@ -261,6 +261,7 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
         reach("before_end", actor_of(ctx), &z);
         struct own *o = own(W_END, actor_of(ctx));
         o->id = v[0].integer;
+        say("ending", o->a, 0, 0);
         rk_sql_value w[] = {v[0], T(o->a->life), T(last_reply), I(wall_ns())};
         return rk_sql_execute(rt, ctx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'ended', call, number, "
             "(SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 FROM _journal WHERE call = ?1 LIMIT 1 RETURNING step"),

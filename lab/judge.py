@@ -24,6 +24,14 @@ def only_here(raw):
     for l in raw:
         if l["event"] in ("probe_read", "probe_write") and l["server"] == "A" and took and l["mono_ns"] > took[0] and not l["status"]:
             bad.append(("L1", None, f"the old owner could still {l['event'][6:]} the database", [])); break
+    # the race that a run about removing the guard is for
+    gone, met = set(), 0
+    for l in raw:
+        at = (l.get("server"), l.get("key"))
+        if l["event"] == "job_remove": gone.add(at)
+        if l["event"] == "job_removed": gone.discard(at)
+        met += l["event"] == "accepting" and at in gone
+    if not met and any(l["event"] == "plan" and l.get("removing") for l in raw): void.append("never reached: an order that arrives while the job is being removed")
     # the guard must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:
@@ -97,7 +105,8 @@ def p_wrong_memory(h, L, f, u):
         if y["event"] == "saved" and y["call"] == x["call"] and y["step"] == 3: y["value_hash"] = "other"
     next(d for a in f["actors"] for d in a["data"] if d["call"] == x["call"] and d["step"] == 3)["value_hash"] = "other"
 def p_stale_write(h, L, f, u):
-    x = find(L, "journal", "saved", step=1); y = dict(x, call="probe", value_hash="p", life=x["life"])
+    # an actor that has had a second life; in the first one nothing would be stale
+    x = next(x for x in L if x["writer"] == "journal" and x["event"] == "saved" and any(y["writer"] == "journal" and y["actor"] == x["actor"] and y["life"] > x["life"] for y in L)); y = dict(x, call="probe", value_hash="p", life=x["life"])
     at = max(i for i, l in enumerate(L) if l["writer"] == "journal" and l["actor"] == x["actor"]); L.insert(at + 1, y)
     next(a for a in f["actors"] if a["actor"] == x["actor"])["data"].append(dict(call="probe", step=1, value_hash="p"))
 def p_old_life(h, L, f, u): x = find(L, "journal", "saved", step=3); x["life"] = 0

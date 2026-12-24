@@ -17,7 +17,10 @@ def wake(how=None, visit=None, watch=32, gap=None, n=4):
         l.plan(end_s=watch - 2, expect=["a stop during a call"], guard_gone=how and how.startswith("guard:"))
         more = {"LAB_WAKE": how} if how else {}
         a = await Server(l, "A", **more, **({"LAB_HOLD": gap} if gap else {})).ready()
-        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 2500)) for k in keys]
+        async def caller(i, k):
+            await asyncio.sleep(0.03 * i if gap else 0)    # so that the moment finds the calls at different places
+            await l.order(k, f"o-{k}", 2500)
+        jobs = [asyncio.create_task(caller(*x)) for x in enumerate(keys)]
         if gap: await asyncio.to_thread(a.p.wait, 20)    # it kills itself at the chosen moment, before it can do more
         else:
             for k in keys:
@@ -222,7 +225,7 @@ def overlap(how, hold=None, seed=1, n=12, watch=32):
     The server is killed at `hold`, or at a moment drawn from the seed."""
     async def go(l):
         dice, keys = random.Random(seed), [f"k{i}" for i in range(n)]
-        l.plan(end_s=watch - 2, seed=seed, expect=["a stop during a call"], guard_gone=True)
+        l.plan(end_s=watch - 2, seed=seed, expect=[] if hold else ["a stop during a call"], guard_gone=True, removing=bool(hold))
         a = await Server(l, "A", LAB_WAKE=how, **({"LAB_HOLD": hold} if hold else {})).ready()
         async def two(k):
             first = asyncio.create_task(l.order(k, f"o-{k}-1", 500))
@@ -288,7 +291,7 @@ SCENARIOS = {
     "owner-stuck": (FAST, owner("before_commit:2:stuck", "reschedule"), "pass"), "owner-stuck-short": (FAST, owner("before_commit:2:stuck", takeover=False, after=5), "pass"),
     "owner-split": (FAST, split(), "pass"), "owner-short-split": (FAST, split(4), "pass"),
     "guard": (FAST, wake("guard:5000"), "pass"), "guard-15": (FAST, wake("guard:15000", watch=45), "pass"), "guard-30": (FAST, wake("guard:30000", watch=70), "pass"),
-    "guard-save": (FAST, wake("guard:5000", gap="after_commit:9:kill", n=16), "pass"), "guard-armed": (FAST, wake("guard:5000", gap="armed:9:kill", n=16), "pass"),
+    "guard-save": (FAST, wake("guard:5000", gap="after_commit:9:kill", n=16), "pass"), "guard-armed": (FAST, wake("guard:5000", gap="armed:20:kill", n=24), "pass"),
     "guard-remove": (FAST, overlap("guard:5000", "before_remove:6:kill"), "pass"), "guard-removed": (FAST, overlap("guard:5000", "removed:6:kill"), "pass"),
     **{f"guard-random{i}": (FAST, overlap("guard:5000", seed=i), "pass") for i in range(4)},
     "guard-early": (FAST, overlap("guard-early:5000"), "A1"), "guard-late": (FAST, wake("guard-late:5000", gap="after_commit:9:kill", n=16), "A1"),

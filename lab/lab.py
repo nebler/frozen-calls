@@ -268,16 +268,19 @@ class Lab:
         """Copies the journals and tables into the notes. This visits the actors, so it comes last."""
         self.h.write("end")
         async def one(key):
-            t = {n: await self.sql(key, q) for n, q in dict(
-                journal="SELECT pos, event, call, number, step, life, server, value, due, wall FROM _journal ORDER BY pos",
-                started="SELECT id, name FROM started ORDER BY id", finished="SELECT id, name, first FROM finished ORDER BY id",
-                frozen="SELECT id, due FROM _frozen").items()}
+            # One statement, so that all tables are of the same moment: the actor may be working while it is read.
+            none = lambda n: ", NULL" * n
+            q = ("SELECT 'journal', pos, event, call, number, step, life, server, value, due, wall FROM _journal"
+                f" UNION ALL SELECT 'started', id, name{none(8)} FROM started UNION ALL SELECT 'finished', id, name, first{none(7)} FROM finished"
+                f" UNION ALL SELECT 'frozen', id, due{none(8)} FROM _frozen"
+                f" UNION ALL SELECT 'jobs', trigger_at, event_id, interval_ms{none(7)} FROM _rivet_schedule_events")
             for _ in range(15):    # this visit itself may be what makes the server look and remove the job
-                t["jobs"] = await self.sql(key, "SELECT event_id, action, interval_ms, trigger_at FROM _rivet_schedule_events")
+                rows = await self.sql(key, q)
+                if not isinstance(rows, list): raise RuntimeError(f"cannot read {key}: {rows}")
+                width = dict(journal=10, started=2, finished=3, frozen=2, jobs=3)
+                t = {n: sorted((r[1:1 + w] for r in rows if r[0] == n), key=lambda r: r[0]) for n, w in width.items()}
                 if t["frozen"] or not t["jobs"]: break
                 await asyncio.sleep(0.2)
-            for n, v in t.items():
-                if not isinstance(v, list): raise RuntimeError(f"{key}: cannot read {n}: {v}")
             self.h.write("final", key=key, tables=t)
         await asyncio.gather(*(one(k) for k in keys))
 
