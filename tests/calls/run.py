@@ -35,7 +35,7 @@ STEP = int(os.environ.get("STEP", 9)); SHARD = [int(x) for x in os.environ.get("
 
 
 def cbor(v):
-    def head(kind, n): return bytes([kind << 5 | n]) if n < 24 else bytes([kind << 5 | 24, n]) if n < 256 else bytes([kind << 5 | 25]) + n.to_bytes(2, "big")
+    def head(kind, n): return bytes([kind << 5 | n]) if n < 24 else bytes([kind << 5 | 24, n]) if n < 256 else bytes([kind << 5 | 25]) + n.to_bytes(2, "big") if n < 1 << 16 else bytes([kind << 5 | 26]) + n.to_bytes(4, "big")
     if isinstance(v, int): return head(0, v)
     if isinstance(v, str): return head(3, len(v)) + v.encode()
     return head(5, len(v)) + b"".join(cbor(k) + cbor(x) for k, x in v.items())
@@ -53,7 +53,7 @@ class Ask:
 
 
 ORDERS = [Ask("n-a", "order", "a"), Ask("n-b", "tour", "b"), Ask("n-c", "order", "c")]
-LONG = [Ask("n-a", "order", "a", wait_ms=40_000), Ask("n-b", "tour", "b", wait_ms=40_000)]  # open for longer than the repeating job's interval
+LONG = [Ask("n-a", "order", "a", wait_ms=70_000), Ask("n-b", "tour", "b", wait_ms=70_000)]  # longer than the repeating job's 60 s: it fires while the call waits
 def job(number, text, after, how): return Ask(number, "work", text, after=after, how=how)
 
 
@@ -72,7 +72,8 @@ class Story:
         self.servers += 1; name = f"s{self.servers}"; hist = f"{self.f}/{name}.hist"; script = f"{self.f}/{name}.script"
         with open(script, "w") as o: o.write("".join(r + "\n" for r in requests))
         for p in (hist, self.f + "/log"): open(p, "w").close()
-        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), ACTOR=self.actor, **{k: str(v) for k, v in env.items()})
+        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, **{k: str(v) for k, v in env.items()})
+        # Every server is another machine: its clock that only goes forward has started later than the one before.
         if "DURABLE" not in env: e.pop("DURABLE", None)
         if os.environ.get("TODAY"): e["DURABLE"] = "1"
         p = subprocess.run([SERVER, self.image], env=e, capture_output=True, text=True, timeout=60)
