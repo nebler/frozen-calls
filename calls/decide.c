@@ -30,8 +30,8 @@ static void row_free(struct entry *r) { char **t = &r->call; for (int i = 0; i <
 static bool over(struct entry *r) { return r->state == ENDED || r->state == FORGOTTEN; }
 
 // ---- changes, actions, lists
-static struct change copy(struct change c) { char **t = &c.call; for (int i = 0; i < 8; i++) t[i] = dup(t[i]); return c; }
-static void clear(struct change *c) { char **t = &c->call; for (int i = 0; i < 8; i++) free(t[i]); memset(c, 0, sizeof *c); }
+static struct change copy(struct change c) { char **t = &c.call; for (int i = 0; i < 9; i++) t[i] = dup(t[i]); return c; }
+static void clear(struct change *c) { char **t = &c->call; for (int i = 0; i < 9; i++) free(t[i]); memset(c, 0, sizeof *c); }
 static void act(struct decide *d, struct todo a) {
     struct todo *n = malloc(sizeof *n);
     *n = a, n->next = 0;
@@ -161,10 +161,10 @@ void on_opened(struct decide *d) {
     for (struct entry *r = d->rows; r; r = r->next) if (r->mine && !over(r)) ask_alarm(d);
     if (decide_always_alarm) ask_alarm(d);
     for (struct entry *r = d->rows; r; r = r->next) {
+        if (r->state == DAMAGED) ACT(A_REFUSE_ROW, .call = r->call);
         if (!r->mine) continue; // a copy of an actor stands still for what it inherited
-        if (r->state != DAMAGED) { take_up(d, r); continue; }
-        ACT(A_REFUSE_ROW, .call = r->call);
-        if (decide_ends_damaged) change(d, (struct change){END, r->call, .fault = (char *)DAMAGED_FAULT, .step = r->step + 1});
+        if (r->state != DAMAGED) take_up(d, r);
+        else if (decide_ends_damaged) change(d, (struct change){END, r->call, .fault = (char *)DAMAGED_FAULT, .step = r->step + 1});
     }
     go_on(d);
 }
@@ -216,7 +216,7 @@ void on_ask(struct decide *d, str conn, str call, str input, str parent) {
     if (d->over) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call);
     else ask(d, conn, call, input, parent);
 }
-void on_cancel(struct decide *d, str conn, str call) { // T: Cancel
+static void cancel(struct decide *d, str conn, str call, str successor) { // T: Cancel
     struct entry *r = decide_find(d, call);
     if (!d->over && r && r->state == ENDED) SAY(r->value, r->fault);
     else if (!d->over && r && r->state == FORGOTTEN) SAY(0, GONE_FAULT);
@@ -226,8 +226,14 @@ void on_cancel(struct decide *d, str conn, str call) { // T: Cancel
         struct pair *p = take(&d->ready, call);
         if (p) drop(p);
         add(&d->waiting, conn, call, 0, 0);
-        change(d, (struct change){END, (char *)call, .fault = (char *)CANCELLED_FAULT, .step = r ? r->step + 1 : 1});
+        change(d, (struct change){END, (char *)call, .fault = (char *)CANCELLED_FAULT, .successor = (char *)successor, .step = r ? r->step + 1 : 1});
     }
+}
+void on_cancel(struct decide *d, str conn, str call) { cancel(d, conn, call, 0); }
+void on_again(struct decide *d, str conn, str call, str successor) { // a repeat finds the outcome and starts nothing
+    struct entry *r = decide_find(d, call);
+    if (d->over || !r || (!over(r) && decide_find(d, successor))) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call);
+    else cancel(d, conn, call, successor);
 }
 void on_alarm_set(struct decide *d) {
     if (d->over) return;
@@ -296,6 +302,7 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
         if (c.kind == END) {
             if (!r->parent) ACT(A_FORGET_AT, .call = c.call);
             tell(d, c.call, c.value, c.fault);
+            if (c.successor) decide_row(d, (struct entry){c.successor, r->input, .state = OPEN, .mine = true, .runnable = true}), add(&d->ready, 0, c.successor, 0, 0);
             ask_again(d, c.call);
         }
         free(child), free(to);
@@ -324,7 +331,8 @@ void on_unknown(struct decide *d, int64_t ticket) { // it may have happened, or 
 void on_due(struct decide *d, str call, int64_t step) {
     struct entry *r = decide_find(d, call);
     if (d->over || d->draining || !r || r->step != step) return; // or it is the time of an earlier wait
-    if (r->state == ASKING && r->due && !coming(d, call)) // the deadline: the asker records an outcome of its own
+    if (coming(d, call)) return; // somebody cancels it. If that commit fails, the next life asks for the time again
+    if (r->state == ASKING && r->due) // the deadline: the asker records an outcome of its own
         change(d, (struct change){INCOMING, (char *)call, .child = r->child, .fault = (char *)DEADLINE_FAULT, .step = r->step + 1});
     if (r->state != WAITING || !r->runnable || has(d->ready, call, 0)) return;
     stay(d), add(&d->ready, 0, call, 0, 0), go_on(d);

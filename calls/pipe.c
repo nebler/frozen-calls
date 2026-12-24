@@ -44,6 +44,7 @@ static void print_change(struct change *c) {
     if (c->kind == OUTGOING) c->dated ? printf(", \"wait\": %lld", (long long)c->wait) : printf(", \"wait\": null");
     if (c->kind == INCOMING) printf(", \"child\": %s, \"value\": %s, \"fault\": %s", c->child, T(c->value), T(c->fault));
     if (c->kind == END) printf(", \"value\": %s, \"fault\": %s", T(c->value), T(c->fault));
+    if (c->successor) printf(", \"successor\": %s", c->successor);
     printf("}");
 }
 static void print_row(struct entry *r) {
@@ -113,6 +114,7 @@ int main(void) {
         else if (IS("opened")) on_opened(*d);
         else if (IS("ask")) on_ask(*d, conn, call, get(line, "input"), get(line, "parent"));
         else if (IS("cancel")) on_cancel(*d, conn, call);
+        else if (IS("again")) on_again(*d, conn, call, get(line, "successor"));
         else if (IS("alarm_set")) on_alarm_set(*d);
         else if (IS("effect")) on_effect(*d, call, num(line, "run"), change_of(get(line, "op")));
         else if (IS("committed")) on_committed(*d, num(line, "ticket"), num(line, "due"));

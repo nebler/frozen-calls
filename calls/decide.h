@@ -16,7 +16,7 @@ struct entry {
 };
 struct change {
     enum kind kind;
-    char *call, *input, *parent, *child, *to, *value, *fault, *payload;
+    char *call, *input, *parent, *child, *to, *value, *fault, *payload, *successor; // successor: an END that starts this call again under another number
     int64_t step, wait; // wait: of a WAIT, or until the deadline of an OUTGOING if `dated`
     bool dated;
 };
@@ -55,6 +55,7 @@ void decide_drop(struct decide *, str call); // forgets a finished row in memory
 void on_opened(struct decide *);
 void on_ask(struct decide *, str conn, str call, str input, str parent);
 void on_cancel(struct decide *, str conn, str call);
+void on_again(struct decide *, str conn, str call, str successor); // optional: ends the call and starts its successor in one commit
 void on_alarm_set(struct decide *);
 void on_effect(struct decide *, str call, int64_t run, struct change op);
 void on_committed(struct decide *, int64_t ticket, int64_t due);
