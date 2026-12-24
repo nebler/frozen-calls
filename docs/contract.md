@@ -163,3 +163,10 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 4. A program image is deleted only when no machine of that build is left and every actor has closed the build.
 5. A damaged saved call ends as a recorded failure with the reason `damaged`. Its earlier writes stay, and an asker hears that failure.
 6. A request to another actor may carry a deadline. When it passes, the asker records the failure `deadline` on its own side and goes on. The request stays known at the receiver and is never run a second time. Without a deadline the asker waits, and the waiting call is listed and can be cancelled.
+
+## Additions of 2026-12-24, evening
+
+- **A7, added:** this also holds for what a server tells, even if the caller has left. A server that was paused and comes back must not tell "failed" for a call that finishes elsewhere.
+- **A15, replaced:** after a machine said "empty" for an actor, it writes no line for that actor until it starts it again under a new life.
+- **Sleeping:** an actor whose open calls all wait may give its server back, once a wake-up for the earliest due time is confirmed. Until then it accepts nothing. No call may be stranded by this (A1).
+- **Time:** machine clocks can differ. In a simulation with clocks 600 s apart, waits ran up to 56 s short or 1,124 s long on the machines' own clocks, and were right to 3 s on the placement service's time. Whether Rivet offers its time to a server is not known yet.
