@@ -17,7 +17,7 @@ Every other line has `run`, `seed`, `writer`, `seq`, `event`, and the fields tha
 | `call`, `attempt` | The call number; one attempt is one `sent` with its `heard` or `gave_up` |
 | `step` | 0 for `accepted`, then +1 for each commit of this call. A step of `outgoing` and `incoming` counts for `parent_call` |
 | `parent_call` | For a request between actors: the call that asks. `call` is then the number of the request |
-| `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `damaged` is the reason of a call whose row was damaged. On `incoming`, `deadline` is the asker's own outcome: the time was over. `conflict` (other input under a used number) `refused` (a copy does not have this call) and `busy` (too many open calls) mean: turned away, nothing ran |
+| `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `damaged` is the reason of a call whose row was damaged. On `incoming`, `deadline` is the asker's own outcome: the time was over. `conflict` (other input under a used number) `refused` (a copy does not have this call) and `busy` (too many open calls) mean: turned away, nothing ran. For a damaged row, `damaged` may stand where `conflict` would: the saved input cannot be trusted |
 | `build` | On `accepted` the build that made the call, on later lines the build that ran it |
 | `input_hash` | The input of a request. On `outgoing` the input that the asker saved, on `accepted` the one the receiver works on |
 | `wall_ns` | The wall clock of the server that wrote the line, or that sent the commit |

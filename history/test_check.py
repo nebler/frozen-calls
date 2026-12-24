@@ -324,7 +324,17 @@ def damaged_other_reason(s, f, k):
     calls(f, "a")[3]["fault"] = "timeout"
 
 
-MORE = [(deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
+def damaged_for_another_input(s, f, k):
+    """The row of c9 cannot be read, so a caller with another input hears that. It is an error, and nothing ran."""
+    s += [line("driver", "sent", "a", "c9", attempt=2, input_hash="i99"), line("driver", "heard", "a", "c9", attempt=2, fault="damaged")]
+
+
+def damaged_without_damage(s, f, k):
+    """The same reply for a call whose row is well."""
+    s[find(s, "conflict c1")]["fault"] = "damaged"
+
+
+MORE = [(damaged_for_another_input, []), (damaged_without_damage, ["A6", "A7"]), (deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]
