@@ -332,7 +332,7 @@ class Server:
                 slot["parked"][call] = row["build"]
             for key in ("build", "began", "elapsed"):  # not the decisions' business
                 del row[key]
-        slot["mind"] = self.w.decisions.Actor(slot["life"], where(actor), rows, self.w.limits)
+        slot["mind"] = self.w.decisions.Actor(slot["life"], where(actor), rows)
         self.w.send(self.name, "placement", "started", self.name, actor, slot["gen"])
         self.tell(actor, id, "opened")
 

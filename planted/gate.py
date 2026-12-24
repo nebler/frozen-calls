@@ -19,7 +19,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SCENARIOS = ("leaving", "drains", "crowded", "returning", "between", "deploys", "forks", "failing")
+SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing")
 
 
 def run_copy(edits, args, script="run.py"):

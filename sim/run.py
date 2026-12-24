@@ -2,6 +2,7 @@
 """Random stories of a cluster, judged by history/check.py.
 
   sim/run.py [SCENARIO] [--seeds 40] [--first 1] [--jobs 2] [--keep FOLDER]
+  sim/run.py --decisions "COMMAND"                       another program decides, see INTERFACE.md
   sim/run.py leaving --first 17 --seeds 1 --keep out     repeats one story and keeps its files
 
 Exit code: 0 every story passes and every moment was reached, 1 a story is broken, 3 the batch does not count."""
@@ -17,6 +18,7 @@ import check  # noqa: E402
 import history as H  # noqa: E402
 import cluster as C  # noqa: E402
 import decisions  # noqa: E402
+import remote  # noqa: E402
 
 MS, S = C.MS, C.S
 VERSIONS = {"simulator": 2, "history": 1, "python": platform.python_version()}
@@ -155,6 +157,19 @@ def returning(seed, rules):
     return finish(w, 22 * S)
 
 
+def late_start(seed, rules):
+    """s1 hangs just before it is told to start some actors. They go to s2. s1 wakes and finds the old orders while s2 is leaving."""
+    w = C.World(seed, rules, servers=1)
+    for i in range(12):
+        call, actor = "c%d" % i, "a%d" % (i % 6)
+        w.add_call(call, actor, program(w.rng, long=4 * S))
+        w.at(1100 * MS + w.rng.randrange(300 * MS), w.ask, call, actor, 20)
+    w.at(1 * S, w.pause, "s1", 8 * S)
+    w.at(2 * S, w.add_server)
+    w.at(9 * S - w.rng.randrange(900 * MS), w.leave, "s2")
+    return finish(w, 12 * S, ["pause", "a planned move", "A16"])
+
+
 def between(seed, rules):
     """Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only."""
     w = C.World(seed, rules, servers=6, lost_reply=0.03, lost_message=0.03, payloads="mixed", limits={"keep": 5 * S})
@@ -225,7 +240,7 @@ def failing(seed, rules):
     return finish(w, 26 * S, ["pause"])
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, between, deploys, forks, failing)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -234,6 +249,7 @@ MOMENTS = {
                 "a call finished that nobody heard", "a planned move", "a machine gone before its drain ended", "pause", "split"],
     "crowded": ["a stale commit refused", "a call continued by another life", "a stop between commit and reply"],
     "returning": ["a call continued by another life", "a wait that ended in another life", "split"],
+    "late_start": ["a planned move", "pause"],
     "between": ["a call between actors", "a reply that reached another life", "an outcome forgotten", "a caller too late for the outcome",
                 "a call continued by another life"],
     "deploys": ["deploy", "a call left without its build", "a call continued by another life"],
@@ -254,8 +270,13 @@ def disturbed_moves(run):
 
 
 def one(job):
-    scenario, seed, keep = job
-    run = SCENARIOS[scenario](seed, decisions)
+    scenario, seed, keep, command = job
+    rules = remote.Remote(command) if command else decisions
+    try:
+        run = SCENARIOS[scenario](seed, rules)
+    finally:
+        if command:
+            rules.close()
     run[0]["disturbed"] = scenario != "drains"
     run = disturbed_moves(run)
     if keep:
@@ -264,8 +285,8 @@ def one(job):
     return seed, v.word, v.rules, v.text(), v.moments, dict(v.checked), len(run[1])
 
 
-def batch(scenario, first, seeds, jobs=2, keep=None):
-    work = [(scenario, s, keep) for s in range(first, first + seeds)]
+def batch(scenario, first, seeds, jobs=2, keep=None, command=None):
+    work = [(scenario, s, keep, command) for s in range(first, first + seeds)]
     if jobs == 1:
         return [one(job) for job in work]
     with multiprocessing.Pool(jobs) as pool:
@@ -279,11 +300,12 @@ def main():
     p.add_argument("--first", type=int, default=1)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--keep")
+    p.add_argument("--decisions", metavar="COMMAND", help="a program that decides, over a pipe")
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
     a = p.parse_args()
     if a.until:
         for seed in range(a.first, a.first + a.seeds):
-            _, _, rules, text, _, _, _ = one((a.scenario, seed, None))
+            _, _, rules, text, _, _, _ = one((a.scenario, seed, None, a.decisions))
             if a.until in rules:
                 print("%s broken by seed %d (all rules broken there: %s)" % (a.until, seed, " ".join(rules)))
                 return 1
@@ -291,7 +313,7 @@ def main():
         return 0
     code = 0
     for scenario in [a.scenario] if a.scenario else sorted(SCENARIOS):
-        results = batch(scenario, a.first, a.seeds, a.jobs, a.keep)
+        results = batch(scenario, a.first, a.seeds, a.jobs, a.keep, a.decisions)
         words = [r[1] for r in results]
         moments = set().union(*[r[4] for r in results])
         checked = {rule: sum(r[5].get(rule, 0) for r in results) for rule in check.RULES}

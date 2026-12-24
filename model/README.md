@@ -3,7 +3,7 @@
 Written for `verify`, the model checker in Blood's packages (Blood 0.0.19).
 
 ```sh
-BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, one to three minutes
+BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, two to four minutes
 model/run.sh table:planted "handover:short notice"            # some parts
 ```
 
@@ -13,9 +13,9 @@ A proof here means: all reachable states of a **small** setting were visited. It
 |---|---|---|
 | `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying |
 | `table` | Two calls, up to three callers, repeats, other input, late requests, cancel, two ways to forget | See below |
-| `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage | See below |
+| `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage; a machine that hangs, schedules of the application, refusals told only as an error | See below |
 | `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides | See below |
-| `deploy` | Two builds, images kept outside the actors, a copy of the actor made at any moment | See below |
+| `deploy` | Two builds with two formats of saved calls, a rollback, images kept outside the actors, a copy of the actor made at any moment | See below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -31,6 +31,10 @@ A proof here means: all reachable states of a **small** setting were visited. It
 4. After a doubtful commit, start a new life and read the rows again before removing the alarm. Otherwise a late accept lands after it, and nothing wakes that call.
 
 5. When an actor is placed on a server again, the server starts a new life, whatever it still remembers of an older one. Every start carries the placement's number, and the storage refuses a start older than the last. The simulator found both; the first is in the model.
+
+6. A machine whose working thread hangs still reports to the cluster, keeps the actor and may even get it back. So its reporting thread must end the process.
+7. The wake-up needs a place of its own. If the application's schedule can replace it, one stop after that schedule leaves the call asleep.
+8. An error that does not say whether the commit happened is treated as a doubtful commit, also when it was a refusal. Until the machine has opened the actor again under a new life, it takes no request and runs nothing.
 
 **Moving on purpose (drain).** The machine takes no new call and loads none. A waiting call is already in its row, so it can go at once. A computing call goes at its next save, or is cut back to its last one. The machine says "empty" when it holds no call and has given up on or heard about every commit. Only then may another machine start the actor.
 - *How long?* For each running call at most one save or one cut, then the report. In time: the limit before a cut, plus the limit for a commit reply, plus the report. Without a cut there is no limit.
@@ -51,5 +55,9 @@ A proof here means: all reachable states of a **small** setting were visited. It
 2. Ask "does any call need this image?" under a new life of the actor, held by a machine of the new build. Otherwise an older machine accepts one more call after the question, and its image is gone.
 3. A row names the namespace **and** the actor ID. Checking the ID alone lets a copied namespace go on with the original's calls.
 4. A copy stands still for inherited calls and works normally for its own. If the author allows it, one commit makes an inherited row the copy's own first.
+
+5. A row names the format of its payload. A machine that does not know the format treats the call like one without its image. This matters after a rollback: calls saved by the new build wait until it comes back, or a person ends them.
+
+Nothing else depends on whether a saved call is a memory image or a frame made by the compiler. In all other models the payload does not occur.
 
 The deploy model has one actor. With many, the question in rule 2 must be asked of each. Database changes between builds are not modelled.

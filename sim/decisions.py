@@ -3,7 +3,7 @@
 This is the reference for the rules proved in model/table and model/handover. The simulator only knows this interface, so the
 decision functions of the real runner can take its place:
 
-    actor = Actor(life, me, rows, limits)
+    actor = Actor(life, me, rows)
     actions = actor.on(event, **fields)
 
 INTERFACE.md describes every event, action and row field exactly.
@@ -33,7 +33,7 @@ OVER = ("ended", "forgotten")
 
 
 class Actor:
-    def __init__(self, life, me, rows, limits=None):
+    def __init__(self, life, me, rows):
         self.life, self.me, self.rows = life, me, rows
         self.running = None      # the call that has the turn, and its run number
         self.runs = self.tickets = 0
