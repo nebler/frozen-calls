@@ -3,8 +3,8 @@
 # (another build of it) and their .map files, and the files the other machine wrote. Builds the server, writes this
 # machine's stopped databases to FOLDER/<system>.tar unless they are there, and continues those of every other machine.
 set -euo pipefail
-F=$(cd "$1" && pwd); cd "$(dirname "$0")/../.."; P=tools/server/patches; ME=$(uname -s); bad=0
-OUT=build/bin/server-move tools/server/build.sh $P/first-turn.patch $P/park-registers.patch
+F=$(cd "$1" && pwd); cd "$(dirname "$0")/../.."; ME=$(uname -s); bad=0
+OUT=build/bin/server-move tools/server/build.sh
 [ -e "$F/$ME.tar" ] || python3 tools/server/move.py save "$F/waiter.elf" "$F/$ME.tar"
 for t in "$F"/*.tar; do
     [ "$t" != "$F/$ME.tar" ] || continue

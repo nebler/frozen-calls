@@ -8,8 +8,7 @@ set -euo pipefail
 [ $# -ge 1 ] || { sed -n '2,6s/^# //p' "$0"; exit 1; }
 cd "$(dirname "$0")/../.."; ulimit -c 0
 export RIVET=${RIVET:-build/rivet/rivetkit-blood/rivet/lib/librivetkit_ffi.a} IMAGE=${IMAGE:-$PWD/build/move/waiter.elf}
-P=tools/server/patches
-JOURNAL=1 OUT=build/bin/server-journal tools/server/build.sh $P/first-turn.patch $P/park-registers.patch
+JOURNAL=1 OUT=build/bin/server-journal tools/server/build.sh
 [ -n "${VIA:-}" ] || exec python3 tools/pool/agent.py "$@"
 T="" A=""; trap 'trap - EXIT; kill $A 2>/dev/null; pkill -P "$T" 2>/dev/null; kill $T 2>/dev/null || true' EXIT; trap 'exit 1' INT TERM
 (while true; do

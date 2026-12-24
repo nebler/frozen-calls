@@ -1,7 +1,8 @@
-// Between runner/server.c, which is not changed, and Rivet: writes the history of history/FORMAT.md.
+// Between the server, which is not changed, and Rivet: writes the history of history/FORMAT.md.
 //   POOL_SERVER=name  this process in the history     POOL_RUN=id   POOL_SEED=n     one JSON line per event on descriptor POOL_OUT (3)
 //   POOL_KILL=n       kill this process when Rivet confirms its n-th commit, before the server hears of it
 //
+// Two places of a saved call are read here, as runner/row.c writes them: its build at byte 40, answered or not at byte 64.
 // The journal in the actor's database is written by SQLite triggers on the tables of the server and of the test program.
 // So every line is in the same transaction as the change it reports, and the server's own requests stay as they are.
 #define JOURNAL
@@ -13,13 +14,14 @@
 typedef struct rk_runtime RT;
 typedef struct rk_error ER;
 extern uint64_t wall_image;
+rk_bytes server_outcome(uint64_t); // outcome.c
 #define NOW "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 #define LIFE "(SELECT MAX(life) FROM _journal), (SELECT server FROM _journal WHERE event = 'woke' ORDER BY pos DESC LIMIT 1)"
 #define WRITE(table, name, more) "CREATE TRIGGER IF NOT EXISTS _j_" table " AFTER INSERT ON " table " BEGIN DELETE FROM _wrote; " \
     "INSERT INTO _wrote VALUES ('" table "|' || NEW.id || '|' || " more ", CASE WHEN " name " LIKE '#%#' THEN trim(" name ", '#') END); END"
 #define PLACE "INSERT INTO _journal (event, row, number, step, life, server, build, value, due, ms) SELECT " \
-    "CASE WHEN substr(NEW.computer, 9, 1) = x'01' THEN 'saved' ELSE 'waiting' END, NEW.id, (SELECT number FROM _wrote), " \
-    "(SELECT MAX(step) + 1 FROM _journal WHERE row = NEW.id), " LIFE ", hex(substr(NEW.computer, 1, 8)), (SELECT value FROM _wrote), NEW.due, " NOW "; DELETE FROM _wrote; END"
+    "CASE WHEN substr(NEW.computer, 65, 1) = x'01' THEN 'saved' ELSE 'waiting' END, NEW.id, (SELECT number FROM _wrote), " \
+    "(SELECT MAX(step) + 1 FROM _journal WHERE row = NEW.id), " LIFE ", hex(substr(NEW.computer, 41, 8)), (SELECT value FROM _wrote), NEW.due, " NOW "; DELETE FROM _wrote; END"
 static const char *SETUP[] = {
     "CREATE TABLE IF NOT EXISTS _journal (pos INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT, row INTEGER, number TEXT, step INTEGER, "
         "life INTEGER, server TEXT, build TEXT, value TEXT, due INTEGER, ms INTEGER)",
@@ -29,8 +31,9 @@ static const char *SETUP[] = {
     WRITE("steps", "NEW.name", "NEW.name || '|' || NEW.step || '|' || NEW.total"),
     // The server has no commit of its own for "accepted" yet: the first commit of a call stands for it.
     "CREATE TRIGGER IF NOT EXISTS _j_first AFTER INSERT ON _frozen BEGIN INSERT INTO _journal (event, row, number, step, life, server, build, ms) "
-        "SELECT 'accepted', NEW.id, (SELECT number FROM _wrote), 0, " LIFE ", hex(substr(NEW.computer, 1, 8)), " NOW "; " PLACE,
-    "CREATE TRIGGER IF NOT EXISTS _j_place AFTER UPDATE ON _frozen BEGIN " PLACE,
+        "SELECT 'accepted', NEW.id, (SELECT number FROM _wrote), 0, " LIFE ", hex(substr(NEW.computer, 41, 8)), " NOW "; " PLACE,
+    // The same row once more, after a confirmation that was lost, is no new place.
+    "CREATE TRIGGER IF NOT EXISTS _j_place AFTER UPDATE ON _frozen WHEN NOT (NEW.computer IS OLD.computer AND NEW.due IS OLD.due) BEGIN " PLACE,
     "CREATE TRIGGER IF NOT EXISTS _j_end AFTER DELETE ON _frozen BEGIN INSERT INTO _journal (event, row, step, life, server, build, ms) "
         "SELECT 'ended', OLD.id, (SELECT MAX(step) + 1 FROM _journal WHERE row = OLD.id), " LIFE ", "
         "(SELECT build FROM _journal WHERE event = 'woke' ORDER BY pos DESC LIMIT 1), " NOW "; END",
@@ -44,7 +47,7 @@ struct row { int64_t id, step; char number[80]; struct actor *a; struct row *nex
 struct inv { uint64_t inv, reply; struct actor *a; char number[80]; struct inv *next; };
 struct own { int what, at; struct actor *a; uint64_t k, reply, inv, cancel; struct row *r; char value[600], fault[200]; struct own *next; };
 enum { NOTHING, WRITE_, SAVE, COMMIT, WAITING };
-enum { SET_UP, ENDED, READ };
+enum { SET_UP, ENDED, READ, STEP };
 static struct actor *actors; static struct call *calls; static struct row *rows; static struct inv *invs; static struct own *owns;
 static char said[600], said_fault[200], build[17];
 static History H;
@@ -90,6 +93,23 @@ static rk_status set_up(RT *rt, struct own *o) {
     return rk_sql_execute(rt, o->a->h, S(SETUP[o->at]), v, o->at == LAST - 1 ? 2 : 0, (uint64_t)o, 0);
 }
 
+// The answers of the test program are {"text": string, "asked": number}; the history says "string|number".
+static void read_answer(const uint8_t *p, size_t n) {
+    *said = *said_fault = 0;
+    size_t at = 6, len;
+    if (n < 8 || p[0] != 0xa2 || memcmp(p + 1, "\x64text", 5)) return;
+    uint8_t b = p[at++];
+    if (b >> 5 != 3) return;
+    len = b & 31;
+    if (len == 24) len = p[at++]; else if (len > 24) return;
+    if (at + len + 7 > n || len > 500 || memcmp(p + at + len, "\x65" "asked", 6)) return;
+    const uint8_t *q = p + at + len + 6;
+    int more = *q < 24 ? 0 : *q < 28 ? 1 << (*q - 24) : -1;
+    uint64_t v = *q & 31;
+    if (more < 0 || q + 1 + more > p + n) return;
+    if (more) for (v = 0; more--;) v = v << 8 | *++q;
+    snprintf(said, sizeof said, "%.*s|%llu", (int)len, (char *)p + at, (unsigned long long)v);
+}
 // ---- requests of the server
 rk_status j_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_value *v, size_t n, uint64_t k, ER **e) {
     struct actor *a = actor_of(ctx);
@@ -98,13 +118,28 @@ rk_status j_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_value *v, size_
         c->op = WAITING, c->a = a, c->row = v[0].integer;
     } else if (starts(q, "DELETE FROM _frozen")) {
         struct own *o = own(ENDED, a);
-        o->r = row_of(v[0].integer, a), k = (uint64_t)o;
-        strcpy(o->value, said), strcpy(o->fault, said_fault);
-    } else if (starts(q, "CREATE TABLE IF NOT EXISTS _frozen")) {
+        rk_bytes b = server_outcome(k);
+        o->r = row_of(v[0].integer, a), o->k = k, k = (uint64_t)o;
+        read_answer(b.ptr, b.len), strcpy(o->value, said);
+    } else if (starts(q, "SELECT id, due, computer FROM _frozen WHERE id = ")) {
+        // The server does not know whether its last commit happened. Neither does the journal: it asks its table first.
+        struct own *o = own(STEP, a);
+        o->r = row_of(v[0].integer, a);
+        rk_sql_execute(rt, ctx, S("SELECT MAX(step) FROM _journal WHERE row = ?"), v, 1, (uint64_t)o, 0);
+        call_of(k)->op = NOTHING;
+    } else if (starts(q, "CREATE TABLE IF NOT EXISTS _frozen (")) {
         struct own *o = own(SET_UP, a);
         o->at = -1, o->k = k, k = (uint64_t)o;
     } else if (k) call_of(k)->op = NOTHING;
     return rk_sql_execute(rt, ctx, q, v, n, k, e);
+}
+rk_status j_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t n, uint64_t k, ER **e) { // a call that failed ends like this
+    if (n == 2 && starts(s[1].sql, "DELETE FROM _frozen")) {
+        struct own *o = own(ENDED, actor_of(ctx));
+        o->r = row_of(s[1].params[0].integer, o->a), o->k = k, k = (uint64_t)o;
+        snprintf(o->fault, sizeof o->fault, "%.*s", (int)s[0].params[2].bytes.len, (char *)s[0].params[2].bytes.ptr);
+    }
+    return rk_sql_execute_batch(rt, ctx, s, n, k, e);
 }
 rk_status j_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_t k, ER **e) {
     struct call *c = call_of(k);
@@ -137,23 +172,6 @@ rk_status j_commit(RT *rt, uint64_t tx, uint64_t k, ER **e) {
     say("saving", c->a, r->number, r->step < 0 ? 1 : r->step + 1, 0, 0);
     return rk_sql_tx_commit(rt, tx, k, e);
 }
-// The answers of the test program are {"text": string, "asked": number}; the history says "string|number".
-static void read_answer(const uint8_t *p, size_t n) {
-    *said = *said_fault = 0;
-    size_t at = 6, len;
-    if (n < 8 || p[0] != 0xa2 || memcmp(p + 1, "\x64text", 5)) return;
-    uint8_t b = p[at++];
-    if (b >> 5 != 3) return;
-    len = b & 31;
-    if (len == 24) len = p[at++]; else if (len > 24) return;
-    if (at + len + 7 > n || len > 500 || memcmp(p + at + len, "\x65" "asked", 6)) return;
-    const uint8_t *q = p + at + len + 6;
-    int more = *q < 24 ? 0 : *q < 28 ? 1 << (*q - 24) : -1;
-    uint64_t v = *q & 31;
-    if (more < 0 || q + 1 + more > p + n) return;
-    if (more) for (v = 0; more--;) v = v << 8 | *++q;
-    snprintf(said, sizeof said, "%.*s|%llu", (int)len, (char *)p + at, (unsigned long long)v);
-}
 static struct inv *asked(uint64_t reply) {
     struct inv *i = invs;
     while (i && i->reply != reply) i = i->next;
@@ -168,7 +186,9 @@ rk_status j_reply_bytes(RT *rt, uint64_t r, rk_bytes b, ER **e) {
 rk_status j_reply_error(RT *rt, uint64_t r, rk_str g, rk_str c, rk_str m, rk_str x, ER **e) {
     struct inv *i = asked(r);
     *said = 0, snprintf(said_fault, sizeof said_fault, "%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
-    if (i) say("replied", i->a, i->number, -1, 0, said_fault);
+    // "Not saved" promises that nothing of the call was written. "Unknown" is no outcome: the caller has to ask again.
+    if (!strcmp(said_fault, "wall.not_saved")) strcpy(said_fault, "refused");
+    if (i && strcmp(said_fault, "wall.unknown")) say("replied", i->a, i->number, -1, 0, said_fault);
     return rk_reply_error(rt, r, g, c, m, x, e);
 }
 
@@ -237,9 +257,13 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         }
         c->user_data = o->k; // the end of the server's own migration, a little later than it was
     } else if (o->what == ENDED) {
-        if (o->r->step >= 0) say(c->status ? "save_unknown" : "ended", o->a, o->r->number, ++o->r->step, *o->value ? o->value : 0, *o->fault ? o->fault : 0);
+        if (o->r->step >= 0 && c->status) say("save_unknown", o->a, o->r->number, o->r->step + 1, 0, 0);
+        else if (o->r->step >= 0) say("ended", o->a, o->r->number, ++o->r->step, *o->value ? o->value : 0, *o->fault ? o->fault : 0);
+        c->user_data = o->k;
+    } else if (o->what == STEP) {
+        if (q && q->row_count) o->r->step = q->cells[0].kind == RK_SQL_INTEGER ? q->cells[0].integer : -1;
     } else table(rt, o, c);
-    int pass = o->what == SET_UP;
+    int pass = o->what == SET_UP || o->what == ENDED;
     for (struct own **p = &owns; *p; p = &(*p)->next) if (*p == o) { *p = o->next; break; }
     free(o);
     return pass;
@@ -261,10 +285,9 @@ static int seen(RT *rt, rk_completion *c) {
         if (op == COMMIT || op == WAITING) {
             struct row *r = row_of(k->row, k->a);
             int first = r->step < 0;
-            if (first) r->step = 0;
-            r->step++;
-            if (c->status) say("save_unknown", k->a, r->number, r->step, 0, 0);
+            if (c->status) say("save_unknown", k->a, r->number, first ? 1 : r->step + 1, 0, 0);
             else {
+                r->step = first ? 1 : r->step + 1;
                 committed();
                 if (first) say("accepted", k->a, r->number, 0, 0, 0);
                 say(op == COMMIT ? "saved" : "waiting", k->a, r->number, r->step, op == COMMIT ? k->value : 0, 0);

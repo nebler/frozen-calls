@@ -1,0 +1,10 @@
+--- a/runner/dispatch.c
++++ b/runner/dispatch.c
+@@ -215,6 +215,7 @@
+     for (size_t i = 0; i < q->row_count; i++) {
+         const rk_sql_value *v = q->cells + i * 3;
+         a->last = v[0].integer;
++        continue; // a server that ignores what is saved
+         struct call *k = newcall(a, 0);
+         const char *why = from_row(k, v);
+         if (why && row_stays(why)) {

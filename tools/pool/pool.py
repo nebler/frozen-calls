@@ -9,6 +9,7 @@ Every scenario runs in both directions. X has the actors and is lost, Y is there
   commit  X stops itself when Rivet confirms its 7th commit, before the server hears of it.
   there-and-back   X is stopped, Y goes on, a new server starts on X, Y is stopped in the next wait.
   pause   X stands still, Y takes over and finishes, then X goes on. Nothing X does may count.
+  alone   as `wait`, but nobody asks the actors anything afterwards: the servers' own job (every 10 s here) must wake them.
   calm    nobody is stopped. Also gives the values the others are compared with."""
 import argparse, asyncio, collections, hashlib, json, os, subprocess, sys, time, urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,8 +19,7 @@ import check, history as H
 from lab import http
 WAIT = 6000                    # ms an order waits between its two writes
 END = 60                       # s after the last fault in which every call must end
-# Today's server answers the caller and then removes the saved call, so the answer leaves before the end is committed.
-KNOWN = {"A5"}
+KNOWN = set()                  # rules that today's server is known to break
 hashed = lambda v: hashlib.sha256(json.dumps(v).encode()).hexdigest()[:16]
 
 
@@ -123,7 +123,7 @@ class Run:
         # The time of a commit is the clock of the server that made it; the journal only has the database's clock.
         clock = {(l["server"], l.get("actor"), l.get("call"), l.get("step"), l["event"]): l["wall_ns"] for l in self.lines if l["writer"] == "server"}
         for l in journal:
-            l["wall_ns"] = clock.get((l["server"], self.ids.get(l["actor"]), l.get("call"), l.get("step"), l["event"]), l["wall_ns"])
+            l["wall_ns"] = clock.get((l["server"], self.ids.get(l["actor"]), l.get("call"), l.get("step"), l["event"]), l["wall_ns"] + 999_999)  # known to the millisecond only: its end
         return journal, final
 
     @staticmethod
@@ -184,7 +184,8 @@ async def scenario(r, undisturbed):
     keys = [f"a{i}" for i in range(4)] + ["t0", "t1"]
     kinds = {k: "tour" if k[0] == "t" else "order" for k in keys}; number = {k: f"{kinds[k]}-{k}" for k in keys}
     expect = ["A1", "A3", "A4", "A9", "A11", "A12"]
-    a = await r.start(r.x, **({"POOL_KILL": 7} if r.name == "commit" else {}))
+    own = {"FROZEN_WAKE_MS": 10000} if r.name == "alone" else {}
+    a = await r.start(r.x, **({"POOL_KILL": 7} if r.name == "commit" else own))
     if r.name == "calm": b = await r.start(r.y)
     jobs = [asyncio.create_task(r.call(k, kinds[k])) for k in keys]
     orders = [k for k in keys if kinds[k] == "order"]
@@ -195,10 +196,11 @@ async def scenario(r, undisturbed):
             expect += ["a stop during a call"]; b = await r.start(r.y)
         else:
             await r.until("every order waits on X", lambda: all(r.seen("waiting", number[k], a) for k in orders), 90)
-            b = await r.start(r.y)
+            b = await r.start(r.y, **own)
             r.do("pause" if r.name == "pause" else "stop", a)
             expect += ["a wait that ended in another life"] + (["pause"] if r.name == "pause" else ["a stop during a call"])
-        await asyncio.gather(*(r.visit(k) for k in keys))
+        if r.name == "alone": await r.until("every order ended without a visit", lambda: all(r.seen("ended", number[k], b) for k in orders), 120)
+        else: await asyncio.gather(*(r.visit(k) for k in keys))
         if r.name == "there-and-back":
             # Another round of calls to the same actors: saved on Y, continued by a new server on X.
             await r.all_ended(keys)
@@ -283,6 +285,12 @@ class Test:
         return folders
 
 
+def broken_promises(lines):
+    """Calls whose caller heard "refused, nothing was written" although a commit of them is in the journal. Callers ask once here."""
+    kept = {(l["actor"], l["call"]) for l in lines if l["writer"] == "journal" and l.get("call")}
+    return sorted({l["call"] for l in lines if l["event"] == "replied" and l.get("fault") == "refused" and (l["actor"], l["call"]) in kept})
+
+
 def judge(folders):
     fine = bool(folders)
     for f in folders:
@@ -292,7 +300,8 @@ def judge(folders):
         for l in lines:
             if l["writer"] == "journal" and l["event"] != "woke" and l["server"] not in lives[l["call"]]: lives[l["call"]].append(l["server"])
         moved = sum(len({s.rsplit("-", 1)[1].rstrip("0123456789") for s in ss}) > 1 for ss in lives.values())
-        ok = not v.why and set(v.rules) <= KNOWN and not any(a["saved"] for a in final["actors"]); fine &= ok
+        lies = broken_promises(lines)
+        ok = not v.why and set(v.rules) <= KNOWN and not lies and not any(a["saved"] for a in final["actors"]); fine &= ok
         t = json.load(open(f + ".times")) if os.path.exists(f + ".times") else []
         def span(k):
             v = [x[k] for x in t if x[k]]
@@ -300,6 +309,7 @@ def judge(folders):
         if t: took = f" actor back after {span('woke_s')}, its call after {span('went_on_s')}"
         else: took = ""
         print(f"{'ok ' if ok else 'BAD'} {os.path.basename(f):32} calls={len(lives)} moved={moved} broken={','.join(v.rules) or 'nothing'}{' (known)' if ok and v.rules else ''}{took}")
+        if lies: print("    refused, but written:", *lies)
         if not ok: print("   ", v.text().replace("\n", "\n    "))
     print("POOL", "passed" if fine else "FAILED"); return 0 if fine else 1
 
@@ -309,6 +319,6 @@ if __name__ == "__main__":
     p.add_argument("-e", type=int, default=7640); p.add_argument("-p", type=int, default=7610); p.add_argument("-o"); p.add_argument("--judge", action="store_true")
     p.add_argument("what", nargs="*"); a = p.parse_args()
     if a.judge: sys.exit(judge(a.what))
-    names = a.what or ["calm", "wait", "commit", "there-and-back", "pause"]
+    names = a.what or ["calm", "wait", "commit", "there-and-back", "pause", "alone"]
     out = a.o or f"{ROOT}/build/pool/{time.strftime('%m%dT%H%M%S')}"
     sys.exit(judge(asyncio.run(Test(a.e, out).all(a.p, names))))

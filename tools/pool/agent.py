@@ -8,7 +8,7 @@ import json, os, platform, signal, socket, subprocess, sys, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVER = os.environ.get("SERVER", ROOT + "/build/bin/server-journal")
 IMAGE = os.environ.get("IMAGE", ROOT + "/build/move/waiter.elf")
-SETTINGS = {"POOL_RUN", "POOL_SEED", "POOL_KILL", "RIVET_POOL"}
+SETTINGS = {"POOL_RUN", "POOL_SEED", "POOL_KILL", "RIVET_POOL", "FROZEN_WAKE_MS"}
 HOW = {"stop": signal.SIGKILL, "pause": signal.SIGSTOP, "heal": signal.SIGCONT}
 
 
