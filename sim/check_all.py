@@ -20,7 +20,8 @@ LOGS, PY = os.path.join(ROOT, "build", "check"), sys.executable
 
 
 class Part:
-    """`needs` gives the reason why this part cannot run here, or None. `seconds` is its limit."""
+    """`needs` gives the reason why this part cannot run here, or None. `seconds` is its limit.
+    `proof`: this must be in what it prints, or (this, how often). Never count with a repeated `.*` inside one pattern: that can take for ever."""
     def __init__(self, name, seconds, proof, *command, needs=None, env=None):
         self.name, self.seconds, self.proof, self.command, self.needs, self.env = name, seconds, proof, command, needs, env or {}
 
@@ -58,8 +59,9 @@ def parts(full):
     out += [Part("sim-" + s, 600 if full else 120, r"seeds 1 to %s: %s pass, 0 broken, 0 do not count" % (seeds, seeds), PY, sim + "/run.py", s, "--seeds", seeds, "--jobs", "1")
             for s in run.SCENARIOS]
     out += [Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py", *([] if full else ["--seeds", "2"])),
-            Part("sim-as-lab", 600, r"(?s)(^ok .*){28}", PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
+            Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
             Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", "busy", "query", "sparse"),
+            Part("sim-measure", 300, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5" if full else "1", "--jobs", "1"),
             Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--jobs", "1"),
             Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--jobs", "1"),
             Part("planted-in-models-listed", 30, r"^[1-9]\d* planted mistakes in the models, all listed", PY, planted, "--listed")]
@@ -71,6 +73,7 @@ def parts(full):
     if full:
         out += [Part("sim-new-seeds-" + s, 3000, r"0 broken, 0 do not count", PY, sim + "/run.py", s, "--first", str(day * 1000), "--seeds", "1000", "--jobs", "1")
                 for s in run.SCENARIOS]
+        out.append(Part("sim-economics", 1800, r"rules broken: none", PY, sim + "/economics.py", "--quick", "--seeds", "1", "--jobs", "1"))
         out.append(Part("sim-scale-wakes", 900, r"all limits hold", PY, sim + "/scale.py", "wakes"))
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
@@ -104,10 +107,11 @@ def run_part(p, logs=LOGS):
         return "FAILED", took, "did not end within %d s, see %s" % (p.seconds, os.path.relpath(log, ROOT))
     if code:
         return "FAILED", took, "exit %d: %s, see %s" % (code, lines[-1].strip()[:90] if lines else "no output", os.path.relpath(log, ROOT))
-    found = re.search(p.proof, text, re.M)
-    if not found:
+    proof, times = p.proof if isinstance(p.proof, tuple) else (p.proof, None)
+    found = list(re.finditer(proof, text, re.M))
+    if not found or times and len(found) != times:
         return "FAILED", took, "ended well, but nothing shows that it did its work, see %s" % os.path.relpath(log, ROOT)
-    return "ok", took, found.group(0).splitlines()[-1].strip()[:90]
+    return "ok", took, (found[0].group(0).splitlines()[-1].strip() if not times else "%d lines as they must be" % times)[:90]
 
 
 RUNNING = set()

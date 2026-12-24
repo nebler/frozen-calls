@@ -36,6 +36,11 @@ class Gate(unittest.TestCase):
         self.assertFalse(good, text)
         self.assertIn("nothing shows", text)
 
+    def test_a_part_with_a_row_too_few(self):
+        rows = python("print('| 0 | 0 | x\\n' * 26 + '| 0 | 1 | x\\n')")
+        self.assertFalse(self.gate(Part("rows", 20, (r"^\| 0 \| 0 .*$", 27), *rows))[0])
+        self.assertTrue(self.gate(Part("rows", 20, (r"^\| 0 \| 0 .*$", 26), *rows))[0])
+
     def test_a_part_that_hangs_ends_with_its_children(self):
         with tempfile.TemporaryDirectory() as d:
             mark = os.path.join(d, "alive")
