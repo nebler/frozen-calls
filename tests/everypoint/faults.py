@@ -4,7 +4,7 @@
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
-import os, random, sqlite3, struct, subprocess, sys, tempfile, time
+import collections, os, random, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
 
@@ -413,6 +413,28 @@ def an_actor_that_ends_while_it_starts(a):
     for n in range(1, 40):
         a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(END=n, FROZEN_PAGE=1); wrong += after_a_fault(a, code, f"end at {n} of a start")
     return wrong
+
+
+@test
+def the_wall_itself_fails(a):
+    # The machine under the computers fails, not the call. Nobody is told that the actor crashed, no failure is recorded,
+    # and what was saved goes on: at once, or after a restart when it keeps failing.
+    def sweep(times):
+        wrong = []; heard = collections.Counter(); n = 2 # 1 starts the computers, 2 asks the image about itself
+        while True:
+            n += 1; a.clean(); code = a.run(CALLS, WALL=f"{n}:{times}")
+            if not any(l.startswith("fault") for l in a.log): break
+            heard.update(h.split(" ", 2)[2] if h.startswith("error") else h.split()[0] for h in a.heard)
+            wrong += after_a_fault(a, code, f"run {n}, {times} times")
+        return wrong, n - 3, heard
+    wrong, n, heard = sweep(1)
+    if n < 10 or set(heard) != {"ok", "wall.not_saved"}: wrong.append(f"once: {n} runs, heard {dict(heard)}")
+    more, n, heard = sweep(12)
+    if n < 10 or "wall.unknown" not in heard: wrong.append(f"12 times: {n} runs, heard {dict(heard)}")
+    # Without saving, nobody can say what was written.
+    a.clean(); a.run("ask:100", image="probe", DURABLE=None, WALL=4)
+    if a.heard != ["error 100 wall.unknown"]: wrong.append(f"not saved: heard {a.heard}")
+    return wrong + more
 
 
 def left(a):

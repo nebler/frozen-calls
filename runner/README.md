@@ -40,8 +40,8 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 
 | Error | Meaning |
 |---|---|
-| `wall.not_saved` | the storage failed, and nothing of this call was written |
-| `wall.unknown` | the storage does not answer, or this server is stopping. The call may still finish, here or elsewhere |
+| `wall.not_saved` | the storage or the call's computer failed, and nothing of this call was written |
+| `wall.unknown` | the storage or the computers keep failing, or this server is stopping. The call may still finish, here or elsewhere |
 | `wall.lost` | what was saved about the call is gone or damaged |
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
 

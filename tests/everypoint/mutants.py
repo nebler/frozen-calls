@@ -59,6 +59,8 @@ MUTANTS = [
     ("a busy call holds its actor", "runner/dispatch.c", "if (!k->a->leaving || ", "if (1 || ", [F, "does not hold"]),
     ("one waiting call sends all away", "runner/dispatch.c", "a->resting == a->calls)", "a->resting)", [F, "does not hold"]),
     ("waits for Rivet for ever", "runner/server.c", "now() - since > set.leave_ns", "0", [F, "without rivet"]),
+    ("a failed wall is a crash", "runner/wall.c", "} else if (e == -2 || e == -3) {", "} else if (0) {", [F, "wall itself"]),
+    ("a failed wall ends a saved call", "runner/dispatch.c", "fprintf(stderr, \"one: a computer failed (%d); its call is %s\\n\", k->c.why, k->saved ? \"continued\" : \"refused\");", "if (k->saved) { fail(k, S(\"wall\"), S(\"failed\"), S(\"\")); return; }", [F, "wall itself"]),
     ("a busy actor takes every turn", "runner/queue.c", "    if ((a->ready_first = k->next))\n        line_up(a);", "    if ((a->ready_first = k->next)) {\n        a->after = head, head = a;\n        if (!tail) tail = a;\n    }", [F, "go round"]),
     ("requests do not give way", "runner/dispatch.c", "if (asked == 64)", "if (0)", [F, "many requests"]),
     ("only the first page is read", "runner/dispatch.c", "    return q->row_count < set.page;", "    return 1;", [F, "pages"]),

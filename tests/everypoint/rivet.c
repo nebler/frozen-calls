@@ -12,6 +12,7 @@
 //   cut
 //                  off. "early": it was ready to go while the storage still owed it an answer
 //   DEAF=1         Rivet never says that serving has ended
+//   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
@@ -35,6 +36,17 @@ static long moment, die, end_at, leave_at, clock_ns;
 static long told_at, tell_done, tell_abort, grace_end;
 static int must_end;
 static int notx;
+int hv_vcpu_run(uint64_t);
+int test_run(uint64_t c) {
+    static long runs, first, last;
+    if (!runs++ && getenv("WALL"))
+        last = sscanf(getenv("WALL"), "%ld:%ld", &first, &last) == 2 ? first + last : first + 1;
+    if (runs < first || runs >= last)
+        return hv_vcpu_run(c);
+    if (lg)
+        fprintf(lg, "fault the wall\n"), fflush(lg);
+    return 1;
+}
 static void point(void) {
     if (++moment == die)
         _exit(137);

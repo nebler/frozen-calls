@@ -156,6 +156,21 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     }
 }
+// The machine under the computer failed. What the call has saved is still right, so it goes on from there. When that
+// fails again and again, `next_step` gives up as it does for the storage: the call stays saved.
+static void broken(struct call *k) {
+    fprintf(stderr, "one: a computer failed (%d); its call is %s\n", k->c.why, k->saved ? "continued" : "refused");
+    if (k->saved) {
+        k->at = AT_READ_BACK;
+        step(k, EV_BROKEN, 0);
+        return;
+    }
+    if (k->id)
+        tell_error(k, S("wall"), S("not_saved"), S("the call's computer failed: nothing of it was written"));
+    else // without saving nobody knows what it wrote
+        tell_error(k, S("wall"), S("unknown"), S("the call's computer failed: some of it may have been written"));
+    drop(k);
+}
 static void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     frozen(k, 0);
@@ -188,6 +203,10 @@ static void go(struct call *k, const char *in, size_t n) {
             in = ans.p;
             n = ans.n;
             continue;
+        }
+        if (k->c.state == W_BROKEN) {
+            broken(k);
+            return;
         }
         if (k->c.state == W_CRASHED) {
             count.crashed++;
@@ -342,8 +361,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         drop(k);
         return;
     case GIVE_UP:
-        fprintf(stderr, "one: the storage does not answer; the actor stops and its saved calls stay\n");
-        tell_error(k, S("wall"), S("unknown"), S("the storage does not answer: this call may still finish"));
+        fprintf(stderr, "one: the storage or the computers keep failing; the actor stops and its saved calls stay\n");
+        tell_error(k, S("wall"), S("unknown"), S("this server cannot go on with the call: it may still finish"));
         // A start that failed ends the actor by itself.
         if (k->at != AT_LOAD && k->at != AT_WAKE_UP && !a->stopping) {
             a->stopping = 1;
