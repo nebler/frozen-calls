@@ -31,13 +31,24 @@ A state is known only for one life of the actor. A new life starts with `OFF`, w
 ## Why each part is there
 
 - **Before the first save, not after it.** Between the two a server can die. Scenarios `wake-gap`, `guard-late`: the call is stranded. `guard-save`: it is not.
-- **Confirmed, not only sent.** An unconfirmed job is one more thing that can be lost.
+- **Confirmed, not only sent.** An unconfirmed job is one more thing that can be lost. Confirmed is still not enough: see the gap below.
 - **The queue during a removal.** A call can be saved while the job is being removed. If it did not wait, the removal could win and the call would have no alarm. `guard-removed` and `guard-remove` kill the server on both sides of that moment, while second orders arrive.
 - **Ask for the number of saved calls; do not infer it from one call's end.** `guard-early` removes the job when any call ends and strands the others.
 - **The removal needs no life number.** An owner that was replaced cannot remove the job of the next one: Rivet shuts it out (`stale-remove`).
 - **A stop between the last end and the removal** leaves a job without a call. It costs one start: the actor wakes, finds nothing and removes the job.
 - **A repeating job, not one alarm.** One alarm is used up when it fires. If the server dies again before the next save, nothing is left. The repeating job writes its next time before it runs its action.
 - **Not `rk_actor_ctx_set_alarm`.** An actor has one alarm in the engine, and any schedule or job of the actor's own code overwrites it (`wake-clobber`). The engine also stops a busy actor that does not answer such an alarm (`awake-raw`).
+
+## The gap that is left
+
+"Confirmed" in the rule above means: stored in the actor's database. The engine wakes the actor by an alarm of its own, and the message for it leaves the server a little later. A server that dies in between leaves a job that nobody looks at. Ran, with exactly that message lost: every call is stranded, both after a removal (`alarm-lost`) and with an actor's first job (`alarm-lost-first`). It also happens without help (`again`).
+
+A beat of a running job does not have this gap (read, not run): the engine repeats an alarm until the actor acknowledges it, and the acknowledgement is sent after the new alarm.
+
+1. **Move the job, do not remove it.** Calling `rk_cron_every` again with the same name and a longer interval leaves the engine an alarm at every moment, so a lost message costs time, not the call (`alarm-lost-keep`). The price: an idle actor is started once per long interval. It does not help an actor's first job, nor the first one after a removal. Do not remove the job soon after the last call; each removal opens the gap once.
+2. **Wait until the engine has the alarm.** This closes it, for the first job too (inferred, not run). The engine acknowledges each event of an actor after it has stored it, and Rivet's library can wait for that: `wait_for_events_acked` in `envoy-client`. The C header does not have it. As it is, it waits until no event of any actor on the server is open, which on a busy server may take long; the wait should be for one actor's events.
+
+Until 2 exists: 1, and say openly that the first call of an actor can be stranded until somebody asks, if its server dies within a fraction of a second.
 
 ## What it costs
 

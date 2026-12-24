@@ -381,6 +381,34 @@ def overlap(how, hold=None, seed=1, n=24, watch=32, around=(-0.02, 0.05)):
     return go
 
 
+def alarm_lost(how, lose=True, n=8, first=False):
+    """The same gap as in `overlap`, without luck. The first orders are done and every job is removed. Then the messages that tell the
+    engine of a new alarm are lost on the way, second orders are saved, and the server is killed while they wait. `first`: the actors
+    are new, and it is their first alarm that is lost."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=30, expect=["a stop during a call"], guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        a = await Server(l, "A", port=w.port, **waking(how)).ready()
+        if not first: await asyncio.gather(*(l.order(k, f"o-{k}-1", 500) for k in keys))
+        for k in keys if not first else []:
+            if not await l.h.until("job_removed", 15, key=f'["{l.name}-{k}"]'): raise RuntimeError("a job was not removed")
+        await asyncio.sleep(0.5)
+        w.lose = lose
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+        await asyncio.sleep(0.5)    # far longer than the message needs
+        if w.lost != (n if lose else 0): raise RuntimeError(f"{w.lost} alarms were lost")
+        a.fault("stop")
+        await Server(l, "A2", **waking(how)).ready()
+        await asyncio.sleep(32)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys, job_ms(how))
+    return go
+
+
 def idle(how, watch=100):
     """One order, nothing fails, and then nobody asks for anything. How often is the actor woken for nothing?"""
     async def go(l):
@@ -435,6 +463,10 @@ SCENARIOS = {
     # killed at the first or second save after the job was removed and set again: has the engine got the new alarm?
     **{f"again{i}": (FAST, overlap("own:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "any") for i in range(8)},
     **{f"again-keep{i}": (FAST, overlap("own-keep:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "pass") for i in range(8)},
+    # the same without luck: exactly the new alarm is lost
+    "alarm-lost": (FAST, alarm_lost("own:5000"), "A1"), "alarm-lost-keep": (FAST, alarm_lost("own-keep:5000"), "pass"),
+    "alarm-lost-first": (FAST, alarm_lost("own:5000", first=True), "A1"), "alarm-lost-first-keep": (FAST, alarm_lost("own-keep:5000", first=True), "A1"),
+    "alarm-arrives": (FAST, alarm_lost("own:5000", lose=False), "pass"),
     "guard-early": (FAST, overlap("own-early:5000"), "A1"), "guard-late": (FAST, wake("own-late:5000", gap="after_commit:9:kill", n=16), "A1"),
     "idle-ships": (FAST, idle(None, 130), "pass"), "idle-guard": (FAST, idle("own:5000"), "pass"), "idle-cron5": (FAST, idle("cron:5000"), "pass"), "idle-cron45": (FAST, idle("cron:45000"), "pass"),
     **{f"long-{i}": (FAST, long_wait(f"own:{i}000"), "pass") for i in (5, 15, 45)},

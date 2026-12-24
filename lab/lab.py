@@ -130,7 +130,8 @@ class Wire:
     """A network between a server and the engine that can be cut. While it is cut nothing passes and nobody is told;
     what was sent meanwhile arrives when it is healed. With `catch` it instead holds back one message, the first WebSocket frame
     from the server to the engine that contains these bytes; everything else passes. `let_go` sends it on, and what the engine
-    then says is noted as `engine_said`."""
+    then says is noted as `engine_said`. With `lose` set to True it drops every message that gives the engine an actor's new alarm;
+    the server is not told, which is what happens when it dies before the message has left."""
     def frames(self, buf):
         """Cuts whole WebSocket frames off the front of `buf`: (bytes, content without its mask)."""
         while len(buf) >= 2:
@@ -158,6 +159,9 @@ class Wire:
                         for i in range(len(body) - 7) if len(body) < 24 else ():
                             t = int.from_bytes(body[i:i + 8], "little")
                             if abs(t - time.time() * 1000) < 86400000: self.h.write("engine_time", ms=t, ahead_ms=round(t - time.time() * 1000, 1), size=len(body), at=i); break
+                    # an event of one actor that ends in "there is an alarm" and its time, one to twenty seconds ahead
+                    if up and self.lose and 9 < len(body) < 200 and body[-9] == 1 and 1000 < int.from_bytes(body[-8:], "little") - time.time() * 1000 < 20000:
+                        self.lost += 1; self.h.write("alarm_lost", size=len(body), in_ms=round(int.from_bytes(body[-8:], "little") - time.time() * 1000)); continue
                     if up and self.catch and self.catch in body and not self.caught:
                         self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
                     if not up and self.listen and len(body) > 8:
@@ -174,7 +178,8 @@ class Wire:
         self.listen = 12
         if not w.is_closing(): w.write(raw)
 
-    async def start(self, lab, to, catch=None, hear=False):
+    async def start(self, lab, to, catch=None, hear=False, frames=False):
+        self.lose, self.lost = False, 0
         self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
@@ -192,7 +197,7 @@ class Wire:
             await self.open.wait()
             try: r2, w2 = await asyncio.open_connection("127.0.0.1", to)
             except OSError: return w.close()
-            p = self.pump_frames if catch or hear else pump
+            p = self.pump_frames if catch or hear or frames else pump
             await asyncio.gather(p(r, w2, True), p(r2, w, False))
         self.s = await asyncio.start_server(conn, "127.0.0.1", 0)
         self.port = self.s.sockets[0].getsockname()[1]

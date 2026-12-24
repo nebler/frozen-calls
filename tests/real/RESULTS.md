@@ -25,6 +25,37 @@ The takeover times, the engine's refusal of an old owner, and what an old owner 
 - (Inferred from the source) the first save could be confirmed early if its transaction began before the background commit. The caller would not be misled, because its answer waits. Something the call has sent outside after that save would be: a request to another actor should wait for more than the first confirmation, or carry a number that survives a repetition.
 - The lab allows the loss of a start on which nothing was saved, and calls the loss of a confirmed save broken (rule L4 in `lab/judge.py`; planted, it is noticed).
 
+**A confirmed job is not yet an alarm in the engine, and a kill in between strands the call.** Rivet confirms `rk_cron_every` when the job is in the actor's database. The message that tells the engine of the alarm is only queued then (read: `schedule.rs`, "the acknowledgement does not mean the engine received the alarm"). If the server dies before the engine has it, nobody wakes the actor.
+
+| Ran | Calls stranded |
+|---|---|
+| `alarm-lost`: the job was removed, a new order sets it again, exactly that message is lost, kill (two runs) | **8 of 8** in each |
+| `alarm-lost-first`: the same with the first job of a new actor | **8 of 8** |
+| `alarm-arrives`: the same kill, nothing lost (two runs) | none |
+| `alarm-lost-keep`: the job is moved to every 12 s instead of removed, then as in the first row (two runs) | none |
+| `alarm-lost-first-keep`: that remedy, a new actor | **8 of 8**: there is no older alarm to fall back on |
+| `again`: nothing is lost on purpose, killed at a save 5 to 105 ms after the job was confirmed again | first round 6 of 22 actors, second round 0 of 34 |
+
+- The two rounds of `again` differ more than chance allows, and we do not know why (the load of the Mac is a guess). So there is no rate to quote, only that it happens without help. In the second round the unchanged server did as well as the one with the remedy: `again-keep` alone proves nothing, `alarm-lost` does.
+- A confirmed save after the job does not prove that the engine has the alarm. One stranded call had its save confirmed 14 ms before the kill.
+- What to do about it: [lab/wake-up.md](../../lab/wake-up.md), "The gap that is left".
+
+**Stopped again just after the second server wrote `woke`** (`second-stop1` to `3` killed, `second-pause` paused): the calls go on in the next life without a visit.
+
+**A server whose clock is wrong** (`clock-*`; only the server and Rivet's library in it see the wrong time, the engine does not):
+
+| Clock of the server | What happened |
+|---|---|
+| right | a wait of 30 s took 30.0 s; back 14.6 s after the kill |
+| 20 s ahead, and the next server's is right | a wait of 5 s took 25 s |
+| 20 s behind, and the next server's is right | a wait of 60 s took 40 s |
+| 40 s ahead, the job left behind | back after 43.8 s: the alarm carries the server's time and fires on the engine's |
+| 40 s behind, the job left behind | a wait of 30 s took 19.9 s; back after 15.9 s. No storm of messages: 30 to 60 bytes in 4 s |
+
+**A server can learn the engine's time, but not through the C header.** The engine sends its time in milliseconds with every ping, every 3.0 s here, and it was right to about 1 ms (`engine-time`, read off the wire). Rivet's library only echoes it. Without a change to the library there is the `date:` header of `/health`, in whole seconds.
+
+**Five calls that ended twice in an earlier run were a mistake of the lab.** It created its journal table and the trigger on it at the same time, Rivet carried out the trigger first, and it failed; the row of the ended call was then not deleted, and the next life ended it again. All of them had that failed statement; none of 301 calls without it ended twice. Corrected. Since then a second end cannot hide: rule L5 in `lab/judge.py` compares the ends that the servers saw confirmed, and it notices a planted one.
+
 **Another answer that means "perhaps":** Rivet's `ups.consumer_closed`, "the consumer closed without replying; the operation may have executed". It came once, when an order arrived within milliseconds of a kill. Callers must treat it like `request_outcome_unknown`.
 
 24 December 2026. Rivet engine 3.1.4 (the downloaded program), kit commit `cfa0e60`, Blood 0.0.19 images, macOS 26.6.1, one busy Mac. Commands: `lab/all.sh`, and for section 5 `python3 tests/real/run.py 'run-wake*'` with a patched library. **ran** unless it says **read** or **inferred**. The times come from a machine doing other work: they show the size, they are not benchmarks. "7 s" and "40 s" are `node_lost_threshold`; 40 s is the default, `start-engine.sh` sets 7 s.
