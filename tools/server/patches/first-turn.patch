@@ -1,0 +1,13 @@
+--- a/runner/server.c
++++ b/runner/server.c
+@@ -606,7 +606,9 @@
+     OK(rk_registry_new(rt, cq, &reg, 0));
+     static struct comp d;
+     u three = 3;
+-    wall_step(&d, (char *)&three, 8);
++    do // a busy machine can end the turn before the answer
++        wall_step(&d, (char *)&three, 8);
++    while (d.state == W_PREEMPTED);
+     if (d.state != W_DONE) {
+         fprintf(stderr, "the image does not describe itself\n");
+         return 1;

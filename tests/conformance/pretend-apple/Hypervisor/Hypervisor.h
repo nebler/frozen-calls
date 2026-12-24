@@ -15,7 +15,7 @@ static inline uint64_t clock_gettime_nsec_np(clockid_t c) {
 }
 typedef int32_t hv_return_t;
 typedef uint64_t hv_vcpu_t;
-typedef uint8_t hv_simd_fp_uchar16_t __attribute__((ext_vector_type(16)));
+typedef uint8_t hv_simd_fp_uchar16_t __attribute__((vector_size(16)));
 typedef enum { HV_REG_X0, HV_REG_PC = 31, HV_REG_FPCR, HV_REG_FPSR, HV_REG_CPSR } hv_reg_t;
 typedef enum { HV_SIMD_FP_REG_Q0 } hv_simd_fp_reg_t;
 typedef enum {
