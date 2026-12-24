@@ -2,7 +2,8 @@
 namespace careless
 
 /// `after` writes happen, then the call fails: `how` is "bug" (a division by zero), "refuse" (an error of the author) or
-/// "endless" (it computes without end). Any other word: it does not fail.
+/// "endless" (it computes without end). "measure": it fails if the clock says that its wait was shorter than asked. Any other
+/// word: it does not fail.
 @derive(std.Json)
 pub struct Job { pub text: str, pub wait_ms: i64, pub after: u64, pub how: str }
 
@@ -36,6 +37,7 @@ fn go_wrong(how: str, zero: u64) -> u64 fails { rivet.Error } {
 pub layer CarelessLive: Careless needs { rivet.Sql, std.sys.Clock } {
     fn work(input: Job) -> Done fails { rivet.Error } {
         let total: u64 = 0
+        let began = std.sys.Clock.now()
         for i in 0u64..3u64 {
             if i == input.after { total += go_wrong(input.how, i - input.after)? }
             let row: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, ${i}) RETURNING step AS n".one()?
@@ -43,6 +45,9 @@ pub layer CarelessLive: Careless needs { rivet.Sql, std.sys.Clock } {
             if i == 0 { std.sys.Clock.sleep(std.time.millis(input.wait_ms)) }
         }
         if input.after == 3 { total += go_wrong(input.how, input.after - 3)? }
+        if input.how == "measure" && std.sys.Clock.now() < began + input.wait_ms.to_u64() * 1_000_000 {
+            fail rivet.Error { group: "user", code: "time_lost", message: "the clock went back" }
+        }
         Done { text: input.text.clone(), total }
     }
 }

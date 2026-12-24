@@ -10,6 +10,7 @@
 //                 lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time
+//   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define rk_cq_wait base_cq_wait
 #define rk_reply_unit base_reply_unit
@@ -20,6 +21,7 @@
 #define rk_error_code base_error_code
 #define rk_error_message base_error_message
 #include "../everypoint/rivet.c"
+int sqlite3_close(sqlite3 *);
 #undef rk_cq_wait
 #undef rk_reply_unit
 #undef rk_reply_bytes
@@ -291,7 +293,7 @@ void rk_buffer_free(struct rk_buffer *b) {}
 // ---- Rivet's repeating jobs. A confirmed job is known to the engine only a moment later: when the next request to the
 // database is worked off, or when time passes (tests/real/RESULTS.md: "confirmed is not yet known to the engine").
 enum { JOB = 10, NOJOB };
-static int fresh_job;
+static int fresh_job = 1; // a starting actor tells the engine its saved schedule again
 rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool h, int64_t mh, uint64_t u, rk_error **e) {
     rk_sql_value v[3] = {{.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)name.ptr, name.len}}, {.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)action.ptr, action.len}}, {.kind = RK_SQL_INTEGER, .integer = ms}};
     if (ms < 5000) return 1; // Rivet's shortest interval
@@ -311,7 +313,7 @@ static int job(struct op *o) {
     char q[400];
     if (!use) return 0;
     if (o->what == NOJOB || nojobs) snprintf(q, sizeof q, "DELETE FROM _sim_jobs WHERE name = '%s'", (char *)o->v[0].bytes.ptr);
-    else snprintf(q, sizeof q, "INSERT OR REPLACE INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0)", (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
+    else snprintf(q, sizeof q, "INSERT INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0) ON CONFLICT (name) DO UPDATE SET action = excluded.action, every = excluded.every, next = excluded.next" /* an alarm that the engine knows stays until the new one replaces it */, (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
     if (o->what == JOB) fresh_job = 1;
     return sqlite3_exec(db, q, 0, 0, 0);
 }
@@ -346,6 +348,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 return 0;
             }
         return base_cq_wait(r, q, c, cap, ms, n, id, e);
+    }
+    static int meddled;
+    if (getenv("MEDDLE") && !meddled && phase >= SEND && !open_tx && moment >= atol(getenv("MEDDLE"))) {
+        sqlite3 *other; // its own connection, as another server has: the triggers of this one do not see it
+        meddled = 1;
+        must(!sqlite3_open(getenv("DB"), &other) && !sqlite3_exec(other, getenv("MEDDLE_SQL"), 0, 0, 0), "MEDDLE_SQL"), sqlite3_close(other);
     }
     static long long limit;
     static int ticking;

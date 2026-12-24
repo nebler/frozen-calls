@@ -152,7 +152,7 @@ static struct call *computer(struct actor *a, struct kept *e) { // from its save
     u what = rn(&r);
     k->c.cpu = rn(&r);
     u n = rn(&r);
-    if (what != P_START) { // its size was checked with the row
+    if (what != P_START) { // the seal covers its size
         k->c.n = k->c.cap = n, k->c.c = malloc(n * sizeof(struct chg) + 1), memcpy(k->c.c, r.p + r.at, n * sizeof(struct chg));
         r.at += n * sizeof(struct chg), k->c.state = W_DOOR, resumed++;
     }
@@ -167,17 +167,6 @@ static void place(struct buf *b, struct call *k, int what, const struct buf *mor
     num(b, wall_image), num(b, what), num(b, k ? k->c.cpu : 0), num(b, k ? k->c.n : 0);
     if (k) raw(b, k->c.c, k->c.n * sizeof(struct chg));
     txt(b, more ? more->p : 0, more ? more->n : 0);
-}
-static int place_ok(struct buf *b) {
-    struct rd r = {b->p, 0, b->n};
-    if (b->n < 40 || rn(&r) != wall_image) return 0;
-    u what = rn(&r);
-    rn(&r);
-    u n = rn(&r);
-    if (what > P_START || n > (r.n - r.at) / sizeof(struct chg)) return 0;
-    r.at += n * sizeof(struct chg);
-    u m = rn(&r);
-    return m == r.n - r.at;
 }
 
 // ---- rows
@@ -206,7 +195,7 @@ static struct row known(struct table *t, struct kept *e, char input[65]) {
     *input = 0;
     if (l->text[C_INPUT].n == 32) hex((uint8_t *)l->text[C_INPUT].p, input);
     if (s == ROW_FORGOTTEN) r.state = FORGOTTEN;
-    else if (!line_whole(l) || (built && s == ROW_OPEN && !place_ok(&l->text[C_PLACE]))) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
+    else if (!line_whole(l)) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
     else if (s == ROW_ANSWERED) r.state = ENDED, r.value = "v";
     else if (s == ROW_FAILED) r.state = ENDED, r.fault = "f";
     else r.state = l->n[C_DUE] ? WAITING : OPEN;
