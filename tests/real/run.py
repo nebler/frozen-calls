@@ -108,6 +108,65 @@ def reply_first():
     return go
 
 
+def stale_remove(how, b_wakes="guard:5000"):
+    """A has no saved call left and stands still just before it removes its job. B takes the actor over, saves a call of its own and
+    has set the job again. Then A goes on and removes. Does B's job survive? The proof: B is killed, and its call must go on in C
+    without a visit. With `guard-early` B removes its own job by mistake, and the call must be stranded (the control)."""
+    async def go(l):
+        l.plan(end_s=30, expect=["pause", "a stop during a call"] + (["a call continued by another life"] if b_wakes == "guard:5000" else []))
+        a = await Server(l, "A", LAB_WAKE="guard:5000", LAB_HOLD=f"before_remove:1:{how}").ready()
+        if how == "stuck": await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))
+        await l.order("k", "o-1", 300)
+        f = await l.h.until("fault", 15, server="A")
+        if not f: raise RuntimeError("A never came to the removal")
+        b = await Server(l, "B", LAB_WAKE=b_wakes).ready()
+        if how == "stuck":
+            await asyncio.sleep(3)
+            l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{f['actor']}/reschedule?namespace=default", {}))
+        await l.visit("k", 90)
+        late = asyncio.create_task(l.order("k", "o-2", 25000, limit=60))
+        if not await l.h.until("waiting", 20, call="o-2", server="B"): raise RuntimeError("B never saved its call")
+        if b_wakes != "guard:5000":
+            await l.order("k", "o-3", 300)
+            await l.h.until("job_removed", 10, server="B")
+        a.fault("go" if how == "stuck" else "heal")
+        if not await l.h.until("job_removed", 20, server="A"): raise RuntimeError("A's removal was never answered")
+        await asyncio.sleep(3)
+        l.h.write("jobs", rows=await l.sql("k", "SELECT event_id, interval_ms FROM _rivet_schedule_events"))
+        a.fault("stop")
+        b.fault("stop")
+        await Server(l, "C", LAB_WAKE="guard:5000").ready()
+        await asyncio.sleep(35)
+        l.h.write("watch_over", keys=["k"], visited=None)
+        await late
+        await l.collect(["k"])
+    return go
+
+
+def false_failure(seconds, how="stop"):
+    """A loses its actor just before the last commit and comes back after `seconds`, perhaps while its caller is still there. A then
+    says "failed", but B finishes the call. The server's word breaks A5 (nothing was committed), and if it gets through, A7.
+    stop: A is paused. stuck: only A's own thread hangs, Rivet's go on, and the actor is moved by hand."""
+    async def go(l):
+        l.plan(end_s=20, strict=["A5"], expect=["pause"])
+        a = await Server(l, "A", LAB_HOLD=f"before_commit:2:{how}").ready()
+        if how == "stuck": await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))
+        job = asyncio.create_task(l.order("k", "o-1", 500, limit=60))
+        f = await l.h.until("fault", 15, server="A")
+        if not f: raise RuntimeError("A never reached the point")
+        await Server(l, "B").ready()
+        if how == "stuck":
+            await asyncio.sleep(3)
+            l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{f['actor']}/reschedule?namespace=default", {}))
+        await asyncio.sleep(seconds)
+        a.fault("go" if how == "stuck" else "heal")
+        await job
+        await l.visit("k", 90)
+        await asyncio.sleep(21)
+        await l.collect(["k"])
+    return go
+
+
 def refused(move=True):
     """The engine's own answer to an old owner. A's last commit is held back on the wire, so that nothing in A can stop it.
     B takes the actor over and finishes the call; then the engine gets A's commit. Without the move it must be accepted."""
@@ -298,6 +357,11 @@ SCENARIOS = {
     "idle-guard": (FAST, idle("guard:5000"), "pass"), "idle-cron5": (FAST, idle("cron:5000"), "pass"), "idle-cron45": (FAST, idle("cron:45000"), "pass"),
     **{f"long-{i}": (FAST, long_wait(f"guard:{i}000"), "pass") for i in (5, 15, 45)},
     "reply-first": (FAST, reply_first(), "A5"),    # today's runner answers first and stores the end of the call after that
+    "stale-remove": (FAST, stale_remove("stop"), "pass"), "stale-remove-stuck": (FAST, stale_remove("stuck"), "pass"),
+    "stale-remove-control": (FAST, stale_remove("stop", "guard-early:5000"), "A1"),
+    # today's server says "failed" for a call that goes on; for some moments the gateway hides it from the caller
+    **{f"false-failure{i}": (FAST, false_failure(i), "A5 or A7") for i in (7, 10, 13)},
+    **{f"false-failure-moved{i}": (FAST, false_failure(i, "stuck"), "A5 or A7") for i in (3, 6, 7.5, 9, 12)},
     "owner-back": (FAST, owner("before_commit:2:stop", takeover=False, hung=35), "pass"), "refused": (FAST, refused(), "pass"), "refused-not": (FAST, refused(False), "pass"),
     "leave": (FAST, leave(), "A1"), "leave-whole": (FAST, leave(LAB_LEAVE="whole"), "pass"),    # the first: today's runner leaves too early
     "leave-killed": (FAST, leave("stop", LAB_LEAVE="whole", LAB_WAKE="guard:5000"), "pass"), "leave-hung": (FAST, leave("pause", after=45, LAB_LEAVE="whole", LAB_WAKE="guard:5000"), "pass"),
@@ -317,7 +381,7 @@ def report(folder, names):
     for n in names:
         said, why, known = judge.verdict(f"{folder}/{n}.jsonl")
         want = ALL[n][2]
-        ok = said == want or want == "any" and all(w.startswith("A1") for w in why) or (said == "broken" and all(w.startswith(want) for w in why))
+        ok = said == want or want == "A5 or A7" and said == "broken" and all(w[:2] in ("A5", "A7") for w in why) or want == "any" and all(w.startswith("A1") for w in why) or (said == "broken" and all(w.startswith(want) for w in why))
         fine &= ok; seen += known; ticks = judge.wakes(f"{folder}/{n}.jsonl")
         t = judge.times(f"{folder}/{n}.jsonl")
         print(f"{'ok ' if ok else 'BAD'} {n:24} {said:15} expected {want:5}" + (f" fault to start elsewhere {t[0]:.1f} to {t[-1]:.1f} s" if t else "") + ticks)

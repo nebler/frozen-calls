@@ -30,6 +30,7 @@ A state is known only for one life of the actor. A new life starts with `OFF`, w
 - **Confirmed, not only sent.** An unconfirmed job is one more thing that can be lost.
 - **The queue during a removal.** A call can be saved while the job is being removed. If it did not wait, the removal could win and the call would have no alarm. `guard-removed` and `guard-remove` kill the server on both sides of that moment, while second orders arrive.
 - **Ask for the number of saved calls; do not infer it from one call's end.** `guard-early` removes the job when any call ends and strands the others.
+- **The removal needs no life number.** An owner that was replaced cannot remove the job of the next one: Rivet shuts it out (`stale-remove`).
 - **A stop between the last end and the removal** leaves a job without a call. It costs one start: the actor wakes, finds nothing and removes the job.
 - **A repeating job, not one alarm.** One alarm is used up when it fires. If the server dies again before the next save, nothing is left. The repeating job writes its next time before it runs its action.
 - **Not `rk_actor_ctx_set_alarm`.** An actor has one alarm in the engine, and any schedule or job of the actor's own code overwrites it (`wake-clobber`). The engine also stops a busy actor that does not answer such an alarm (`awake-raw`).

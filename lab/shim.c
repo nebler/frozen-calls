@@ -104,6 +104,7 @@ static void reach(const char *point, struct actor *a, struct call *c) {
         char *h = getenv("LAB_HOLD");
         if (h && sscanf(h, "%39[^:]:%d:%19s", at, &left, how) != 3) abort();
     }
+    if (a && strstr(a->key, "-load")) return;    // actors that are only there to fill a server
     if (!left || strcmp(at, point) || !strcmp(c->number, "visit") || --left) return;
     say("fault", a, c, "\"fault\":\"%s\",\"point\":\"%s\"", how, point);
     if (!strcmp(how, "kill")) kill(getpid(), SIGKILL);
