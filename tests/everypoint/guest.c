@@ -80,6 +80,56 @@ static int is(const char *p, u n, const char *w) {
             return 0;
     return 1;
 }
+// One action in three builds (A, B, C): other local variables in other places, other words, another reply. The numbers
+// after the waits come only from local variables, so a call that goes on in the wrong build cannot get them right.
+#ifndef BUILD
+#define BUILD 1
+#endif
+static void note_number(const char *what, u v) {
+    static char line[60];
+    u n = strlen(what), k = 20;
+    memcpy(line, what, n);
+    do
+        line[n + --k] = '0' + v % 10;
+    while (v /= 10);
+    memcpy(line + n, line + n + k, 20 - k), line[n + 20 - k] = 0;
+    note(line, 0);
+}
+static u tale(u v) {
+#if BUILD == 1
+    volatile u first = v, sum = 1;
+    note_number("A0 ", first);
+    for (volatile u i = 1; i < 3; i++) {
+        wait_(first * 1000000);
+        sum = sum * 10 + first % 7 + i;
+        note_number(i == 1 ? "A1 " : "A2 ", sum);
+    }
+    return sum;
+#elif BUILD == 2
+    volatile u many[300];
+    for (int i = 0; i < 300; i++)
+        many[i] = v + i;
+    note_number("B0 ", many[0]);
+    wait_(many[0] * 1000000);
+    volatile u all = 0;
+    for (int i = 0; i < 300; i++)
+        all += many[i];
+    note_number("B1 ", all);
+    wait_(many[0] * 1000000);
+    note_number("B2 ", all + many[299]);
+    return all;
+#else
+    volatile char word[24] = "xyz";
+    volatile double half = v / 2.0;
+    note_number("C0 ", v);
+    for (volatile int left = 2; left; left--) {
+        wait_((u)(half * 2) * 1000000);
+        half += word[left], word[left]++;
+        note_number(left == 2 ? "C1 " : "C2 ", (u)(half * 4));
+    }
+    return (u)(half * 4) + word[1];
+#endif
+}
 u cell_call(const char *in, u n, char *out, u cap) {
     u kind, len;
     memcpy(&kind, in, 8);
@@ -158,6 +208,11 @@ u cell_call(const char *in, u n, char *out, u cap) {
             note_error();
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "tale")) {
+        v = tale(v);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = '@' + BUILD, num(v);
+        return at;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

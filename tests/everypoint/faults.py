@@ -23,7 +23,7 @@ class Actor:
 
     def run(self, calls="", image="waiter", program="everypoint-checked", may_miss=False, **env):
         """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
-        if image == "probe": env.setdefault("ACTOR", "probe")
+        if image.startswith("probe"): env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
         p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
@@ -590,6 +590,38 @@ def saved_calls_are_read_in_pages(a):
         a.clean(); a.run(",".join("order:" + n_ for n_ in names), KILL=90)
         code = a.run(FROZEN_PAGE=2, FAIL=f"load:{n}:before")
         if code or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"page {n} fails once: exit {code}")
+    return wrong
+
+
+# What `tale:200` writes and answers in each of three builds of one actor. The numbers after a wait come from local variables.
+TALES = {"probe": (["A0 200", "A1 15", "A2 156"], b"A", 156), "probe-b": (["B0 200", "B1 104850", "B2 105349"], b"B", 104850), "probe-c": (["C0 200", "C1 888", "C2 1372"], b"C", 1494)}
+
+
+def told(a): return [w for w, in a.rows("SELECT what FROM log ORDER BY id")]
+
+
+@test
+def three_builds_tell_different_tales(a):
+    wrong = []
+    for build, (lines, letter, value) in TALES.items():
+        a.clean(); code = a.run("tale:200", image=build); reply = open(a.folder + "/log.0", "rb").read()
+        if code or told(a) != lines or reply != letter + value.to_bytes(8, "little"): wrong.append(f"{build}: exit {code}, {told(a)}, {reply}")
+    return wrong
+
+
+@test
+def a_saved_call_waits_for_its_own_build(a):
+    # Without a store of images: another build says so, leaves the call alone and serves its own. The right one finishes it.
+    wrong = []
+    a.run("tale:200", image="probe", KILL=20); saved = a.rows("SELECT * FROM _frozen"); begun = told(a)
+    assert len(saved) == 1 and begun and begun != TALES["probe"][0], (saved, begun)
+    code = a.run("_frozen:x,tale:200", image="probe-b")
+    if code or a.rows("SELECT * FROM _frozen") != saved: wrong.append(f"B touched a call of A: exit {code}")
+    if "other_build" not in a.err: wrong.append("B skipped a call of A in silence")
+    if told(a) != begun + TALES["probe-b"][0]: wrong.append(f"after B: {told(a)}")
+    if not a.rows("SELECT 1 FROM _job"): wrong.append("nothing wakes the actor any more")
+    code = a.run(image="probe")
+    if code or sorted(told(a)) != sorted(TALES["probe"][0] + TALES["probe-b"][0]) or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"after A came back: exit {code}, {told(a)}")
     return wrong
 
 
