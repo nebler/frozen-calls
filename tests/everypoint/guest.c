@@ -1,0 +1,170 @@
+// A small actor in C for the inside of a computer, to test the runner with exact sizes and chosen mistakes.
+// It speaks the same requests as packages/inside. Its actions take one number or word as raw text.
+#include <stddef.h>
+#include <stdint.h>
+typedef uint64_t u;
+void *memcpy(void *, const void *, size_t);
+void *memset(void *, int, size_t);
+void *malloc(size_t);
+size_t strlen(const char *);
+u wall_door(const char *ask, size_t n);
+void wall_take(char *out, size_t n);
+int blood_cdylib_last_trap(void) {
+    return 0;
+}
+static char *o; // where the next request or answer is written
+static u at;
+static void num(u v) {
+    memcpy(o + at, &v, 8), at += 8;
+}
+static void txt(const char *p, u n) {
+    num(n), memcpy(o + at, p, n), at += n;
+}
+static void str(const char *p) {
+    txt(p, strlen(p));
+}
+static char *ask, *got;
+static u door(void) { // sends what was written, returns the length of the answer
+    u n = wall_door(ask, at);
+    wall_take(got, n < 70000 ? n : 70000);
+    return n;
+}
+static u gotnum(u i) {
+    u v;
+    memcpy(&v, got + 8 * i, 8);
+    return v;
+}
+// Writes one line into the actor's table. Returns 0, or 1 when the actor is told that it failed.
+static u note(const char *what, u pad) {
+    o = ask, at = 0;
+    num(26), str("INSERT INTO log (what) VALUES (?)"), num(1), num(3), num(strlen(what) + pad);
+    memcpy(o + at, what, strlen(what)), at += strlen(what);
+    memset(o + at, 'x', pad), at += pad;
+    door();
+    return gotnum(0);
+}
+static u sql(const char *q) {
+    o = ask, at = 0;
+    num(26), str(q), num(0);
+    door();
+    return gotnum(0);
+}
+// The error code of the last answer, as a line in the table.
+static void note_error(void) {
+    static char line[200];
+    u g = gotnum(1), c;
+    memcpy(&c, got + 16 + g, 8);
+    if (g + c > 100)
+        g = c = 0;
+    memcpy(line, "told ", 5), memcpy(line + 5, got + 16, g), line[5 + g] = '.';
+    memcpy(line + 6 + g, got + 24 + g, c), line[6 + g + c] = 0;
+    note(line, 0);
+}
+static u wait_(u ns) {
+    o = ask, at = 0;
+    num(27), num(ns);
+    door();
+    return gotnum(0);
+}
+static u ask_clock(u which) {
+    o = ask, at = 0;
+    num(which);
+    door();
+    return gotnum(1);
+}
+static int is(const char *p, u n, const char *w) {
+    if (n != strlen(w))
+        return 0;
+    while (n--)
+        if (p[n] != w[n])
+            return 0;
+    return 1;
+}
+u cell_call(const char *in, u n, char *out, u cap) {
+    u kind, len;
+    memcpy(&kind, in, 8);
+    if (kind != 4) {
+        o = out, at = 0;
+        num(0), num(1), str("probe"), num(30000), num(300000), num(0), num(1);
+        str("CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, what TEXT NOT NULL)"), num(0);
+        return at;
+    }
+    ask = malloc(70000), got = malloc(70000);
+    // kind, actor name, action name, argument, scheduled
+    in += 8;
+    memcpy(&len, in, 8), in += 8 + len;
+    memcpy(&len, in, 8);
+    const char *act = in + 8;
+    u alen = len, v = 0;
+    in += 8 + len;
+    memcpy(&len, in, 8), in += 8;
+    for (u i = 0; i < len && in[i] >= '0' && in[i] <= '9'; i++)
+        v = v * 10 + in[i] - '0';
+    if (is(act, alen, "input")) { // its input came through whole: the answer says how long it was
+        v = 8;
+    } else if (is(act, alen, "ask")) { // a request of exactly v bytes
+        if (note("n", v - 74))
+            note_error();
+        v = 8;
+    } else if (is(act, alen, "read")) { // an answer from the database, as long as the stand-in makes it
+        note("before", 0);
+        if (sql("INSERT INTO log (what) VALUES ('read') RETURNING id"))
+            note_error();
+        v = 8;
+    } else if (is(act, alen, "trap")) {
+        note("before", 0);
+        __builtin_trap();
+    } else if (is(act, alen, "early")) {
+        __builtin_trap();
+    } else if (is(act, alen, "loop")) {
+        note("before", 0);
+        for (;;)
+            __asm__ volatile("");
+    } else if (is(act, alen, "fail")) {
+        note("before", 0);
+        o = out, at = 0;
+        num(1), str("shop"), str("sold_out"), str("nothing left");
+        return at;
+    } else if (is(act, alen, "badsql")) {
+        note("before", 0);
+        if (sql("INSERT INTO nowhere VALUES (1)"))
+            note_error();
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "wait")) { // v is in milliseconds
+        note("before", 0);
+        if (wait_(v * 1000000))
+            note_error();
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "waits")) { // waits without a write before
+        if (wait_(v * 1000000))
+            note_error();
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "clock")) { // the time that passed must not run backwards, also after a restart
+        for (int i = 0; i < 3; i++) {
+            u t = ask_clock(23);
+            wait_(v * 1000000);
+            u d = ask_clock(23) - t;
+            note(d >= v * 1000000 && d < (v + 5000) * 1000000 ? "clock ok" : "clock wrong", 0);
+        }
+        v = 8;
+    } else if (is(act, alen, "swallow")) { // goes on whatever it is told
+        for (int i = 0; i < 3; i++)
+            if (note(i == 0 ? "one" : i == 1 ? "two" : "three", 0))
+                note_error();
+        v = 8;
+    }
+    // An answer of exactly v bytes in the box, or none when it does not fit, as packages/ does it.
+    if (v < 16)
+        v = 16 + 8;
+    if (v > cap)
+        return 0;
+    o = out, at = 0;
+    num(0), num(v - 16);
+    memset(o + at, 'y', v - 16);
+    if (v == 24)
+        num(len);
+    return v;
+}

@@ -33,11 +33,12 @@ static const hv_sys_reg_t SR[] = {
     HV_SYS_REG_PAR_EL1,   HV_SYS_REG_CONTEXTIDR_EL1, HV_SYS_REG_AFSR0_EL1,    HV_SYS_REG_AFSR1_EL1,
     HV_SYS_REG_AMAIR_EL1, HV_SYS_REG_CNTKCTL_EL1,    HV_SYS_REG_CNTV_CTL_EL0, HV_SYS_REG_CNTV_CVAL_EL0,
     HV_SYS_REG_CSSELR_EL1};
-enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = BOXALL - 64 };
+enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = WALL_BOX };
 struct mail {
-    u len, trap, used, pad[5];
+    u len, trap, used, no_memory, pad[4];
     char box[BOXCAP];
 };
+enum { CPSR = 34, FLAGS = 0xf0000000 }; // of the processor state only the four condition flags change
 static u regs0[RW], regs[RW], *W, *base, words, ro, rw;
 static char *ram;
 static struct chg tmp[1 << 19];
@@ -51,7 +52,7 @@ u wall_code_bytes(void) {
 static _Atomic u started; // when the running computer got its turn, 0 when none runs
 static void *ticker(void *p) {
     for (;;) {
-        usleep(1000);
+        usleep(wall_slice_ns < 1000000 ? 1 + wall_slice_ns / 1000 : 1000);
         u s = started;
         if (s && now() - s > wall_slice_ns)
             hv_vcpus_exit(&cpu, 1);
@@ -79,8 +80,10 @@ static void wr(const u *r) {
 }
 static int run(void) {
     started = now();
-    OK(hv_vcpu_run(cpu));
+    hv_return_t r = hv_vcpu_run(cpu);
     started = 0;
+    if (r)
+        return -3; // a state the processor does not accept: this computer ends, not the server
     if (ex->reason == HV_EXIT_REASON_CANCELED)
         return -1;
     if (ex->reason != HV_EXIT_REASON_EXCEPTION)
@@ -144,6 +147,15 @@ void wall_boot(const char *f) {
     pthread_t th;
     pthread_create(&th, 0, ticker, 0);
 }
+int wall_may_change(uint32_t i, u v) {
+    if (i < words)
+        return i >= BOXALL / 8;
+    u r = i - words;
+    if (r == CPSR)
+        return !((v ^ regs0[r]) & ~(u)FLAGS);
+    // x0 to x30, the program counter, the two floating-point registers, v0 to v31, and the stack pointer
+    return r < RG + 64 || r == RG + 64;
+}
 // Puts the machine back to the freshly started one. With `c` it first writes down what was different.
 static void out(struct comp *c) {
     uint32_t n = 0;
@@ -164,7 +176,7 @@ static void out(struct comp *c) {
     if (c) {
         rd(regs);
         for (int i = 0; i < RW; i++)
-            if (regs[i] != regs0[i])
+            if (regs[i] != regs0[i] && wall_may_change(words + i, regs[i]))
                 tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
         if (n > c->cap || n < c->cap / 2) {
             free(c->c);
@@ -190,8 +202,10 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         if (c->len)
             memcpy(W, c->box, c->len);
     } else {
-        if (n > BOXCAP)
-            n = 0;
+        if (n > BOXCAP) { // the caller of this function has to refuse it before
+            fprintf(stderr, "wall: %zu bytes for a box of %d\n", n, BOXCAP);
+            abort();
+        }
         memcpy(m->box, in, n);
         m->len = n;
     }
@@ -212,10 +226,11 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         return;
     }
     if (e == 2 || (e == 3 && !m->trap)) {
+        // Every request and every answer starts with a number. Nothing at all means that it did not fit.
         u k = m->len;
-        if (k > BOXCAP)
+        c->state = k < 8 || k > BOXCAP ? W_TOO_LARGE : e == 2 ? W_DOOR : W_DONE;
+        if (c->state == W_TOO_LARGE)
             k = 0;
-        c->state = e == 2 ? W_DOOR : W_DONE;
         c->len = k;
         c->box = malloc(k + 1);
         memcpy(c->box, m->box, k);
@@ -223,7 +238,7 @@ void wall_step(struct comp *c, const char *in, size_t n) {
             wall_heap_used = m->used;
     } else {
         c->state = W_CRASHED;
-        c->why = e == 3 ? (int)m->trap : e;
+        c->why = m->no_memory ? WHY_NO_MEMORY : e == 3 ? (int)m->trap : e;
     }
     if (c->state == W_DOOR)
         out(c);

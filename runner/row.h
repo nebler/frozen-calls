@@ -1,0 +1,17 @@
+// A saved call as bytes: what a computer looked like when it was frozen, and the answer it was waiting for, if that
+// has already come. Reading it trusts nothing: the bytes come from a database the actor can write to.
+#pragma once
+#include "wall.h"
+struct row {
+    u cpu;              // computing time used so far
+    int answered;       // 1: `answer` is there. 0: the call waits for its time
+    const char *change; // `n` changes of 12 bytes each; points into the bytes that were read
+    uint32_t n;
+    const char *answer;
+    size_t len;
+};
+size_t row_size(const struct row *);
+void row_write(const struct row *, char *out); // `row_size` bytes
+// Checks everything: the image, every length, the order and place of every change, and that nothing is left over.
+// Returns 0 when the row can be continued, or the reason why not.
+const char *row_read(const void *p, size_t n, u cpu_limit, struct row *);

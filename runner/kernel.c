@@ -91,12 +91,15 @@ size_t strlen(const char *p) {
 }
 static char *top;
 static u used;
+static void no_memory(void);
 static void *grab(size_t k, size_t al) {
     if (!top)
         top = __heap;
     char *r = (char *)(((u)top + al - 1) & ~(al - 1));
-    if (k > (u)(__ram_end - r) || r > __ram_end)
+    if (r > __ram_end || k > (u)(__ram_end - r)) {
+        no_memory();
         return 0;
+    }
     top = r + k;
     used = top - __heap;
     return r;
@@ -258,10 +261,19 @@ int blood_last_trap_msg(char *, size_t) __attribute__((weak));
 // hvc 1: ready for a call. hvc 2: a request is in the box, freeze me until the answer is there. hvc 3: done.
 enum { BOX = 65536 - 64 };
 struct mail {
-    u len, trap, used, pad[5];
+    u len, trap, used, no_memory, pad[4]; // no_memory: an allocation failed since the last request
     char box[BOX];
 };
 __attribute__((section(".mail"), used)) volatile struct mail mail;
+static void no_memory(void) {
+    mail.no_memory = 1;
+}
+static u put(u at, const char *p) {
+    u n = strlen(p);
+    memcpy((char *)mail.box + at, &n, 8);
+    memcpy((char *)mail.box + at + 8, p, n);
+    return at + 8 + n;
+}
 static __attribute__((noinline)) void wipe(void) {
     u sp;
     __asm__("mov %0,sp" : "=r"(sp));
@@ -283,8 +295,10 @@ static __attribute__((noinline)) void wipe(void) {
         "x16", "x17", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", \
         "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
 u wall_door(const char *ask, size_t n) {
-    if (n > BOX)
-        return 0;
+    if (n > BOX) { // answered in here: the outside never sees it
+        *(volatile u *)mail.box = 1;
+        return mail.len = put(put(put(8, "wall"), "too_large"), "a request can have at most 65472 bytes");
+    }
     memcpy((char *)mail.box, ask, n);
     mail.len = n;
     mail.used = used;

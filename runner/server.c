@@ -7,9 +7,14 @@
 #include <time.h>
 #include <unistd.h>
 #include "rivetkit.h"
-#include "wall.h"
+#include "row.h"
+#ifdef server_time // the kill test brings its own clock
+u server_time(int which);
+#else
+#define server_time clock_gettime_nsec_np
+#endif
 static u now(void) {
-    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return server_time(CLOCK_UPTIME_RAW);
 }
 static rk_runtime *rt;
 static uint64_t cq, reg;
@@ -22,11 +27,14 @@ struct buf {
     char *p;
     size_t n, cap;
 };
-static void raw(struct buf *b, const void *d, size_t n) {
+static void room(struct buf *b, size_t n) {
     if (b->n + n > b->cap) {
         b->cap = (b->n + n) * 2;
         b->p = realloc(b->p, b->cap);
     }
+}
+static void raw(struct buf *b, const void *d, size_t n) {
+    room(b, n);
     if (n)
         memcpy(b->p + b->n, d, n);
     b->n += n;
@@ -84,7 +92,7 @@ static struct actor **find(u h) {
 // One event being worked on: an action in its computer, or the migrations of an actor that starts.
 enum { NORMAL, SAVE_WAIT, TX_BEGIN, TX_RUN, TX_SAVE, TX_COMMIT, TX_UNDO, LOAD, IGNORE };
 static int durable;
-static u resumed, saves, saved_bytes;
+static u resumed, refused, saves, saved_bytes;
 struct call {
     struct comp c;
     struct actor *a;
@@ -142,18 +150,16 @@ static rk_str S(const char *s) {
     return (rk_str){s, strlen(s)};
 }
 static u wallclock(void) {
-    return clock_gettime_nsec_np(CLOCK_REALTIME);
+    return server_time(CLOCK_REALTIME);
 }
 // The frozen computer as one row in its actor's own database.
 static struct buf blob;
 static rk_status save(struct call *k, u tx, int answered) {
+    struct row r = {k->c.cpu, answered, (const char *)k->c.c, k->c.n, k->pend.p, answered ? k->pend.n : 0};
     blob.n = 0;
-    num(&blob, wall_image);
-    num(&blob, answered);
-    num(&blob, k->c.cpu);
-    num(&blob, k->c.n);
-    raw(&blob, k->c.c, k->c.n * sizeof(struct chg));
-    txt(&blob, k->pend.p, answered ? k->pend.n : 0);
+    room(&blob, row_size(&r));
+    row_write(&r, blob.p);
+    blob.n = row_size(&r);
     rk_sql_value v[3] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id},
                          {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->due},
                          {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)blob.p, blob.n}}};
@@ -267,7 +273,7 @@ static int serve(struct call *k) {
         return 0;
     }
     case 22:
-        num(&ans, clock_gettime_nsec_np(CLOCK_REALTIME));
+        num(&ans, server_time(CLOCK_REALTIME));
         return 1;
     case 23:
         num(&ans, now());
@@ -280,20 +286,21 @@ static int serve(struct call *k) {
         return 1;
     }
 }
+enum { CPU_LIMIT = 1000000000 }; // ns of computing per call
 static void go(struct call *k, const char *in, size_t n) {
     for (;;) {
         u t = now();
         wall_step(&k->c, in, n);
         busy_ns += now() - t;
         slices++;
+        if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > CPU_LIMIT) {
+            crashed++;
+            fail(k, S("user"), S("actor_crashed"), S("the actor computed for more than a second"));
+            return;
+        }
         if (k->c.state == W_PREEMPTED) {
-            if (k->c.cpu > 1000000000) {
-                crashed++;
-                fail(k, S("user"), S("actor_crashed"), S("the actor computed for more than a second"));
-            } else {
-                size_(k, 1);
-                ready(k);
-            }
+            size_(k, 1);
+            ready(k);
             return;
         }
         if (k->c.state == W_DOOR) {
@@ -315,7 +322,14 @@ static void go(struct call *k, const char *in, size_t n) {
         }
         if (k->c.state == W_CRASHED) {
             crashed++;
-            fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
+            if (k->c.why == WHY_NO_MEMORY)
+                fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
+            else
+                fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
+            return;
+        }
+        if (k->c.state == W_TOO_LARGE) {
+            fail(k, S("wall"), S("too_large"), S("an answer can have at most 65472 bytes"));
             return;
         }
         struct rd r = {k->c.box, 0, k->c.len};
@@ -354,7 +368,7 @@ static struct call *newcall(const rk_completion *c, struct actor *a) {
         peak = live;
     return k;
 }
-static void read_answer(const rk_completion *c) {
+static void pack_answer(const rk_completion *c) {
     ans.n = 0;
     if (c->status) {
         if (c->error)
@@ -383,6 +397,13 @@ static void read_answer(const rk_completion *c) {
         }
     }
 }
+// Puts the answer for the computer into `ans`. Returns 1 if it is an error, also when the answer does not fit.
+static int read_answer(const rk_completion *c) {
+    pack_answer(c);
+    if (ans.n > WALL_BOX)
+        deny(S("wall"), S("too_large"), S("the database's answer has more than 65472 bytes"));
+    return *(u *)ans.p != 0;
+}
 // The step failed: nothing of it stays, and the actor gets the error that is in `ans`.
 static void undo(struct call *k) {
     if (k->tx) {
@@ -404,9 +425,13 @@ static void load(struct call *l, const rk_sql_result *q) {
     struct actor *a = l->a;
     for (size_t i = 0; q && i < q->row_count; i++) {
         const rk_sql_value *v = q->cells + i * 3;
-        struct rd r = {(const char *)v[2].bytes.ptr, 0, v[2].bytes.len};
-        if (rn(&r) != wall_image) {
-            fprintf(stderr, "one: a frozen call belongs to another version of the program\n");
+        struct row r;
+        const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
+                          : v[2].kind != RK_SQL_BLOB ? "not_bytes"
+                                                     : row_read(v[2].bytes.ptr, v[2].bytes.len, CPU_LIMIT, &r);
+        if (why) { // it stays where it is
+            refused++;
+            fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
             continue;
         }
         struct call *k = calloc(1, sizeof *k);
@@ -416,24 +441,16 @@ static void load(struct call *l, const rk_sql_result *q) {
         k->mig = ~0ull;
         k->id = v[0].integer;
         k->due = v[1].integer;
-        u answered = rn(&r);
-        k->c.cpu = rn(&r);
-        u n = rn(&r);
-        if (n > (r.n - r.at) / 12) {
-            fprintf(stderr, "one: a damaged row\n");
-            continue;
-        }
-        k->c.n = k->c.cap = n;
-        k->c.c = malloc(n * 12);
-        memcpy(k->c.c, r.p + r.at, n * 12);
-        r.at += n * 12;
+        k->c.cpu = r.cpu;
+        k->c.n = k->c.cap = r.n;
+        k->c.c = malloc(r.n * sizeof(struct chg) + 1);
+        memcpy(k->c.c, r.change, r.n * sizeof(struct chg));
         k->c.state = W_DOOR;
-        rk_str p = rt_(&r);
         rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
         resumed++;
-        if (answered) {
+        if (r.answered) {
             struct buf b = {0};
-            raw(&b, p.ptr, p.len);
+            raw(&b, r.answer, r.len);
             go(k, b.p, b.n);
             free(b.p);
         } else {
@@ -483,10 +500,10 @@ static void event(const rk_completion *c) {
             return;
         }
         if (k->stage == TX_RUN) {
-            read_answer(c);
+            int bad = read_answer(c);
             k->pend.n = 0;
             raw(&k->pend, ans.p, ans.n);
-            if (c->status || save(k, k->tx, 1)) {
+            if (bad || save(k, k->tx, 1)) {
                 undo(k);
                 return;
             }
@@ -551,7 +568,10 @@ static void event(const rk_completion *c) {
         txt(&in, v->name.ptr, v->name.len);
         txt(&in, v->args.ptr, v->args.len);
         num(&in, v->has_scheduled_fire);
-        go(k, in.p, in.n);
+        if (in.n > WALL_BOX)
+            fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
+        else
+            go(k, in.p, in.n);
         free(in.p);
         return;
     }
@@ -606,7 +626,10 @@ int main(int argc, char **argv) {
     OK(rk_registry_new(rt, cq, &reg, 0));
     static struct comp d;
     u three = 3;
-    wall_step(&d, (char *)&three, 8);
+    // On a busy machine its turn can end before it is done.
+    do
+        wall_step(&d, (char *)&three, 8);
+    while (d.state == W_PREEMPTED);
     if (d.state != W_DONE) {
         fprintf(stderr, "the image does not describe itself\n");
         return 1;
