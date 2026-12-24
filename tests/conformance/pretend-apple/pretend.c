@@ -47,6 +47,7 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
     return 0;
 }
 hv_return_t hv_vcpus_exit(hv_vcpu_t *c, uint32_t n) { (void)c, (void)n; __atomic_store_n(&stop_now, 1, __ATOMIC_SEQ_CST); if (proc) process_machine.kick(proc); return 0; }
+hv_return_t hv_vcpu_get_exec_time(hv_vcpu_t c, uint64_t *t) { (void)c; *t = computed_ns; return 0; }
 static uint64_t *reg(hv_reg_t r) { return r < 31 ? R.x + r : r == HV_REG_PC ? &R.pc : r == HV_REG_FPCR ? &R.fpcr : r == HV_REG_FPSR ? &R.fpsr : &R.flags; }
 hv_return_t hv_vcpu_set_reg(hv_vcpu_t c, hv_reg_t r, uint64_t v) { (void)c; *reg(r) = v; return 0; }
 hv_return_t hv_vcpu_get_reg(hv_vcpu_t c, hv_reg_t r, uint64_t *v) { (void)c; *v = *reg(r) | (r == HV_REG_CPSR ? 0x3c5 : 0); return 0; }

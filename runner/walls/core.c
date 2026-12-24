@@ -264,9 +264,10 @@ int wall_import(struct wall *w, const uint8_t *b, size_t n, struct wall_call **o
     }
     struct regs g;
     memcpy(&g, r.regs, sizeof g);
-    // It must stand directly behind the instruction that asks, with its stack in its own memory.
+    // It must stand directly behind the instruction that asks, with its stack in its own memory, or with none: a guest that
+    // parks its registers in memory before it asks finds its stack there.
     uint32_t door;
-    if (g.pc < w->im.base + 4 || g.pc >= w->im.data || g.sp < w->im.data + BOX_ALL || g.sp > w->im.end) return ROW_BAD_REGISTERS;
+    if (g.pc < w->im.base + 4 || g.pc >= w->im.data || (g.sp && (g.sp < w->im.data + BOX_ALL || g.sp > w->im.end))) return ROW_BAD_REGISTERS;
     memcpy(&door, w->mem + (g.pc - 4 - w->im.base), 4);
     if (door != 0xd4000042) return ROW_BAD_REGISTERS;
     struct wall_call *c = calloc(1, sizeof *c);

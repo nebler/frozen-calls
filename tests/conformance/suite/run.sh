@@ -25,10 +25,12 @@ if [ "${1:-}" != lies ]; then # with `kept`: continue the rows that were saved l
 fi
 $CC -Dmachine=real_machine ${L##*.c} -c $M -o "$OUT/real.o" 2>/dev/null || $CC -Dmachine=real_machine -Itests/conformance/pretend-apple -c $M -o "$OUT/real.o"
 $CC $COMMON $S/liar.c "$OUT/real.o" $L -o "$OUT/suite"; sign "$OUT/suite"
+# A wall that does not hear a kick. The process wall still stops at the next tick of its child's own clock: nothing to notice there.
+[ $M = $W/process.c ] && DEAF= || DEAF=deaf
 bad=0
 "$OUT/suite" "$OUT/guest.elf" > "$OUT/log" || { echo "FAIL: without a lie"; cat "$OUT/log"; exit 1; }
 shift
-[ $# -gt 0 ] || set -- x28 v9 v31-high fpcr flags thread memory leftover no-turns door fault-is-done fault-is-host free-computing wrong-unit asks-for-done answer deaf
+[ $# -gt 0 ] || set -- x28 v9 v31-high fpcr flags thread memory leftover no-turns door fault-is-done fault-is-host free-computing wrong-unit asks-for-done answer $DEAF
 for lie in "$@"; do
     if LIE=$lie "$OUT/suite" "$OUT/guest.elf" > "$OUT/log" 2>&1; then echo "FAIL: nobody noticed the lie $lie"; bad=1
     else echo "ok   lie $lie noticed by $(grep -c ^FAIL "$OUT/log"): $(grep ^FAIL "$OUT/log" | head -2 | cut -c6-60 | tr '\n' ',')"; [ -z "${SHOW:-}" ] || cat "$OUT/log"; fi
