@@ -67,4 +67,4 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 
 ## Tests
 
-`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) and `resting.py` (nothing starts an actor whose calls have ended).
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).

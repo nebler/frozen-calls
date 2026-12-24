@@ -161,7 +161,10 @@ u cell_call(const char *in, u n, char *out, u cap) {
     u alen = len, v = 0;
     in += 8 + len;
     memcpy(&len, in, 8), in += 8;
-    for (u i = 0; i < len && in[i] >= '0' && in[i] <= '9'; i++)
+    u skip = 0; // over the real Rivet the text comes as CBOR: up to three bytes before it
+    while (skip < len && skip < 3 && (in[skip] < '0' || in[skip] > '9'))
+        skip++;
+    for (u i = skip; i < len && in[i] >= '0' && in[i] <= '9'; i++)
         v = v * 10 + in[i] - '0';
     if (is(act, alen, "input")) { // its input came through whole: the answer says how long it was
         v = 8;
@@ -223,6 +226,13 @@ u cell_call(const char *in, u n, char *out, u cap) {
         v = tale(v);
         o = out, at = 0;
         num(0), num(9), out[at++] = '@' + BUILD, num(v);
+        return at;
+    } else if (is(act, alen, "told")) { // all lines of the table, as one CBOR text
+        sql("SELECT coalesce(group_concat(what), '') AS w FROM (SELECT what FROM log ORDER BY id)");
+        memcpy(&v, got + 41, 8);
+        o = out, at = 0;
+        num(0), num(v + 3), out[at++] = 0x79, out[at++] = v >> 8, out[at++] = v;
+        memcpy(o + at, got + 49, v), at += v;
         return at;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);

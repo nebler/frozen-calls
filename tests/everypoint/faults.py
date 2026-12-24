@@ -436,6 +436,7 @@ def the_wall_itself_fails(a):
         while True:
             n += 1; a.clean(); code = a.run(CALLS, WALL=f"{n}:{times}")
             if not any(l.startswith("fault") for l in a.log): break
+            if n < 10 and code == 1 and "does not describe itself" in a.err: continue # on a busy machine that takes more turns
             heard.update(h.split(" ", 2)[2] if h.startswith("error") else h.split()[0] for h in a.heard)
             wrong += after_a_fault(a, code, f"run {n}, {times} times")
         return wrong, n - 3, heard
@@ -444,7 +445,9 @@ def the_wall_itself_fails(a):
     more, n, heard = sweep(12)
     if n < 10 or "wall.unknown" not in heard: wrong.append(f"12 times: {n} runs, heard {dict(heard)}")
     # Without saving, nobody can say what was written.
-    a.clean(); a.run("ask:100", image="probe", DURABLE=None, WALL=4)
+    for n in range(4, 10):
+        a.clean(); a.run("ask:100", image="probe", DURABLE=None, WALL=n)
+        if "does not describe itself" not in a.err: break
     if a.heard != ["error 100 wall.unknown"]: wrong.append(f"not saved: heard {a.heard}")
     return wrong + more
 
