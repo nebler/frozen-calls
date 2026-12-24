@@ -8,6 +8,7 @@
 | `tools/server/image.sh LIB.a OUT.elf [PATCH]...` | Links a Blood library with the guest side of the runner. |
 | `tools/server/exchange.sh FOLDER` | One machine's part of a move. Run it on each machine with the other's files in the folder. |
 | `tools/server/move.py` | The single steps: `save`, `continue`, `refuse`. |
+| `RIVET=librivetkit_ffi.a tools/server/build.sh PATCH...` | The server with Rivet's real library, for a real engine. See `tools/pool/README.md`. |
 
 ## What a move is here
 For each of the 107 moments: two orders and a tour run, the server is stopped at that moment for good, and the folder with the database goes to the other machine (with SQLite's open journal, where there is one). A server there continues every call, and the checks of `tests/everypoint` judge the database: every order finished once, every tour step written once with the right totals, no saved call left behind.
