@@ -75,6 +75,11 @@ def with_saved_calls(a):
 
 
 @test
+def turns_go_round_the_actors(a):
+    p = subprocess.run([ROOT + "/build/bin/queuetest"], capture_output=True, text=True); return p.stdout.splitlines() + p.stderr.splitlines()[:3] if p.returncode else []
+
+
+@test
 def the_decisions_alone(a):
     p = subprocess.run([ROOT + "/build/bin/steptest"], capture_output=True, text=True); return p.stdout.splitlines() if p.returncode else []
 

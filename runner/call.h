@@ -16,10 +16,12 @@ struct actor {
     struct owner owner;
     int calls, ended, stopping;
     enum wake_up wake_up;
-    int waiting;      // a saved call that this build cannot continue, but another can
-    long bytes;       // of its frozen calls
-    u last;           // the last saved call that was read while it starts
-    struct call *all; // its calls, linked by `sister`
+    int waiting;                           // a saved call that this build cannot continue, but another can
+    long bytes;                            // of its frozen calls
+    u last;                                // the last saved call that was read while it starts
+    struct call *all;                      // its calls, linked by `sister`
+    struct call *ready_first, *ready_last; // those that are ready, linked by `next`
+    struct actor *after;                   // the actor whose turn is after this one
     struct actor *next;
 };
 // One event being worked on: an action in its computer, or the migrations of an actor that starts.
