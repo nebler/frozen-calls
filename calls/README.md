@@ -16,9 +16,11 @@ A caller gives a call a number and may send it as often as it likes. The work is
 
 **A caller** sends the number as a second argument of the action: `[input, {"frozen_call": "a number"}]`, a text of 1 to 200 bytes. Two reserved actions fetch: `_attach [number]` waits for the outcome, `_peek [number]` looks once. Neither starts anything. `client.mjs` does the retries.
 
+**How the outcome comes back.** With `"frozen_reply": "value"` in the same map (for the two reserved actions: in a second argument), the table tells every outcome as an ordinary value: `{"frozen_call": "answered", "value": ...}`, or for a failure `{"frozen_call": word, "group": ..., "code": ..., "message": ...}`. `client.mjs` always asks for this. The reason is Rivet's real route: of an error only the group and the code arrive; the message is replaced and the metadata is gone. An author may use any group and code, so nobody could tell a recorded failure from trouble on the way. So for a caller that asks for values there is one rule: **an error is never an outcome; ask again with the same number.** A value without the word comes from a server that knows no numbers. The client then stops, because each attempt would run the action again.
+
 **An author** sees nothing new. The program never sees the number, and an error it fails with is recorded as the outcome.
 
-An error from the table carries `{"frozen_call": word}` as metadata. An error **without** this mark is trouble on the way: the outcome is not known, and the caller asks again.
+Without `frozen_reply`, the answer comes as the action returned it, and an error of the table carries `{"frozen_call": word}` as metadata where the route keeps it. An error **without** this mark is trouble on the way.
 
 | Word | Error | Meaning |
 |---|---|---|
@@ -81,6 +83,14 @@ Rivet does not start the actors of a lost server by itself. The runner's repeati
 
 If seven commits or starts in a row stay without a clear answer, the actor stops, because Rivet closes a database for good after some errors. Its open calls keep the job, so it starts again.
 
+**A confirmed job does not promise that the actor is woken.** Rivet confirms the job before its engine has the alarm. If the server dies in between, a saved call waits until somebody visits the actor (`tests/real/RESULTS.md`). Until there is a second safety net, a caller that needs the call to go on has to ask again with its number.
+
+**Sleep.** An actor that Rivet puts to sleep keeps the job as long as a call is open, a commit is in doubt or the rows are not read yet.
+
+## When the machine under a computer fails
+
+This is no failure of the call: its row is right, so nothing is recorded. A new computer goes on from the row after a pause (25 ms, then twice as long each time). After seven failures in a row without a save in between, the actor stops; row and job stay, and callers hear "unknown".
+
 ## Stopping a server
 
 When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the table takes nothing new. What waits is in its row already. What computes goes on until its next save, at most for `FROZEN_FINISH_MS`; then it is thrown away and goes on elsewhere from its row. Callers hear "unknown" as soon as the storage owes the actor no answer. Until then their open requests keep the actor here.
@@ -90,7 +100,7 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
 - A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet.
-- `cancel`, requests between actors with their deadlines, and sleeping exist in `decide.c`, but the shell does not offer them.
+- `cancel` and requests between actors with their deadlines exist in `decide.c`, but the shell does not offer them.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
 

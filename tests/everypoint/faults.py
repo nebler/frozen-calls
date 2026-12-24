@@ -4,7 +4,7 @@
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
-import os, random, sqlite3, struct, subprocess, sys, tempfile, time
+import collections, os, random, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
 
@@ -177,6 +177,15 @@ def a_saved_call_has_a_wake_up(a):
     row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
     a.rows("UPDATE _frozen SET computer = ?", sealed(row[1][:40] + bytes(8) + row[1][48:])); a.run("_frozen:x")
     if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
+    a.run("sleep:idle")
+    if a.rows(job) != there: wrong.append(f"a row of another build, asleep: jobs {a.rows(job)}")
+    # An actor that goes to sleep with nothing saved takes the job along, or it would be started once more for nothing.
+    every_moment("it sleeps in between", "order:a,sleep:idle,order:c")
+    every_moment("it is to sleep while calls run", "order:a,sleep:now,order:c")
+    a.clean(); code = a.run("order:a,sleep:idle")
+    if code or a.rows(job) or a.heard != ["ok a"]: wrong.append(f"asleep with nothing saved: exit {code}, jobs {a.rows(job)}, heard {a.heard}")
+    a.clean(); code = a.run("order:a,sleep:idle", FAIL="unjob:1:before")
+    if code or a.rows(job) != there: wrong.append(f"asleep, the job cannot be removed: exit {code}, jobs {a.rows(job)}")
     # The storage fails while the job is made or removed.
     for what in ("job:1", "job:2", "unjob:1"):
         for how in ("refuse", "before", "after"):
@@ -415,22 +424,55 @@ def an_actor_that_ends_while_it_starts(a):
     return wrong
 
 
+@test
+def the_wall_itself_fails(a):
+    # The machine under the computers fails, not the call. Nobody is told that the actor crashed, no failure is recorded,
+    # and what was saved goes on: at once, or after a restart when it keeps failing.
+    def sweep(times):
+        wrong = []; heard = collections.Counter(); n = 2 # 1 starts the computers, 2 asks the image about itself
+        while True:
+            n += 1; a.clean(); code = a.run(CALLS, WALL=f"{n}:{times}")
+            if not any(l.startswith("fault") for l in a.log): break
+            heard.update(h.split(" ", 2)[2] if h.startswith("error") else h.split()[0] for h in a.heard)
+            wrong += after_a_fault(a, code, f"run {n}, {times} times")
+        return wrong, n - 3, heard
+    wrong, n, heard = sweep(1)
+    if n < 10 or set(heard) != {"ok", "wall.not_saved"}: wrong.append(f"once: {n} runs, heard {dict(heard)}")
+    more, n, heard = sweep(12)
+    if n < 10 or "wall.unknown" not in heard: wrong.append(f"12 times: {n} runs, heard {dict(heard)}")
+    # Without saving, nobody can say what was written.
+    a.clean(); a.run("ask:100", image="probe", DURABLE=None, WALL=4)
+    if a.heard != ["error 100 wall.unknown"]: wrong.append(f"not saved: heard {a.heard}")
+    return wrong + more
+
+
 def left(a):
     """How long the server took to leave, in ms, and what it did wrong while leaving."""
     ms = [int(l.split()[1]) for l in a.log if l.startswith("left")]
     return ms[0] if ms else None, [l for l in a.log if l.split()[0] in ("early", "cut", "after_end", "unanswered")]
 
 
-@test
-def a_server_that_leaves_strands_nothing(a):
-    # It is told to stop at every moment. It ends only when Rivet says that its actor has left, the actor leaves only
-    # when the storage owes it no answer, every caller hears something true, and the next server finishes the rest.
+def leaves_at_every_moment(a, most, **env):
+    """It is told to stop at every moment. It ends only when Rivet says that its actor has left, the actor leaves only
+    when the storage owes it no answer, every caller hears something true, and the next server finishes the rest."""
     wrong = []; handed = 0; a.run(CALLS)
     for n in range(1, a.moments() + 1):
-        a.clean(); code = a.run(CALLS, LEAVE=n); ms, bad = left(a); where = f"told to stop at {n}"; handed += sum("wall.unknown" in h for h in a.heard)
-        if ms is None or ms > 200 or bad: wrong.append(f"{where}: exit {code}, left after {ms} ms, {bad}")
+        a.clean(); code = a.run(CALLS, LEAVE=n, **env); ms, bad = left(a); where = f"told to stop at {n}"; handed += sum("wall.unknown" in h for h in a.heard)
+        if ms is None or ms > most or bad: wrong.append(f"{where}: exit {code}, left after {ms} ms, {bad}")
         wrong += after_a_fault(a, code, where)
+    return wrong, handed
+
+
+@test
+def a_server_that_leaves_at_once_strands_nothing(a):
+    wrong, handed = leaves_at_every_moment(a, 200, FROZEN_FINISH_MS=0)
     return wrong + ([] if handed else ["no call was ever handed on"])
+
+
+@test
+def a_server_that_leaves_lets_short_calls_finish(a):
+    wrong, handed = leaves_at_every_moment(a, 1500)
+    return wrong + ([f"{handed} calls were handed on"] if handed else [])
 
 
 @test
@@ -446,6 +488,8 @@ def a_call_that_waits_does_not_hold_its_actor(a):
     waits = next(k for k in range(1, 60) if a.clean() or a.run("wait:20000", image="probe", KILL=k) == 137 and a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen WHERE due > 0"))
     unknown = "error 20000 wall.unknown"
     check("one that waits", "wait:20000", waits, [unknown], 50, ["after", "before"])
+    check("a wait that ends in time", "wait:1000", waits, ["ok 1000"], 1300, ["after", "before"])
+    check("a wait that ends too late", "wait:7000", waits, ["error 7000 wall.unknown"], 50, ["after", "before"])
     both = ["after", "before", "clock ok", "clock ok", "clock ok"]
     check("beside one that finishes", "wait:20000,clock:90", waits, ["ok 90", unknown], 400, both)
     check("beside one that takes too long", "wait:20000,clock:90", waits, ["error 90 wall.unknown", unknown], 150, both, FROZEN_FINISH_MS=50)
@@ -474,12 +518,13 @@ def the_clock_never_runs_backwards(a):
 
 @test
 def a_wait_of_25_hours_ends_once_and_not_early(a):
-    wrong = []; ms = 90000000
+    wrong = []; ms = 90000000; a.run(image="probe"); start = a.moments() # counted: another start has other moments
+    a.clean(); a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms); waits = a.moments() - 7
     for kill in (0, 1):
-        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * 26)
+        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * waits)
         if kill: # the second server starts 24 h later, then one 25 h later
             assert code == 137 and a.rows("SELECT 1 FROM _frozen WHERE due > 1800000000000000000 + 89999000000000"), "not saved while it waits"
-            a.run(image="probe", WALL_S=86400, KILL=6); log = a.rows("SELECT what FROM log")
+            a.run(image="probe", WALL_S=86400, KILL=start - 4); log = a.rows("SELECT what FROM log")
             if log != [("before",)]: wrong.append(f"after 24 h: {log}")
             code = a.run(image="probe", WALL_S=90001)
         log = [w for w, in a.rows("SELECT what FROM log")]

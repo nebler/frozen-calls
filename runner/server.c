@@ -92,7 +92,9 @@ int main(int argc, char **argv) {
                              .max_outgoing_message_size = -1,
                              .tracing_sampler = -1.0};
         uint64_t f = 0;
-        OK(rk_actor_factory_new(rt, cq, &c, 1ull << 0 | 1ull << 4 | 1ull << 7, &f, 0));
+        OK(rk_actor_factory_new(
+            rt, cq, &c, RK_CALLBACK_ON_MIGRATE | RK_CALLBACK_ON_WAKE | RK_CALLBACK_ACTION | RK_CALLBACK_ON_SLEEP, &f,
+            0));
         OK(rk_registry_register(rt, reg, t->name, f, 0));
         rk_actor_factory_release(rt, f, 0);
     }

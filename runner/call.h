@@ -50,7 +50,7 @@ struct call {
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
 struct counters {
-    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, refused, saves,
+    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, starts, refused, saves,
         saved_bytes;
 };
 extern struct counters count;

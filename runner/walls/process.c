@@ -72,14 +72,15 @@ static void child(struct proc *p, pid_t parent) {
     if (mmap(at, code, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED_NOREPLACE, p->fd, 0) != at) _exit(93);
     if (mmap((char *)at + code, p->all - code, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, p->fd, code) != (char *)at + code) _exit(94);
     if (syscall(SYS_close_range, 0, ~0u, 0)) _exit(95);
-    // A tick for each millisecond the guest computes, so that the host can end its turn without a thread of its own.
-    struct itimerval tick = {{0, 1000}, {0, 1000}};
-    if (setitimer(ITIMER_VIRTUAL, &tick, 0)) _exit(96);
     sigset_t all;
     sigemptyset(&all);
     sigprocmask(SIG_SETMASK, &all, 0);
     if (ptrace(PTRACE_TRACEME, 0, 0, 0)) _exit(97);
     syscall(SYS_kill, getpid(), SIGSTOP);
+    // A tick for each millisecond the guest computes, so that the host can end its turn without a thread of its own.
+    // Only once the host watches: a tick before that would end this process.
+    struct itimerval tick = {{0, 1000}, {0, 1000}};
+    if (setitimer(ITIMER_VIRTUAL, &tick, 0)) _exit(96);
     ((void (*)(uint64_t, uint64_t, uint64_t, uint64_t))p->im.entry)(p->im.base, p->im.end, 1ull << 48,
                                                                     p->im.entry + (frozen_seal_filter - frozen_seal_begin));
     _exit(98);

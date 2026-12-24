@@ -47,6 +47,7 @@ struct kept { // a call in memory
     struct call *k;    // its computer, or 0
     struct buf in;     // what the computer gets when it goes on
     int64_t run;
+    int broken;        // how often in a row the machine under its computer failed
     int early;         // its end was committed together with its last write
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
@@ -55,7 +56,7 @@ struct kept { // a call in memory
 enum { SEND, ATTACH, PEEK };
 struct want { // somebody who waits for a reply
     char conn[24], input[65], *number;
-    int kind;
+    int kind, value; // value: the outcome is told as a value, also an error
     struct actor *a; // counts as one of its calls
     u reply, inv, cancel;
     struct buf start;
@@ -100,12 +101,26 @@ static void hex(const uint8_t *p, char *out) { for (int i = 0; i < 32; i++) spri
 // ---- the callers
 // Every error of the table says so in its metadata: {"frozen_call": word}. An author may use any group and code, and Rivet has
 // its own; without the mark a caller could not tell a recorded failure ("failed") from trouble on the way.
-static void reply_marked(u reply, rk_str g, rk_str c, rk_str m, const char *word) {
+// Rivet's real route keeps only the group and the code of an error. So a caller can ask for values, {"frozen_reply": "value"}:
+// then every outcome is an ordinary answer {"frozen_call": word, ...}, and an error never is one.
+static void cbor_text(struct buf *b, const char *p, size_t n) {
+    uint8_t h[5] = {0x7a, n >> 24, n >> 16, n >> 8, n};
+    raw(b, h, 5), raw(b, p, n);
+}
+static void cbor_pair(struct buf *b, const char *key, rk_str v) { cbor_text(b, key, strlen(key)), cbor_text(b, v.ptr, v.len); }
+static void reply_buf(u reply, struct buf *b) { rk_reply_bytes(rt, reply, (rk_bytes){(const uint8_t *)b->p, b->n}, 0), free(b->p); }
+static void reply_marked(u reply, int value, rk_str g, rk_str c, rk_str m, const char *word) {
+    if (value) {
+        struct buf b = {0};
+        raw(&b, "\xa4", 1), cbor_pair(&b, "frozen_call", S(word)), cbor_pair(&b, "group", g), cbor_pair(&b, "code", c), cbor_pair(&b, "message", m);
+        reply_buf(reply, &b);
+        return;
+    }
     char x[60];
     snprintf(x, sizeof x, "{\"frozen_call\":\"%s\"}", word);
     rk_reply_error(rt, reply, g, c, m, S(x), 0);
 }
-static void reply_word(struct want *w, const char *code, const char *message) { reply_marked(w->reply, S("call"), S(code), S(message), code); }
+static void reply_word(struct want *w, const char *code, const char *message) { reply_marked(w->reply, w->value, S("call"), S(code), S(message), code); }
 static void want_done(struct want *w) {
     if (w->inv) rk_actor_ctx_release(rt, w->inv, 0);
     if (w->cancel) rk_cancel_token_release(rt, w->cancel, 0);
@@ -116,7 +131,13 @@ static void unknown(struct want *w) { reply_word(w, "unknown", "not known now; a
 static void gone(struct want *w) { reply_word(w, "gone", "this call has ended, and its answer is no longer kept"), want_done(w); }
 static void outcome(struct want *w, int failed, const struct buf *o) {
 #define T_(b) ((rk_str){(b).p, (b).n})
-    if (failed) reply_marked(w->reply, T_(o[1]), T_(o[2]), T_(o[3]), "failed");
+    if (failed) reply_marked(w->reply, w->value, T_(o[1]), T_(o[2]), T_(o[3]), "failed");
+    else if (w->value) {
+        struct buf b = {0};
+        raw(&b, "\xa2", 1), cbor_pair(&b, "frozen_call", S("answered")), cbor_text(&b, "value", 5);
+        if (o[0].n) raw(&b, o[0].p, o[0].n); else raw(&b, "\xf7", 1); // the answer is CBOR already; nothing is `undefined`
+        reply_buf(w->reply, &b);
+    }
     else rk_reply_bytes(rt, w->reply, (rk_bytes){(const uint8_t *)o[0].p, o[0].n}, 0);
     want_done(w);
 }
@@ -266,18 +287,19 @@ static void shut(struct actor *a) { // forgets everything in memory; who waits h
     if (t->d) decide_free(t->d);
     t->d = 0;
 }
-static void stop(struct actor *a) { // the storage does not answer. Rivet closes it for good after some errors, so only a new start helps
+static void stop(struct actor *a, const char *why) { // the storage does not answer, or no computer works. Rivet closes it for good after some errors, so only a new start helps
+    rk_str why_ = {why, strlen(why)};
     if (a->table->pumping) a->table->closing = 1;
     else shut(a);
     u start = a->table->start;
     a->table->start = 0;
     if (start && !a->ended) { // a start that fails ends the actor by itself
-        rk_reply_error(rt, start, S("wall"), S("unknown"), S("the storage does not answer"), (rk_str){0}, 0);
+        rk_reply_error(rt, start, S("wall"), S("unknown"), why_, (rk_str){0}, 0);
         return;
     }
     if (a->stopping || a->ended) return;
-    fprintf(stderr, "one: the storage does not answer; the actor stops and its calls stay\n");
-    a->stopping = 1, rk_actor_ctx_stop_with_error(rt, a->h, S("the storage does not answer"), 0);
+    fprintf(stderr, "one: %s; the actor stops and its calls stay\n", why);
+    a->stopping = 1, rk_actor_ctx_stop_with_error(rt, a->h, why_, 0);
 }
 static void opening(struct actor *a, int again) {
     struct table *t = a->table;
@@ -520,6 +542,22 @@ static int cbor_text_at(const uint8_t *p, size_t n, rk_str *out) { // a text of 
     return 1;
 }
 static int is(rk_str s, const char *t) { return s.len == strlen(t) && !memcmp(s.ptr, t, s.len); }
+static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { // in a map: is there `name`, and which text (empty: none)
+    size_t at = 1, k;
+    if (!n || p[0] >> 5 != 5) return 0;
+    if ((p[0] & 31) >= 24 && p[0] != 0xbf) at += 1u << ((p[0] & 31) - 24);
+    while (at < n && p[at] != 0xff && (k = cbor_skip(p + at, n - at, 0))) {
+        rk_str key;
+        size_t m = at + k < n ? cbor_skip(p + at + k, n - at - k, 0) : 0;
+        if (!m) break;
+        if (cbor_text_at(p + at, k, &key) && is(key, name)) {
+            if (!cbor_text_at(p + at + k, m, out)) out->len = 0;
+            return 1;
+        }
+        at += k + m;
+    }
+    return 0;
+}
 static int good_number(rk_str s) { return s.len && s.len <= 200 && !memchr(s.ptr, 0, s.len); }
 static void let_go(const rk_completion *c) {
     if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
@@ -540,22 +578,11 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
     }
     if (kind != SEND) {
         if (!count || !cbor_text_at(arg[0], len[0], &number)) number.len = 0;
-    } else {
-        if (count < 2 || arg[1][0] >> 5 != 5) return 0;
-        int found = 0;
-        size_t at = 1, k;
-        if ((arg[1][0] & 31) >= 24 && arg[1][0] != 0xbf) at += 1u << ((arg[1][0] & 31) - 24);
-        while (!found && at < len[1] && arg[1][at] != 0xff && (k = cbor_skip(arg[1] + at, len[1] - at, 0))) {
-            rk_str key;
-            size_t m = at + k < len[1] ? cbor_skip(arg[1] + at + k, len[1] - at - k, 0) : 0;
-            if (!m) break;
-            if (cbor_text_at(arg[1] + at, k, &key) && is(key, "frozen_call")) found = 1, number.len = 0, cbor_text_at(arg[1] + at + k, m, &number);
-            at += k + m;
-        }
-        if (!found) return 0; // an ordinary call
-    }
+    } else if (count < 2 || !option(arg[1], len[1], "frozen_call", &number)) return 0; // an ordinary call
+    rk_str how = {0};
+    int value = count == 2 && option(arg[1], len[1], "frozen_reply", &how) && is(how, "value");
     if (!good_number(number)) {
-        reply_marked(c->reply, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes; nothing was run"), "bad_number");
+        reply_marked(c->reply, value, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes; nothing was run"), "bad_number");
         let_go(c);
         return 1;
     }
@@ -566,7 +593,7 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
     }
     struct want *w = calloc(1, sizeof *w);
     w->a = a, a->calls++;
-    w->kind = kind, w->number = strndup(number.ptr, number.len), w->reply = c->reply, w->inv = c->invocation, w->cancel = c->cancel;
+    w->kind = kind, w->value = value, w->number = strndup(number.ptr, number.len), w->reply = c->reply, w->inv = c->invocation, w->cancel = c->cancel;
     if (kind == SEND) {
         struct buf h = {0}, one = {0};
         uint8_t d[32];
@@ -587,7 +614,24 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
 // ---- a call computes
 void calls_write(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){SAVED, .payload = "p"}), pump(k->a); }
 void calls_wait(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){WAIT, .payload = "p"}), pump(k->a); }
-void calls_due(struct call *k) { on_due(k->a->table->d, k->kept->number, k->kept->row.n[C_STEP]), pump(k->a); }
+void calls_due(struct call *k) {
+    if (k->at == AT_COMPUTE) { // once more from its saved place, as the same run
+        struct buf in = k->kept->in;
+        k->kept->in = (struct buf){0}, go(k, in.p, in.n), free(in.p); // may end the call, and `k` with it
+    } else on_due(k->a->table->d, k->kept->number, k->kept->row.n[C_STEP]), pump(k->a);
+}
+// What the call has saved is still right, so nothing is recorded: a new computer goes on from there after a pause. If that fails
+// again and again, the actor stops: the row and the job stay, and callers hear "unknown".
+void calls_broken(struct call *k) {
+    struct kept *e = k->kept;
+    struct actor *a = k->a;
+    fprintf(stderr, "one: a computer failed (%d); saved call %s goes on from its row\n", k->c.why, e->number);
+    if (++e->broken >= MANY_DOUBTS) { stop(a, "the computers keep failing"); return; }
+    e->k = 0;
+    struct call *n = computer(a, e); // before the old one goes: it holds the actor here
+    k->kept = 0, drop(k);
+    n->at = AT_COMPUTE, n->wake = wallclock() + (25000000ull << (e->broken - 1)), frozen(n, 1), later(n);
+}
 static void take_outcome(struct kept *e, int failed, const struct buf *b) { // as `pend` holds it: the answer, or the three texts of an error
     e->failed = failed;
     if (!failed) { put(&e->out[0], b->p, b->n); return; }
@@ -630,7 +674,7 @@ static void failed(struct actor *a) { // the commit on its way: nobody knows whe
     t->flying = 0;
     on_unknown(t->d, t->ticket);
     if (++t->doubts < MANY_DOUBTS) pump(a);
-    else stop(a);
+    else stop(a, "the storage does not answer");
 }
 static void save(struct call *k) { // the statement was answered, in `ans`: the place after it, or already the outcome
     struct kept *e = k->kept;
@@ -664,7 +708,7 @@ static void committed(struct actor *a) {
     struct table *t = a->table;
     struct kept *e = t->flying;
     struct line l = e->row;
-    e->row = e->next, e->next = l, t->flying = 0, t->doubts = 0;
+    e->row = e->next, e->next = l, e->broken = 0, t->flying = 0, t->doubts = 0;
     if (e->k && !e->row.n[C_DUE]) put(&e->in, e->k->pend.p, e->k->pend.n);
     else if (e->k) e->in.n = 0, num(&e->in, 0);
     on_committed(t->d, t->ticket, e->row.n[C_DUE]), pump(a);
@@ -694,7 +738,7 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
 }
 static void again(struct actor *a) { // the start of a life is in doubt. Those who wait stay
     if (++a->table->doubts < MANY_DOUBTS && !a->ended && !a->stopping) opening(a, 1);
-    else stop(a);
+    else stop(a, "the storage does not answer");
 }
 static void read_rows(struct actor *a) {
     u me = op_new(a, O_ROWS, 0);

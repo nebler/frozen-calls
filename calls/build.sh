@@ -19,7 +19,7 @@ else
     n=0
     for f in $FILES; do
         n=$((n + 1))
-        case $f in */wall.c) $C -I$P -Icalls/linux -c "$SRC/$f" -o "$T/$n.o" & ;; *) $C -DCLOCK_UPTIME_RAW=CLOCK_MONOTONIC -Dserver_time=sim_clock -c "$SRC/$f" -o "$T/$n.o" & ;; esac
+        case $f in */wall.c) $C -Dserver_time=sim_clock -I$P -Icalls/linux -c "$SRC/$f" -o "$T/$n.o" & ;; *) $C -DCLOCK_UPTIME_RAW=CLOCK_MONOTONIC -Dserver_time=sim_clock -c "$SRC/$f" -o "$T/$n.o" & ;; esac
     done
     for j in $(jobs -p); do wait "$j"; done
     L=$(ls /usr/lib/*/libsqlite3.so /usr/lib/*/libsqlite3.so.0 2>/dev/null | head -1 || true); [ -n "$L" ] || { echo "SQLite's library is missing"; exit 1; }

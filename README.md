@@ -72,7 +72,7 @@ Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named 
 | A wait over one hour returned after one hour | It ends the call with an error | `a wait of an hour is whole ...` |
 | A copy of a database continued the original's calls | A saved call names its namespace and actor | `saved calls belong to one actor` |
 | Nothing woke an actor after its server died | A repeating job does, on the real engine too | `a saved call has a wake up`, `tests/everypoint/unvisited.py` |
-| A server that was told to stop ended at once and left calls stranded | It ends when Rivet says that its actors have left. An actor whose calls are all saved and waiting leaves at once; the others have `FROZEN_FINISH_MS` | `a server that leaves strands nothing`, `a call that waits does not hold its actor`, `tests/everypoint/leaving.py` on the real engine |
+| A server that was told to stop ended at once and left calls stranded | It ends when Rivet says that its actors have left. An actor whose calls are all saved and wait for longer than `FROZEN_FINISH_MS` leaves at once; the others have that time to finish | `a server that leaves at once strands nothing`, `a server that leaves lets short calls finish`, `a call that waits does not hold its actor`, `tests/everypoint/leaving.py` on the real engine |
 | The server could sleep with work to do, until the next request came: endless calls were not stopped, and a call that had computed for 5 ms could be left lying | It looks again after 1 ms at most | `many requests do not hold up others`, `a crowd whose time has come` |
 | `run.py` ended with success when cases had failed | It exits with 1 | `tests/everypoint/test_run.py` |
 

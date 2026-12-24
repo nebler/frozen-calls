@@ -17,6 +17,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   damaged  stopped at every moment, then one bit of a saved call is changed
   fenced   at every moment somebody else starts a new life, or changes a saved call: the server that still runs writes nothing over it
   clock    a call measures its own wait with the clock that only goes forward, stopped at every moment
+  wall     the machine under the computers fails, once, some times or always, at every run of a computer: no call ends because of that
+  sleeps   Rivet puts the actor to sleep at every moment, and nobody visits it after that: the job stays if anything is open
   leaves   the server is told to stop at every moment: the actor goes in order, soon, and its calls go on elsewhere
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
@@ -530,6 +532,51 @@ def m_leaves():
     return jobs, play, ["left with an open call"]
 
 
+def m_wall():
+    _, _, known, _ = undisturbed(ORDERS); n = first = 2
+    while True:
+        with tempfile.TemporaryDirectory() as f:
+            s = Story(f)
+            try: s.run(again(s, ORDERS), WALL=n)
+            except RuntimeError: first = n + 1; n += 1; continue  # the server itself did not start
+            if "fault the wall" not in open(f + "/log").read(): break
+        n += 1
+    def play(s, k, times):
+        if times == "rough":  # one call alone: in all more failures than the server bears in a row, but it gets on after every three
+            asks = [LONG[1]]; s.run(again(s, asks), ROUGH=k, SETTLE=1); bad = []
+            if open(s.f + "/log").read().count("fault the wall") < 9: bad.append("the wall failed too rarely")
+            if len(s.heard()) != 1 or not s.heard()[0].get("value_hash"): bad.append("a call that got on was given up")
+            return bad + s.judge(asks)
+        s.run(again(s, ORDERS), WALL=f"{k}:{times}"); bad = []
+        if times < 5 and len([l for l in s.heard() if l.get("value_hash")]) != 3 and k > first:  # the first of them gives the actor its tables
+            bad.append("a call did not go on after the wall had failed")
+        if [r for r in rows(s) if r[1] == 0]: s.moment_names = {"left open"}
+        if any(r[1] == 2 for r in rows(s)) or any(l.get("fault") for l in s.heard()): bad.append("a call ended because the wall failed")
+        mine = getattr(s, "moment_names", set()); s.run([], SETTLE=1); s.run(again(s, ORDERS), SETTLE=1); bad += s.judge(ORDERS, plain=known); s.moment_names = set(s.moment_names) | mine
+        return bad
+    return [(k, t) for k in range(first, n) for t in (1, 3, 100000)] + [(k, "rough") for k in range(first, first + 8)], play, ["left open"]
+
+
+def m_sleeps():
+    n, _, known, _ = undisturbed(ORDERS)
+    other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf")
+    def play(s, k, image=None):
+        if image:  # stopped, then a server without the program's image puts the actor to sleep: it cannot go on with the calls, but another server can
+            s.run(again(s, ORDERS), k); s.image = other; s.run([s.send(ORDERS[0], 0, "peek")], SLEEP="idle"); s.image = IMAGE
+        else: s.run(again(s, ORDERS), SLEEP=k)
+        bad = []; open_ = [r for r in rows(s) if r[1] == 0]; jobs = int(s.log["jobs"])
+        if "slept" not in open(s.f + "/log").read(): return ["the actor was not put to sleep"]
+        if open_: s.moment_names = {"asleep with an open call"}
+        if open_ and not jobs: bad.append("an actor went to sleep with an open call and without its job")
+        if k == "idle" and jobs and not image: bad.append("an actor with nothing open went to sleep and kept its job")
+        mine = getattr(s, "moment_names", set())
+        s.run([], SETTLE=1); s.run(again(s, ORDERS), SETTLE=1) if open_ == [] else None  # an open call must end with nobody asking
+        if [r for r in rows(s) if r[1] == 0]: bad.append("a call was stranded")
+        s.run(again(s, ORDERS), SETTLE=1); bad += s.judge(ORDERS, plain=known); s.moment_names = set(s.moment_names) | mine
+        return bad
+    return [(k,) for k in ["idle"] + list(range(1, n - 1))] + [(k, "elsewhere") for k in range(1, n + 1, 2)], play, ["asleep with an open call"]
+
+
 def m_plain():
     with tempfile.TemporaryDirectory() as f:
         s = Story(f); s.run([s.send(a, numbered=False) for a in ORDERS], SETTLE=1, DURABLE=1); n = s.moments()
@@ -560,7 +607,7 @@ def m_build():
     return [(k,) for k in range(1, n + 1)], play, ["left"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, plain=m_plain, build=m_build)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, wall=m_wall, sleeps=m_sleeps, plain=m_plain, build=m_build)
 
 
 def main(name):

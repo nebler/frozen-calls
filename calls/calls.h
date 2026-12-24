@@ -15,5 +15,6 @@ int calls_action(const rk_completion *, struct actor *, const rk_ev_action *); /
 void calls_write(struct call *);                          // it asks for a statement
 void calls_written(struct call *, const rk_completion *); // the statement was answered
 void calls_wait(struct call *);                           // it asks for a wait until `due`
-void calls_due(struct call *);                            // whose time has come
+void calls_due(struct call *);                            // whose time has come: its wait is over, or it tries again after calls_broken
+void calls_broken(struct call *);                         // the machine under its computer failed: not its fault. Lets go of `call`
 void calls_over(struct call *);                           // it has ended: `pend` and `failed`

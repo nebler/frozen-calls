@@ -86,11 +86,20 @@ static int too_late(struct call *k) {
     hand_on(k);
     return 1;
 }
-// After any work on an actor. When it has to leave and all its calls only wait, nothing is gained by staying.
+// Whether staying is worth it for a call that only waits: it can go on here before the time is up.
+static int soon(struct actor *a) {
+    u left = now() - a->leaving, end = left < set.finish_ns ? wallclock() + set.finish_ns - left : 0;
+    for (struct call *k = a->all; k; k = k->sister)
+        if (k->due < end)
+            return 1;
+    return 0;
+}
+// After any work on an actor. When it has to leave and all its calls wait for longer than they may stay, it goes at
+// once.
 static void settled(struct actor *a) {
     if (a->leaving && !a->ended)
         calls_leave(a);
-    if (a->leaving && a->resting == a->calls)
+    if (a->leaving && a->resting == a->calls && !soon(a))
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
             hand_on(k);
@@ -167,6 +176,21 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     }
 }
+// The machine under the computer failed. What the call has saved is still right, so it goes on from there. When that
+// fails again and again, `next_step` gives up as it does for the storage: the call stays saved.
+static void broken(struct call *k) {
+    fprintf(stderr, "one: a computer failed (%d); its call is %s\n", k->c.why, k->saved ? "continued" : "refused");
+    if (k->saved) {
+        k->at = AT_READ_BACK;
+        step(k, EV_BROKEN, 0);
+        return;
+    }
+    if (k->id)
+        tell_error(k, S("wall"), S("not_saved"), S("the call's computer failed: nothing of it was written"));
+    else // without saving nobody knows what it wrote
+        tell_error(k, S("wall"), S("unknown"), S("the call's computer failed: some of it may have been written"));
+    drop(k);
+}
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     frozen(k, 0);
@@ -199,6 +223,13 @@ void go(struct call *k, const char *in, size_t n) {
             in = ans.p;
             n = ans.n;
             continue;
+        }
+        if (k->c.state == W_BROKEN) {
+            if (k->kept)
+                calls_broken(k);
+            else
+                broken(k);
+            return;
         }
         if (k->c.state == W_CRASHED) {
             count.crashed++;
@@ -336,6 +367,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         return;
     case DO_FORGET:
         a->wake_up = REMOVED;
+        if (k->reply)
+            rk_reply_unit(rt, k->reply, 0);
         for (struct call *i = a->all, *n; i; i = n) { // calls that came in the meantime
             n = i->sister;
             if (i->at == AT_WAKE_UP_AGAIN)
@@ -356,8 +389,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         drop(k);
         return;
     case GIVE_UP:
-        fprintf(stderr, "one: the storage does not answer; the actor stops and its saved calls stay\n");
-        tell_error(k, S("wall"), S("unknown"), S("the storage does not answer: this call may still finish"));
+        fprintf(stderr, "one: the storage or the computers keep failing; the actor stops and its saved calls stay\n");
+        tell_error(k, S("wall"), S("unknown"), S("this server cannot go on with the call: it may still finish"));
         // A start that failed ends the actor by itself.
         if (k->at != AT_LOAD && k->at != AT_WAKE_UP && !a->stopping) {
             a->stopping = 1;
@@ -406,8 +439,19 @@ static void completed(struct call *k, const rk_completion *c) {
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
     step(k, e, c);
 }
-// The repeating job has woken the actor: its saved calls go on by themselves. With none left the job goes, or the actor
-// would be woken for ever.
+// With no call left the repeating job goes, or it would start the actor again for nothing. `reply` is Rivet's question,
+// if it waits for this: 0 for none. A call that comes in the meantime makes a new job before it computes.
+// `fired`: the job is there even if this server did not make it. A row of the table of calls can need it without a call here.
+static void no_wake_up(struct actor *a, u reply, int fired) {
+    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING || (a->wake_up != THERE && !fired) || calls_open(a)) {
+        if (reply)
+            rk_reply_unit(rt, reply, 0);
+        return;
+    }
+    a->wake_up = LEAVING;
+    submit(newcall(a, reply), AT_NO_WAKE_UP);
+}
+// The repeating job has woken the actor: its saved calls go on by themselves.
 static void woken(struct actor *a, const rk_completion *c) {
     static const uint8_t null = 0xf6; // CBOR
     if (c->reply)
@@ -417,11 +461,7 @@ static void woken(struct actor *a, const rk_completion *c) {
     if (c->cancel)
         rk_cancel_token_release(rt, c->cancel, 0);
     calls_woken(a);
-    // Also when this server did not make the job itself: then an earlier one did.
-    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING || calls_open(a))
-        return;
-    a->wake_up = LEAVING;
-    submit(newcall(a, 0), AT_NO_WAKE_UP);
+    no_wake_up(a, 0, 1);
 }
 void need_job(struct actor *a) {
     if (a->ended || a->stopping || a->wake_up == THERE) {
@@ -446,6 +486,7 @@ static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_ACTOR_STARTING) {
         const rk_ev_actor_starting *s = c->payload;
         a = calloc(1, sizeof *a);
+        count.starts++;
         a->h = c->actor;
         for (int i = 0; i < ntypes; i++)
             if (types[i].name.len == s->name.len && !memcmp(types[i].name.ptr, s->name.ptr, s->name.len))
@@ -510,6 +551,10 @@ static void handle(const rk_completion *c, struct actor *a) {
             calls_opening(a, c->reply);
         return;
     }
+    if (c->kind == RK_EV_ON_SLEEP && a) { // the storage still works until this is answered
+        no_wake_up(a, c->reply, 0);
+        return;
+    }
     if (c->kind == RK_EV_ACTOR_ABORTED && a) { // it has to leave: Rivet waits a while for its calls, then cuts them off
         a->leaving = now();
         return;
@@ -528,7 +573,7 @@ static void handle(const rk_completion *c, struct actor *a) {
         if (e == RK_REGISTRY_READY)
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
         if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to
-            fprintf(stderr, "one: ended; %llu calls handed on\n", count.handed_on);
+            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts\n", count.handed_on, count.starts);
             _exit(0);
         }
         return;
@@ -546,7 +591,7 @@ void event(const rk_completion *c) {
         settled(a);
 }
 static void run_due(struct call *k) {
-    if (k->kept && k->at == AT_SLEEP) {
+    if (k->kept) {
         calls_due(k);
         return;
     }

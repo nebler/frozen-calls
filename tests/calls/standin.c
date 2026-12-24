@@ -12,7 +12,11 @@
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
 //   LEAVE=n       SIGTERM at moment n, as in rivet.c: Rivet waits GRACE ms (15000) for the actor's calls, then cuts them off
+//   SLEEP=n       from moment n on (or "idle": once nothing is open) Rivet puts the actor to sleep: it asks, and ends the actor after the answer
+//   WALL=n[:times]   as in rivet.c: the machine under the computers fails
+//   ROUGH=n       from the n-th run of a computer on, three of every four fail: a call goes on, but slowly
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
+#define test_run base_test_run
 #define rk_cq_wait base_cq_wait
 #define rk_reply_unit base_reply_unit
 #define rk_reply_bytes base_reply_bytes
@@ -22,6 +26,14 @@
 #define rk_cron_delete base_cron_delete
 #define rk_actor_ctx_stop_with_error base_stop
 #include "../everypoint/rivet.c"
+#undef test_run
+int test_run(uint64_t c) {
+    static long runs, from = -1;
+    if (from < 0) from = atol(getenv("ROUGH") ?: "0");
+    if (!from || ++runs < from || (runs - from) % 4 == 3) return base_test_run(c);
+    if (lg) fprintf(lg, "fault the wall\n"), fflush(lg);
+    return 1;
+}
 int sqlite3_close(sqlite3 *);
 #undef rk_cq_wait
 #undef rk_reply_unit
@@ -171,8 +183,9 @@ static void loaded(void) {
 }
 
 // ---- the callers
-struct req { long at; double ms; char kind[8], call[64], action[32], num[256]; uint8_t *args; size_t nargs; int attempt, tries, sent; struct req *next; };
+struct req { long at; double ms; char kind[8], call[64], action[32], num[256]; uint8_t *args; size_t nargs; int attempt, tries, sent, value; struct req *next; };
 static struct req *reqs, *open_req[4096];
+static int slept; // 1: asked, 2: answered
 static int nreq, stopped, retry, settle, nojobs, dead, awake;
 static long lose, commits;
 static char how_lost[20];
@@ -217,13 +230,16 @@ static void deliver(struct req *r, rk_completion *c) {
     static uint8_t b[10000];
     size_t k = 0;
     int send = !strcmp(r->kind, "send"), numbered = strcmp(r->num, "-");
+    r->value = numbered && nreq % 2; // every other caller asks for the outcome as a value, as calls/client.mjs does
     if (send) {
         b[k++] = numbered ? 0x82 : 0x81;
         memcpy(b + k, r->args, r->nargs), k += r->nargs;
-        if (numbered) b[k++] = 0xa1, k += text_(b + k, "frozen_call"), k += text_(b + k, r->num);
+        if (numbered) b[k++] = 0xa1 + r->value, k += text_(b + k, "frozen_call"), k += text_(b + k, r->num);
+        if (numbered && r->value) k += text_(b + k, "frozen_reply"), k += text_(b + k, "value");
         say("driver", "sent", ",\"call\":\"%s\",\"attempt\":%d,\"input_hash\":\"%s\"", esc(r->call), r->attempt, input_hash(r));
     } else {
-        b[k++] = 0x81, k += text_(b + k, r->num);
+        b[k++] = 0x81 + r->value, k += text_(b + k, r->num);
+        if (r->value) b[k++] = 0xa1, k += text_(b + k, "frozen_reply"), k += text_(b + k, "value");
         say("driver", "sent", ",\"call\":\"%s\",\"attempt\":%d", esc(r->call), r->attempt);
     }
     static char name[40];
@@ -237,6 +253,7 @@ static void deliver(struct req *r, rk_completion *c) {
 static rk_status hear(uint64_t reply, const char *value, const char *fault) {
     if (reply < 100) {
         if (reply == 1) answered = 1;
+        if (reply == 3) slept = 2;
         return 0;
     }
     struct req *r = open_req[reply - 100];
@@ -263,13 +280,43 @@ static rk_status hear(uint64_t reply, const char *value, const char *fault) {
     return 0;
 }
 rk_status rk_reply_unit(rk_runtime *r, uint64_t reply, rk_error **e) { return hear(reply, "", 0); }
-rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) { return hear(reply, hash(b.ptr, b.len), 0); }
+static rk_str told_text(const uint8_t **p, const uint8_t *end) { // one text of the reply
+    size_t n = 0;
+    must(*p < end && (**p >> 5) == 3, "a reply that is no map of texts");
+    int low = *(*p)++ & 31, more = low < 24 ? 0 : 1 << (low - 24);
+    must(low < 27 && *p + more <= end, "a reply that is cut off");
+    for (n = more ? 0 : low; more--;) n = n << 8 | *(*p)++;
+    must(n <= (size_t)(end - *p), "a reply that is cut off");
+    *p += n;
+    return (rk_str){(const char *)*p - n, n};
+}
+static int same_text(rk_str a, const char *b) { return a.len == strlen(b) && !memcmp(a.ptr, b, a.len); }
+rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) {
+    if (reply < 100 || !open_req[reply - 100]->value) return hear(reply, hash(b.ptr, b.len), 0);
+    static char x[600];
+    const uint8_t *p = b.ptr, *end = p + b.len;
+    must(b.len && (*p == 0xa2 || *p == 0xa4), "an outcome that was asked for as a value comes without its word");
+    int fault = *p++ == 0xa4;
+    must(same_text(told_text(&p, end), "frozen_call"), "a reply without the table's word");
+    rk_str word = told_text(&p, end), part[3];
+    if (!fault) {
+        must(same_text(word, "answered") && same_text(told_text(&p, end), "value"), "an answer with a wrong word");
+        return hear(reply, hash(p, end - p), 0);
+    }
+    for (int i = 0; i < 3; i++) must(same_text(told_text(&p, end), (const char *[]){"group", "code", "message"}[i]), "an error with a wrong part"), part[i] = told_text(&p, end);
+    must(p == end, "a reply with something behind it");
+    int own = same_text(part[0], "call") && !same_text(part[1], "damaged");
+    must(own ? word.len == part[1].len && !memcmp(word.ptr, part[1].ptr, word.len) : same_text(word, "failed"), "an error with a wrong word");
+    snprintf(x, sizeof x, "%.*s.%.*s: %.*s", (int)part[0].len, part[0].ptr, (int)part[1].len, part[1].ptr, (int)part[2].len, part[2].ptr);
+    return hear(reply, 0, x);
+}
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
     if (reply < 100) stopped = 1; // a start that fails ends the actor
     if (reply >= 100 && newest_life() > 0 && strcmp(open_req[reply - 100]->num, "-")) { // a caller with a number must see what kind of error it is
         char want[60];
         int own = g.len == 4 && !memcmp(g.ptr, "call", 4) && !(c.len == 7 && !memcmp(c.ptr, "damaged", 7));
         snprintf(want, sizeof want, "{\"frozen_call\":\"%.*s\"}", own ? (int)c.len : 6, own ? c.ptr : "failed");
+        must(!open_req[reply - 100]->value || same_text(g, "wall"), "an outcome that was asked for as a value comes as an error");
         must(x.len == strlen(want) && !memcmp(x.ptr, want, x.len), "an error without its mark");
     }
     static char b[600];
@@ -348,6 +395,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->actor = LIFE + 1, c->kind = RK_EV_ACTOR_ABORTED;
         return 0;
     }
+    if (slept == 2 && !going) {
+        fprintf(lg, "slept\n"), fflush(lg), going = 1;
+        if (open_tx) sql("ROLLBACK"), open_tx = 0;
+    }
     if (told_at && !going && (phase <= START || (answered && !open_replies && !regions) || clock_ns > grace_end)) {
         if (phase > START && (!answered || open_replies || regions)) fprintf(lg, "cut\n");
         else if (ops) fprintf(lg, "early %s\n", ops->sql ? ops->sql : "a transaction");
@@ -397,6 +448,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (phase >= SEND && answered) {
         if (phase == SEND) phase = REST, awake_at = clock_ns;
+        const char *z = getenv("SLEEP");
+        int left = 0;
+        for (struct req *q = reqs; q; q = q->next) left |= !q->sent;
+        if (z && !slept && (*z == 'i' ? !left && !open_replies && !regions && !ops : moment >= atol(z))) {
+            slept = 1, c->kind = RK_EV_ON_SLEEP, c->reply = 3;
+            return 0;
+        }
         for (struct req *q = reqs; q; q = q->next)
             if (!q->sent && (q->at >= 0 ? moment >= q->at : clock_ns - awake_at >= q->ms * 1e6)) {
                 deliver(q, c);
