@@ -18,16 +18,17 @@ H=build/include/rivetkit.h
 C="clang -O2 -w -I$R -Ibuild/include"
 if [ "$(uname -s)" = Darwin ]; then
     $C -Dclock_gettime_nsec_np=sim_clock -c "$R/server.c" -o "$T/server.o"
-    $C "$T/tests/calls/standin.c" "$T/server.o" "$R/walls/sha256.c" "$R/wall.c" -lsqlite3 -framework Hypervisor -o "$OUT"
+    $C "$T/tests/calls/standin.c" "$T/server.o" "$R/walls/sha256.c" $([ -n "${PLAIN:-}" ] || echo "$R/decide.c") "$R/wall.c" -lsqlite3 -framework Hypervisor -o "$OUT"
     codesign -s - --entitlements "$R/ent.plist" -f "$OUT" 2>/dev/null
 else
     P=tests/conformance/pretend-apple; C="$C -std=gnu11 -D_GNU_SOURCE"
     clang -O2 -w -D_GNU_SOURCE -I$P -c $P/pretend.c -o "$T/pretend.o" &
     $C -include tools/server/linux.h -Dclock_gettime_nsec_np=sim_clock -c "$R/server.c" -o "$T/server.o" &
     $C -Itools/server/include -c "$T/tests/calls/standin.c" -o "$T/rivet.o" &
-    $C -c "$R/walls/sha256.c" -o "$T/sha.o" & $C -I$P -c "$R/wall.c" -o "$T/wall.o" &
+    [ -n "${PLAIN:-}" ] && echo >"$T/none.c" || cp "$R/decide.c" "$T/none.c"
+    $C -c "$T/none.c" -o "$T/decide.o" & $C -c "$R/walls/sha256.c" -o "$T/sha.o" & $C -I$P -c "$R/wall.c" -o "$T/wall.o" &
     for j in $(jobs -p); do wait "$j"; done
     L=$(ls /usr/lib/*/libsqlite3.so /usr/lib/*/libsqlite3.so.0 2>/dev/null | head -1 || true); [ -n "$L" ] || { echo "SQLite's library is missing"; exit 1; }
-    clang "$T"/{pretend,server,rivet,sha,wall}.o "$L" -pthread -o "$OUT.new"; mv "$OUT.new" "$OUT"
+    clang "$T"/{pretend,server,rivet,sha,wall,decide}.o "$L" -pthread -o "$OUT.new"; mv "$OUT.new" "$OUT"
 fi
 echo "built $OUT${PLAIN:+ without the table of calls}"

@@ -78,7 +78,7 @@ void decide_free(struct decide *d) {
 void decide_drop(struct decide *d, str call) {
     struct row **p = &d->rows, **s = &d->by[bucket(call)];
     while (*p && strcmp((*p)->call, call)) p = &(*p)->next;
-    if (!*p || !over(*p)) return;
+    if (!*p || (!over(*p) && (*p)->mine)) return;
     struct row *r = *p;
     if (!(*p = r->next)) d->rows_end = p;
     while (*s != r) s = &(*s)->same;
@@ -267,6 +267,12 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
 void on_found(struct decide *d, int64_t ticket, struct row v) { // T: Arrive at a row that is there. Look and insert were one transaction
     if (d->over || d->ticket != ticket) return;
     d->ticket = 0, clear(&d->flight);
+    if (v.state == DAMAGED) { // a finished row that cannot be read. Its outcome was told once, so no other may be recorded
+        ACT(A_REFUSE_ROW, .call = v.call);
+        for (struct pair *p; has(d->held, v.call, 0) && (p = take(&d->held, v.call));) ACT(A_UNKNOWN, .conn = p->conn, .call = p->call), drop(p);
+        go_on(d);
+        return;
+    }
     struct row *r = decide_find(d, v.call);
     if (!r) r = decide_row(d, v), r->mine && !over(r) && r->state != DAMAGED ? take_up(d, r) : (void)0;
     ask_again(d, r->call), go_on(d);
