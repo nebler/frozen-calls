@@ -33,6 +33,7 @@
 #define rk_cron_every base_cron_every
 #define rk_cron_delete base_cron_delete
 #define rk_actor_ctx_stop_with_error base_stop
+#define rk_actor_ctx_sleep base_sleep
 #include "../everypoint/rivet.c"
 #undef test_run
 int test_run(uint64_t c) {
@@ -51,6 +52,7 @@ int sqlite3_close(sqlite3 *);
 #undef rk_cron_every
 #undef rk_cron_delete
 #undef rk_actor_ctx_stop_with_error
+#undef rk_actor_ctx_sleep
 #include <stdarg.h>
 #include "walls/sha256.h"
 #ifdef __linux__ // the part of SQLite's stable interface that tools/server/include leaves out
