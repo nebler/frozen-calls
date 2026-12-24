@@ -480,7 +480,7 @@ def a_call_that_waits_does_not_hold_its_actor(a):
     unknown = "error 20000 wall.unknown"
     check("one that waits", "wait:20000", waits, [unknown], 50, ["after", "before"])
     check("a wait that ends in time", "wait:1000", waits, ["ok 1000"], 1300, ["after", "before"])
-    check("a wait that ends too late", "wait:3000", waits, ["error 3000 wall.unknown"], 50, ["after", "before"])
+    check("a wait that ends too late", "wait:7000", waits, ["error 7000 wall.unknown"], 50, ["after", "before"])
     both = ["after", "before", "clock ok", "clock ok", "clock ok"]
     check("beside one that finishes", "wait:20000,clock:90", waits, ["ok 90", unknown], 400, both)
     check("beside one that takes too long", "wait:20000,clock:90", waits, ["error 90 wall.unknown", unknown], 150, both, FROZEN_FINISH_MS=50)
