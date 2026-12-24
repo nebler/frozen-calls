@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "call.h"
 #include "clock.h"
+#include "queue.h"
 #include "row.h"
 static rk_runtime *rt;
 static uint64_t cq, reg;
@@ -26,58 +27,6 @@ static struct actor **find(u h) {
 }
 static int durable;
 static u resumed, refused, saves, saved_bytes;
-static struct call *head, *tail;
-static void ready(struct call *k) {
-    k->queued = 1;
-    k->next = 0;
-    if (tail)
-        tail->next = k;
-    else
-        head = k;
-    tail = k;
-}
-static struct call **heap;
-static size_t nheap, capheap;
-static void place_at(size_t i, struct call *k) {
-    heap[i] = k;
-    k->slot = i + 1;
-}
-static void hup(size_t i, struct call *k) {
-    while (i && heap[(i - 1) / 2]->wake > k->wake) {
-        place_at(i, heap[(i - 1) / 2]);
-        i = (i - 1) / 2;
-    }
-    place_at(i, k);
-}
-static void hpush(struct call *k) {
-    if (nheap == capheap)
-        heap = realloc(heap, (capheap = capheap * 2 + 64) * sizeof *heap);
-    hup(nheap++, k);
-}
-static void hremove(struct call *r) {
-    size_t i = r->slot - 1;
-    struct call *k = heap[--nheap];
-    r->slot = 0;
-    if (r == k)
-        return;
-    for (;;) {
-        size_t c = 2 * i + 1;
-        if (c >= nheap)
-            break;
-        if (c + 1 < nheap && heap[c + 1]->wake < heap[c]->wake)
-            c++;
-        if (heap[c]->wake >= k->wake)
-            break;
-        place_at(i, heap[c]);
-        i = c;
-    }
-    hup(i, k);
-}
-static struct call *hpop(void) {
-    struct call *r = heap[0];
-    hremove(r);
-    return r;
-}
 static u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns;
 // Counts the memory of a call while it is frozen.
 static void frozen(struct call *k, int yes) {
@@ -150,7 +99,7 @@ static struct call *newcall(struct actor *a, u reply) {
 static void drop(struct call *k) {
     frozen(k, 0);
     if (k->slot)
-        hremove(k);
+        not_later(k);
     if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back
         k->dead = 1;
         return;
@@ -292,7 +241,7 @@ static void wait_until(struct call *k, u when, int again) {
     k->wake = when;
     k->again = again;
     frozen(k, 1);
-    hpush(k);
+    later(k);
 }
 enum { MAX_WAIT_MS = 3600000 };
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
@@ -771,12 +720,10 @@ int main(int argc, char **argv) {
         rk_completion b[256];
         size_t n = 0;
         uint64_t id = 0;
-        u t = wallclock(), wait = head ? 0 : 200;
-        if (nheap) {
-            u w = heap[0]->wake <= t ? 0 : (heap[0]->wake - t) / 1000000 + 1;
-            if (w < wait)
-                wait = w;
-        }
+        u t = wallclock(), wait = any_ready() ? 0 : 200;
+        u w = next_due() <= t ? 0 : (next_due() - t) / 1000000 + 1;
+        if (w < wait)
+            wait = w;
         if (rk_cq_wait(rt, cq, b, 256, wait, &n, &id, 0)) {
             fprintf(stderr, "queue failed\n");
             return 1;
@@ -786,8 +733,8 @@ int main(int argc, char **argv) {
         if (n)
             rk_cq_release(rt, cq, id, 0);
         t = wallclock();
-        for (int i = 0; i < 64 && nheap && heap[0]->wake <= t; i++) {
-            struct call *k = hpop();
+        struct call *k;
+        for (int i = 0; i < 64 && (k = due(t)); i++) {
             if (k->again) {
                 submit(k, k->at);
                 continue;
@@ -796,12 +743,7 @@ int main(int argc, char **argv) {
             num(&ans, 0);
             go(k, ans.p, ans.n);
         }
-        if (head) {
-            struct call *k = head;
-            head = k->next;
-            if (!head)
-                tail = 0;
-            k->queued = 0;
+        if ((k = next_ready())) {
             if (k->dead)
                 drop(k);
             else
