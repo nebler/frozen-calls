@@ -125,13 +125,15 @@ def translate(lines, where, call, early, failures=False):
         elif about and e in COMMITS and not (e == "accepted" and merged):
             word = "saved:%d" % place(x["step"] - 1)
         elif about and e in ("fenced", "save_unknown"):
-            if x.get("step") and not any(w == "saving:%d@%d" % (place(x["step"] - 1), x["life"]) for w in s[2]):
-                s[2].append("saving:%d@%d" % (place(x["step"] - 1), x["life"]))
+            begun = "%s@%d" % ("accepting" if place(x.get("step", 0) - 1) == NEW else "saving:%d" % place(x["step"] - 1), x["life"])
+            if x.get("step") and begun not in s[2]:
+                s[2].append(begun)
                 ADDED["saves that are known only because they failed"] += 1
             word = {"fenced": "refused", "save_unknown": "unknown"}[e]
         elif about and e == "replied" and x.get("fault") not in H.TURNED_AWAY + ("gone",):
             untrue = x.get("fault") and check.outcome(x) not in ends
-            word = None if untrue and failures else "early" if early else "replied"
+            known = any(w.startswith(("saved:%d@" % (END - 1), "loaded:%d@" % END)) for w in s[2])
+            word = None if untrue and failures else "early" if early and not known else "replied"
         if word:
             s[1] = max(s[1], n)
             s[2].append("%s@%d" % (word, x["life"]))
@@ -141,7 +143,8 @@ def translate(lines, where, call, early, failures=False):
         if x["event"] in ("waiting", "ended") and (x["server"], x["life"], x["step"]) not in announced and x["server"] in servers:
             words, p, me = servers[x["server"]][2], place(x["step"] - 1), "@%d" % x["life"]
             before = [i for i, w in enumerate(words) if w == "saved:%d%s" % (p, me)] or [i for i, w in enumerate(words) if w.endswith(me) and w.startswith(("unknown", "refused", "emptied"))]
-            words.insert(before[0] if before else len(words), "saving:%d%s" % (p, me))
+            later = [i for i, w in enumerate(words) if w.startswith("woke") and int(w.split("@")[1]) > x["life"]]
+            words.insert((before + later + [len(words)])[0], "saving:%d%s" % (p, me))
             ADDED["saves of a wait or an end that the server did not announce"] += 1
     for name, s in servers.items():
         if s[2] and stops.get(name, finish + 1) <= finish:
@@ -200,15 +203,21 @@ def main():
     p.add_argument("--deviation", action="append", default=[], choices=["answers-first", "failures-told"])
     p.add_argument("--show", type=int, default=2)
     a = p.parse_args()
-    early, out, stories = "answers-first" in a.deviation, collections.Counter(), []
+    early, out, stories, broken = "answers-first" in a.deviation, collections.Counter(), [], []
     for folder in a.folders:
-        head, lines, _, _ = H.read(folder)
-        H.validate(head, lines)
+        try:
+            head, lines, _, _ = H.read(folder)
+            H.validate(head, lines)
+        except H.Malformed as e:
+            broken.append("%s: %s" % (folder, e))
+            continue
         for ns, actor, call in sorted({(x["namespace"], x["actor"], x["call"]) for x in lines if x["writer"] == "journal" and x["event"] == "accepted"}):
             try:
                 stories.append(("%s %s/%s %s" % (folder, ns, actor, call), translate(lines, (ns, actor), call, early, "failures-told" in a.deviation)))
             except LeftOut as e:
                 out[str(e)] += 1
+    for b in broken:
+        print("does not count: " + b)
     if not stories:
         print("nothing was replayed")
         return 3
@@ -216,7 +225,7 @@ def main():
         exe = program(folder)
         answers = run(exe, folder, [line(n, s, early) for n, s in stories])
         bad = [(x, s) for x, (_, s) in zip(answers, stories) if x[1] != "true"]
-        print("%d calls of %d histories: %d allowed, %d refused; left out: %s" % (len(stories), len(a.folders), len(stories) - len(bad), len(bad),
+        print("%d calls of %d histories: %d allowed, %d refused; left out: %s" % (len(stories), len(a.folders) - len(broken), len(stories) - len(bad), len(bad),
               ", ".join("%d %s" % (n, k) for k, n in out.items()) or "none"))
         for what, n in ADDED.items():
             print("  added from the journal: %d %s" % (n, what))
