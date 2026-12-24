@@ -29,7 +29,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
 | `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
 | `FROZEN_WAKE_MS` | 15000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
-| `FROZEN_FINISH_MS` | 2000 | when an actor has to leave this server, its busy calls may go on for so long. Then each is handed on after its next save, and its caller hears `wall.unknown` |
+| `FROZEN_FINISH_MS` | 2000 | when an actor has to leave this server, calls that are busy, or whose wait ends in that time, may go on for so long. A longer time gives more callers their answer, a shorter one empties the server sooner. Then each is handed on after its next save, and its caller hears `wall.unknown` |
 | `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
@@ -53,7 +53,7 @@ Rivet starts the actors of a dead server only when something wakes them. So ther
 
 ## Stopping a server
 
-SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leave, and starts it elsewhere by itself. An actor leaves as soon as all its calls are saved and only wait; `settled` in `dispatch.c` decides that. Calls that are not saved yet hold it until they end or save something, at most until Rivet cuts them off. Nothing is handed on while the storage still owes it an answer, so an actor that has left writes nothing more. The server ends at `RK_REGISTRY_SERVE_ENDED`. `RK_REGISTRY_SHUTDOWN_DONE` comes at once and only says that the actors were told.
+SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leave, and starts it elsewhere by itself. An actor leaves as soon as all its calls are saved and wait for longer than `FROZEN_FINISH_MS`; `settled` in `dispatch.c` decides that. Calls that are not saved yet hold it until they end or save something, at most until Rivet cuts them off. Nothing is handed on while the storage still owes it an answer, so an actor that has left writes nothing more. The server ends at `RK_REGISTRY_SERVE_ENDED`. `RK_REGISTRY_SHUTDOWN_DONE` comes at once and only says that the actors were told.
 
 ## Tests
 

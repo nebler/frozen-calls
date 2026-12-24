@@ -443,16 +443,27 @@ def left(a):
     return ms[0] if ms else None, [l for l in a.log if l.split()[0] in ("early", "cut", "after_end", "unanswered")]
 
 
-@test
-def a_server_that_leaves_strands_nothing(a):
-    # It is told to stop at every moment. It ends only when Rivet says that its actor has left, the actor leaves only
-    # when the storage owes it no answer, every caller hears something true, and the next server finishes the rest.
+def leaves_at_every_moment(a, most, **env):
+    """It is told to stop at every moment. It ends only when Rivet says that its actor has left, the actor leaves only
+    when the storage owes it no answer, every caller hears something true, and the next server finishes the rest."""
     wrong = []; handed = 0; a.run(CALLS)
     for n in range(1, a.moments() + 1):
-        a.clean(); code = a.run(CALLS, LEAVE=n); ms, bad = left(a); where = f"told to stop at {n}"; handed += sum("wall.unknown" in h for h in a.heard)
-        if ms is None or ms > 200 or bad: wrong.append(f"{where}: exit {code}, left after {ms} ms, {bad}")
+        a.clean(); code = a.run(CALLS, LEAVE=n, **env); ms, bad = left(a); where = f"told to stop at {n}"; handed += sum("wall.unknown" in h for h in a.heard)
+        if ms is None or ms > most or bad: wrong.append(f"{where}: exit {code}, left after {ms} ms, {bad}")
         wrong += after_a_fault(a, code, where)
+    return wrong, handed
+
+
+@test
+def a_server_that_leaves_at_once_strands_nothing(a):
+    wrong, handed = leaves_at_every_moment(a, 200, FROZEN_FINISH_MS=0)
     return wrong + ([] if handed else ["no call was ever handed on"])
+
+
+@test
+def a_server_that_leaves_lets_short_calls_finish(a):
+    wrong, handed = leaves_at_every_moment(a, 1500)
+    return wrong + ([f"{handed} calls were handed on"] if handed else [])
 
 
 @test
@@ -468,6 +479,8 @@ def a_call_that_waits_does_not_hold_its_actor(a):
     waits = next(k for k in range(1, 60) if a.clean() or a.run("wait:20000", image="probe", KILL=k) == 137 and a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen WHERE due > 0"))
     unknown = "error 20000 wall.unknown"
     check("one that waits", "wait:20000", waits, [unknown], 50, ["after", "before"])
+    check("a wait that ends in time", "wait:1000", waits, ["ok 1000"], 1300, ["after", "before"])
+    check("a wait that ends too late", "wait:3000", waits, ["error 3000 wall.unknown"], 50, ["after", "before"])
     both = ["after", "before", "clock ok", "clock ok", "clock ok"]
     check("beside one that finishes", "wait:20000,clock:90", waits, ["ok 90", unknown], 400, both)
     check("beside one that takes too long", "wait:20000,clock:90", waits, ["error 90 wall.unknown", unknown], 150, both, FROZEN_FINISH_MS=50)

@@ -83,9 +83,18 @@ static int too_late(struct call *k) {
     hand_on(k);
     return 1;
 }
-// After any work on an actor. When it has to leave and all its calls only wait, nothing is gained by staying.
+// Whether staying is worth it for a call that only waits: it can go on here before the time is up.
+static int soon(struct actor *a) {
+    u left = now() - a->leaving, end = left < set.finish_ns ? wallclock() + set.finish_ns - left : 0;
+    for (struct call *k = a->all; k; k = k->sister)
+        if (k->due < end)
+            return 1;
+    return 0;
+}
+// After any work on an actor. When it has to leave and all its calls wait for longer than they may stay, it goes at
+// once.
 static void settled(struct actor *a) {
-    if (a->leaving && a->resting == a->calls)
+    if (a->leaving && a->resting == a->calls && !soon(a))
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
             hand_on(k);

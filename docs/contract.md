@@ -144,7 +144,7 @@ Added on 2026-12-24. A machine can be told to leave (a drain), or be taken away 
 - **A16** The next start of the actor comes after "empty", unless the old machine stopped or was given up on.
 - **A17** From "told to leave" to "empty" is never longer than the limit given with the order.
 
-Today, for a server that gets SIGTERM: A15 and A16 held when it was told to stop at every moment of three calls, against the stand-in (ran, `a server that leaves strands nothing`). A17 rests on Rivet's own limit, and on `FROZEN_LEAVE_MS` when Rivet does not answer (ran, `a server ends without rivet`); an order carries no limit of its own yet. For a machine taken away at short notice, nothing was built.
+Today, for a server that gets SIGTERM: A15 and A16 held when it was told to stop at every moment of three calls, against the stand-in (ran, `a server that leaves at once strands nothing`). A17 rests on Rivet's own limit, and on `FROZEN_LEAVE_MS` when Rivet does not answer (ran, `a server ends without rivet`); an order carries no limit of its own yet. For a machine taken away at short notice, nothing was built.
 
 The history records each move from the driver's side as described in `history/FORMAT.md` (`moves`, with the fields `told_ns`, `limit_ns`, `empty_ns`, `next_ns`), and the fields `due_ns` and `elapsed_ns` for waits.
 
