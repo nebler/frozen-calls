@@ -509,12 +509,13 @@ def the_clock_never_runs_backwards(a):
 
 @test
 def a_wait_of_25_hours_ends_once_and_not_early(a):
-    wrong = []; ms = 90000000
+    wrong = []; ms = 90000000; a.run(image="probe"); start = a.moments() # counted: another start has other moments
+    a.clean(); a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms); waits = a.moments() - 7
     for kill in (0, 1):
-        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * 26)
+        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * waits)
         if kill: # the second server starts 24 h later, then one 25 h later
             assert code == 137 and a.rows("SELECT 1 FROM _frozen WHERE due > 1800000000000000000 + 89999000000000"), "not saved while it waits"
-            a.run(image="probe", WALL_S=86400, KILL=6); log = a.rows("SELECT what FROM log")
+            a.run(image="probe", WALL_S=86400, KILL=start - 4); log = a.rows("SELECT what FROM log")
             if log != [("before",)]: wrong.append(f"after 24 h: {log}")
             code = a.run(image="probe", WALL_S=90001)
         log = [w for w, in a.rows("SELECT what FROM log")]

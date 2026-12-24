@@ -2,7 +2,8 @@
 """Kills the server at every moment it can be interrupted, starts it again, kills it once more, and checks the database.
 
 usage: run.py [--freeze] [normal|notx|nosave|retry]...
-Exits with 1 if `normal` has a wrong story, if a control finds nothing, or if `retry` differs from reference.json.
+Exits with 1 if `normal` has a wrong story, if a control finds nothing, or if `retry` finds other faults than reference.json.
+The number of moments is not compared: it changes with every request the server makes.
 STEP=n takes every n-th second kill, WORKERS=n runs n stories at a time.
   normal  saved calls as they are
   notx    broken on purpose: a write and its save are not one transaction (the check must notice)
@@ -106,7 +107,8 @@ def verdict(mode, got, reference):
     if mode == "normal": return "stories went wrong" if got["wrong"] else None
     if not got["wrong"]: return "found nothing, but this mode is broken on purpose" if mode != "retry" else "the known fault is gone: if it is fixed, move retry to the modes that must be clean"
     # Repeating a request is a known fault, not a control. It may not change unnoticed, in either direction.
-    if mode == "retry" and got != reference.get("retry"): return f"differs from reference.json: {reference.get('retry')}. If that is intended, record it with --freeze"
+    known = reference.get("retry") or {}
+    if mode == "retry" and any(got[x] != known.get(x) for x in ("wrong", "kinds")): return f"differs from reference.json: {reference.get('retry')}. If that is intended, record it with --freeze"
 
 
 def main(modes, freeze):
