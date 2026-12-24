@@ -1,0 +1,16 @@
+{
+ "what": "The deadline of a request is saved and nobody watches it.",
+ "breaks": "A1",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        if row and row[\"state\"] == \"asking\" and row[\"due\"] is not None:"
+   ],
+   "new": [
+    "        if False:"
+   ]
+  }
+ ]
+}

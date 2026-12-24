@@ -1,0 +1,16 @@
+{
+ "what": "The time of an earlier wait counts as the deadline of a later request.",
+ "breaks": "A11",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        if row and row[\"step\"] != step:"
+   ],
+   "new": [
+    "        if row and row[\"step\"] != step and row[\"state\"] != \"asking\":"
+   ]
+  }
+ ]
+}

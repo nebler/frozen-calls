@@ -1,0 +1,16 @@
+{
+ "what": "An alarm that nobody acknowledges has no consequence.",
+ "scenario": "as_lab",
+ "breaks": "awake-raw",
+ "edits": [
+  {
+   "file": "sim/rivet.py",
+   "old": [
+    "                if now - since > t[\"ack\"]:"
+   ],
+   "new": [
+    "                if False:"
+   ]
+  }
+ ]
+}

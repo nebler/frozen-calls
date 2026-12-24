@@ -17,12 +17,15 @@ Every other line has `run`, `seed`, `writer`, `seq`, `event`, and the fields tha
 | `call`, `attempt` | The call number; one attempt is one `sent` with its `heard` or `gave_up` |
 | `step` | 0 for `accepted`, then +1 for each commit of this call. A step of `outgoing` and `incoming` counts for `parent_call` |
 | `parent_call` | For a request between actors: the call that asks. `call` is then the number of the request |
-| `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `conflict` (other input under a used number) and `refused` mean: turned away, nothing ran |
+| `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `damaged` is the reason of a call whose row was damaged. On `incoming`, `deadline` is the asker's own outcome: the time was over. `conflict` (other input under a used number) `refused` (a copy does not have this call) and `busy` (too many open calls) mean: turned away, nothing ran. For a damaged row, `damaged` may stand where `conflict` would: the saved input cannot be trusted |
 | `build` | On `accepted` the build that made the call, on later lines the build that ran it |
 | `input_hash` | The input of a request. On `outgoing` the input that the asker saved, on `accepted` the one the receiver works on |
 | `wall_ns` | The wall clock of the server that wrote the line, or that sent the commit |
-| `due_ns` | On `waiting`: the wall time at which the wait ends. Computed once, saved, never changed |
+| `due_ns` | On `waiting`: the wall time at which the wait ends. Computed once, saved, never changed. On `outgoing`: the deadline of the request, if it has one |
 | `elapsed_ns` | On commits: the time this call has seen pass since it was accepted. Saved with the call; it never falls, also when a server with a slower clock goes on |
+
+| `tables` | On journal lines, if images change the actors' tables: the version of the tables this commit found (or left, for a change) |
+| `successor`, `restart_of` | A call was started again on new code. The old call's `ended` (fault `cancelled`) names the `successor`, whose `accepted` names it back in `restart_of` |
 
 In the journal, `woke`, `accepted`, `saved`, `waiting`, `due`, `outgoing`, `incoming`, `ended` and `forgotten` are commits. Only `saved` writes data. If the last write and the outcome share a transaction, the journal has both lines.
 
@@ -32,14 +35,16 @@ Events beyond the first list of the contract:
 |---|---|---|
 | driver | `drain` | This server is told to leave |
 | driver | `damaged` | The test damaged the row of this call |
-| server | `emptied` | Nothing of this actor is left on this server; it writes no more lines for it |
+| driver | `image_deleted` | The image `build` is gone, by the rule and not by force |
+| server | `emptied` | Nothing of this actor is left on this server; it writes no more lines for it, unless it starts the actor again. An actor whose calls all wait does this too, to sleep |
 | server, journal | `forgotten` | The kept outcome was deleted on purpose, the number was kept. Later callers hear the fault `gone` |
 
-A caller that does not know writes `gave_up`, never `heard`. A server that answers from a kept outcome writes `loaded` with it before `replied`.
+A caller that does not know writes `gave_up`, never `heard`. The same holds for a server: `replied` with a `fault` says that this failure is recorded. If it is not, A7 is broken, also when the caller had left. Doubt is no `replied` line. A server that answers from a kept outcome writes `loaded` with it before `replied`.
 
 ## final.json and undisturbed.json
 
 - `final.json`: `builds` (still available), and per actor `namespace`, `actor`, `data` (rows of `call`, `step`, `value_hash`) and `calls` (rows of `call`, `build`, `ended`, `value_hash`, `fault`).
+- With `tables`, `final.json` also has `lives_with`: for each build the versions of the tables it can work on.
 - `undisturbed.json`: `calls`, by number: `steps` (step to value), `outcome` (value and fault). `moves`: see below.
 
 ## Moving on purpose (A15 to A17)
@@ -50,8 +55,13 @@ A15 reads the server's own lines. A16 and A17 compare times on one clock, so the
 - **A16** The next start of the actor comes after "empty", unless the old machine stopped or was given up on.
 - **A17** From "told" to "empty" is never longer than the limit.
 
+## Deploys (A18, A19)
+
+- **A18** No commit of a call finds tables that the call's image cannot live with. Ending a call by hand is no commit of the image.
+- **A19** A call that was started again has one successor, made in the commit that ended it: two neighbouring journal lines of one life.
+
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
 
-`history.h` writes the lines from C. `test_check.py` holds a good story, 17 stories with one fault each, and the check that each rule is the only one that finds its fault.
+`history.h` writes the lines from C. `test_check.py` holds a good story, 19 stories with one fault each and some more, and the check that each rule is the only one that finds its fault.

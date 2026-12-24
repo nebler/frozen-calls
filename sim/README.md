@@ -8,6 +8,7 @@ sim/run.py leaving --first 17 --seeds 1 --keep out     # one story, with its fil
 sim/measure.py --seeds 3                               # machines taken away at a steady rate
 sim/test_payload.py && sim/test_remote.py              # the payload does not matter; the interface over a pipe
 planted/gate.py --models                               # every planted mistake must be found
+./check.sh                                             # all of this and the models, in short form; --full for the night
 ```
 
 | Scenario | What happens |
@@ -17,12 +18,16 @@ planted/gate.py --models                               # every planted mistake m
 | `drains` | Machines only leave, with enough notice, so all limits must hold |
 | `returning` | A server is given up on, comes back, and gets its actors again |
 | `late_start` | A server hangs, and wakes with an old order to start actors while the next server is leaving with them |
-| `between` | Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only |
+| `between` | Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only. Some requests have deadlines, some go where nobody answers, some rows go bad |
 | `deploys` | A second build replaces the first. In every other story the old image is deleted by force, and sometimes put back |
 | `forks` | One actor is copied, then the whole namespace. Copies are asked for old and new numbers. Some rows go bad |
 | `failing` | Storage and placement service go away and come back, servers hang but still report, a refused commit is only told as an error, actors set schedules of their own |
+| `engine` | 6 servers, 60 calls, faults for 60 s, on a placement service with the habits of Rivet's real engine, see [LAB.md](LAB.md) |
+| `resting` | Calls wait for up to a minute; their actors sleep meanwhile, without a server. 5% of messages lost |
+| `clocks` | The machines' clocks are up to ten minutes apart and jump by ten minutes. Servers use the placement service's time |
+| `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again |
 
-Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more. Only after that may callers fetch what they missed.
+Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.
 
 ## Plugging in other decisions
 
@@ -68,10 +73,97 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - Without notice the cluster still finishes everything, but late. What costs time is noticing the loss, not repeating the work. With one machine lost every 2 s, 72% (stopped) or 60% (paused) are finished in time with the usual deadline, 99.9% or 95% with the short one.
 - A part that computes longer than machines live would never finish. A call needs a save more often than its machine is taken away.
 
+## Machines that can be taken away: the economics
+
+**In one sentence:** in this simulation, 20 machines that each live only 20 minutes lose no work that was saved: without any notice about 1.5% of the computing is done again (0.9 to 1.6% in five runs), and the median call is 22 s later instead of 17 s.
+
+`sim/economics.py --seeds 5`, simulator 5, Python 3.14.4. **Each cell is the median of five seeds, in brackets the smallest and the largest.** 20 machines with one processor, busy for 60% of the time; a call computes 20 s in 1 to 5 parts and saves after each. A new machine is ordered when the old one gets its notice, or is taken, and needs 30 s to join. "Machines paid for" is the average number at one time, "redone" the part of the computing that was done again. "Later by" also counts the queue: it is 17 s when no machine is ever taken. "Kept up" says in how many of the five runs the queue did not grow: at the end no more than one and a half times the calls waiting at half time, plus 15. The times are simulated and follow from these assumptions; they are not measurements of real machines, and five seeds show the spread, not a confidence interval.
+
+| one machine taken every | that is, each machine lives | notice | given up after | machines paid for | redone | later by, median | later by, 99 of 100 | waiting at half time | waiting at the end | kept up |
+|---|---|---|---|---|---|---|---|---|---|---|
+| never | - | none | 46 s | 20.0 | 0.0% | 17 (16 to 21) s | 122 (115 to 137) s | 27 (23 to 30) | 22 (19 to 27) | yes |
+| 1 h | 20 h | 2 min | - | 20.0 | 0.0% | 18 (17 to 18) s | 143 (121 to 152) s | 24 (20 to 34) | 28 (22 to 31) | yes |
+| 1 h | 20 h | 30 s | - | 20.0 | 0.0% | 18 (17 to 18) s | 135 (129 to 153) s | 31 (27 to 31) | 27 (27 to 30) | yes |
+| 1 h | 20 h | 5 s | - | 20.0 | 0.0 (0.0 to 0.1)% | 17 (16 to 19) s | 155 (131 to 178) s | 28 (21 to 41) | 30 (20 to 38) | yes |
+| 1 h | 20 h | none | 46 s | 20.0 | 0.0% | 17 (17 to 19) s | 147 (136 to 269) s | 28 (24 to 31) | 28 (23 to 31) | yes |
+| 1 h | 20 h | none | 13 s | 20.0 | 0.0% | 18 (17 to 19) s | 140 (121 to 170) s | 26 (25 to 27) | 28 (25 to 33) | yes |
+| 5 min | 1.67 h | 2 min | - | 20.3 | 0.0% | 18 (17 to 18) s | 151 (138 to 181) s | 31 (19 to 40) | 25 (17 to 29) | yes |
+| 5 min | 1.67 h | 30 s | - | 20.0 | 0.1 (0.0 to 0.2)% | 18 (16 to 19) s | 149 (130 to 169) s | 28 (25 to 37) | 33 (23 to 38) | yes |
+| 5 min | 1.67 h | 5 s | - | 19.9 | 0.2 (0.1 to 0.2)% | 18 (17 to 19) s | 143 (129 to 159) s | 29 (22 to 35) | 27 (24 to 32) | yes |
+| 5 min | 1.67 h | none | 46 s | 19.9 | 0.2 (0.1 to 0.4)% | 17 (17 to 19) s | 149 (130 to 154) s | 29 (28 to 37) | 25 (21 to 37) | yes |
+| 5 min | 1.67 h | none | 13 s | 19.9 | 0.2 (0.1 to 0.3)% | 18 (16 to 18) s | 159 (129 to 174) s | 27 (25 to 36) | 28 (23 to 29) | yes |
+| 1 min | 20 min | 2 min | - | 21.4 | 0.0% | 19 (18 to 20) s | 136 (108 to 139) s | 30 (25 to 32) | 26 (17 to 39) | yes |
+| 1 min | 20 min | 30 s | - | 20.0 | 0.6 (0.1 to 0.7)% | 18 (18 to 19) s | 165 (116 to 272) s | 32 (24 to 38) | 25 (22 to 31) | yes |
+| 1 min | 20 min | 5 s | - | 19.6 | 1.0 (0.8 to 1.1)% | 18 (18 to 20) s | 152 (125 to 187) s | 37 (31 to 44) | 28 (20 to 35) | yes |
+| 1 min | 20 min | none | 46 s | 19.5 | 1.5 (0.9 to 1.6)% | 22 (18 to 24) s | 158 (117 to 190) s | 38 (36 to 41) | 31 (26 to 37) | yes |
+| 1 min | 20 min | none | 13 s | 19.5 | 1.1 (0.8 to 1.7)% | 19 (18 to 22) s | 159 (137 to 212) s | 32 (24 to 41) | 31 (25 to 33) | yes |
+| 20 s | 6.67 min | 2 min | - | 24.2 | 0.0% | 21 (18 to 22) s | 142 (95 to 261) s | 32 (31 to 42) | 25 (23 to 40) | yes |
+| 20 s | 6.67 min | 30 s | - | 20.0 | 1.1 (0.6 to 2.9)% | 19 (18 to 28) s | 133 (119 to 196) s | 28 (27 to 35) | 34 (27 to 38) | yes |
+| 20 s | 6.67 min | 5 s | - | 18.8 | 4.6 (2.3 to 5.7)% | 26 (20 to 26) s | 149 (133 to 228) s | 39 (33 to 50) | 34 (26 to 41) | yes |
+| 20 s | 6.67 min | none | 46 s | 18.5 | 4.1 (2.9 to 5.8)% | 30 (29 to 35) s | 195 (169 to 323) s | 42 (36 to 51) | 40 (31 to 60) | yes |
+| 20 s | 6.67 min | none | 13 s | 18.5 | 4.8 (3.2 to 6.0)% | 26 (24 to 28) s | 215 (161 to 297) s | 40 (31 to 49) | 45 (31 to 58) | yes |
+| 10 s | 3.33 min | 2 min | - | 28.4 | 0.0% | 21 (18 to 24) s | 157 (115 to 186) s | 36 (25 to 39) | 27 (26 to 37) | yes |
+| 10 s | 3.33 min | 30 s | - | 20.0 | 1.5 (1.0 to 3.3)% | 23 (20 to 25) s | 143 (126 to 170) s | 37 (28 to 38) | 30 (26 to 32) | yes |
+| 10 s | 3.33 min | 5 s | - | 17.5 | 14.1 (9.8 to 17.0)% | 48 (39 to 73) s | 275 (228 to 398) s | 60 (54 to 85) | 55 (54 to 104) | **4 of 5** |
+| 10 s | 3.33 min | none | 46 s | 17.0 | 12.8 (11.4 to 18.2)% | 67 (65 to 79) s | 429 (377 to 582) s | 72 (68 to 92) | 107 (89 to 136) | yes |
+| 10 s | 3.33 min | none | 13 s | 17.0 | 11.5 (10.7 to 15.5)% | 50 (42 to 61) s | 299 (254 to 463) s | 65 (52 to 70) | 71 (64 to 113) | **4 of 5** |
+| 5 s | 1.67 min | 2 min | - | 36.9 | 0.0 (0.0 to 0.1)% | 31 (29 to 33) s | 166 (145 to 195) s | 35 (27 to 50) | 42 (40 to 44) | yes |
+| 5 s | 1.67 min | 30 s | - | 20.0 | 20.1 (13.5 to 34.0)% | 58 (44 to 102) s | 370 (290 to 631) s | 67 (55 to 83) | 107 (82 to 233) | **3 of 5** |
+| 5 s | 1.67 min | 5 s | - | 15.1 | 63.5 (60.4 to 69.2)% | 318 (282 to 370) s | 1057 (1003 to 1063) s | 208 (196 to 238) | 549 (502 to 577) | **no** |
+| 5 s | 1.67 min | none | 46 s | 14.1 | 48.2 (45.9 to 49.8)% | 265 (254 to 277) s | 1023 (948 to 1062) s | 190 (180 to 202) | 453 (432 to 461) | **no** |
+| 5 s | 1.67 min | none | 13 s | 14.1 | 61.3 (58.3 to 67.9)% | 347 (290 to 351) s | 1052 (1022 to 1070) s | 228 (207 to 236) | 548 (515 to 564) | **no** |
+| 3 s | 1 min | 2 min | - | 48.1 | 0.7 (0.0 to 1.4)% | 40 (39 to 42) s | 228 (153 to 233) s | 52 (35 to 52) | 37 (31 to 51) | yes |
+| 3 s | 1 min | 30 s | - | 20.0 | 67.0 (65.4 to 70.9)% | 258 (242 to 318) s | 997 (962 to 1055) s | 180 (165 to 214) | 507 (485 to 540) | **no** |
+| 3 s | 1 min | 5 s | - | 11.8 | 89.1 (87.9 to 89.7)% | 548 (538 to 553) s | 1143 (1137 to 1145) s | 341 (335 to 344) | 699 (693 to 702) | **no** |
+| 3 s | 1 min | none | 46 s | 10.1 | 74.6 (71.6 to 76.6)% | 480 (467 to 497) s | 1142 (1138 to 1152) s | 306 (299 to 312) | 653 (639 to 662) | **no** |
+| 3 s | 1 min | none | 13 s | 10.1 | 86.4 (84.8 to 89.2)% | 542 (525 to 547) s | 1147 (1135 to 1153) s | 338 (328 to 340) | 695 (683 to 698) | **no** |
+
+- **30 s of notice is the best buy, as long as a new machine joins in 30 s.** Nothing extra is paid for, and 0.6% is redone at 20 minutes of life, 1.1% at 6.7 minutes, 1.5% at 3.3 minutes (at most 3.3% in any run). Those runs all kept up. With a slower start of the new machine it would be less good; that was not tried.
+- **Two minutes of notice cost machines, not time.** Old and new one are paid side by side: 7% more at 20 minutes of life, 42% more at 3.3 minutes. Almost nothing is redone, and it kept up in every row.
+- **5 s or no notice costs repeated work.** 1.0 to 1.5% at 20 minutes of life, 4 to 5% at 6.7 minutes, 12 to 14% at 3.3 minutes. At 3.3 minutes the cluster is at its edge: two of these 15 runs did not keep up, and the calls that wait grew in most of the others.
+- **It stops working** at 1.7 minutes of life with 5 s or no notice, and at 1 minute also with 30 s. With 30 s of notice at 1.7 minutes it kept up in only three of five runs. (One seed had said "yes" here.)
+- Giving up on a silent machine after 13 s instead of 46 s shows no clear gain in the ranges, except at 3.3 minutes of life: the median call is 50 s later instead of 67 s. At 1.7 minutes and less, where nothing keeps up, it is worse: more is redone.
+- **Rules:** none was broken in any of the 180 runs. A1, "every accepted call ends", is not judged here, because the clock stops while calls are still open.
+
+## Many calls, many actors (A15 to A17)
+
+`sim/scale.py`, simulator 4. A server here has one processor, slices of 10 ms, at most 64 saved calls in memory and at most 64 actors starting.
+
+| What | Result | Planted, or for comparison |
+|---|---|---|
+| **Busy actor.** 2,000 calls for one actor in 20 s, at most 100 open; 20 quiet actors with a short call every second each | 384 accepted, 1,615 turned away with `busy` before anything was saved, never more than 100 open. A ready quiet call waits for **1 turn** of another actor; 99 of 100 end within 0.03 s | Today's rule (every call of an actor is ready at once): 62 turns, half of the quiet calls need 20 s. No limit: 1,721 open |
+| **Restart storm.** 10,000 calls due at the same moment, all four servers restarted | 10,000 ended, none twice, none missing; at most 64 loaded and 64 starting on a server. 10,000 actors: all done after 5.6 s. 100 actors: 6.9 s. **One actor: 148 s** | Next page by time only: 9,936 of 10,000 skipped |
+| **Sparse.** 1,000 or 1,000,000 actors asleep, ten of them due | Ten started, 20 alarms looked at in 60 s, the same for both sizes | |
+| **The query** for the next due calls, on real SQLite 3.46.1, 1,000,000 rows, ten due | Uses the index, 76 steps of SQLite's machine | Without the index: 3,000,044 steps |
+
+- **An actor must sleep while its calls wait.** The rules of the first rounds kept every actor with an open call on a server, and the repeating job of [LAB.md](LAB.md) would wake each one every 5 s. With a million waiting actors that is 200,000 starts a second. Now the actor sets the alarm to its earliest due time, waits until that is confirmed, and gives the server back. Proved in `model/sleep`.
+- **One actor is slow**, because it sends one commit at a time: about 70 calls a second at 0.2 to 3 ms for each message. Many calls belong into many actors, or several calls into one commit (not tried).
+- 64 calls that compute for a long time fill a server's 64 places. Then a quiet call waits for one of them to save. Nothing here protects against that.
+
+## Clocks (C15)
+
+`sim/clocks.py`, simulator 4, 6 seeds each. Machines stop or leave every 4 s. "Short" and "long" are in true time, which only the simulator knows.
+
+| clocks apart | jumps | time taken from | calls ended | waits too short by, at most | too long by, at most | exact to 5 s | `elapsed` wrong by | answers kept at least | starts of actors | rules broken |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 s | 0 s | own clock | 347 | 0 s | 4 s | 100% | -0 to 0 s | 40 s | 708 | none |
+| 600 s | 0 s | own clock | 353 | 56 s | 1124 s | 34% | -953 to 1069 s | 40 s | 642 | none |
+| 0 s | 600 s | own clock | 350 | 55 s | 2400 s | 52% | -1800 to 2400 s | 40 s | 584 | A1 |
+| 600 s | 600 s | own clock | 353 | 56 s | 3049 s | 33% | -1563 to 2791 s | 40 s | 602 | none |
+| 600 s | 0 s | placement service | 349 | 0 s | 3 s | 100% | -0 to 0 s | 40 s | 720 | none |
+| 600 s | 600 s | placement service | 348 | 0 s | 3 s | 100% | -0 to 0 s | 40 s | 710 | none |
+
+In the third row one call had still not ended more than an hour after the faults: its waits had each grown by a jump.
+
+- **A11 as written is too weak.** It holds "on the waking server's clock" in every row, while up to 56 of 60 seconds of a wait are skipped, or it ends 19 minutes late.
+- With the placement service's time, every wait is exact to 3 s, whatever the machines' clocks do. This is the rule in [INTERFACE.md](INTERFACE.md).
+- Answers are kept for a time that each server counts itself, so no clock can shorten it. The price: every new life starts counting again, so an answer may be kept longer.
+
 ## What this does not show
 
 - Whether Rivet behaves like the stand-in. That needs the same scenarios on the real engine.
 - A storage that loses writes it had confirmed. No rule here survives that; the checker only notices it (planted `storage_rolls_back`).
 - A placement service that forgets its alarms (planted `placement_forgets_alarms`): then nothing wakes the calls.
-- Processor limits per server, and actors with very many calls. Reads are part of the start transaction.
-- Many builds at once, and rollbacks: those are only in the model `deploy`. A fork whose author lets it go on is also only there.
+- Whether a change of tables is harmless to an old image. `releases` is told so.
+- Real speed. The sections above with limited processors show counts and proportions, not what a server can do.
+- A fork whose author lets it go on: that is only in the model `deploy`.

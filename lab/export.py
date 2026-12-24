@@ -4,10 +4,10 @@
 usage: export.py NOTES.jsonl FOLDER      writes history.jsonl, final.json and undisturbed.json
 
 What the raw notes have and the format has not (alarms, probes, ticks) stays in the notes, for lab/judge.py.
-Three things are translated, because today's runner has no call numbers and keeps no outcomes:
+Three things are translated, because today's runner has no call numbers and keeps only the outcomes of calls that failed:
   - the call number is the one in the order's text; `accepted` is the first commit of a call, together with its first write;
-  - the journal is the lab's own table. Its `ended` row is the only record of an outcome. The runner keeps none, and
-    final.json says so: an ended call is missing from `calls`, which the checker reports as A2 (see KNOWN in judge.py);
+  - the journal is the lab's own table. The runner keeps the outcome of a call that
+    failed, and final.json has it. It keeps none of a call that succeeded: such a call is missing from `calls`, which the checker reports as A2 (see KNOWN in judge.py);
   - a run that asks "did it finish without a visit?" ends at the raw line `watch_over`. Later commits are left out, together
     with the data they wrote, because reading the database is itself a visit."""
 import hashlib, json, os, struct, sys
@@ -16,8 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT + "/history")
 import history as H
 
-UNKNOWN = ("request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result")    # answers that say "may have happened"
-TURNED_AWAY = ("actor_stopped_while_waiting",)    # Rivet: "stopped before accepting the request"; the format calls that refused
+UNKNOWN = ("request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result", "consumer_closed", "unknown")    # answers that say "may have happened"; the last is the server's own
+TURNED_AWAY = ("actor_stopped_while_waiting", "not_saved")    # Rivet: "stopped before accepting the request"; the server: "nothing of it was written". The format calls that refused
 hashed = lambda v: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -88,6 +88,10 @@ def convert(raw):
             commits[server, str(row), step] = f
             add("journal", event, **f)
 
+    # Rivet keeps what a new actor writes while it starts in memory and stores it when the actor is ready. A server that dies before
+    # that takes the start with it, although Rivet had confirmed it. That is no broken promise as long as no call was saved.
+    startup_only = {l["life"] for l in raw if l["event"] == "starting" and l["new"]} - {l["life"] for l in raw if l["event"] in ("saved", "waiting", "ended")}
+
     leaving = {}    # server -> what is known about its departure; moving on purpose, rules A15 to A17
     moves, owner, unanswered, ended, left = {}, {}, {}, set(), None
     keyname = lambda k: json.loads(k)[0][len(run) + 1:] if k else None
@@ -132,11 +136,14 @@ def convert(raw):
             if e == "starting": ended.discard(at); unanswered[at] = 0
             if e == "actor_ended": ended.add(at)
             if m and l["server"] == m["server"] and "empty_ns" not in m and at in ended and unanswered[at] <= 0: left = m, l
+            if e in ("waiting", "ended") and l["step"] < 0:    # the server tried again, and the first try had been stored
+                l["step"] = max((s for (srv, r, s), x in commits.items() if r == row and srv == l["life"]), default=0)
             known = commits.get((l["life"], row, l["step"]))
             c = dict(call=numbers.get(row) or l["call"] or None, step=l["step"])
             if e == "fault":    # what a server did to itself on the driver's order is the driver's fault
                 add("driver", {"kill": "stop", "stop": "pause", "stuck": "pause"}[l["fault"]], server=l["server"], fault=f"itself, {l['fault']} {l['point']}", **t)
             elif not f["actor"] or f["actor"] not in finals: continue
+            elif life is None and l["life"] in startup_only: continue
             elif e == "woke" and l["status"] == 0: add(w, e, **f)
             elif e == "loaded":
                 j = [s for (srv, r, s), x in commits.items() if r == row and x["life"] < (life or 0)]
@@ -150,8 +157,8 @@ def convert(raw):
             elif e == "waiting": add(w, e, **f, **c, due_ns=known and known["due_ns"])
             elif e == "save_unknown": add(w, e, **f, **c)
             elif e == "ended": add(w, e, **f, **c, **ends.get(row, {}))
-            elif e == "replied" and l["call"] != "visit":
-                add(w, e, **f, call=l["call"], attempt=1, **(dict(value_hash=hashed(value(l["value"]))) if l["ok"] else dict(fault=l["told"])))
+            elif e == "replied" and l["call"] != "visit" and l.get("told") != "wall.unknown":    # "unknown" is no answer
+                add(w, e, **f, call=l["call"], attempt=1, **(dict(value_hash=hashed(value(l["value"]))) if l["ok"] else dict(fault="refused" if l["told"] == "wall.not_saved" else l["told"])))
 
     # the databases. An order writes `started` with its first commit and `finished` with its third.
     for key, t in finals.items():
@@ -161,6 +168,7 @@ def convert(raw):
                 if (key, n.strip("#"), step) not in cut: data.append(dict(call=n.strip("#"), step=step, value_hash=hashed(v)))
         done = {n for (k, n, s) in cut if k == key}
         calls = [dict(call=numbers.get(str(i), str(i)), build=build, ended=False) for i, _ in t["frozen"]]
+        calls += [dict(call=numbers.get(str(i), str(i)), build=build, ended=True, fault=code) for i, code in t.get("failed", ())]
         calls += [dict(call=n, build=build, ended=False) for n in sorted(done, key=str) if n and n not in {c["call"] for c in calls}]
         actors.append(dict(namespace="default", actor=key, data=data, calls=calls))
     # What an undisturbed run gives: an order remembers the number of its own row in `started` over its wait,

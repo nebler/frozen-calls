@@ -48,7 +48,7 @@ priv struct State {
     // The alarm lives outside the actor's storage and carries the life that registered it. 0: none.
     priv alarm: u8,
     priv s0: Server, priv s1: Server, priv late: Flight, priv caller: Conn, priv due: bool,
-    priv sends: u8, priv stops: u8, priv losses: u8, priv drains: u8, priv doubts: u8, priv hangs: u8, priv schedules: u8,
+    priv sends: u8, priv stops: u8, priv losses: u8, priv drains: u8, priv doubts: u8, priv hangs: u8, priv schedules: u8, priv ghosts: u8,
     // A schedule that the application set for this actor. It wakes the actor once.
     priv own: bool,
     // What an outside observer remembers.
@@ -58,7 +58,7 @@ priv struct State {
 priv enum Act {
     Ask { i: u8 }, Reply { i: u8 }, GiveUp, Quit, Register { i: u8 }, Retire { i: u8 }, Load { i: u8, c: u8 }, Save { i: u8, c: u8 },
     Apply { i: u8 }, Ack { i: u8 }, Doubt { i: u8 }, Raise { i: u8 }, ApplyLate, Drain { i: u8 }, Cut { i: u8, c: u8 }, Empty { i: u8 }, Leave { i: u8 },
-    Stop { i: u8 }, Lose { i: u8 }, Open { i: u8 }, Hang { i: u8 }, Watchdog { i: u8 }, Schedule { i: u8 }, Fire, Time, Rest,
+    Stop { i: u8 }, Lose { i: u8 }, Open { i: u8 }, LostStart, Hang { i: u8 }, Watchdog { i: u8 }, Schedule { i: u8 }, Fire, Time, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { OpenK, OverK, OpenW, OverW }
@@ -305,6 +305,15 @@ priv fn next(m: Move, s: State, act: Act) -> Option<State> {
             v.life = n.life
             .Some(put(n, i, v))
         },
+        // A start transaction happened and its reply never came, or came after the machine had sent a second one. The numbers are
+        // raised and nobody acts under them. A machine can be shut out by its own second start.
+        .LostStart => {
+            if s.ghosts == 0 || s.life == 0 { return .None }
+            n.ghosts -= 1
+            n.session += 1
+            n.life += 1
+            .Some(n)
+        },
         .Hang { i } => {
             let v = srv(s, i)
             if v.session == 0 || v.hung || s.hangs == 0 { return .None }
@@ -339,7 +348,7 @@ priv fn all(m: Move, s: State, mut out: Vec<Act>) {
         for a in [Act.Ask { i }, .Reply { i }, .Register { i }, .Retire { i }, .Apply { i }, .Ack { i }, .Doubt { i }, .Raise { i }, .Drain { i }, .Empty { i }, .Leave { i }, .Stop { i }, .Lose { i }, .Open { i }, .Hang { i }, .Watchdog { i }, .Schedule { i }] { try_act(m, s, a, mut out) }
         for c in 0u8..2u8 { for a in [Act.Load { i, c }, .Save { i, c }, .Cut { i, c }] { try_act(m, s, a, mut out) } }
     }
-    for a in [Act.GiveUp, .Quit, .ApplyLate, .Fire, .Time] { try_act(m, s, a, mut out) }
+    for a in [Act.GiveUp, .Quit, .ApplyLate, .LostStart, .Fire, .Time] { try_act(m, s, a, mut out) }
     if out.len() == 0 { out.push(.Rest) }
 }
 
@@ -384,7 +393,7 @@ priv fn story(sends: u8, stops: u8, losses: u8, drains: u8, doubts: u8) -> State
     first.life = 1
     State {
         session: 1, life: 1, k: NEW, w: 0, alarm: 1, s0: first, s1: OFF, late: NONE, caller: .Idle, due: false,
-        sends, stops, losses, drains, doubts, hangs: 0, schedules: 0, own: false, k0: 0, k1: 0, w0: 0, top: 1, old_commit: false, overlap: false,
+        sends, stops, losses, drains, doubts, hangs: 0, schedules: 0, ghosts: 0, own: false, k0: 0, k1: 0, w0: 0, top: 1, old_commit: false, overlap: false,
     }
 }
 /// The same with a machine that hangs and a schedule of the application.
@@ -411,6 +420,7 @@ test "proof: short notice, the machine stops at any moment of its drain" { prove
 test "proof: loss and a drain of the same machine" { proved("drain and loss", false, true, story(1, 0, 1, 1, 0)) }
 test "proof: a machine that hangs and keeps its place" { proved_as("hang", false, true, true, engine(0, 1, 0, 1, 0)) }
 test "proof: refused only as an error, and the application's own schedules" { proved_as("vague", false, true, true, engine(1, 1, 0, 0, 1)) }
+test "proof: a start whose reply is lost" { let s = story(1, 1, 0, 0, 1); s.ghosts = 1; proved("lost start", false, true, s) }
 
 priv fn caught(name: str, bug: Bug, rule: str, what: str, start: State) needs { std.test.Asserts } {
     let v = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, vague: false, start }).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) }).verdict

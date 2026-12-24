@@ -1,0 +1,16 @@
+{
+ "what": "A server uses its own wall clock for the end of a wait.",
+ "scenario": "clocks",
+ "breaks": "A1",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "(self.skew if self.offset is None else self.offset)"
+   ],
+   "new": [
+    "self.skew"
+   ]
+  }
+ ]
+}

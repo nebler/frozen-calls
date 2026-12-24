@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """A green result is worth nothing until a planted mistake turns it red. This gate fails if any planted mistake survives.
 
-  planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models]
+  planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models] [--half 0|1] [--only-planted] [--listed]
 
 Each planted/NAME.json changes a few lines of the simulator or its decisions (`edits`) and names the rule that must break. The
 change is made in a copy. The unchanged copy must pass the same stories. With --models, every planted mistake written in the
-models must be listed in planted/models.txt and be found. Mistakes of the checker are in history/test_check.py."""
+models must be listed in planted/models.txt and be found; --listed only compares the lists. --half does one half of the work.
+--only-planted leaves out the unchanged copy, for check.sh, which tells the unchanged stories in other parts. Mistakes of the checker are in history/test_check.py."""
 import argparse
 import concurrent.futures
 import glob
@@ -19,7 +20,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing")
+sys.path.insert(0, os.path.join(ROOT, "sim"))
+from run import SCENARIOS as ALL  # noqa: E402
+SCENARIOS = tuple(ALL)
 
 
 def run_copy(edits, args, script="run.py"):
@@ -35,8 +38,10 @@ def run_copy(edits, args, script="run.py"):
                 return None, "its lines occur %d times in %s: the mistake must be written again" % (text.count(old), e["file"])
             with open(path, "w") as f:
                 f.write(text.replace(old, new))
-        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True, timeout=900)
         return r.returncode, (r.stdout.strip() or r.stderr.strip()[-600:])
+    except subprocess.TimeoutExpired:
+        return None, "it did not end within 15 minutes"
     finally:
         shutil.rmtree(folder)
 
@@ -48,12 +53,20 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], ["2"], "test_payload.py")
         found = code == 1 and text.endswith("differ")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
+    if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
+        code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
+        found = code == 1 and text.startswith("BAD " + p["breaks"])
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
+    if p["scenario"] == "scale":
+        code, text = run_copy(p["edits"], [p["breaks"]], "scale.py")
+        found = code == 1 and "BROKEN" in text
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1] if text else "")
     code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)
 
 
-def models():
+def listing():
     with open(os.path.join(HERE, "models.txt")) as f:
         listed = {tuple(line.split()) for line in f if line.strip() and not line.startswith("#")}
     written = set()
@@ -62,6 +75,11 @@ def models():
             written |= {(os.path.basename(os.path.dirname(path)), n) for n in re.findall(r'^test "planted: (\w+)"', f.read(), re.M)}
     bad = ["SURVIVED model %s %s: written but not listed" % x for x in sorted(written - listed)]
     bad += ["SURVIVED model %s %s: listed but not written" % x for x in sorted(listed - written)]
+    return bad, written
+
+
+def models():
+    bad, written = listing()
     parts = sorted({"%s:planted" % m for m, _ in written})
     r = subprocess.run([os.path.join(ROOT, "model", "run.sh")] + parts, capture_output=True, text=True)
     if r.returncode:
@@ -75,12 +93,23 @@ def main():
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--seeds", type=int, default=60)
     p.add_argument("--models", action="store_true")
+    p.add_argument("--half", type=int, choices=(0, 1))
+    p.add_argument("--only-planted", action="store_true")
+    p.add_argument("--listed", action="store_true")
     a = p.parse_args()
+    if a.listed:
+        problems, written = listing()
+        print("\n".join(problems + ["%d planted mistakes in the models, %s" % (len(written), "%d problems" % len(problems) if problems else "all listed")]))
+        return 1 if problems else 0
     names = a.names or sorted(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(HERE, "*.json")))
-    bad = 0
+    scenarios, bad = SCENARIOS, 0
+    if a.half is not None:
+        names, scenarios = names[a.half::2], SCENARIOS[a.half::2]
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in SCENARIOS]
-        clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
+        clean = []
+        if not a.only_planted:
+            clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in scenarios]
+            clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
         for found, text in pool.map(lambda n: check(n, a.seeds), names):
             print(text, flush=True)
             bad += not found

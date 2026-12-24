@@ -1,0 +1,16 @@
+{
+ "what": "A new image changes the tables although an open call cannot live with that.",
+ "breaks": "A18",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if need > a[\"tables\"] and all("
+   ],
+   "new": [
+    "        if need > a[\"tables\"] or all("
+   ]
+  }
+ ]
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds build/lab/server: runner/server.c, unchanged, with lab/shim.c between it and Rivet.
+# Builds build/lab/server: the server's files (runner/server.files), unchanged, with lab/shim.c between it and Rivet.
 # FC_BUILD=folder points at a checkout's build folder that already holds the kit (rivet/) and the images.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,9 +10,9 @@ LIB=${RIVETKIT_FFI:-$KIT/rivet/lib/librivetkit_ffi.a}
 [ -e "$LIB" ] || { echo "no kit in $B: run ./setup.sh, or set FC_BUILD"; exit 1; }
 OUT=${LAB_BIN:-build/lab/server}; mkdir -p build/lab
 I=(-O2 -mcpu=native -w -Irunner -Ilab -I"$KIT/rivet/native")
-clang "${I[@]}" -include lab/shim.h -c runner/server.c -o "$OUT.o"
 clang "${I[@]}" -c lab/shim.c -o build/lab/shim.o
-clang -O2 -w "$OUT.o" build/lab/shim.o runner/wall.c "$LIB" -framework Hypervisor \
+clang "${I[@]}" -c lab/clock.c -o build/lab/clock.o
+clang "${I[@]}" -include lab/shim.h $(cat runner/server.files) lab/peek.c build/lab/clock.o build/lab/shim.o "$LIB" -framework Hypervisor \
     -framework CoreFoundation -framework Security -framework SystemConfiguration -Wl,-U,_rk_actor_ctx_set_run_wake_at -o "$OUT"
 codesign -s - --entitlements runner/ent.plist -f "$OUT" 2>/dev/null
 echo "built $OUT"

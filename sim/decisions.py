@@ -9,12 +9,13 @@ decision functions of the real runner can take its place:
 INTERFACE.md describes every event, action and row field exactly.
 
 Events:   opened; ask(conn, call, input, parent); alarm_set; effect(call, run, op); committed(ticket, due); fenced(ticket);
-          unknown(ticket); due(call); answer(call, child, value, fault); thanks(call); forget(call); image_back(call);
-          cancel(conn, call); drain(limit); cut
+          unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); forget(call); image_back(call);
+          cancel(conn, call); again(conn, call, successor); drain(limit); cut; rest(now);
+          left(conn, call)
 Actions:  ("commit", ticket, change)     send one transaction: checks life and place, writes, moves the place
           ("run", call, run, row)        let the call compute from its saved place until its next request
           ("kill", call, run)            throw the computing away
-          ("reply", conn, call, value, fault)   the kept outcome, or "conflict"
+          ("reply", conn, call, value, fault)   the kept outcome, "conflict", "refused", "gone" or "busy"
           ("unknown", conn, call)        "I don't know, or I am moving: ask again with this number"
           ("wake_at", call, due, step)   tell me `due` at this wall time
           ("forget_at", call)            tell me `forget` when the outcome has been kept long enough
@@ -22,7 +23,9 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
           ("request_done", child)        stop sending it
           ("thanks", child, to)          its reply is saved here: the other actor may forget it
           ("refuse_row", call)           report a damaged row
-          ("set_alarm",) ("drop_alarm",) the alarm outside the actor's storage
+          ("set_alarm",) ("drop_alarm",) the alarm outside the actor's storage: always keep this actor on a server
+          ("alarm_at", due)              the same alarm, but only from this wall time on
+          ("asleep",)                    that alarm is set and nothing else is to do: give the actor back
           ("cut_at", limit)              tell me `cut` after this time
           ("reopen",)                    start a new life of this actor here, if this life is still the newest
           ("gone",)                      another life exists: stop acting
@@ -30,9 +33,13 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
 """
 
 OVER = ("ended", "forgotten")
+SLEEPS = True  # understands `rest` and `left`, so its actors may sleep
+AGAIN = True   # understands `again`
 
 
 class Actor:
+    most = 1000  # open calls of one actor. Whoever comes then is turned away before anything is saved
+
     def __init__(self, life, me, rows):
         self.life, self.me, self.rows = life, me, rows
         self.running = None      # the call that has the turn, and its run number
@@ -43,7 +50,7 @@ class Actor:
         self.waiting = {}        # call -> connections that wait for its outcome
         self.held = []           # asks that wait for the alarm or for a commit of the same number
         self.alarm = "none"      # none, asked, set
-        self.draining = self.over = False
+        self.draining = self.over = self.resting = False
 
     def on(self, event, **f):
         if self.over:
@@ -59,6 +66,8 @@ class Actor:
         for call, row in self.rows.items():
             if row["state"] == "damaged":
                 self.out.append(("refuse_row", call))
+                if self.mine(row):
+                    self.change("ended", call, row["step"] + 1, value=None, fault="damaged")
             elif self.mine(row):
                 self.take_up(call, row)
         self.go_on()
@@ -70,6 +79,8 @@ class Actor:
     def take_up(self, call, row):
         if row["state"] == "asking":
             self.out.append(("request", call, row["child"]["call"], row["child"]["to"], row["child"]["input"]))
+            if row["due"] is not None:
+                self.out.append(("wake_at", call, row["due"], row["step"]))
         elif row["state"] == "ended":
             if not row["parent"]:
                 self.out.append(("forget_at", call))
@@ -92,11 +103,10 @@ class Actor:
         if self.draining:
             self.out.append(("unknown", conn, call))
             return
+        self.stay()
         row = self.rows.get(call)
         if row:
-            if row["state"] == "damaged":
-                self.out.append(("unknown", conn, call))
-            elif not self.mine(row):
+            if not self.mine(row):
                 self.out.append(("reply", conn, call, None, "refused"))
             elif row["input"] is not None and row["input"] != input:
                 self.out.append(("reply", conn, call, None, "conflict"))
@@ -107,11 +117,23 @@ class Actor:
             elif conn not in self.waiting.setdefault(call, []):
                 self.waiting[call].append(conn)
             return
+        if self.full(call, parent):
+            self.out.append(("unknown", conn, call) if parent else ("reply", conn, call, None, "busy"))
+            return
         self.held.append((conn, call, input, parent))
         if self.alarm == "none":
             self.alarm = "asked"
             self.out.append(("set_alarm",))
         self.accept_held()
+
+    def full(self, call, parent):
+        """Requests of other actors get twice the room: their callers were accepted already, and one of them may be a call of
+        ours that waits for this answer. They never hear "busy", which they would record; they just ask again."""
+        coming = {h[1] for h in self.held}
+        if call in coming:
+            return False
+        mine = sum(r["state"] not in OVER and self.mine(r) for r in self.rows.values()) if len(self.rows) + len(coming) >= self.most else 0
+        return mine + len(coming) >= self.most * (2 if parent else 1)
 
     def accept_held(self):
         """First the alarm, then the row. One accept per number; everybody else with this number looks again afterwards."""
@@ -123,7 +145,32 @@ class Actor:
                 coming.add(call)
                 self.change("accepted", call, 0, input=input, parent=parent)
 
+    # An actor whose calls all wait needs no server until the first of them is due.
+    def on_rest(self, now):
+        mine = [r for r in self.rows.values() if self.mine(r) and r["state"] not in OVER]
+        if self.alarm == "set" and self.idle() and mine and all(r["state"] == "waiting" and r["runnable"] and r["due"] > now for r in mine):
+            self.alarm, self.resting = "asked", True
+            self.out.append(("alarm_at", min(r["due"] for r in mine)))
+
+    def on_left(self, conn, call):
+        """Nobody waits on this connection any more. The call goes on."""
+        if conn in self.waiting.get(call, []):
+            self.waiting[call].remove(conn)
+
+    def idle(self):
+        return not (self.running or self.flight or self.queue or self.ready or self.held or self.draining or any(self.waiting.values()))
+
+    def stay(self):
+        if self.resting:
+            self.alarm, self.resting = "asked", False
+            self.out.append(("set_alarm",))
+
     def on_alarm_set(self):
+        if self.resting:
+            if self.idle():
+                return self.leave("asleep")
+            self.stay()
+            return
         if self.alarm == "asked":
             self.alarm = "set"
         self.accept_held()
@@ -170,6 +217,8 @@ class Actor:
                 self.out.append(("wake_at", call, due, c["step"]))
             if kind == "outgoing":
                 self.out.append(("request", call, c["child"], c["to"], c["input"]))
+                if due is not None:
+                    self.out.append(("wake_at", call, due, c["step"]))
             if kind == "incoming":
                 self.out.append(("thanks", before["call"], before["to"]))
                 if row["runnable"]:
@@ -178,6 +227,9 @@ class Actor:
                 if not row["parent"]:
                     self.out.append(("forget_at", call))
                 self.tell(call, ("reply", call, c.get("value"), c.get("fault")))
+                if c.get("successor"):
+                    self.rows[c["successor"]] = self.new_row(row["input"], None)
+                    self.ready.append(c["successor"])
                 for h in [h for h in self.held if h[1] == call]:
                     self.held.remove(h)
                     self.on_ask(*h)
@@ -234,13 +286,28 @@ class Actor:
         self.over = True
         self.out.append((how,))
 
-    def on_due(self, call):
+    def on_due(self, call, step):
         row = self.rows.get(call)
-        if row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
+        if row and row["step"] != step:
+            return  # the time of an earlier wait
+        if row and row["state"] == "asking" and row["due"] is not None:  # the deadline: the asker records its own outcome
+            if not self.draining and not self.busy(call):
+                self.change("incoming", call, row["step"] + 1, child=row["child"]["call"], value=None, fault="deadline")
+        elif self.busy(call):
+            return  # somebody cancels it: that commit is on its way. If it fails, this life is over, and the next one asks for the time again
+        elif row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
+            self.stay()
             self.ready.append(call)
             self.go_on()
 
-    def on_cancel(self, conn, call):
+    def on_again(self, conn, call, successor):
+        """Ends the call and starts its successor, in one commit. A repeat finds the outcome and starts nothing."""
+        if call not in self.rows or successor in self.rows and self.rows[call]["state"] not in OVER:
+            self.out.append(("unknown", conn, call))
+        else:
+            self.on_cancel(conn, call, successor)
+
+    def on_cancel(self, conn, call, successor=None):
         row = self.rows.get(call)
         if row and row["state"] == "ended":
             self.out.append(("reply", conn, call, row["value"], row["fault"]))
@@ -257,7 +324,7 @@ class Actor:
             if call in self.ready:
                 self.ready.remove(call)
             self.waiting.setdefault(call, []).append(conn)
-            self.change("ended", call, row["step"] + 1 if row else 1, value=None, fault="cancelled")
+            self.change("ended", call, row["step"] + 1 if row else 1, value=None, fault="cancelled", **({"successor": successor} if successor else {}))
 
     def start(self, call):
         self.runs += 1
@@ -273,7 +340,7 @@ class Actor:
         if not self.running and self.ready:
             self.start(self.ready.pop(0))
         if (self.alarm == "set" and not self.running and not self.flight and not self.held
-                and all(r["state"] in OVER or r["state"] == "damaged" or not self.mine(r) for r in self.rows.values())):
+                and all(r["state"] in OVER or not self.mine(r) for r in self.rows.values())):
             self.alarm = "none"
             self.out.append(("drop_alarm",))
 

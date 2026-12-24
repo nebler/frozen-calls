@@ -13,6 +13,7 @@ priv enum Keep { Marker, Deadline }
 priv enum Bug {
     None, NoNumber, LookThenInsert, InputIgnored, AnswerBeforeSave, LostAckIsFailure, TrapForgets, TrapDropsNeighbour,
     ForgetsEarly, LateRequestRuns, CancelDeletes, CancelIgnoredByRunning, CancelUnknownNotKept, FailureIsRetried, DoubtfulAcceptKeepsCaller, NoWake,
+    FoundRowRunsAgain, EndForgetsLastWrite,
 }
 
 @derive(Eq, Ord, Hash, Copy)
@@ -42,7 +43,7 @@ priv enum Fate { Fine, Lost, Refused }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Act {
     Send { c: u8 }, GiveUp { c: u8 }, Arrive { c: u8, fate: Fate }, Stray { c: u8 }, Reply { c: u8 }, Fetch { c: u8 },
-    Insert, Step { k: u8, fate: Fate }, Trap, Cancel, Stop, Start, Load { k: u8 }, Tick, Forget { k: u8 }, Rest,
+    Insert, Step { k: u8, fate: Fate }, Last { k: u8, fate: Fate }, Trap, Cancel, Stop, Start, Load { k: u8 }, Tick, Forget { k: u8 }, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { OpenX, OverX, OpenY, OverY, Wants { c: u8 }, Heard { c: u8 } }
@@ -121,7 +122,16 @@ priv fn arrive(m: Table, s: State, c: u8, attached: bool, fate: Fate) -> Option<
         if attached && !(fate is .Fine) && !is_bug(m, .DoubtfulAcceptKeepsCaller) && !is_bug(m, .LostAckIsFailure) { n = s; let me = who(s, c); n = set(n, c, Caller { conn: .Idle, stray: me.stray, heard: 0, left: me.left }) }
         return accept(m, n, k, input, fate)
     }
+    // The server does not hold this call and tries to insert it: the statement finds the row that is there. The reply to that
+    // can be lost too. Then nothing has changed, and the caller hears "unknown".
+    if fate is .Lost && attached && s.lost > 0 && mem(s, k) is .Nothing {
+        let me = who(s, c)
+        n = set(s, c, Caller { conn: .Idle, stray: me.stray, heard: 0, left: me.left })
+        n.lost -= 1
+        return .Some(n)
+    }
     if !(fate is .Fine) { return .None }
+    if is_bug(m, .FoundRowRunsAgain) && r.st is .Open && mem(s, k) is .Nothing { return .Some(set_mem(n, k, Mem.Runs { place: 0 })) }
     if r.input != 0 && r.input != input && !is_bug(m, .InputIgnored) { return .Some(if attached { hear(n, c, CONFLICT) } else { n }) }
     .Some(n)
 }
@@ -137,6 +147,16 @@ priv fn step(m: Table, s: State, k: u8, fate: Fate) -> Option<State> {
         return commit(m, s, n, k, fate, Mem.Runs { place: place + 1 })
     }
     commit(m, s, end(s, k, if r.input == 0 { 1 } else { r.input }), k, fate, .Nothing)
+}
+/// The last write and the outcome in one commit: the server saw that nothing is asked for after this write.
+priv fn last_step(m: Table, s: State, k: u8, fate: Fate) -> Option<State> {
+    let .Runs { place } = mem(s, k) else { return .None }
+    let r = row(s, k)
+    if !(r.st is .Open) || place + 1 != last(k) { return .None }
+    let n = s
+    if !is_bug(m, .EndForgetsLastWrite) { if k == 1 { n.y1 = more(n.y1) } else { n.x2 = more(n.x2) } }
+    n = set_row(n, k, Row { st: r.st, place: place + 1, input: r.input, out: r.out })
+    commit(m, s, end(n, k, if r.input == 0 { 1 } else { r.input }), k, fate, .Nothing)
 }
 priv fn known(m: Table, s: State, c: u8) -> u8 {
     let k = key_of(c)
@@ -188,6 +208,7 @@ priv fn next(m: Table, s: State, act: Act) -> Option<State> {
         },
         .Insert => { if !s.up || s.looked == 0 { return .None }; let n = s; n.looked -= 1; accept(m, n, 0, 1, .Fine) },
         .Step { k, fate } => if s.up { step(m, s, k, fate) } else { .None },
+        .Last { k, fate } => if s.up { last_step(m, s, k, fate) } else { .None },
         .Trap => {
             if !s.up || s.traps == 0 || !(s.mx is .Runs { .. }) || !(s.x.st is .Open) { return .None }
             let n = s
@@ -266,7 +287,7 @@ priv fn all(m: Table, s: State, mut out: Vec<Act>) {
         for fate in [Fate.Fine, .Lost, .Refused] { try_act(m, s, .Arrive { c, fate }, mut out) }
     }
     for k in 0u8..2u8 {
-        for fate in [Fate.Fine, .Lost, .Refused] { try_act(m, s, .Step { k, fate }, mut out) }
+        for fate in [Fate.Fine, .Lost, .Refused] { try_act(m, s, .Step { k, fate }, mut out); try_act(m, s, .Last { k, fate }, mut out) }
         try_act(m, s, .Load { k }, mut out)
         try_act(m, s, .Forget { k }, mut out)
     }
@@ -286,6 +307,7 @@ impl verify.Model<State, Act> for Table {
         if s.x.st is .Open && (s.x1 != (if s.x.place >= 1 { 1 } else { 0 }) || s.x2 != (if s.x.place >= 2 { 1 } else { 0 })) {
             broken.push(bad("A3", "the saved place and the data disagree"))
         }
+        if (s.first_x is 1 | 2 && (s.x1 != 1 || s.x2 != 1)) || (s.first_y == 1 && s.y1 != 1) { broken.push(bad("A3", "an answer without all its writes")) }
         for c in 0u8..4u8 {
             let me = who(s, c)
             if !(me.conn is .Heard) { continue }
@@ -371,4 +393,6 @@ test "planted: CancelIgnoredByRunning" { caught("CancelIgnoredByRunning", .Cance
 test "planted: CancelUnknownNotKept" { caught("CancelUnknownNotKept", .CancelUnknownNotKept, .Marker, "A7", "cancel reported an outcome that is not recorded", story(1, 0, 0, 0, 0, 0, 0, 1)) }
 test "planted: FailureIsRetried" { caught("FailureIsRetried", .FailureIsRetried, .Marker, "A3", "the saved place and the data disagree", story(2, 0, 0, 0, 0, 0, 1, 0)) }
 test "planted: DoubtfulAcceptKeepsCaller" { caught("DoubtfulAcceptKeepsCaller", .DoubtfulAcceptKeepsCaller, .Marker, "A6", "another input got this answer", story(1, 0, 1, 0, 0, 1, 0, 0)) }
+test "planted: FoundRowRunsAgain" { caught("FoundRowRunsAgain", .FoundRowRunsAgain, .Marker, "A3", "a write happened twice", story(2, 0, 0, 0, 1, 0, 0, 0)) }
+test "planted: EndForgetsLastWrite" { caught("EndForgetsLastWrite", .EndForgetsLastWrite, .Marker, "A3", "an answer without all its writes", story(1, 0, 0, 0, 0, 0, 0, 0)) }
 test "planted: NoWake" { never_ends("NoWake", .NoWake, story(1, 0, 0, 1, 1, 0, 0, 0)) }

@@ -1,28 +1,15 @@
 {
  "what": "An actor starts only when a caller asks for it.",
- "breaks": "A1",
  "scenario": "leaving",
+ "breaks": "A1",
  "edits": [
   {
    "file": "sim/cluster.py",
    "old": [
-    "        for actor in self.alarms:",
-    "            self.ensure(actor)",
-    ""
+    "        return actor in self.alarms and (self.alarms"
    ],
    "new": [
-    ""
-   ]
-  },
-  {
-   "file": "sim/cluster.py",
-   "old": [
-    "            if actor in self.alarms:",
-    "                self.ensure(actor)",
-    ""
-   ],
-   "new": [
-    ""
+    "        return False and (self.alarms"
    ]
   }
  ]
