@@ -132,6 +132,7 @@ def cores(n, parent_dies=False):
         victim = max(homes, key=lambda p: len(homes[p]))
         l.h.write("fault", fault="kill one process", processes=n, used=len(homes), victim=str(victim))
         os.kill(victim, 9)
+        if n == 1: a = Server(l, "A2", FROZEN_PROCESSES="1")    # one alone has no parent that would do it
         await ready(n + 1)    # its place is taken again
         await asyncio.gather(*jobs)
         await asyncio.gather(*(l.visit(k) for k in keys))
