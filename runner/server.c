@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "clock.h"
 #include "dispatch.h"
+#include "processes.h"
 #include "queue.h"
 #include "settings.h"
 static uint64_t cq, reg;
@@ -26,6 +27,7 @@ static void on_stop(int s) {
 int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
     settings_read();
+    processes_run(argv);
     wall_slice_ns = set.turn_ns;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
@@ -97,7 +99,7 @@ int main(int argc, char **argv) {
     u told = now(), last = 0;
     int asked = 0;
     for (;;) {
-        if (stopping && !asked) {
+        if ((stopping || processes_alone()) && !asked) {
             asked = 1;
             rk_registry_shutdown(rt, reg, 0, 0);
         }

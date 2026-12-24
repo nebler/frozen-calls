@@ -7,6 +7,7 @@ import asyncio, hashlib, json, os, shutil, signal, socket, subprocess, time, url
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.environ.get("FC_BUILD", ROOT + "/build")
+IMAGE = next((p for p in (ROOT + "/build/images/waiter.elf", BUILD + "/images/waiter.elf") if os.path.exists(p)), "")    # must be linked from this checkout's runner/
 ENGINE = os.environ.get("RIVET_ENGINE", os.path.expanduser("~/.rivetkit/engine/v3/3.1.4/rivet-engine-aarch64-apple-darwin"))
 now = lambda: time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
 
@@ -24,7 +25,7 @@ class History:
         self.path, self.run, self.seq = f"{folder}/{name}.jsonl", name, 0
         open(self.path, "w").close()
         self.write("run", versions=dict(engine=out([ENGINE, "--version"]), engine_sha=sha(ENGINE), server_sha=sha(ROOT + "/build/lab/server"),
-            image_sha=sha(BUILD + "/images/waiter.elf"), kit=out(["git", "-C", BUILD + "/rivet", "rev-parse", "HEAD"]),
+            image_sha=sha(IMAGE), kit=out(["git", "-C", BUILD + "/rivet", "rev-parse", "HEAD"]),
             repo=out(["git", "-C", ROOT, "describe", "--always", "--dirty"]), os=out(["sw_vers", "-productVersion"])))
 
     def write(self, event, /, writer="driver", **more):
@@ -91,7 +92,7 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
         env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=lab.name,
                     LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=self.go, **more)
-        self.p = subprocess.Popen([ROOT + "/build/lab/server", BUILD + "/images/waiter.elf"], env=env, cwd=lab.folder,
+        self.p = subprocess.Popen([ROOT + "/build/lab/server", IMAGE], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
         lab.h.write("started", server=name, pid=self.p.pid, settings=more)

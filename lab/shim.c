@@ -1,4 +1,4 @@
-// Between runner/server.c and Rivet: writes the history (docs/contract.md, section 6) and carries out faults.
+// Between the server and Rivet: writes the history (docs/contract.md, section 6) and carries out faults.
 //   LAB_LOG=file        one line of JSON per event          LAB_SERVER=name   this process in the history
 //   LAB_RUN=id
 //   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
@@ -10,6 +10,7 @@
 //       raw (rk_actor_ctx_set_alarm) | schedule (rk_schedule_at) | cron (rk_cron_every, once per start) |
 //       cronfirst (the same, but already when the actor starts, before any call is saved) |
 //       clobber (raw, then a schedule one hour ahead, as an actor's own code could make)
+//   LAB_OWN_WAKE=off    the runner's own repeating job is not made: what Rivet does without it
 //   LAB_PROBE=1         after an actor's first storage error, keep trying to read and write its database
 #define LAB_SHIM
 #include <fcntl.h>
@@ -30,7 +31,7 @@ struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron; i
 struct call { uint64_t k; struct actor *a; int64_t id; char number[80]; int op; struct call *next; };
 struct inv { uint64_t inv, reply; struct actor *a; char number[80]; struct inv *next; };
 struct own { int what; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
-enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT };
+enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_END };
 enum { W_TABLE, W_ROW, W_SQL, W_ARM, W_READ, W_POKE };
 static struct actor *actors;
 static struct call *calls;
@@ -170,14 +171,23 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
     if (k) {
         struct call *c = call_of(k);
         c->op = O_NONE;
-        if (starts(q, "SELECT id, due, computer FROM _frozen")) begun(k, ctx)->op = O_LOAD;
+        if (starts(q, "SELECT id, due, computer FROM _frozen WHERE id >")) begun(k, ctx)->op = O_LOAD;
         if (starts(q, "INSERT INTO _frozen")) c->op = O_WAIT, c->id = v[0].integer, c->a = actor_of(ctx);
-    } else if (starts(q, "DELETE FROM _frozen")) {
-        struct call c = {.id = v[0].integer};
-        for (struct call *x = calls; x; x = x->next) if (x->id == c.id) strcpy(c.number, x->number);
-        say("ended", actor_of(ctx), &c, 0);
+        if (starts(q, "DELETE FROM _frozen")) c->op = O_END, c->id = v[0].integer, c->a = actor_of(ctx);
     }
     return rk_sql_execute(rt, ctx, q, v, n, k, e);
+}
+// A call that failed after a save: the reason is kept and the row goes.
+enum rk_status lab_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t n, uint64_t k, ER **e) {
+    struct call *c = call_of(k);
+    c->op = O_END, c->id = s[0].params[0].integer, c->a = actor_of(ctx);
+    return rk_sql_execute_batch(rt, ctx, s, n, k, e);
+}
+enum rk_status lab_cron_every(RT *rt, uint64_t ctx, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool has, int64_t history, uint64_t k,
+                              ER **e) {
+    const char *w = getenv("LAB_OWN_WAKE");
+    if (w && !strcmp(w, "off")) return rk_sql_execute(rt, ctx, S("SELECT 1"), 0, 0, k, e); // something that is answered
+    return rk_cron_every(rt, ctx, name, ms, action, args, has, history, k, e);
 }
 enum rk_status lab_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_t k, ER **e) {
     begun(k, ctx)->op = O_BEGIN;
@@ -323,8 +333,10 @@ static int seen(RT *rt, rk_completion *c) {
         else if (op == O_WAIT) {
             say(c->status ? "refused" : "waiting", k->a, k, "\"during\":\"wait\",%s", why(c->status, c->error));
             if (!c->status) arm(rt, k->a, 0);
-        } else if (op && c->status)
-            say("refused", k->a, k, "\"during\":\"%s\",%s", op == O_BEGIN ? "begin" : op == O_SAVE ? "save" : "write", why(c->status, c->error));
+        } else if (op == O_END && !c->status)
+            say("ended", k->a, k, 0);
+        else if (op && c->status)
+            say("refused", k->a, k, "\"during\":\"%s\",%s", op == O_BEGIN ? "begin" : op == O_SAVE ? "save" : op == O_END ? "end" : "write", why(c->status, c->error));
         return 1;
     }
     if (c->kind == RK_EV_ACTOR_STARTING) {
@@ -357,6 +369,10 @@ static int seen(RT *rt, rk_completion *c) {
                 answer(rt, o, "tick", 4);
             }
             return 0;
+        }
+        if (v->name.len == 7 && starts(v->name, "_frozen")) {    // the runner's own wake-up
+            say("due", a, 0, "\"own\":true");
+            return 1;
         }
         struct inv *i = calloc(1, sizeof *i);
         i->inv = c->invocation, i->reply = c->reply, i->a = a, i->next = invs, invs = i;

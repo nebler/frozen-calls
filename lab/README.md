@@ -10,11 +10,11 @@ python3 lab/check.py build/lab/runs/RUN/*.jsonl                   # judged by th
 python3 lab/check.py --planted build/lab/runs/RUN/owner-paused.jsonl   # can the judge see mistakes?
 ```
 
-`FC_BUILD=folder` takes the kit and the images from another checkout's `build` folder. The lab starts engines of its own on ports 27420 to 27442, refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
+`FC_BUILD=folder` takes the kit, and the image if there is none here, from another checkout's `build` folder. The image has to be linked from this checkout's `runner/`: `tests/everypoint/build.sh` does that in seconds. The lab starts engines of its own on ports 27420 to 27442, refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
 
 | File | What it is |
 |---|---|
-| `shim.c`, `shim.h` | sit between `runner/server.c`, which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
+| `shim.c`, `shim.h` | sit between the server (`runner/server.files`), which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
 | `lab.py` | engine, servers, callers, faults and the history file |
 | `check.py` | the judge, with planted mistakes |
 | `show.py` | prints a history |
