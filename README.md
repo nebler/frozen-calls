@@ -29,6 +29,8 @@ Rivet's kit doesn't promise to continue calls after a crash, and it limits runni
 
 Read the first row with two cautions. No order stopped halfway, but 1,082 of the 2,000 callers still got an error, because a caller loses its connection when the server is killed (1,138 with Rivet's kit). And the crash row and the kill row were measured on two different servers: `all-walled` does not save calls, `server` does.
 
+The last row was measured before a saved call's end was committed ahead of the answer. That adds one database round trip to every saved call, so 5.02 ms no longer holds with saving on. It has not been measured again.
+
 The kit has changed since commit `cfa0e60`, and Blood and the engine have newer versions. These numbers have not been measured again.
 
 Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time all finished correctly. That test adds up the memory it keeps (3.8 GB) and does not measure the process. Measured later at 100,000 and 500,000 calls, the process used 4,356 bytes per frozen call, which would be about 4.4 GB for a million. 100,000 frozen calls also continued in a different process.
@@ -37,8 +39,8 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 
 - After a crash the caller gets an error, even though the call finishes later. There is no way to fetch the answer yet.
 - "Exactly once" holds only for the actor's own database. Events and requests to other services can repeat.
-- A frozen call only continues on the same build of the program. A new build skips it and prints a message.
-- A frozen call keeps its actor awake. After a crash, it continues only when something wakes the actor.
+- A frozen call only continues on the same build of the program. A new build leaves it saved and prints a message.
+- A frozen call keeps its actor awake. After a crash, a repeating job wakes the actor. The action name `_frozen` is taken for that.
 - The server offers database requests, events, the time and waiting. Transactions written by the user, schedules, connections, HTTP and WebSockets are missing.
 - A call has 128 KB of working memory and 64 KB per request. One computer runs at a time per process.
 
@@ -46,17 +48,32 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 
 ## Known problems
 
-Found in reviews on 2026-12-24 and not fixed yet.
+Still open:
 
-- **A saved call is not checked when it is loaded.** A damaged row, or one changed by the actor's own SQL, can make the server write outside the call's memory or stop. This breaks the isolation, so don't run code you don't trust.
-- **Anything larger than 64 KB is silently treated as empty**, for inputs and for database answers.
-- **A commit whose reply is lost is reported to the actor as a failed write**, although it happened. If a transaction cannot be started, a write can go through without the call's progress being saved.
-- **A call that fails on a bug after it has written something loses its saved state**, and nobody is told.
-- **A wait longer than one hour returns after one hour.**
-- **`tests/everypoint/run.py` can print failed cases and still exit with success.** Read its output, not its exit code.
+- **Not safe for code you don't trust.** The isolation has had no security review. An actor can write to its own database, so also to its saved calls. A forged one is checked and cannot name memory outside the call's computer, but nobody has attacked this yet.
+- **A repeated request runs again.** Calls have no number that a caller could send twice. A caller that repeats an order after a crash gets a second order in 84 of 111 cases (`run.py retry`).
+- **A saved call waits for its own build.** With another build of the program the call stays saved and its actor is woken again and again, but there is no list of such calls and no way to end one.
+- **Continuing can take a while.** After a server dies, Rivet first has to give up on it (46 s by default in our runs), and then an actor that nobody visits is woken within `FROZEN_WAKE_MS`, 60 s unless set.
+- **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.
+- **A wait longer than `FROZEN_MAX_WAIT_MS` (one hour) ends the call** with `wall.wait_too_long`, because `sleep` has no way to tell the actor.
+- **One busy actor's effect on the response time of others is not measured.**
 - **Moves between machines are at an early stage.** On 2026-12-24, 2,000 saved calls of a small counter program moved each way between a Mac (Apple's hypervisor) and a Linux ARM server (an ordinary process, see `runner/walls/`), and all continued with the right result (`tools/move/`). That was at the level of files and test programs. The real server with its database, and Rivet's engine, have not been moved yet.
 - **The Linux process wall in `runner/walls/process.c` is not locked down or reviewed.** It exists to test moves. Don't use it to isolate anything.
-- **On Rivet's real engine a saved call does not continue by itself after a restart.** It continues when its actor is visited, or when the actor left a repeating job behind (`tests/real/RESULTS.md`).
+
+Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named otherwise, and `mutants.py` checks that each notices when its fix is taken out:
+
+| Before | Now | Test |
+|---|---|---|
+| A damaged saved call could stop the server or write outside the call's memory | Checked by a sum and by its content. A damaged call ends as the recorded failure `wall.damaged` | `every damaged byte of a row`, `a damaged row harms nobody else` |
+| Anything over 64 KB counted as empty | Refused with `wall.too_large`, in both directions | the four tests `... at the limit` |
+| A commit whose reply was lost was reported as a failed write | The saved call is read again and goes on from what is there | `each request ...` |
+| A write could go through without a transaction | It is tried again; after about 3 s the caller hears `wall.unknown` or `wall.not_saved` | `no transaction no write` |
+| A call that failed after a write vanished | The reason is recorded in the same transaction that removes the call | `a call that fails after a write is recorded` |
+| The caller could hear an answer before the end of its call was committed | The end is committed first | `nobody hears of an end that is not committed` |
+| A wait over one hour returned after one hour | It ends the call with an error | `a wait of an hour is whole ...` |
+| A copy of a database continued the original's calls | A saved call names its namespace and actor | `saved calls belong to one actor` |
+| Nothing woke an actor after its server died | A repeating job does, on the real engine too | `a saved call has a wake up`, `tests/everypoint/unvisited.py`, the scenarios `wake-own` in `tests/real/run.py` |
+| `run.py` ended with success when cases had failed | It exits with 1 | `tests/everypoint/test_run.py` |
 
 ## Run it
 
@@ -78,7 +95,7 @@ DURABLE=1 python3 tests/chaos.py server 600 20 3       # terminal 2: 600 orders,
 python3 tests/chaos.py waiter-plain 600 20 3           # the same with Rivet's kit
 ```
 
-For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `python3 tests/everypoint/run.py` stops the server at each of 107 moments, and after each restart at each later moment again, and needs no engine (about 4 minutes; `STEP=9` is shorter). `tests/load.py` and `tests/latency.py` describe their use in the first line.
+For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `python3 tests/everypoint/run.py` stops the server at each of 111 moments, and after each restart at each later moment again, and needs no engine (about 4 minutes; `STEP=9` is shorter). `tests/load.py` and `tests/latency.py` describe their use in the first line.
 
 ## Where things are
 
@@ -86,7 +103,7 @@ For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http:
 |---|---|
 | `runner/wall.c` | starts, freezes and continues computers |
 | `runner/kernel.c`, `boot.S`, `link.ld` | the little that runs inside a computer besides the actor |
-| `runner/server.c` | the Rivet server with one thread, and saved calls |
+| `runner/server.files` | the files of the Rivet server with one thread and saved calls; [runner/README.md](runner/README.md) says what each does, and lists the settings and errors |
 | `runner/standalone.c` | the test without Rivet |
 | `packages/inside` | Rivet's services inside a computer, as requests to the outside |
 | `packages/outside` | runs calls in computers under Rivet's own server |
