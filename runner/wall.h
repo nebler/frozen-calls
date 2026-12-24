@@ -21,8 +21,8 @@ void wall_boot(const char *elf); // on the thread that will run the computers
 void wall_step(struct comp *, const char *in,
                size_t n); // start (n bytes in) or continue it until it asks, ends, crashes, says more than fits or its turn is over
 void wall_drop(struct comp *);
-// Whether a saved call may hold this change: a word of the computer's own memory outside the box, or a register that
-// a running program changes. Page tables, exception and control registers are never taken from a saved call.
-int wall_may_change(uint32_t place, u value);
+// Whether `n` changes that were read from outside can be continued: only words of the computer's own memory, none in the
+// box, in rising order. A computer in W_DOOR has no others: its registers lie in its memory. `changes` may lie anywhere.
+int wall_check(const void *changes, uint32_t n);
 u wall_private_bytes(void), wall_code_bytes(void);
 extern u wall_image, wall_slice_ns, wall_boot_ns, wall_heap_used;

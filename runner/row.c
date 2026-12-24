@@ -1,7 +1,7 @@
 #include <string.h>
 #include "row.h"
 // image and format 8 | answered 8 | cpu 8 | clock 8 | clock_at 8 | n 8 | n changes of 12 | length 8 | answer
-enum { FORMAT = 2, HEAD = 48, CHANGE = sizeof(struct chg) };
+enum { FORMAT = 3, HEAD = 48, CHANGE = sizeof(struct chg) };
 static u get(const char *p) {
     u v;
     memcpy(&v, p, 8);
@@ -38,16 +38,8 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     if (n > (size - HEAD - 8) / CHANGE)
         return "changes";
     const char *change = p + HEAD;
-    u last = 0;
-    for (u i = 0; i < n; i++) {
-        struct chg c;
-        memcpy(&c, change + i * CHANGE, CHANGE);
-        if (i && c.i <= last)
-            return "order";
-        if (!wall_may_change(c.i, c.v0 | (u)c.v1 << 32))
-            return "place";
-        last = c.i;
-    }
+    if (!wall_check(change, (uint32_t)n))
+        return "place";
     size_t at = HEAD + n * CHANGE;
     u len = get(p + at);
     if (len != size - at - 8)

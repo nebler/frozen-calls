@@ -48,7 +48,7 @@ struct mail {
     u len, trap, used, no_memory, pad[4];
     char box[BOXCAP];
 };
-enum { CPSR = 34, FLAGS = 0xf0000000 }; // of the processor state only the four condition flags change
+enum { PC = 31, CPSR = 34 };
 static u regs0[RW], regs[RW], *W, *base, words, ro, rw;
 static char *ram;
 static struct chg tmp[1 << 19];
@@ -148,23 +148,36 @@ void wall_boot(const char *f) {
     base = malloc(rw);
     memcpy(base, W, rw);
     rd(regs0);
-    u hh = 14695981039346656037ull;
+    // The guest stops with all its registers parked in its memory. Every computer starts and continues from here.
+    for (int i = 0; i < RG + 65; i++)
+        if (regs0[i] && i != PC && i != CPSR) {
+            fprintf(stderr, "%s does not park its registers\n", f);
+            exit(4);
+        }
+    // These two read back the state of the hardware, not of the program.
+    for (int i = 0; i < NS; i++)
+        if (SR[i] == HV_SYS_REG_PAR_EL1 || SR[i] == HV_SYS_REG_CNTV_CTL_EL0)
+            regs0[RG + 64 + i] = 0;
+    // The program: where it lies, where it continues, and all of its memory. Equal in every kind of wall.
+    u hh = 14695981039346656037ull, at[] = {a, b, c, regs0[PC]};
+    for (int i = 0; i < 4; i++)
+        hh = (hh ^ at[i]) * 1099511628211ull;
     for (u i = 0; i < (ro + rw) / 8; i++)
         hh = (hh ^ ((u *)ram)[i]) * 1099511628211ull;
-    for (int i = 0; i < RW; i++)
-        hh = (hh ^ regs0[i]) * 1099511628211ull;
     wall_image = hh;
     pthread_t th;
     pthread_create(&th, 0, ticker, 0);
 }
-int wall_may_change(uint32_t i, u v) {
-    if (i < words)
-        return i >= BOXALL / 8;
-    u r = i - words;
-    if (r == CPSR)
-        return !((v ^ regs0[r]) & ~(u)FLAGS);
-    // x0 to x30, the program counter, the two floating-point registers, v0 to v31, and the stack pointer
-    return r < RG + 64 || r == RG + 64;
+int wall_check(const void *changes, uint32_t n) {
+    u next = BOXALL / 8;
+    for (uint32_t i = 0; i < n; i++) {
+        struct chg c;
+        memcpy(&c, (const char *)changes + i * sizeof c, sizeof c);
+        if (c.i < next || c.i >= words)
+            return 0;
+        next = (u)c.i + 1;
+    }
+    return 1;
 }
 // Puts the machine back to the freshly started one. With `c` it first writes down what was different.
 static void out(struct comp *c) {
@@ -184,10 +197,13 @@ static void out(struct comp *c) {
         }
     }
     if (c) {
-        rd(regs);
-        for (int i = 0; i < RW; i++)
-            if (regs[i] != regs0[i] && wall_may_change(words + i, regs[i]))
-                tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
+        // Only a computer stopped in the middle of computing has registers of its own. It is never saved.
+        if (c->state == W_PREEMPTED) {
+            rd(regs);
+            for (int i = 0; i < RW; i++)
+                if (regs[i] != regs0[i])
+                    tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
+        }
         if (n > c->cap || n < c->cap / 2) {
             free(c->c);
             c->cap = n;
@@ -237,9 +253,9 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         return;
     }
     if (e == 2 || (e == 3 && !m->trap)) {
-        // Every request and every answer starts with a number. Nothing at all means that it did not fit.
+        // Nothing at all means that it did not fit.
         u k = m->len;
-        c->state = k < 8 || k > BOXCAP ? W_TOO_LARGE : e == 2 ? W_DOOR : W_DONE;
+        c->state = !k || k > BOXCAP ? W_TOO_LARGE : e == 2 ? W_DOOR : W_DONE;
         if (c->state == W_TOO_LARGE)
             k = 0;
         c->len = k;

@@ -165,7 +165,7 @@ static void go(struct call *k, const char *in, size_t n) {
                 fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
             return;
         }
-        if (k->c.state == W_TOO_LARGE) {
+        if (k->c.state == W_TOO_LARGE || k->c.len < 8) { // every answer starts with a number
             fail(k, S("wall"), S("too_large"), S("an answer can have at most 65472 bytes"));
             return;
         }

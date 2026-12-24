@@ -23,7 +23,7 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
         for (uint32_t i = 0; i < r.n; i++) {
             struct chg c;
             memcpy(&c, r.change + i * 12, 12);
-            if (c.i <= last || c.i < 65536 / 8 || c.i >= words + 124)
+            if (c.i <= last || c.i < 65536 / 8 || c.i >= words)
                 bad("took a change outside the computer", at, value);
             last = c.i;
         }
@@ -92,9 +92,7 @@ int main(int argc, char **argv) {
         struct row r;
         struct chg c = {place, 0, 0};
         memcpy(small, one, 48), memcpy(small + 48, &c, 12);
-        // Memory after the box; then x0 to x30 and the program counter, two floating-point registers, v0 to v31, and
-        // the stack pointer. Not the processor state (34), whose value 0 would leave the guest's own level.
-        int want = place < words ? place >= 65536 / 8 : place - words < 100 && place - words != 34;
+        int want = place >= 65536 / 8 && place < words; // memory after the box, and no register
         if (!row_read(small, 68, LIMIT, &r) != want)
             bad("wrong about a place", place, want);
         tried++;
