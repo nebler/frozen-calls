@@ -22,8 +22,10 @@ if [ ! -e pkg/verify ]; then
     cp -R "$from" pkg/verify
 fi
 echo "blood: $(blood --version)"
-[ $# -gt 0 ] || set -- first:proof first:planted table:proof table:planted \
-    "handover:only our life" "handover:only the storage" "handover:planned move" "handover:short notice" "handover:same machine" handover:planted
+# The slow parts come first, so that two of them run side by side.
+[ $# -gt 0 ] || set -- "handover:only our life" "handover:only the storage" "handover:short notice" handover:planted \
+    table:proof table:planted "handover:planned move" "handover:same machine" first:proof first:planted \
+    between:proof between:planted deploy:proof deploy:planted
 mkdir -p .blood
 printf '%s\n' "$@" | xargs -P "${JOBS:-2}" -I{} bash -c '
     if '"${WRAP:-}"' "$1/run.sh" --part "$2" >"$1/.blood/$2.log" 2>&1; then r=ok; else r=FAILED; fi

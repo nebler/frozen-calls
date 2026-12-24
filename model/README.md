@@ -3,7 +3,7 @@
 Written for `verify`, the model checker in Blood's packages (Blood 0.0.19).
 
 ```sh
-BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, about a minute
+BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, one to three minutes
 model/run.sh table:planted "handover:short notice"            # some parts
 ```
 
@@ -14,6 +14,8 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `first` | One call, two servers, stops, takeovers, a lost commit reply | Fence, save the write and the place together, record before replying |
 | `table` | Two calls, up to three callers, repeats, other input, late requests, cancel, two ways to forget | See below |
 | `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage | See below |
+| `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides | See below |
+| `deploy` | Two builds, images kept outside the actors, a copy of the actor made at any moment | See below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -35,3 +37,19 @@ A proof here means: all reachable states of a **small** setting were visited. It
 - *What does the caller see?* "Moving, ask again with this number", never "failed".
 - *The machine stops during the drain.* The same as a loss: the rows are enough. A drain only makes it cheaper.
 - *A commit still on its way at the end.* It lands before the new life starts, or is refused.
+
+**Calls between actors**
+1. Save the request, with its number and input, before sending it. Then send exactly the saved bytes, again and again, until the reply is saved. A call that runs again may compute another input.
+2. The number comes from the parent's number and the position in the parent. It never contains an attempt.
+3. The receiver replies only from its recorded outcome, and again for every repeat.
+4. Silence is not a failure. The sender waits, or records its own time limit as its own outcome, not as the receiver's.
+5. The receiver may drop the answer after the sender confirmed that it is saved, but keeps the number. An old copy of the request can still arrive.
+6. A waiting call gives the turn away. Otherwise a callback into the waiting actor never ends. (Two calls that wait for each other's *answers* still never end; only a time limit helps. Not modelled.)
+
+**Deploys and forks**
+1. A call goes on in the image its row names. Without that image it stays, is listed, and a person brings the image back or ends the call.
+2. Ask "does any call need this image?" under a new life of the actor, held by a machine of the new build. Otherwise an older machine accepts one more call after the question, and its image is gone.
+3. A row names the namespace **and** the actor ID. Checking the ID alone lets a copied namespace go on with the original's calls.
+4. A copy stands still for inherited calls and works normally for its own. If the author allows it, one commit makes an inherited row the copy's own first.
+
+The deploy model has one actor. With many, the question in rule 2 must be asked of each. Database changes between builds are not modelled.

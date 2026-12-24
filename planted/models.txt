@@ -37,3 +37,17 @@ handover StaleRetire
 handover RetireAfterDoubt
 handover KeepsOldMemory
 handover DrainForgetsAlarm
+between SendsBeforeSave
+between FreshNumber
+between RepliesBeforeSave
+between ReceiverForgets
+between NoMarkerAfterThanks
+between SilenceIsFailure
+between NoResend
+between HoldsTurn
+deploy WrongBuild
+deploy SkipsInSilence
+deploy DeletesUsedImage
+deploy ChecksWithoutLife
+deploy CopyGoesOn
+deploy CopyChecksIdOnly

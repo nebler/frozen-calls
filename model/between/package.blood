@@ -1,0 +1,2 @@
+/// Model 4: a call that asks another actor, with lost, late and repeated messages and stops on both sides.
+Package { name: "between", caps: [], deps: [Dep { name: "verify" }] }
