@@ -2,14 +2,19 @@
 //   LAB_LOG=file        one line of JSON per event          LAB_SERVER=name   this process in the history
 //   LAB_RUN=id
 //   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
-//       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply |
-//              armed (Rivet confirmed a schedule or cron job)
+//       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply | before_end (the reply is out, the end is not stored) |
+//              armed (Rivet confirmed a schedule or cron job) | before_remove | removed (the guard's job)
 //       how    stop (SIGSTOP, everything stands still) | kill (SIGKILL) |
 //              stuck (only the server's own thread waits until the file LAB_GO exists; Rivet's threads go on)
 //   LAB_WAKE=how:ms     what is left behind at each save so that the actor is woken later:
 //       raw (rk_actor_ctx_set_alarm) | schedule (rk_schedule_at) | cron (rk_cron_every, once per start) |
 //       cronfirst (the same, but already when the actor starts, before any call is saved) |
+//       run (rk_actor_ctx_set_run_wake_at, needs lab/patches/rivet-run-wake.patch) | run-clobber (the same, then a schedule one
+//       hour ahead) | run-clear (set, then cleared at once) |
 //       clobber (raw, then a schedule one hour ahead, as an actor's own code could make)
+//       guard (the design in lab/wake-up.md: a cron job, confirmed before the first save, removed when no saved call is left) |
+//       guard-early (wrong on purpose: removed when any call ends) | guard-late (wrong on purpose: set after the first save)
+//   LAB_LEAVE=whole     hide RK_REGISTRY_SHUTDOWN_DONE from the server, so that it leaves only when serving has ended
 //   LAB_PROBE=1         after an actor's first storage error, keep trying to read and write its database
 #define LAB_SHIM
 #include <fcntl.h>
@@ -26,12 +31,15 @@ typedef struct rk_error ER;
 static rk_str S(const char *s) { return (rk_str){s, strlen(s)}; }
 static int64_t wall_ms(void) { return clock_gettime_nsec_np(CLOCK_REALTIME) / 1000000; }
 
-struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron; int64_t probe_at; struct actor *next; };
-struct call { uint64_t k; struct actor *a; int64_t id; char number[80]; int op; struct call *next; };
-struct inv { uint64_t inv, reply; struct actor *a; char number[80]; struct inv *next; };
-struct own { int what; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
+struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, busy; int64_t probe_at; struct later *later; struct actor *next; };
+struct later { uint64_t ctx, ms, k; struct later *next; };    // a transaction that waits for the guard's job
+struct call { uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step; struct call *next; };
+struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
+struct own { int what; int64_t id; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
 enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT };
-enum { W_TABLE, W_ROW, W_SQL, W_ARM, W_READ, W_POKE };
+enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_LEFT, W_REMOVE, W_TABLES };
+enum { J_OFF, J_SETTING, J_ON, J_REMOVING };
+static char last_reply[400];    // what the server answered last; it deletes the call's row right after
 static struct actor *actors;
 static struct call *calls;
 static struct inv *invs;
@@ -68,9 +76,9 @@ static void say(const char *event, struct actor *a, struct call *c, const char *
     esc(key, sizeof key, a ? a->key : "", a ? strlen(a->key) : 0);
     int n = snprintf(b, sizeof b,
                      "{\"run\":\"%s\",\"writer\":\"server\",\"seq\":%d,\"mono_ns\":%llu,\"wall_ns\":%llu,\"server\":\"%s\","
-                     "\"event\":\"%s\",\"actor\":\"%s\",\"key\":\"%s\",\"life\":\"%s\",\"row\":\"%lld\",\"call\":\"%s\"%s%s}\n",
+                     "\"event\":\"%s\",\"actor\":\"%s\",\"key\":\"%s\",\"life\":\"%s\",\"row\":\"%lld\",\"call\":\"%s\",\"step\":%d%s%s}\n",
                      run, ++seq, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), clock_gettime_nsec_np(CLOCK_REALTIME), me,
-                     event, a ? a->id : "", key, a ? a->life : "", c ? c->id : 0, num, *x ? "," : "", x);
+                     event, a ? a->id : "", key, a ? a->life : "", c ? c->id : 0, num, c ? c->step : 0, *x ? "," : "", x);
     if (write(fd, b, n) != n) abort();
 }
 // The error of a completion or of a refused submission, for the history.
@@ -120,7 +128,7 @@ static struct call *call_of(uint64_t k) {
 static struct call *begun(uint64_t k, uint64_t ctx) {
     struct call *c = call_of(k);
     c->a = actor_of(ctx), c->id = 0, *c->number = 0;
-    for (struct inv *i = invs; i; i = i->next) if (i->inv == ctx) { strcpy(c->number, i->number); break; }
+    for (struct inv *i = invs; i; i = i->next) if (i->inv == ctx) { strcpy(c->number, i->number), strcpy(c->args, i->args); break; }
     return c;
 }
 static struct own *own(int what, struct actor *a) {
@@ -128,9 +136,18 @@ static struct own *own(int what, struct actor *a) {
     o->what = what, o->a = a, o->next = owns;
     return owns = o;
 }
+static void hex(char *o, size_t cap, const void *p, size_t n) {
+    *o = 0;
+    for (size_t i = 0; i < n && 2 * i + 3 < cap; i++) sprintf(o + 2 * i, "%02x", ((const uint8_t *)p)[i]);
+}
+static rk_sql_value T(const char *s) { return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const void *)s, strlen(s)}}; }
+static rk_sql_value I(int64_t i) { return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = i}; }
+static int64_t wall_ns(void) { return clock_gettime_nsec_np(CLOCK_REALTIME); }
 static int starts(rk_str s, const char *p) { return s.len >= strlen(p) && !memcmp(s.ptr, p, strlen(p)); }
 
 // ---- waking
+// Only in a kit with our patch. Without it the address is 0 and the run does not count.
+extern enum rk_status rk_actor_ctx_set_run_wake_at(RT *, uint64_t, bool, int64_t, uint64_t, ER **) __attribute__((weak_import));
 static void arm(RT *rt, struct actor *a, int starting) {
     static char how[20];
     static long long ms = -1;
@@ -139,16 +156,54 @@ static void arm(RT *rt, struct actor *a, int starting) {
         char *w = getenv("LAB_WAKE");
         if (w && sscanf(w, "%19[^:]:%lld", how, &ms) != 2) abort();
     }
-    if (!ms || !a || starting != !strcmp(how, "cronfirst")) return;
+    if (!ms || !a || !strncmp(how, "guard", 5) || starting != !strcmp(how, "cronfirst")) return;
     ER *e = 0;
     rk_bytes none = {(void *)"\x80", 1};    // an empty CBOR array
     int s = 0, clobber = !strcmp(how, "clobber");
     if (!strcmp(how, "raw") || clobber) s = rk_actor_ctx_set_alarm(rt, a->h, wall_ms() + ms, &e);
     if (!s && (!strcmp(how, "schedule") || clobber))
         s = rk_schedule_at(rt, a->h, wall_ms() + (clobber ? 3600000 : ms), S("lab_tick"), none, (uint64_t)own(W_ARM, a), &e);
+    if (!strncmp(how, "run", 3)) {
+        if (!rk_actor_ctx_set_run_wake_at) say("lab_failed", a, 0, "\"message\":\"this kit has no rk_actor_ctx_set_run_wake_at\""), abort();
+        s = rk_actor_ctx_set_run_wake_at(rt, a->h, true, wall_ms() + ms, (uint64_t)own(strcmp(how, "run") ? W_QUIET : W_ARM, a), &e);
+        if (!strcmp(how, "run-clear")) s = rk_actor_ctx_set_run_wake_at(rt, a->h, false, 0, (uint64_t)own(W_ARM, a), &e);
+        if (!strcmp(how, "run-clobber")) s = rk_schedule_at(rt, a->h, wall_ms() + 3600000, S("lab_tick"), none, (uint64_t)own(W_ARM, a), &e);
+    }
     if (!strncmp(how, "cron", 4) && !a->cron)
         a->cron = 1, s = rk_cron_every(rt, a->h, S("lab"), ms, S("lab_tick"), none, false, 0, (uint64_t)own(W_ARM, a), &e);
     say("armed", a, 0, "\"how\":\"%s\",\"ms\":%lld,%s", how, ms, why(s, e));
+}
+// ---- the guard: lab/wake-up.md
+static int guard(void) {    // 0 off, 1 as designed, 2 removed too early, 3 set too late
+    char *w = getenv("LAB_WAKE");
+    return !w || strncmp(w, "guard", 5) ? 0 : !strncmp(w, "guard-early", 11) ? 2 : !strncmp(w, "guard-late", 10) ? 3 : 1;
+}
+static void job_set(RT *rt, struct actor *a) {
+    ER *e = 0;
+    a->job = J_SETTING;
+    int s = rk_cron_every(rt, a->h, S("lab"), atoll(strchr(getenv("LAB_WAKE"), ':') + 1), S("lab_tick"), (rk_bytes){(void *)"\x80", 1}, true, 0,
+                          (uint64_t)own(W_SET, a), &e);
+    say("job_set", a, 0, "%s", why(s, e));
+}
+// Is any saved call left? The answer comes back as W_LEFT.
+static void job_check(RT *rt, struct actor *a) {
+    if (guard() && a->job != J_REMOVING && a->job != J_SETTING)
+        rk_sql_execute(rt, a->h, S("SELECT COUNT(*) FROM _frozen"), 0, 0, (uint64_t)own(W_LEFT, a), 0);
+}
+static void job_remove(RT *rt, struct actor *a) {
+    a->job = J_REMOVING;
+    struct call none = {0};
+    reach("before_remove", a, &none);
+    int s = rk_cron_delete(rt, a->h, S("lab"), (uint64_t)own(W_REMOVE, a), 0);
+    say("job_remove", a, 0, "%s", why(s, 0));
+}
+static void job_go(RT *rt, struct actor *a) {    // the job is confirmed: the transactions that waited may begin
+    while (a->later) {
+        struct later *l = a->later;
+        a->later = l->next;
+        rk_sql_begin_transaction(rt, l->ctx, l->ms, S("step"), l->k, 0);
+        free(l);
+    }
 }
 static void probe(RT *rt, struct actor *a) {
     ER *e = 0;
@@ -156,9 +211,9 @@ static void probe(RT *rt, struct actor *a) {
     int s = rk_sql_execute(rt, a->h, S("SELECT COUNT(*) FROM _journal"), 0, 0, (uint64_t)own(W_READ, a), &e);
     if (s) say("probe_read", a, 0, "\"submitted\":false,%s", why(s, e));
     e = 0;
-    rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(void *)a->life, strlen(a->life)}};
-    s = rk_sql_execute(rt, a->h, S("INSERT INTO _journal (call, number, step, life, server, wall_ms) VALUES (-1, 'probe', 0, -1, ?, 0)"),
-                       &v, 1, (uint64_t)own(W_POKE, a), &e);
+    rk_sql_value v[] = {T(a->life), I(wall_ns())};
+    s = rk_sql_execute(rt, a->h, S("INSERT INTO _journal (event, call, number, step, life, server, wall) SELECT 'saved', -1, 'probe', 1, "
+                       "(SELECT life FROM _journal WHERE event = 'woke' AND server = ?1), ?1, ?2"), v, 2, (uint64_t)own(W_POKE, a), &e);
     if (s) say("probe_write", a, 0, "\"submitted\":false,%s", why(s, e));
 }
 static void trouble(struct actor *a) {
@@ -166,35 +221,87 @@ static void trouble(struct actor *a) {
 }
 
 // ---- the calls of the server
+// The journal's table comes just before the server's own. A row for a wait or an end changes _frozen by itself, so both happen or neither.
+// One after the other: Rivet may run statements that were submitted together in any order.
+static void tables(RT *rt, struct own *o) {
+    static const char *q[] = {
+        "CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, computer BLOB NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS _journal (pos INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT, call INTEGER, number TEXT, step INTEGER, "
+        "life INTEGER, server TEXT, value TEXT, due INTEGER, computer BLOB, wall INTEGER)",
+        "CREATE TRIGGER IF NOT EXISTS _journal_wait AFTER INSERT ON _journal WHEN NEW.event = 'waiting' BEGIN "
+        "INSERT INTO _frozen (id, due, computer) VALUES (NEW.call, NEW.due, NEW.computer) ON CONFLICT (id) DO UPDATE SET due = excluded.due, "
+        "computer = excluded.computer; UPDATE _journal SET computer = NULL WHERE pos = NEW.pos; END",
+        "CREATE TRIGGER IF NOT EXISTS _journal_end AFTER INSERT ON _journal WHEN NEW.event = 'ended' BEGIN DELETE FROM _frozen WHERE id = NEW.call; END"};
+    struct own *n = own(W_TABLES, o->a);
+    n->id = o->id + 1, n->tx = o->tx, n->reply = o->reply;
+    // The last statement is the server's own, a second time, so that the server goes on only now.
+    if (o->id < 4) rk_sql_execute(rt, n->tx, S(q[o->id]), 0, 0, (uint64_t)n, 0);
+    else rk_sql_execute(rt, n->tx, S(q[0]), 0, 0, n->reply, 0);
+}
+#define LIFE "(SELECT life FROM _journal WHERE event = 'woke' AND server = ?2)"
 enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_value *v, size_t n, uint64_t k, ER **e) {
+    if (k && starts(q, "CREATE TABLE IF NOT EXISTS _frozen")) {
+        struct own o = {.a = actor_of(ctx), .tx = ctx, .reply = k};
+        tables(rt, &o);
+        return RK_STATUS_OK;
+    }
     if (k) {
         struct call *c = call_of(k);
         c->op = O_NONE;
         if (starts(q, "SELECT id, due, computer FROM _frozen")) begun(k, ctx)->op = O_LOAD;
-        if (starts(q, "INSERT INTO _frozen")) c->op = O_WAIT, c->id = v[0].integer, c->a = actor_of(ctx);
+        if (starts(q, "INSERT INTO _frozen")) {
+            c->op = O_WAIT, c->id = v[0].integer, c->a = actor_of(ctx);
+            rk_sql_value w[] = {v[0], T(c->a->life), v[1], v[2], I(wall_ns())};
+            return rk_sql_execute(rt, ctx, S("INSERT INTO _journal (event, call, number, step, life, server, due, computer, wall) SELECT 'waiting', ?1, "
+                "(SELECT number FROM _journal WHERE call = ?1 LIMIT 1), (SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4, ?5 "
+                "RETURNING step"), w, 5, k, e);
+        }
     } else if (starts(q, "DELETE FROM _frozen")) {
-        struct call c = {.id = v[0].integer};
-        for (struct call *x = calls; x; x = x->next) if (x->id == c.id) strcpy(c.number, x->number);
-        say("ended", actor_of(ctx), &c, 0);
+        struct call z = {0};
+        reach("before_end", actor_of(ctx), &z);
+        struct own *o = own(W_END, actor_of(ctx));
+        o->id = v[0].integer;
+        rk_sql_value w[] = {v[0], T(o->a->life), T(last_reply), I(wall_ns())};
+        return rk_sql_execute(rt, ctx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'ended', call, number, "
+            "(SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 FROM _journal WHERE call = ?1 LIMIT 1 RETURNING step"),
+            w, 4, (uint64_t)o, e);
     }
     return rk_sql_execute(rt, ctx, q, v, n, k, e);
 }
 enum rk_status lab_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_t k, ER **e) {
-    begun(k, ctx)->op = O_BEGIN;
+    struct call *c = begun(k, ctx);
+    c->op = O_BEGIN, *c->value = 0;
+    if (c->a) c->a->busy++;
+    if (guard() && guard() != 3 && c->a && c->a->job != J_ON) {
+        struct later *l = calloc(1, sizeof *l), **p = &c->a->later;
+        l->ctx = ctx, l->ms = ms, l->k = k;
+        while (*p) p = &(*p)->next;
+        *p = l;
+        if (c->a->job == J_OFF) job_set(rt, c->a);
+        return RK_STATUS_OK;
+    }
     return rk_sql_begin_transaction(rt, ctx, ms, name, k, e);
 }
 enum rk_status lab_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t k, ER **e) {
     struct call *c = call_of(k);
     c->op = O_WRITE;
     if (starts(q, "INSERT INTO _frozen")) c->op = O_SAVE, c->id = v[0].integer;
+    else {    // what this step writes, for the journal: its values, with | between them
+        size_t j = 0;
+        for (size_t i = 0; i < n && j + 90 < sizeof c->value; i++)
+            j += v[i].kind == RK_SQL_INTEGER ? snprintf(c->value + j, 80, "%s%lld", i ? "|" : "", v[i].integer)
+                                             : snprintf(c->value + j, 80, "%s%.*s", i ? "|" : "", (int)(v[i].bytes.len > 70 ? 70 : v[i].bytes.len), v[i].bytes.ptr);
+    }
     return rk_sql_tx_execute(rt, tx, q, v, n, k, e);
 }
-// One row of the journal goes into the same transaction, then the real commit.
+// The journal's rows go into the same transaction, then the real commit.
 enum rk_status lab_commit(RT *rt, uint64_t tx, uint64_t k, ER **e) {
-    struct own *o = own(W_TABLE, call_of(k)->a);
+    struct call *c = call_of(k);
+    struct own *o = own(W_ACCEPT, c->a);
     o->k = k, o->tx = tx;
-    return rk_sql_tx_execute(rt, tx, S("CREATE TABLE IF NOT EXISTS _journal (pos INTEGER PRIMARY KEY AUTOINCREMENT, call INTEGER, number TEXT, "
-                             "step INTEGER, life INTEGER, server TEXT, wall_ms INTEGER)"), 0, 0, (uint64_t)o, e);
+    rk_sql_value v[] = {I(c->id), T(c->a->life), T(c->number), T(c->args), I(wall_ns())};
+    return rk_sql_tx_execute(rt, tx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'accepted', ?1, ?3, 0, " LIFE
+                             ", ?2, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM _journal WHERE call = ?1) RETURNING step"), v, 5, (uint64_t)o, e);
 }
 static struct call told(uint64_t reply, struct actor **a) {
     struct call c = {0};
@@ -204,16 +311,18 @@ static struct call told(uint64_t reply, struct actor **a) {
 enum rk_status lab_reply_bytes(RT *rt, uint64_t r, rk_bytes b, ER **e) {
     struct actor *a = 0;
     struct call c = told(r, &a);
+    hex(last_reply, sizeof last_reply, b.ptr, b.len);
     if (a) reach("before_reply", a, &c);
     ER *x = 0;
     int s = rk_reply_bytes(rt, r, b, &x);
-    if (a) say("replied", a, &c, "\"ok\":true,%s", why(s, x));
+    if (a) say("replied", a, &c, "\"ok\":true,\"value\":\"%s\",%s", last_reply, why(s, x));
     if (e) *e = x;
     return s;
 }
 enum rk_status lab_reply_error(RT *rt, uint64_t r, rk_str g, rk_str c, rk_str m, rk_str j, ER **e) {
     struct actor *a = 0;
     struct call k = told(r, &a);
+    snprintf(last_reply, sizeof last_reply, "!%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
     if (a) say("replied", a, &k, "\"ok\":false,\"told\":\"%.*s.%.*s\"", (int)g.len, g.ptr, (int)c.len, c.ptr);
     return rk_reply_error(rt, r, g, c, m, j, e);
 }
@@ -263,35 +372,61 @@ static void rows(RT *rt, struct own *o, const rk_completion *c) {
 static int mine(RT *rt, rk_completion *c, struct own *o) {
     struct call *k = o->k ? call_of(o->k) : 0;
     int pass = 0;
-    if (o->what == W_TABLE || o->what == W_ROW) {
+    const rk_sql_result *q = !c->status && c->payload ? ((const rk_op_result *)c->payload)->sql : 0;
+    int step = q && q->row_count && q->column_count ? (int)q->cells[0].integer : -1;
+    if (o->what == W_ACCEPT || o->what == W_ROW) {
         ER *e = 0;
         int s = c->status;
-        if (!s && o->what == W_TABLE) {
+        if (!s && o->what == W_ACCEPT) {
             struct own *n = own(W_ROW, o->a);
-            n->k = o->k, n->tx = o->tx;
-            const char *l = o->a ? o->a->life : "";
-            rk_sql_value v[] = {{.kind = RK_SQL_INTEGER, .integer = k->id},
-                                {.kind = *k->number ? RK_SQL_TEXT : RK_SQL_NULL, .bytes = {(void *)k->number, strlen(k->number)}},
-                                {.kind = RK_SQL_TEXT, .bytes = {(void *)l, strlen(l)}},
-                                {.kind = RK_SQL_INTEGER, .integer = wall_ms()}};
-            s = rk_sql_tx_execute(rt, o->tx, S("INSERT INTO _journal (call, number, step, life, server, wall_ms) VALUES (?1, "
-                "COALESCE(?2, (SELECT number FROM _journal WHERE call = ?1 LIMIT 1)), (SELECT COUNT(*) + 1 FROM _journal WHERE call = ?1), "
-                "COALESCE((SELECT life FROM _journal WHERE server = ?3 LIMIT 1), (SELECT COALESCE(MAX(life), 0) + 1 FROM _journal)), ?3, ?4)"),
-                v, 4, (uint64_t)n, &e);
+            n->k = o->k, n->tx = o->tx, n->id = step == 0;
+            rk_sql_value v[] = {I(k->id), T(o->a->life), T(k->value), I(wall_ns())};
+            s = rk_sql_tx_execute(rt, o->tx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'saved', ?1, "
+                "(SELECT number FROM _journal WHERE call = ?1 LIMIT 1), (SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 "
+                "RETURNING step"), v, 4, (uint64_t)n, &e);
         } else if (!s) {
-            say("saving", o->a, k, 0);
+            k->step = step;
+            say("saving", o->a, k, "\"first\":%s", o->id ? "true" : "false");
             reach("before_commit", o->a, k);
             k->op = O_COMMIT;
             s = rk_sql_tx_commit(rt, o->tx, o->k, &e);
         }
         if (s) {
-            say("save_unknown", o->a, k, "\"during\":\"%s\",%s", c->status || o->what == W_TABLE ? "journal" : "commit call",
+            say("save_unknown", o->a, k, "\"during\":\"%s\",%s", c->status || o->what == W_ACCEPT ? "journal" : "commit call",
                 c->status ? why(c->status, c->error) : why(s, e));
             trouble(o->a);
+            o->a->busy--;
             c->user_data = o->k;    // the server hears that its commit failed
             c->status = s;
             pass = 1;
         }
+    } else if (o->what == W_QUIET) {
+        if (c->status) say("lab_failed", o->a, 0, "%s", why(c->status, c->error));
+    } else if (o->what == W_TABLES) {
+        if (c->status) say("lab_failed", o->a, 0, "%s", why(c->status, c->error));
+        tables(rt, o);
+    } else if (o->what == W_WOKE) {
+        say("woke", o->a, 0, "%s", why(c->status, c->error));
+    } else if (o->what == W_END) {
+        struct call z = {.id = o->id, .step = step};
+        if (c->status || step >= 0) say(c->status ? "end_failed" : "ended", o->a, &z, "%s", why(c->status, c->error));
+        if (!c->status && guard() == 2) job_remove(rt, o->a);
+        else if (!c->status) job_check(rt, o->a);
+    } else if (o->what == W_SET) {
+        say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "%s", why(c->status, c->error));
+        o->a->job = c->status ? J_OFF : J_ON;
+        struct call none = {0};
+        reach("armed", o->a, &none);
+        // If the job could not be set, the calls begin all the same: a call without a guard is better than no call.
+        job_go(rt, o->a);
+    } else if (o->what == W_LEFT) {
+        if (q && step == 0 && !o->a->busy && !o->a->later && o->a->job != J_SETTING && o->a->job != J_REMOVING) job_remove(rt, o->a);
+    } else if (o->what == W_REMOVE) {
+        say("job_removed", o->a, 0, "%s", why(c->status, c->error));
+        struct call none = {0};
+        reach("removed", o->a, &none);
+        o->a->job = J_OFF;
+        if (o->a->later) job_set(rt, o->a);
     } else if (o->what == W_SQL) rows(rt, o, c);
     else if (o->what == W_ARM) {
         say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "%s", why(c->status, c->error));
@@ -313,14 +448,26 @@ static int seen(RT *rt, rk_completion *c) {
         int op = k->op;
         k->op = O_NONE;
         if (c->status) trouble(k->a);
+        if (c->status && k->a && (op == O_BEGIN || op == O_WRITE || op == O_SAVE || op == O_COMMIT)) k->a->busy--;
+        const rk_sql_result *q = !c->status && c->payload ? ((const rk_op_result *)c->payload)->sql : 0;
         if (op == O_COMMIT && c->status) say("save_unknown", k->a, k, "\"during\":\"commit\",%s", why(c->status, c->error));
         else if (op == O_COMMIT) {
+            k->a->busy--;
             reach("after_commit", k->a, k);
             say("saved", k->a, k, 0);
             arm(rt, k->a, 0);
-        } else if (op == O_LOAD)
-            say("loaded", k->a, 0, "\"rows\":%zu,%s", c->status ? 0 : ((const rk_op_result *)c->payload)->sql->row_count, why(c->status, c->error));
+            if (guard() == 3 && k->a->job == J_OFF) job_set(rt, k->a);
+        } else if (op == O_LOAD) {
+            for (size_t i = 0; q && i < q->row_count; i++) {
+                struct call z = {.id = q->cells[i * q->column_count].integer};
+                say("loaded", k->a, &z, "\"rows\":%zu", q->row_count);
+            }
+            if (c->status) say("load_failed", k->a, 0, "%s", why(c->status, c->error));
+            else if (!q->row_count) say("loaded_none", k->a, 0, 0), job_check(rt, k->a);
+            else if (guard() && k->a->job == J_OFF) job_set(rt, k->a);
+        }
         else if (op == O_WAIT) {
+            if (q && q->row_count) k->step = q->cells[0].integer;
             say(c->status ? "refused" : "waiting", k->a, k, "\"during\":\"wait\",%s", why(c->status, c->error));
             if (!c->status) arm(rt, k->a, 0);
         } else if (op && c->status)
@@ -334,13 +481,19 @@ static int seen(RT *rt, rk_completion *c) {
         snprintf(a->id, sizeof a->id, "%.*s", (int)s->actor_id.len, s->actor_id.ptr);
         snprintf(a->key, sizeof a->key, "%.*s", (int)s->key_json.len, s->key_json.ptr);
         snprintf(a->life, sizeof a->life, "%s/%d/%d", getenv("LAB_SERVER") ?: "server", getpid(), ++nstarts);
-        say("woke", a, 0, "\"new\":%s", s->is_new ? "true" : "false");
+        say("starting", a, 0, "\"new\":%s", s->is_new ? "true" : "false");
     } else if (c->kind == RK_EV_ACTOR_ENDED) {
         static const char *r[] = {"sleep", "destroy", "error", "panic"};
         say("actor_ended", a, 0, "\"reason\":\"%s\"", c->payload ? r[((const rk_ev_actor_ended *)c->payload)->reason & 3] : "");
     } else if (c->kind == RK_EV_ACTOR_ABORTED) say("actor_aborted", a, 0, 0);
     else if (c->kind == RK_EV_REGISTRY && c->payload) say("registry", 0, 0, "\"what\":%d", ((const rk_ev_registry *)c->payload)->event);
-    else if (c->kind == RK_EV_ON_MIGRATE && a) arm(rt, a, 1);
+    if (c->kind == RK_EV_REGISTRY && c->payload && ((const rk_ev_registry *)c->payload)->event == RK_REGISTRY_SHUTDOWN_DONE && getenv("LAB_LEAVE")) return 0;
+    if (c->kind == RK_EV_ON_MIGRATE && a) arm(rt, a, 1);
+    else if (c->kind == RK_EV_ON_WAKE && a) {
+        rk_sql_value v[] = {T(a->life), I(wall_ns())};
+        rk_sql_execute(rt, a->h, S("INSERT INTO _journal (event, step, life, server, wall) SELECT 'woke', 0, COALESCE(MAX(life), 0) + 1, ?1, ?2 FROM _journal"),
+                       v, 2, (uint64_t)own(W_WOKE, a), 0);
+    }
     else if (c->kind == RK_EV_ACTION && a) {
         const rk_ev_action *v = c->payload;
         const char *p = (const char *)v->args.ptr;
@@ -353,7 +506,8 @@ static int seen(RT *rt, rk_completion *c) {
                 char *q = memmem(p, n, "SQL:", 4), *z = memmem(p, n, ";;", 2);
                 if (!q || !z || rk_sql_execute(rt, a->h, (rk_str){q + 4, z - q - 4}, 0, 0, (uint64_t)o, 0)) answer(rt, o, "null", 4);
             } else {
-                say("due", a, 0, 0);
+                say("tick", a, 0, 0);
+                if (guard()) job_check(rt, a);
                 answer(rt, o, "tick", 4);
             }
             return 0;
@@ -362,11 +516,12 @@ static int seen(RT *rt, rk_completion *c) {
         i->inv = c->invocation, i->reply = c->reply, i->a = a, i->next = invs, invs = i;
         const char *t = memchr(p, '#', n);    // the caller's number is written #like-this#
         const char *z = t ? memchr(t + 1, '#', p + n - t - 1) : 0;
+        hex(i->args, sizeof i->args, p, n);
         strcpy(i->number, "visit");
         if (z) snprintf(i->number, sizeof i->number, "%.*s", (int)(z - t - 1), t + 1);
         struct call k = {0};
         strcpy(k.number, i->number);
-        say("accepting", a, &k, "\"action\":\"%.*s\"", (int)v->name.len, v->name.ptr);
+        say("accepting", a, &k, "\"action\":\"%.*s\",\"value\":\"%s\"", (int)v->name.len, v->name.ptr, i->args);
     }
     return 1;
 }

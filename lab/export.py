@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Turns the lab's raw notes of one run into the shared history format (history/FORMAT.md).
+
+usage: export.py NOTES.jsonl FOLDER      writes history.jsonl, final.json and undisturbed.json
+
+What the raw notes have and the format has not (alarms, probes, ticks) stays in the notes, for lab/judge.py.
+Three things are translated, because today's runner has no call numbers and keeps no outcomes:
+  - the call number is the one in the order's text; `accepted` is the first commit of a call, together with its first write;
+  - the journal is the lab's own table. Its `ended` row is the only record of an outcome. The runner keeps none, and
+    final.json says so: an ended call is missing from `calls`, which the checker reports as A2 (see KNOWN in judge.py);
+  - a run that asks "did it finish without a visit?" ends at the raw line `watch_over`. Later commits are left out, together
+    with the data they wrote, because reading the database is itself a visit."""
+import hashlib, json, os, struct, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT + "/history")
+import history as H
+
+UNKNOWN = ("request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result")    # answers that say "may have happened"
+hashed = lambda v: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def cbor(b):
+    """The part of CBOR that Rivet uses for arguments and answers."""
+    def item(i):
+        t, n = b[i] >> 5, b[i] & 31; i += 1
+        if n in (24, 25, 26, 27) and t != 7: w = 1 << (n - 24); n = int.from_bytes(b[i:i + w], "big"); i += w
+        elif t == 7:
+            if n == 27: return struct.unpack(">d", b[i:i + 8])[0], i + 8
+            return {20: False, 21: True, 22: None, 23: None}[n], i
+        if t == 0: return n, i
+        if t == 1: return -1 - n, i
+        if t in (2, 3): return (b[i:i + n].decode() if t == 3 else b[i:i + n].hex()), i + n
+        if t == 4:
+            o = []
+            for _ in range(n): v, i = item(i); o.append(v)
+            return o, i
+        if t == 5:
+            o = {}
+            for _ in range(n): k, i = item(i); o[k], i = item(i)
+            return o, i
+        raise ValueError(f"CBOR type {t}")
+    return item(0)[0]
+
+
+def value(text):
+    """A value from the journal: hex of JSON or CBOR."""
+    b = bytes.fromhex(text)
+    try: return json.loads(b)
+    except ValueError: return cbor(b)
+
+
+def read(path): return [json.loads(l) for l in open(path)]
+
+
+def convert(raw):
+    head = raw[0]
+    run, versions = head["run"], dict(head["versions"], engine_settings=next((l["settings"] for l in raw if l["event"] == "engine"), {}))
+    build = versions["image_sha"]
+    plan = next((l for l in raw if l["event"] == "plan"), {})
+    over = next((l for l in raw if l["event"] == "watch_over"), None)
+    end = over or next((l for l in raw if l["event"] == "end"), raw[-1])
+    finals = {l["key"]: l["tables"] for l in raw if l["event"] == "final"}
+    lines, seqs, lives, numbers = [], {}, {}, {}
+
+    def add(writer, event, **f):
+        l = {"run": run, "seed": plan.get("seed", 0), "writer": writer, "event": event, **{k: v for k, v in f.items() if v is not None}}
+        w = H.source(l); l["seq"] = seqs[w] = seqs.get(w, 0) + 1
+        lines.append(l)
+        return l
+    def end_of(v): return dict(fault=v[1:]) if v.startswith("!") else dict(value_hash=hashed(value(v)))
+
+    waits = {l["call"]: l["input"]["wait_ms"] * 10**6 for l in raw if l["event"] == "sent"}
+    # the journals first, because the servers' lines take the life number and the call number from them
+    actors, ends, commits, cut = [], {}, {}, set()
+    for key, t in finals.items():
+        for pos, event, row, number, step, life, server, val, due, wall in t["journal"]:
+            if event == "woke": lives[server] = life
+            if event == "accepted": numbers[str(row)] = number
+        for pos, event, row, number, step, life, server, val, due, wall in t["journal"]:
+            if wall > end["wall_ns"]: cut.add((key, number, step)); continue
+            f = dict(server=server.split("/")[0], namespace="default", actor=key, life=life, build=build, wall_ns=wall)
+            if event != "woke": f.update(call=number, step=step)
+            if event == "accepted": f["input_hash"] = hashed(value(val)[0])
+            if event == "saved": f["value_hash"] = hashed(val)
+            if event == "ended": f.update(end_of(val)); ends[str(row)] = end_of(val)
+            if event == "waiting": f["wall_ns"] = due - waits.get(number, 0)
+            commits[server, str(row), step] = f
+            add("journal", event, **f)
+
+    leaving = {}    # server -> what is known about its departure; moving on purpose, rules A15 to A17
+    moves, owner = {}, {}
+    keyname = lambda k: json.loads(k)[0][len(run) + 1:] if k else None
+    for l in sorted(raw, key=lambda l: l["mono_ns"]):
+        if l["mono_ns"] > end["mono_ns"]: break
+        e, w = l["event"], l["writer"]
+        t = dict(mono_ns=l["mono_ns"], wall_ns=l["wall_ns"])
+        if w == "driver":
+            c = dict(namespace="default", actor=l.get("key"), call=l.get("call"), attempt=l.get("attempt", 1))
+            if e == "sent": add(w, e, input_hash=hashed(l["input"]), **c, **t)
+            elif e == "gave_up": add(w, e, **c, **t)
+            elif e == "heard":
+                if l["ok"]: add(w, e, value_hash=hashed(l["value"]), **c, **t)
+                elif isinstance(l["value"], dict) and l["value"].get("code") not in UNKNOWN: add(w, e, fault="%s.%s" % (l["value"].get("group"), l["value"].get("code")), **c, **t)
+                else: add(w, "gave_up", **c, **t)
+            elif e == "fault" and l["fault"] == "drain":
+                leaving[l["server"]] = l["mono_ns"]
+                for key in finals:
+                    if owner.get(key) == l["server"]: moves[key] = dict(server=l["server"], namespace="default", actor=key, told_ns=l["mono_ns"], limit_ns=int(plan["limit_s"] * 1e9))
+            elif e == "exited" or e == "fault" and l["fault"] in ("stop", "pause") and l["server"] in leaving:
+                for m in moves.values():
+                    if m["server"] == l["server"]: m.setdefault("stopped_ns", l["mono_ns"]) if l.get("fault") != "pause" else m.update(disturbed=True)
+            if e == "fault" and l["fault"] != "drain": add(w, {"go": "heal"}.get(l["fault"], l["fault"]), server=l.get("server"), **t)
+        elif w == "server":
+            row, life = l["row"], lives.get(l["life"])
+            f = dict(server=l["server"], namespace="default", actor=keyname(l["key"]), life=life, build=build, **t)
+            m = moves.get(f["actor"])
+            if e == "starting":
+                owner[f["actor"]] = l["server"]
+                if m and l["server"] != m["server"]: m.setdefault("next_ns", l["mono_ns"])
+            if e == "actor_ended" and m and l["server"] == m["server"] and "empty_ns" not in m:    # Rivet says: this server has given the actor up
+                m.update(empty_ns=l["mono_ns"], empty_seq=seqs.get("server/" + l["server"], 0))
+            known = commits.get((l["life"], row, l["step"]))
+            c = dict(call=numbers.get(row) or l["call"] or None, step=l["step"])
+            if e == "fault":    # what a server did to itself on the driver's order is the driver's fault
+                add("driver", {"kill": "stop", "stop": "pause", "stuck": "pause"}[l["fault"]], server=l["server"], fault=f"itself, {l['fault']} {l['point']}", **t)
+            elif not f["actor"] or f["actor"] not in finals: continue
+            elif e == "woke" and l["status"] == 0: add(w, e, **f)
+            elif e == "loaded":
+                j = [s for (srv, r, s), x in commits.items() if r == row and x["life"] < (life or 0)]
+                add(w, e, **f, **dict(c, step=max(j, default=0)))
+            elif e == "accepting" and l["call"] != "visit": add(w, e, **f, call=l["call"], step=0)
+            elif e == "saving": add(w, e, **f, **c)
+            elif e == "saved":
+                first = commits.get((l["life"], row, 0))
+                if l["step"] == 1 and first: add(w, "accepted", **f, call=c["call"], step=0, input_hash=first["input_hash"])
+                add(w, e, **f, **c, value_hash=known and known.get("value_hash"))
+            elif e == "waiting": add(w, e, **{**f, "wall_ns": known["wall_ns"] if known else l["wall_ns"]}, **c)
+            elif e == "save_unknown": add(w, e, **f, **c)
+            elif e == "ended": add(w, e, **f, **c, **ends.get(row, {}))
+            elif e == "replied" and l["call"] != "visit":
+                add(w, e, **f, call=l["call"], attempt=1, **(dict(value_hash=hashed(value(l["value"]))) if l["ok"] else dict(fault=l["told"])))
+
+    # the databases. An order writes `started` with its first commit and `finished` with its third.
+    for key, t in finals.items():
+        data = []
+        for step, table in ((1, [(n, n) for _, n in t["started"]]), (3, [(n, f"{n}|{first}") for _, n, first in t["finished"]])):
+            for n, v in table:
+                if (key, n.strip("#"), step) not in cut: data.append(dict(call=n.strip("#"), step=step, value_hash=hashed(v)))
+        done = {n for (k, n, s) in cut if k == key}
+        calls = [dict(call=numbers.get(str(i), str(i)), build=build, ended=False) for i, _ in t["frozen"]]
+        calls += [dict(call=n, build=build, ended=False) for n in sorted(done, key=str) if n and n not in {c["call"] for c in calls}]
+        actors.append(dict(namespace="default", actor=key, data=data, calls=calls))
+    alone = {key: len([1 for r in t["journal"] if r[1] == "accepted"]) == 1 for key, t in finals.items()}
+    calls = {}
+    for l in raw:
+        if l["event"] == "sent":
+            n, u = f"#{l['call']}#", {"steps": {}, "waits": {"2": waits[l["call"]]}}
+            u["steps"]["1"] = hashed(n)
+            if alone.get(l["key"]):    # an actor's only order always gets number 1
+                u["steps"]["3"] = hashed(n + "|1")
+                u["outcome"] = [hashed(dict(text=f"order {n} was number 1", asked=1)), None]
+            calls[l["call"]] = u
+    undisturbed = dict(calls=calls, moves=list(moves.values()))
+    h = H.header(lines, run, plan.get("seed", 0), versions, plan.get("expect", ()), int(plan.get("end_s", 0) * 10**9))
+    h["ended_ns"] = end["mono_ns"]
+    return h, lines, dict(builds=[build], actors=actors), undisturbed
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3: sys.exit(__doc__)
+    H.write(sys.argv[2], *convert(read(sys.argv[1])))
