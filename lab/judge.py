@@ -5,13 +5,12 @@ usage: judge.py NOTES.jsonl...              the verdicts; exits with 1 unless al
        judge.py --planted NOTES.jsonl...    damages each history in many ways and demands that the shared checker notices
 
 KNOWN are the complaints that today's runner earns in every run. They are counted and shown, never hidden, and they end when
-the runner has call numbers and keeps outcomes."""
-import collections, copy, sys
+the runner keeps the outcomes of calls that succeeded."""
+import collections, copy, json, sys
 import export
 import check    # history/check.py; export.py put its folder on the path
 
-KNOWN = {("A2", "the kept outcome is not the committed one: None"): "outcomes are not kept",
-         ("A5", "the reply left before this server knew that the outcome was committed"): "the answer leaves before the end is stored"}
+KNOWN = {("A2", "the kept outcome is not the committed one: None"): "the outcome of a call that succeeded is not kept"}
 
 
 def only_here(raw):
@@ -32,7 +31,24 @@ def only_here(raw):
         if l["event"] == "job_removed": gone.discard(at)
         met += l["event"] == "accepting" and at in gone
     if not met and any(l["event"] == "plan" and l.get("removing") for l in raw): void.append("never reached: an order that arrives while the job is being removed")
-    # the guard must be gone at the end, when no saved call is left
+    # "not saved" has to be true
+    for l in raw:
+        if l["event"] == "heard" and not l["ok"] and isinstance(l["value"], dict) and l["value"].get("code") == "not_saved":
+            if any(j[3] == l["call"] for f in raw if f["event"] == "final" for j in f["tables"]["journal"]):
+                bad.append(("L3", l["call"], "the caller heard that nothing was written, and something was", []))
+    # what Rivet confirmed about a call must be in the database, also if the actor was new (see startup_only in export.py)
+    there = {(f["key"], j[6]) for f in raw if f["event"] == "final" for j in f["tables"]["journal"] if j[1] == "woke"}
+    asked, told = {k for k, _ in there}, set()
+    for l in raw:
+        k = json.loads(l["key"])[0][len(raw[0]["run"]) + 1:] if l.get("writer") == "server" and l["key"] else None
+        if l["event"] in ("saved", "waiting", "ended") and k in asked and (k, l["life"]) not in there and l["life"] not in told:
+            told.add(l["life"]); bad.append(("L4", l["call"], f"{k}: Rivet confirmed that this was {l['event']}, and the whole life of the actor is gone", []))
+    # a second end, seen by the servers themselves: this does not rest on the lab's journal, which could hide or invent one
+    ends = collections.defaultdict(set)
+    for l in raw:
+        if l["event"] == "ended" and l.get("writer") == "server" and l["row"] != "0": ends[l["key"], l["row"]].add(l["life"])
+    bad += [("L5", None, f"{k} row {r}: Rivet confirmed its end in {len(v)} lives: {', '.join(sorted(v))}", []) for (k, r), v in ends.items() if len(v) > 1]
+    # the repeating job must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:
         if l["event"] == "final" and l["tables"].get("jobs") and not l["tables"]["frozen"]:
@@ -54,7 +70,9 @@ def verdict(path):
 
 
 def split(v, strict=()):
-    gap = lambda b: (b[0], b[2]) in KNOWN and b[0] not in strict
+    """A gap is known only for a call that succeeded and has one end. A call with two ends keeps every complaint."""
+    twice = {b[1] for b in v.broken if b[2] in ("two outcomes", "the same number was accepted twice")}
+    gap = lambda b: (b[0], b[2]) in KNOWN and b[0] not in strict and b[1] not in twice and not any(l.get("fault") for l in b[3])
     return [b for b in v.broken if not gap(b)], collections.Counter(KNOWN[b[0], b[2]] for b in v.broken if gap(b))
 
 

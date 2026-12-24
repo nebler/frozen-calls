@@ -1,0 +1,18 @@
+{
+ "scenario": "crowded",
+ "breaks": "A2",
+ "what": "A wait ends while the commit of its cancel is on its way: the cancelled call gets the turn and goes on",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        elif self.busy(call):",
+    "            return  # somebody"
+   ],
+   "new": [
+    "        elif False:",
+    "            return  # somebody"
+   ]
+  }
+ ]
+}

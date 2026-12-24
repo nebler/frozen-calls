@@ -3,7 +3,7 @@
 Written for `verify`, the model checker in Blood's packages (Blood 0.0.19).
 
 ```sh
-BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, two to four minutes
+BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, three to six minutes
 model/run.sh table:planted "handover:short notice"            # some parts
 ```
 
@@ -17,6 +17,9 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides; a damaged row, a deadline, a receiver that never comes back | See below |
 | `sleep` | One actor whose two calls wait; it gives its server back until the first is due. Alarm messages that come late, asks, stops | See below |
 | `deploy` | Two builds with two formats of saved calls, a rollback, images kept outside the actors, a copy of the actor made at any moment | See below |
+| `images` | Two machines, two actors, two images. New default, rollback, retiring and deleting the old image, a machine that was lost and comes back, a server program that only starts on its newest version | See "Many images" |
+| `tables` | One actor whose tables change with a deploy while a call of the old image is open; cancel, and "start again on new code" | See "Tables" |
+| `wake` | Rivet confirms a wake-up before its engine has it: one actor with up to two calls, its messages to the engine, a watcher that may be lost, replaced or late, repeated and late messages between the two | See "The wake-up is confirmed too early" |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -63,7 +66,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 
 **Deploys and forks**
 1. A call goes on in the image its row names. Without that image it stays, is listed, and a person brings the image back or ends the call.
-2. Ask "does any call need this image?" under a new life of the actor, held by a machine of the new build. Otherwise an older machine accepts one more call after the question, and its image is gone.
+2. Ask "does any call need this image?" in a transaction that also leaves a mark, which every accept reads. Otherwise an older machine accepts one more call after the question, and its image is gone. (Until round 3 the rule asked for a new life on a machine of the new build. The mark does the same and also works when machines are not tied to builds.)
 3. A row names the namespace **and** the actor ID. Checking the ID alone lets a copied namespace go on with the original's calls.
 4. A copy stands still for inherited calls and works normally for its own. If the author allows it, one commit makes an inherited row the copy's own first.
 
@@ -71,13 +74,53 @@ A proof here means: all reachable states of a **small** setting were visited. It
 
 Nothing else depends on whether a saved call is a memory image or a frame made by the compiler. In all other models the payload does not occur.
 
-The deploy model has one actor. With many, the question in rule 2 must be asked of each. Database changes between builds are not modelled.
+**Many images** (`images`, up to 640,264 states)
+1. The server program and the image are two things. **Rivet starts an actor only on the newest version of the server program that is there** (read in its source). So a version of the server cannot stand for an image, old servers left running do not help, and the newest server must be able to run every image that is kept (planted `NewestCannotRunOld`: the call never ends).
+2. A new call gets the default its server knows, written into its row in the accept transaction. A repeat of the request changes nothing (planted `RetryMovesCall`).
+3. Servers learn a new default late. A server that comes back after a loss gets no actor before it knows the present one (planted `ReturnsWithOldDefault`).
+4. An old image goes in four steps: *retire*, wait until all servers that get actors know a newer default, *list* all actors, *close* it in each. Listing before all know misses an actor that is made afterwards (planted `ListsBeforeAllKnow`).
+5. Sleeping actors must be asked too: their calls are the ones that wait for a week (planted `AsksOnlyAwakeActors`).
+6. A rollback is only a new default. Calls of the newer image sleep on and end on the newer image. An image that is being retired cannot be the default again; release it under a new name (planted `RollbackToRetired`).
+
+**Tables** (`tables`, up to 16,673 states)
+1. Whether an old image can live with new tables is an **input** here. Somebody must show it, by running the old image's statements on the new tables. Without that, treat a change as breaking.
+2. The question "can every open call live with this change?" and the change are one transaction (planted `LooksThenChanges`).
+3. A refused change is not an error of the actor. It goes on with its old tables, and new calls get the image that belongs to them, until the last old call has ended (planted `RefusalStopsActor`: the old call can then never end, and nothing ever moves).
+4. A new call's image is chosen by the actor's tables, not only by the default. This also covers a rollback after a breaking change (planted `IgnoresTables`).
+5. "Start again on new code" ends the old call as `cancelled` and makes its successor in **one** commit, with a number that follows from the old one. A repeat of the wish, or a wish for a call that has ended, starts nothing.
+6. A cancelled call may still be computing. Its next commit is refused by its saved place (planted `LateWakeCommits`).
+
+*Not in these models.* The two are apart; only the simulator's `releases` has both at once: there an image also stays while it is the newest one written for some actor's tables. That rule was wrong at first: the image that *made* the tables was noted, and an actor that was new after the first deletions could give a call to an image that was already going. 6 of 1,250 stories showed it. An endless stream of old calls can hold a breaking change back for ever: no new call of the old image would have to be accepted, which means `busy` for some time. Nobody has decided that. Restoring a backup is not covered.
 
 **Sleeping**
 1. The one rule: the alarm outside the actor is never later than the earliest due time of a saved call.
 2. To sleep: set the alarm to that time, wait until it is confirmed, then give the actor back. Until then accept nothing. If somebody asks meanwhile, first set the alarm back to "always".
 3. Alarm messages carry life and number. The newest counts, not the last to arrive.
 4. The engine must keep an alarm that has rung until the started server has set a new one (planted `GoneAfterRinging`). Whether Rivet does is not known.
+
+**The wake-up is confirmed too early** (`wake`, up to 33,801 states)
+
+A confirmed job is only in the actor's database. The engine hears of it by a message that dies with the server. The model strands a saved call after four steps: ask, set the job, save, stop. In all other models the alarm is confirmed when the *engine* has it.
+
+| Way | Does every accepted call end (A1)? |
+|---|---|
+| Today: save when the job is confirmed | No |
+| (a) The job is never removed, only moved to a long interval | No: nothing protects an actor's first job. For later calls yes, but up to one long interval late |
+| (b) Save only when the engine has acknowledged the alarm | **Yes** |
+| (c) Save only when a watcher has stored the actor's name | **Yes** |
+| (a) and (c): the watcher is told only of actors that no alarm of their own has started yet | **Yes**, up to one long interval late |
+
+Rules for (b): the acknowledgement must be that of the newest message; an older one says nothing (planted `OldAckCounts`).
+
+Rules for the watcher, each with a planted mistake:
+1. It says "stored" only after its own commit. A watcher that was replaced and still runs cannot commit, so it says nothing.
+2. It takes no actor until its own alarm has **started it once**. That is the only sign, without (b), that the engine has its alarm. From then on its job is never removed.
+3. **Every request to be stored gets a new number, also when the row is already there.** The first draft kept the number. Then a late "nothing is open" from before removed the new row. The model found it, after 22 steps.
+4. A reply counts only in the life of the actor that asked, and not after its number was given back.
+5. A visit removes nothing. Only the visited actor may say that nothing is open.
+6. With (a) and (c), an actor is no longer new when its own alarm has *started* it, not when its job is confirmed. And the watcher must visit it later than that alarm is due: a visit moves the job on, and the actor would stay new for ever (found in the simulator).
+
+*Taken from Rivet's source, not proved here:* the engine carries out an actor's messages in order, and repeats an alarm until the started actor has set the next one.
 
 ## Replaying recorded histories (C12)
 

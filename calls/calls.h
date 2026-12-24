@@ -1,0 +1,20 @@
+// Calls with a number of their caller: the table of calls, in the actor's own database. See calls/README.md.
+#pragma once
+#include "call.h"
+void calls_tables(struct type *);
+void calls_opening(struct actor *, u reply); // the actor starts: a new life. Answers `reply` once its rows are read, then its open calls go on
+void calls_closing(struct actor *);     // the actor has ended: everything of it leaves memory, its rows stay
+int calls_open(struct actor *);         // something of the table still needs the repeating job
+void calls_leave(struct actor *);       // the actor has to leave this server. Called after each piece of work until it is gone
+void calls_woken(struct actor *);       // the repeating job has fired
+void calls_job(struct actor *, int ok); // the repeating job is set, or could not be
+void calls_done(const rk_completion *); // an answer whose user_data has its lowest bit set
+struct actor *calls_actor(u user_data);  // whose answer that is
+int calls_action(const rk_completion *, struct actor *, const rk_ev_action *); // 1 if the request was for the table
+// A call of the table, `kept`, goes through dispatch.c like any other, except here:
+void calls_write(struct call *);                          // it asks for a statement
+void calls_written(struct call *, const rk_completion *); // the statement was answered
+void calls_wait(struct call *);                           // it asks for a wait until `due`
+void calls_due(struct call *);                            // whose time has come: its wait is over, or it tries again after calls_broken
+void calls_broken(struct call *);                         // the machine under its computer failed: not its fault. Lets go of `call`
+void calls_over(struct call *);                           // it has ended: `pend` and `failed`

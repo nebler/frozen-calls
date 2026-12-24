@@ -1,0 +1,18 @@
+{
+ "what": "The server program can run only the image it came with. Rivet starts every actor on the newest server.",
+ "breaks": "A1",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            return build if build in self.w.images else None",
+    ""
+   ],
+   "new": [
+    "            return build if build in self.w.images and self.w.released.index(build) >= self.program - 2 else None",
+    ""
+   ]
+  }
+ ]
+}

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""The one gate of the repository. See check.sh.
+
+A part passes only if its command ends with 0, in time, AND its output shows that it did its work (`proof`). A command that did
+nothing and ended well is a failure. What cannot run here is SKIPPED, with the reason; a part without any result is a failure."""
+import argparse
+import concurrent.futures
+import datetime
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "sim"))
+LOGS, PY = os.path.join(ROOT, "build", "check"), sys.executable
+
+
+class Part:
+    """`needs` gives the reason why this part cannot run here, or None. `seconds` is its limit.
+    `proof`: this must be in what it prints, or (this, how often). Never count with a repeated `.*` inside one pattern: that can take for ever."""
+    def __init__(self, name, seconds, proof, *command, needs=None, env=None):
+        self.name, self.seconds, self.proof, self.command, self.needs, self.env = name, seconds, proof, command, needs, env or {}
+
+
+def blood():
+    if not (shutil.which("blood") or os.path.exists(os.path.expanduser("~/.blood/bin/blood"))):
+        return "Blood is not installed"
+    package = os.environ.get("BLOOD_VERIFY") or os.path.join(ROOT, "build", "inside", "pkg", "verify")
+    if not any(os.path.exists(os.path.join(p, "package.blood")) for p in (os.path.join(ROOT, "model", "pkg", "verify"), package)):
+        return "Blood's package `verify` is not here: run setup.sh or set BLOOD_VERIFY"
+
+
+def compiler():
+    if not shutil.which("cc"):
+        return "no C compiler"
+
+
+def c_decisions():
+    if not os.path.exists(os.path.join(ROOT, "calls", "pipe.c")):
+        return "calls/pipe.c is not in this checkout"
+    return compiler()
+
+
+def parts(full):
+    import run
+    sim, planted = os.path.join(ROOT, "sim"), os.path.join(ROOT, "planted", "gate.py")
+    day = datetime.date.today().toordinal()
+    seeds = {s: "250" if full else "12" if s == "releases" else "30" for s in run.SCENARIOS}
+    out = [
+        Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
+        Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
+        Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", "2" if full else "1"),
+        Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", "2" if full else "1"),
+    ]
+    out += [Part("sim-" + s, 900 if full else 300, r"seeds 1 to %s: %s pass, 0 broken, 0 do not count" % (seeds[s], seeds[s]), PY, sim + "/run.py", s, "--seeds", seeds[s], "--jobs", "1")
+            for s in run.SCENARIOS]
+    out += [Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py", *([] if full else ["--seeds", "2"])),
+            Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
+            Part("sim-wake-table", 300, r"^as proved: every good way strands nothing", PY, sim + "/wake.py", "--seeds", "30" if full else "5", "--jobs", "1"),
+            Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", "busy", "query", "sparse"),
+            Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--only-planted", "--jobs", "1"),
+            Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
+            Part("planted-in-models-listed", 30, r"^[1-9]\d* planted mistakes in the models, all listed", PY, planted, "--listed")]
+    model, slow = os.path.join(ROOT, "model", "run.sh"), ("handover:only our life", "handover:only the storage", "handover:refused only")
+    models = subprocess.run([model, "--list"], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert all(m in models for m in slow), "the slow proofs have other names now"
+    if not full:  # both parts of a small model at once: most of their time goes into compiling
+        small = [m[:-6] for m in models if m.endswith(":proof")]
+        models = [m[:-6] if m.endswith(":proof") else m for m in models if not (m.endswith(":planted") and m[:-8] in small)]
+    out += [Part("model-" + m.replace(" ", "-").replace(":", "-"), 300, r"executed=[1-9]\d* passed=[1-9]\d* failed=0 skipped=0", model, m, needs=blood)
+            for m in models if full or m not in slow]
+    if full:
+        out += [Part("sim-new-seeds-" + s, 3000, r"0 broken, 0 do not count", PY, sim + "/run.py", s, "--first", str(day * 1000), "--seeds", "1000", "--jobs", "1")
+                for s in run.SCENARIOS]
+        out.append(Part("sim-measure", 900, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5", "--jobs", "1"))
+        out.append(Part("sim-economics", 1800, r"rules broken: none", PY, sim + "/economics.py", "--quick", "--seeds", "1", "--jobs", "1"))
+        out.append(Part("sim-scale-wakes", 900, r"all limits hold", PY, sim + "/scale.py", "wakes"))
+    out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
+                    "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
+    decide = os.path.join(ROOT, "build", "check", "decide")
+    out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "5", needs=c_decisions))
+    return out
+
+
+def run_part(p, logs=LOGS):
+    """(ok, FAILED or SKIPPED, seconds, one line about it)"""
+    reason = p.needs and p.needs()
+    if reason:
+        return "SKIPPED", 0, reason
+    began, log = time.time(), os.path.join(logs, p.name + ".log")
+    with open(log, "w") as f:
+        # A session of its own, so that everything the part has started ends with it.
+        process = subprocess.Popen(p.command, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
+        RUNNING.add(process)
+        try:
+            code = process.wait(p.seconds)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            stop(process)
+            RUNNING.discard(process)
+    took = time.time() - began
+    with open(log, errors="replace") as f:
+        text = f.read()
+    lines = [x for x in text.splitlines() if x.strip()]
+    if code is None:
+        return "FAILED", took, "did not end within %d s, see %s" % (p.seconds, os.path.relpath(log, ROOT))
+    if code:
+        return "FAILED", took, "exit %d: %s, see %s" % (code, lines[-1].strip()[:90] if lines else "no output", os.path.relpath(log, ROOT))
+    proof, times = p.proof if isinstance(p.proof, tuple) else (p.proof, None)
+    found = list(re.finditer(proof, text, re.M))
+    if not found or times and len(found) != times:
+        return "FAILED", took, "ended well, but nothing shows that it did its work, see %s" % os.path.relpath(log, ROOT)
+    return "ok", took, (found[0].group(0).splitlines()[-1].strip() if not times else "%d lines as they must be" % times)[:90]
+
+
+RUNNING = set()
+
+
+def stop(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
+    os.makedirs(logs, exist_ok=True)
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        futures = {pool.submit(run_part, p, logs): p for p in todo}
+        try:
+            for f in concurrent.futures.as_completed(futures):
+                p = futures[f]
+                try:
+                    results[p.name] = f.result()
+                except Exception as e:
+                    results[p.name] = ("FAILED", 0, "%s: %s" % (type(e).__name__, e))
+                word, took, text = results[p.name]
+                say("%-7s %-34s %5.0f s  %s" % (word, p.name, took, text))
+        except KeyboardInterrupt:
+            pool.shutdown(wait=False, cancel_futures=True)
+            for process in list(RUNNING):
+                stop(process)
+            raise
+    for p in todo:
+        if p.name not in results:
+            results[p.name] = ("FAILED", 0, "no result")
+            say("FAILED  %s: no result" % p.name)
+    count = {w: sum(r[0] == w for r in results.values()) for w in ("ok", "FAILED", "SKIPPED")}
+    good = bool(count["ok"]) and not count["FAILED"] and len(results) == len(todo)
+    say("%s: %d of %d parts passed, %d failed, %d skipped%s" % ("GREEN" if good else "RED", count["ok"], len(todo), count["FAILED"], count["SKIPPED"],
+        " (" + ", ".join(n for n, r in results.items() if r[0] == "SKIPPED") + ")" if count["SKIPPED"] else ""))
+    return good
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("names", nargs="*", help="only the parts whose name begins so")
+    a.add_argument("--full", action="store_true")
+    a.add_argument("--jobs", type=int, default=2, help="parts at the same time")
+    a.add_argument("--list", action="store_true")
+    a = a.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+    todo = parts(a.full)
+    unknown = [n for n in a.names if not any(p.name.startswith(n) for p in todo)]
+    if unknown:
+        sys.exit("no such part: " + ", ".join(unknown))
+    todo = [p for p in todo if not a.names or any(p.name.startswith(n) for n in a.names)]
+    if a.list:
+        return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
+    began = time.time()
+    good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
+    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; three slow proofs run only with --full"))
+    sys.exit(0 if good else 1)
+
+
+if __name__ == "__main__":
+    main()

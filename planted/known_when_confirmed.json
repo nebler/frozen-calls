@@ -1,0 +1,18 @@
+{
+ "what": "An actor counts as known to the engine as soon as its first job is confirmed, so the watcher is not told of it.",
+ "breaks": "A1",
+ "scenario": "waking",
+ "edits": [
+  {
+   "file": "sim/wake.py",
+   "old": [
+    "(self.way[\"watch\"] == \"new\" and slot[\"known\"])",
+    ""
+   ],
+   "new": [
+    "(self.way[\"watch\"] == \"new\")",
+    ""
+   ]
+  }
+ ]
+}

@@ -1,0 +1,2 @@
+/// Model 9: Rivet confirms a wake-up before its engine has it. What closes that gap.
+Package { name: "wake", caps: [], deps: [Dep { name: "verify" }] }

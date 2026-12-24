@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks every model in every order of events, and every planted mistake. One command:
 #   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.19> model/run.sh [part...]
-# A part is MODEL, or MODEL:TEXT for the tests whose name contains TEXT. Two parts run at the same time (JOBS=1 for one).
+# With --list it only names the parts. A part is MODEL, or MODEL:TEXT for the tests whose name contains TEXT. Two parts run at the same time (JOBS=1 for one).
 # WRAP=<command> puts a command in front of every part, for a machine with a job limiter.
 # Without BLOOD_VERIFY it uses model/pkg/verify, or the copy that setup.sh leaves in build/.
 set -uo pipefail
@@ -15,6 +15,12 @@ if [ "${1:-}" = --part ]; then
     exec /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
         blood --db ".blood/$m-${kind// /_}" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
 fi
+# The slow parts come first, so that two of them run side by side.
+list=; [ "${1:-}" != --list ] || { list=1; shift; }
+[ $# -gt 0 ] || set -- "handover:only our life" "handover:only the storage" "handover:short notice" handover:planted \
+    table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:reply is lost" "handover:a machine that hangs" first:proof first:planted \
+    sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted images:proof images:planted tables:proof tables:planted wake:proof wake:planted
+[ -z "$list" ] || { printf '%s\n' "$@"; exit; }
 if [ ! -e pkg/verify ]; then
     from="${BLOOD_VERIFY:-../build/inside/pkg/verify}"
     [ -f "$from/package.blood" ] || { echo "no verify package at $from; set BLOOD_VERIFY" >&2; exit 2; }
@@ -22,10 +28,6 @@ if [ ! -e pkg/verify ]; then
     cp -R "$from" pkg/verify
 fi
 echo "blood: $(blood --version)"
-# The slow parts come first, so that two of them run side by side.
-[ $# -gt 0 ] || set -- "handover:only our life" "handover:only the storage" "handover:short notice" handover:planted \
-    table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:reply is lost" "handover:a machine that hangs" first:proof first:planted \
-    sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted
 mkdir -p .blood
 printf '%s\n' "$@" | xargs -P "${JOBS:-2}" -I{} bash -c '
     if '"${WRAP:-}"' "$1/run.sh" --part "$2" >"$1/.blood/$2.log" 2>&1; then r=ok; else r=FAILED; fi

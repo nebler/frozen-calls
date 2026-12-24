@@ -93,8 +93,8 @@ class Rivet(Placement):
         self.w.send("placement", name, "start", actor, self.gen)
         return True
 
-    def on_beat(self, server, leaving, asked=None):
-        super().on_beat(server, leaving, asked)
+    def on_beat(self, server, leaving, asked=None, knows=0):
+        super().on_beat(server, leaving, asked, knows)
         self.gone_at.pop(server, None)
 
     def on_started(self, server, actor, gen):

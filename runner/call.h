@@ -22,6 +22,7 @@ struct actor {
     int waiting;                           // a saved call that this build cannot continue, but another can
     long bytes;                            // of its frozen calls
     u last;                                // the last saved call that was read while it starts
+    struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`
     struct actor *after;                   // the actor whose turn is after this one
@@ -41,13 +42,15 @@ struct call {
     int sent, queued, again, dead,
         held; // sent: a request is on its way. again: taken from the heap, it sends once more
     // held: read from its row, continued when its actor has started
+    struct kept *kept; // a call of the table of calls (calls/)
+    int job;           // no call: it only sees to the repeating job, for the table of calls
     size_t mig, slot; // slot: its place in the heap, counted from 1
     long counted;     // bytes in frozen_bytes
     struct call *next, *sister, **me;
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
 struct counters {
-    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, refused, saves,
+    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, starts, refused, saves,
         saved_bytes;
 };
 extern struct counters count;

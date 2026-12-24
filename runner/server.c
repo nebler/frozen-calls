@@ -9,6 +9,7 @@
 #include "dispatch.h"
 #include "processes.h"
 #include "queue.h"
+#include "../calls/calls.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -57,13 +58,14 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 2, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 6, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "
                               "computer BLOB NOT NULL)");
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_failed (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, "
                               "code TEXT NOT NULL, message TEXT NOT NULL)");
+        calls_tables(t);
         for (u h = rn(&r); h--;)
             rt_(&r);
         rk_actor_config c = {.has_database = true,
@@ -90,7 +92,9 @@ int main(int argc, char **argv) {
                              .max_outgoing_message_size = -1,
                              .tracing_sampler = -1.0};
         uint64_t f = 0;
-        OK(rk_actor_factory_new(rt, cq, &c, 1ull << 0 | 1ull << 4 | 1ull << 7, &f, 0));
+        OK(rk_actor_factory_new(
+            rt, cq, &c, RK_CALLBACK_ON_MIGRATE | RK_CALLBACK_ON_WAKE | RK_CALLBACK_ACTION | RK_CALLBACK_ON_SLEEP, &f,
+            0));
         OK(rk_registry_register(rt, reg, t->name, f, 0));
         rk_actor_factory_release(rt, f, 0);
     }

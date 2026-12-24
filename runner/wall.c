@@ -88,12 +88,19 @@ static void wr(const u *r) {
     for (int i = 0; i < NS; i++)
         hv_vcpu_set_sys_reg(cpu, SR[i], r[RG + 64 + i]);
 }
+#ifdef server_time // the kill test makes computers fail
+__attribute__((weak)) hv_return_t test_run(hv_vcpu_t c) {
+    return hv_vcpu_run(c);
+}
+#else
+#define test_run hv_vcpu_run
+#endif
 static int run(void) {
     started = now();
-    hv_return_t r = hv_vcpu_run(cpu);
+    hv_return_t r = test_run(cpu);
     started = 0;
     if (r)
-        return -3; // a state the processor does not accept: this computer ends, not the server
+        return -3; // not the call's doing: it starts from memory alone, never with registers of its own
     if (ex->reason == HV_EXIT_REASON_CANCELED)
         return -1;
     if (ex->reason != HV_EXIT_REASON_EXCEPTION)
@@ -263,6 +270,9 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         memcpy(c->box, m->box, k);
         if (m->used > wall_heap_used)
             wall_heap_used = m->used;
+    } else if (e == -2 || e == -3) {
+        c->state = W_BROKEN;
+        c->why = e;
     } else {
         c->state = W_CRASHED;
         c->why = m->no_memory ? WHY_NO_MEMORY : e == 3 ? (int)m->trap : e;
