@@ -53,10 +53,17 @@ class LeftOut(Exception):
     pass
 
 
+def owner(x):
+    """A commit that asks another actor, or saves its reply, belongs to the asker, also when its outcome is in doubt."""
+    if x["event"] in ("save_unknown", "fenced") and x.get("parent_call") and x.get("step"):
+        return x["parent_call"]
+    return check.owner_of_step(x)
+
+
 def translate(lines, where, call, early):
     """One call as three lists of words, for search.blood."""
     mine = [(n, x) for n, x in enumerate(lines) if (x.get("namespace"), x.get("actor")) == where]
-    own = [(n, x) for n, x in mine if check.owner_of_step(x) == call and x["writer"] != "driver" and x["event"] != "forgotten"]
+    own = [(n, x) for n, x in mine if owner(x) == call and x["writer"] != "driver" and x["event"] != "forgotten"]
     commits = [x for _, x in own if x["writer"] == "journal"]
     if any(x["event"] == "ended" and x.get("fault") == "cancelled" for x in commits):
         raise LeftOut("cancelled")
@@ -93,7 +100,7 @@ def translate(lines, where, call, early):
         s = servers.get(x.get("server"))
         if x["writer"] != "server" or s is None or n > finish or x.get("life", 0) < first_life:
             continue
-        e, about = x["event"], check.owner_of_step(x) == call
+        e, about = x["event"], owner(x) == call
         if ended and x.get("step", 0) > last and e != "loaded":
             continue
         word = None
