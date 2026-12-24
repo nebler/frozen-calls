@@ -65,7 +65,9 @@ A run passes when `history/check.py` finds no broken rule, no saved call is left
 
 One run each on a busy machine: it shows that nothing was lost here, not how often something is. The share of late calls depends on how often servers go. A control of 60 s with a server that ignores the saved calls lost 7 of 118 accepted calls and was red.
 
-**Patches,** each built into a copy (`RIVET=... JOURNAL=1 OUT=build/bin/NAME tools/server/build.sh PATCH`, then `SERVER=build/bin/NAME`): `faults/` holds servers with a planted fault, which must be found. The patch for leaving is gone: since row format 5 the server leaves in order by itself. It has not run in these scenarios yet.
+**Patches,** each built into a copy (`RIVET=... JOURNAL=1 OUT=build/bin/NAME tools/server/build.sh PATCH`, then `SERVER=build/bin/NAME`): `faults/` holds servers with a planted fault, which must be found. The patch for leaving is gone: since row format 5 the server leaves in order by itself.
+
+**Row format 5, without numbers** (`team/runner-2` at 00af4c1, both servers on Linux ARM64, `--deadline 7`): `pool.py -n 3` 42 of 42 runs passed, nothing lost or stranded. `load.py`, 600 s, 10 servers killed, 5 told to leave, 15 joined: 1,200 of 1,200 accepted calls finished, none lost or repeated; 17 went on on another server, and their callers, who ask only once here, got no answer. In `leave` a server now lets waits of up to 6 s end (`FROZEN_FINISH_MS`), so only 12 of 132 calls had to be handed on.
 
 **Calls with numbers:** `--numbers` for `pool.py` and `load.py`, with a server that has `calls/` in `runner/server.files`. Callers without an answer ask again with the same number; every second one fetches the answer instead.
 
