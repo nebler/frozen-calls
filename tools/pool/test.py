@@ -49,10 +49,26 @@ def story(calls, kill, plain={}, spoil=None, **more):
         for l in s.lines:
             if l["writer"] == "server": l["actor"] = "a0"
         keep = [{k: v for k, v in l.items() if k in H.FIELDS} for l in s.lines + journal]
-        # The stand-in's time is not the clock of the history, so waits (A11) are not judged here.
+        # The stand-in's time is not the clock of the history, so waits (A11) mean nothing here and `look` leaves them out.
         head = H.header(keep, s.pool, 1, T.versions, ["A1", "A3", "A4", "A9", "A12"]); head["ended_ns"] = s.ended
         v = check.judge(head, keep, dict(builds=[journal[0]["build"]], actors=final), dict(calls=plain))
         return v, journal, died
+
+
+def waits(off):
+    """The whole way with `finish`: the folder is written, read back and judged. The due times are moved to the real clock, plus `off`."""
+    with tempfile.TemporaryDirectory() as f:
+        s = Story(f, ["order"]); read = s.read
+        async def shifted(key, q):
+            rows = await read(key, q)
+            for x in rows if "_journal" in q else []:
+                if x[1] == "waiting": x[9] = x[10] * 10**6 + off
+            return rows
+        s.read = shifted
+        s.write("sent", namespace="default", actor="a0", call="order-a0", attempt=1); s.serve("run-X1", 0, True)
+        s.write("gave_up", namespace="default", actor="a0", call="order-a0", attempt=1)
+        v = check.judge(*H.read(asyncio.run(s.finish(["a0"], ["A1", "A3", "A11"], {}))))
+        return (set(v.rules) - {"A5"}) | ({"does not count"} if v.why else set())
 
 
 def values(journal):
@@ -67,7 +83,7 @@ def main():
     bad = 0; seen = collections.Counter()
     def look(name, v, want, moved=None):
         nonlocal bad
-        got = set(v.rules) - {"A5"}; ok = (not got and not v.why) if want is None else want in got; bad += not ok
+        got = set(v.rules) - {"A5", "A11"}; ok = (not got and not v.why) if want is None else want in got; bad += not ok
         if not ok or want: print(f"{'ok ' if ok else 'BAD'} {name:46} broken: {','.join(sorted(got)) or 'nothing'}")
         if not ok: print("   ", v.text())
     with ThreadPoolExecutor(3) as ex:
@@ -92,6 +108,9 @@ def main():
     look("planted: another build went on", story(["tour"], 4, plain, "UPDATE _journal SET build = 'other' WHERE life = 2")[0], "A12")
     look("planted: a call never ended", story(["tour"], 4, plain, "DELETE FROM _journal WHERE event = 'ended'")[0], "A1")
     look("planted: write and save not one transaction", next((v for v in (story(["tour"], 0, plain, KILL=str(k), NOTX="1")[0] for k in range(16, 40)) if "A3" in v.rules), check.Verdict()), "A3")
+    for off, want in ((0, set()), (10**18, {"A11"})):
+        got = waits(off); ok = got == want; bad += not ok
+        print(f"{'ok ' if ok else 'BAD'} {'planted: a wait ends before its time' if off else 'a wait ends in time, history read from its folder':46} broken: {','.join(sorted(got)) or 'nothing'}")
     print("TEST", "FAILED" if bad else "passed"); return bad
 
 

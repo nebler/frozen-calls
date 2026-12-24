@@ -88,7 +88,7 @@ class Run:
         raise RuntimeError(f"cannot read {key}")
 
     async def collect(self, keys):
-        self.ended = time.monotonic_ns(); final = []; journal = []; self.due = {}
+        self.ended = time.monotonic_ns(); final = []; journal = []
         for key in keys:
             t = {n: await self.read(key, f"SELECT * FROM {n} ORDER BY 1") for n in ("_journal", "started", "finished", "steps")}
             left = await self.read(key, "SELECT id FROM _frozen"); rows = t["_journal"]
@@ -102,7 +102,7 @@ class Run:
                                    life=life, server=server, build=build)
                 if call: l |= dict(call=call, step=step)
                 if v: l["value_hash"] = v
-                if event == "waiting": self.due[call, step] = due
+                if event == "waiting": l["due_ns"] = due  # what the server saved
                 if event == "accepted": calls[call] = dict(call=call, build=build, ended=False)
                 if event == "ended":
                     # The server keeps no outcome. What it must have been follows from the last row of the call.
@@ -146,14 +146,9 @@ class Run:
         for l in self.lines:
             if l["writer"] == "server" and l.get("actor") in self.names: l["actor"] = self.names[l["actor"]]
         keep = [{k: v for k, v in l.items() if k in H.FIELDS} for l in self.lines + journal]
-        waits = {c: {} for c, _ in self.due}
-        for (c, s), due in self.due.items(): waits[c][str(s)] = WAIT * 10**6 if c.startswith("order") else 150 * 10**6
-        for l in keep:  # `waiting`: the reading from which the end was computed
-            if l["event"] == "waiting" and l["writer"] == "journal": l["wall_ns"] = self.due[l["call"], l["step"]] - waits[l["call"]][str(l["step"])]
-        calls = {c: dict(undisturbed.get(c, {"steps": {}}), waits=w) for c, w in waits.items()}
         head = H.header(keep, self.pool, 1, self.t.versions, expect, END * 10**9); head["ended_ns"] = self.ended
         folder = f"{self.t.out}/{self.name}-{self.x.name}-to-{self.y.name}"
-        H.write(folder, head, keep, dict(builds=sorted({l["build"] for l in journal if l["event"] == "woke"}), actors=final), dict(calls=calls))
+        H.write(folder, head, keep, dict(builds=sorted({l["build"] for l in journal if l["event"] == "woke"}), actors=final), dict(calls=undisturbed))
         return folder
 
     @property
