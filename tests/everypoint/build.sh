@@ -8,7 +8,7 @@ KIT=${KIT:-build/rivet/rivetkit-blood/rivet/native}
 [ -e "$KIT/rivetkit.h" ] || { echo "no rivetkit.h in $KIT"; exit 1; }
 NM=$(command -v llvm-nm || ls /opt/homebrew/opt/llvm*/bin/llvm-nm | head -1)
 mkdir -p build/bin build/obj build/images
-rm -f build/obj/{boot,kernel,guest}.o build/bin/{everypoint,everypoint-checked,rowtest,steptest}
+rm -f build/obj/{boot,kernel,guest}.o build/bin/{everypoint,everypoint-checked,rowtest,steptest,queuetest}
 FREE="-target aarch64-freestanding-none -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w"
 image() { # NAME HEAP OBJECT
     ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "$3" -o "build/images/$1.elf"
@@ -31,6 +31,7 @@ for o in boot kernel guest; do [ -e build/obj/$o.o ]; done
 mac everypoint -O2 -Dserver_time=sim_clock tests/everypoint/rivet.c $(cat runner/server.files) &
 mac everypoint-checked -O1 -g -fsanitize=address -Dserver_time=sim_clock tests/everypoint/rivet.c $(cat runner/server.files) &
 clang -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/steptest &
+clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/queuetest.c runner/queue.c -o build/bin/queuetest &
 mac rowtest -O1 -g -fsanitize=address,undefined tests/everypoint/rowtest.c runner/wall.c runner/row.c &
 wait
 [ -e build/bin/everypoint ] && [ -e build/bin/everypoint-checked ] && [ -e build/bin/rowtest ]

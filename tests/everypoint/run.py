@@ -32,7 +32,13 @@ def answered(folder):
 def problems(folder):
     """What is wrong in the actor's database after everything had time to finish."""
     if PLANT == "blind": return []
-    db = sqlite3.connect(folder + "/db"); out = []
+    db = sqlite3.connect(folder + "/db")
+    try: return judged(folder, db)
+    finally: db.close() # thousands of stories run in one process
+
+
+def judged(folder, db):
+    out = []
     q = lambda s: db.execute(s).fetchall()
     if not q("SELECT 1 FROM sqlite_master WHERE name = 'steps'"): return ["no tables"]
     ok = answered(folder); started = collections.defaultdict(list)

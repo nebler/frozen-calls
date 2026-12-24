@@ -17,6 +17,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   damaged  stopped at every moment, then one bit of a saved call is changed
   fenced   at every moment somebody else starts a new life, or changes a saved call: the server that still runs writes nothing over it
   clock    a call measures its own wait with the clock that only goes forward, stopped at every moment
+  leaves   the server is told to stop at every moment: the actor goes in order, soon, and its calls go on elsewhere
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
@@ -100,6 +101,7 @@ class Story:
                 kept[num] = short(ans) if state == 1 else f"{g}.{c}: {m}" if state == 2 else None
         db.close()
         for l in self.heard():
+            if l["call"] in self.loose: continue
             if l.get("fault") not in history.TURNED_AWAY + ("gone",) and kept.get(l["call"], "") not in (None, l.get("fault") or l["value_hash"]):
                 if "a caller heard an outcome that is not recorded" not in self.wrong: self.wrong.append("a caller heard an outcome that is not recorded")
 
@@ -156,6 +158,7 @@ class Story:
         db.close()
         return out
 
+    loose = ()  # numbers that only this test knows: the server was not told them
     used = ()  # numbers whose first request surely arrived before any with another input
 
     def judge(self, asks, expect=(), waits=True, plain=None):
@@ -421,6 +424,10 @@ def forge(db, number):
     cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended".split(", ")
     row = list(db.execute(f"SELECT {', '.join(cols)} FROM _calls WHERE number = ?", (number,)).fetchone())
     place = bytearray(row[6]); place[104:108] = b"\xff\xff\xff\x7f"; row[6] = bytes(place)  # the first change now lies far outside the computer
+    h = len(place) - 8  # the sum at its end is right again (row_sum in runner/row.c)
+    for i in range(0, h - h % 8, 8): h = (h ^ int.from_bytes(place[i:i + 8], "little")) * 0x9e3779b97f4a7c15 % 2**64; h ^= h >> 32
+    rest = place[(len(place) - 8) // 8 * 8:-8]; h = (h ^ int.from_bytes(rest, "little")) * 0x9e3779b97f4a7c15 % 2**64
+    place[-8:] = (h ^ h >> 32).to_bytes(8, "little"); row[6] = bytes(place)
     b = b""
     for c, v in zip(cols, row):
         if c in ("state", "step", "due", "life", "accepted", "saved", "ended"): b += v.to_bytes(8, "little")
@@ -483,6 +490,45 @@ def m_clock():
     return [(k,) for k in range(1, n + 1)], play, ["a wait that ended in another life", "a call continued by another life"]
 
 
+MIXED = [ORDERS[0], LONG[1], ORDERS[2]]  # the last one has no number
+HELD = [ORDERS[0], Ask("n-w", "order", "w", wait_ms=5000)]  # the second has no number and is not saved: it keeps the actor here after the table has left
+STOPS = {"held": HELD, "orders": ORDERS, "long": LONG, "endless": FAILS["endless"], "mixed": MIXED}
+
+
+def m_leaves():
+    how, jobs = {}, []
+    def go(s, what, **env):
+        s.actor = "careless" if what == "endless" else "waiter"; asks = STOPS[what]; s.loose = ("n-c",) if what == "mixed" else ()
+        if what == "held": s.loose = ("n-w",)
+        if what == "endless": env.update(FROZEN_CPU_MS=400, FROZEN_TURN_US=500, FROZEN_FINISH_MS=5)  # it would compute much longer than it may
+        more = [s.send(asks[0], f"+{t}") for t in range(200, 4000, 400)] if what == "held" and "LEAVE" in env else [s.send(asks[0], f"+{t}", "peek") for t in range(150, 200, 5)] if what == "endless" else []  # who looks in makes moments while it computes
+        return s.run([s.send(a, numbered=a.number not in s.loose) for a in asks] + more, **env, **(dict(DURABLE=1) if what == "mixed" else {}))
+    for what in STOPS:
+        with tempfile.TemporaryDirectory() as f:
+            s = Story(f); go(s, what, SETTLE=1); n = s.moments(); how[what] = undisturbed(STOPS[what], "careless")[2] if what == "endless" else undisturbed(STOPS[what])[2] if what != "mixed" and what != "held" else None
+        jobs += [(what, k) for k in range(1, n + 1, 2 if what == "endless" else 1)]
+    def play(s, what, k):
+        asks = STOPS[what]; go(s, what, LEAVE=k); bad = []; text = open(s.f + "/log").read()
+        if what == "held":
+            db = sqlite3.connect(s.f + "/db"); life = db.execute("SELECT life FROM _life").fetchall() if rows(s) or "left" in s.log else [(1,)]; db.close()
+            if life not in ([], [(1,)]): bad.append("a table that had left began a new life")
+            s.run([], SETTLE=1); s.run([s.send(asks[0])], SETTLE=1)
+            if len({l["value_hash"] for l in s.heard(asks[0].number) if not l.get("fault")}) != 1: bad.append("the numbered call has not one answer")
+            return bad + s.plain(asks[:1]) + s.wrong  # the full judge cannot tell the writes of a call without a number from the others
+        if "cut\n" in text: bad.append("the actor stayed until Rivet cut it off")
+        if "early " in text: bad.append("the actor went while the storage still owed it an answer")
+        if "left " in text:
+            if int(s.log["left"]) > (20 if what == "endless" else 2100): bad.append("the actor left too late")
+            if [r for r in rows(s) if r[1] == 0]: s.moment_names = {"left with an open call"}
+        open_ = {r[0] for r in rows(s) if r[1] == 0}; env = dict(DURABLE=1) if what == "mixed" else {}
+        s.run([], SETTLE=1, **env)  # elsewhere, and nobody asks
+        if [r for r in rows(s) if r[0] in open_ and r[1] == 0]: bad.append("a call that was handed on did not go on")
+        if what == "mixed": return bad + s.plain(asks) + [w for w in s.wrong if w not in bad]
+        mine = getattr(s, "moment_names", set()); s.run(again(s, asks), SETTLE=1); bad += s.judge(asks, plain=how[what]); s.moment_names = set(s.moment_names) | mine
+        return bad
+    return jobs, play, ["left with an open call"]
+
+
 def m_plain():
     with tempfile.TemporaryDirectory() as f:
         s = Story(f); s.run([s.send(a, numbered=False) for a in ORDERS], SETTLE=1, DURABLE=1); n = s.moments()
@@ -513,7 +559,7 @@ def m_build():
     return [(k,) for k in range(1, n + 1)], play, ["left"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, plain=m_plain, build=m_build)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, plain=m_plain, build=m_build)
 
 
 def main(name):

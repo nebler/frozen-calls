@@ -7,7 +7,7 @@ anything until its log says that all calls have ended. Exits with 1 if they have
 """
 import http.client, json, os, re, subprocess, sys, threading, time
 
-server, actors = (sys.argv[1:] + ["server"])[0], int((sys.argv[2:] + ["4"])[0]); run = str(int(time.time() * 1000))
+server, actors = (sys.argv[1:] + ["server"])[0], int((sys.argv[2:] + ["4"])[0]); run = str(int(time.time() * 1000)); WAIT = 5000
 env = dict(os.environ, RIVET_ENDPOINT="http://127.0.0.1:6420", RIVET_TOKEN="default", RIVET_POOL=server, DURABLE="1", FROZEN_WAKE_MS=os.environ.get("FROZEN_WAKE_MS", "10000"))
 
 
@@ -19,7 +19,7 @@ def call(actor, action, *args):
 
 
 def order(actor):
-    try: call(actor, "order", {"text": "x", "wait_ms": 5000})
+    try: call(actor, "order", {"text": "x", "wait_ms": WAIT})
     except Exception: pass # its server dies
 
 
@@ -27,18 +27,24 @@ def start(log): return subprocess.Popen(["./build/bin/" + server], env=env, stdo
 
 
 os.chdir(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))); os.makedirs("build/logs", exist_ok=True)
-with open("build/logs/unvisited-1.log", "wb") as one, open("build/logs/unvisited-2.log", "wb") as two:
-    p = start(one); time.sleep(3)
-    for a in range(actors): threading.Thread(target=order, args=(a,), daemon=True).start()
-    time.sleep(3.5); p.kill(); p.wait(); killed = time.time(); p = start(two)
-    try:
-        ended = resumed = 0
-        while time.time() < killed + 90 and ended < actors:
-            time.sleep(0.5); log = open("build/logs/unvisited-2.log").read()
-            ended = max([int(n) for n in re.findall(r"(\d+) done", log)] or [0]); resumed = max([int(n) for n in re.findall(r"(\d+) continued", log)] or [0])
-        took = time.time() - killed; totals = [call(a, "check")["output"] for a in range(actors)]
-    finally: p.terminate(); p.wait(10)
-sums = {k: sum(t[k] for t in totals) for k in ("started", "finished", "twice")}
-good = resumed == ended == actors and sums == {"started": actors, "finished": actors, "twice": 0}
-print(f"{'ok ' if good else 'BAD'} {resumed} of {actors} calls continued and {ended} ended without a visit, {took:.0f} s after the kill. Then: {sums}")
-sys.exit(not good)
+
+
+def main():
+    with open("build/logs/unvisited-1.log", "wb") as one, open("build/logs/unvisited-2.log", "wb") as two:
+        p = start(one); time.sleep(3)
+        for a in range(actors): threading.Thread(target=order, args=(a,), daemon=True).start()
+        time.sleep(3.5); p.kill(); p.wait(); killed = time.time(); p = start(two)
+        try:
+            ended = resumed = 0
+            while time.time() < killed + 90 and ended < actors:
+                time.sleep(0.5); log = open("build/logs/unvisited-2.log").read()
+                ended = max([int(n) for n in re.findall(r"(\d+) done", log)] or [0]); resumed = max([int(n) for n in re.findall(r"(\d+) continued", log)] or [0])
+            took = time.time() - killed; totals = [call(a, "check")["output"] for a in range(actors)]
+        finally: p.terminate(); p.wait(10)
+    sums = {k: sum(t[k] for t in totals) for k in ("started", "finished", "twice")}
+    good = resumed == ended == actors and sums == {"started": actors, "finished": actors, "twice": 0}
+    print(f"{'ok ' if good else 'BAD'} {resumed} of {actors} calls continued and {ended} ended without a visit, {took:.0f} s after the kill. Then: {sums}")
+    sys.exit(not good)
+
+
+if __name__ == "__main__": main()

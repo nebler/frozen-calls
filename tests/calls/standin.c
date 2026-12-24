@@ -11,6 +11,7 @@
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
+//   LEAVE=n       SIGTERM at moment n, as in rivet.c: Rivet waits GRACE ms (15000) for the actor's calls, then cuts them off
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define rk_cq_wait base_cq_wait
 #define rk_reply_unit base_reply_unit
@@ -336,7 +337,35 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         must(!sqlite3_open(getenv("DB"), &other) && !sqlite3_exec(other, getenv("MEDDLE_SQL"), 0, 0, 0), "MEDDLE_SQL"), sqlite3_close(other);
     }
     static long long limit;
-    static int ticking;
+    static int ticking, going; // going: the actor ends because the server was told to stop
+    if (tell_done) { // comes at once, long before the actors are gone
+        memset(c, 0, sizeof *c), tell_done = 0, *n = 1;
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
+        return 0;
+    }
+    if (tell_abort) {
+        memset(c, 0, sizeof *c), tell_abort = 0, *n = 1;
+        c->actor = LIFE + 1, c->kind = RK_EV_ACTOR_ABORTED;
+        return 0;
+    }
+    if (told_at && !going && (phase <= START || (answered && !open_replies && !regions) || clock_ns > grace_end)) {
+        if (phase > START && (!answered || open_replies || regions)) fprintf(lg, "cut\n");
+        else if (ops) fprintf(lg, "early %s\n", ops->sql ? ops->sql : "a transaction");
+        fprintf(lg, "left %ld\n", (clock_ns - told_at) / 1000000), fflush(lg);
+        going = phase > START ? 1 : 2;
+        if (open_tx) sql("ROLLBACK"), open_tx = 0;
+    }
+    if (going) { // what the actor asked for and was not done comes back as an error, then its end, then the server's
+        memset(c, 0, sizeof *c), *n = 1;
+        if (going == 2) goto over;
+        c->actor = LIFE + 1;
+        struct op *o = ops;
+        if (o) {
+            ops = o->next, set_err("sqlite", "closed", "the actor has ended");
+            c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
+        } else going = 2, c->kind = RK_EV_ACTOR_ENDED;
+        return 0;
+    }
     if (!limit) limit = clock_ns + 600000000000ll;
     memset(c, 0, sizeof *c);
     *n = 1, c->actor = LIFE + 1;
@@ -434,7 +463,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     over:
         fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs"));
         fflush(lg);
-        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
+        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
     }
     // Nothing to do now: time passes, up to the next thing that is due.

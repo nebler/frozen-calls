@@ -66,11 +66,12 @@ struct table {
     enum { CLOSED, OPENING, READY } phase;
     int64_t life, epoch, ticket;
     u conns, swept;
-    int pumping, closing, doubts, wants_job;
+    int pumping, closing, doubts, wants_job, cut;
     u start;         // Rivet waits for this reply until the rows are read
     uint8_t who[16]; // this start of the actor
     struct kept *kept, *flying; // flying: the call of the commit on its way
     struct want *wants, *early; // early: requests that came before the rows were read
+    struct want *late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
 };
 // ---- operations: each has a small record, and its address with the lowest bit set is the user_data
 struct op_ { int what; struct actor *a; int64_t epoch; struct want *w; };
@@ -297,12 +298,24 @@ void calls_opening(struct actor *a, u reply) {
     a->table->start = reply;
     opening(a, 0);
 }
-void calls_closing(struct actor *a) { if (a->table) shut(a); }
+static void tell_late(struct table *t) { for (struct want *w; (w = want_take(&t->late, 0));) unknown(w); }
+void calls_closing(struct actor *a) { if (a->table) shut(a), tell_late(a->table); }
 int calls_open(struct actor *a) {
     struct table *t = a->table;
     return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM);
 }
-void calls_woken(struct actor *a) { if (a->table && a->table->phase == CLOSED && !a->stopping && !a->ended) opening(a, 1); } // open calls must not wait for a visitor
+static void pump(struct actor *);
+void calls_leave(struct actor *a) { // decide.c says when nothing computes and no commit is on its way: then A_EMPTY
+    struct table *t = a->table;
+    if (!t || t->pumping) return;
+    if (t->phase == READY && !t->d->draining) t->cut = 0, on_drain(t->d, set.finish_ns), pump(a);
+    else if (t->phase == READY && !t->cut && now() - a->leaving >= set.finish_ns) t->cut = 1, on_cut(t->d), pump(a);
+    if (t->phase != CLOSED) return; // also a start under way is finished first
+    int late = 0;
+    for (struct want *w = t->late; w; w = w->next) late++;
+    if (a->calls == a->resting + late) tell_late(t);
+}
+void calls_woken(struct actor *a) { if (a->table && a->table->phase == CLOSED && !a->stopping && !a->ended && !a->leaving) opening(a, 1); } // open calls must not wait for a visitor
 static int sweep(struct actor *a) { // answers that were kept long enough go; their numbers stay. 0: not now
     struct table *t = a->table;
     u w = wallclock();
@@ -376,7 +389,10 @@ static void pump(struct actor *a) {
             else if (!strcmp(x->fault, CONFLICT_FAULT)) reply_word(w, "conflict", "this number was used with another input; nothing was run"), want_done(w);
             else reply_word(w, "refused", "this actor is a copy and does not have this call; nothing was run"), want_done(w);
             break;
-        case A_UNKNOWN: if (w) unknown(w); break;
+        case A_UNKNOWN:
+            if (w && a->leaving) want_add(&t->late, w);
+            else if (w) unknown(w);
+            break;
         case A_WAKE_AT: {
             struct call *k = computer(a, e);
             k->due = k->wake = x->n, k->again = 0, k->at = AT_SLEEP;
@@ -391,8 +407,9 @@ static void pump(struct actor *a) {
     }
     t->pumping = 0;
     if (left || t->closing) {
+        if (left == A_EMPTY) for (struct entry *r = t->d->rows; r; r = r->next) count.handed_on += r->mine && !over(r);
         shut(a);
-        if (left == A_REOPEN && !a->stopping) opening(a, 1);
+        if (left == A_REOPEN && !a->stopping && !a->leaving) opening(a, 1);
     } else if (t->d)
         for (struct kept *e = t->kept, *n; e; e = n) { // what has ended is in the database; memory is for open calls
             struct entry *r = decide_find(t->d, e->number);
@@ -464,7 +481,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
 }
 static void enter(struct actor *a, struct want *w) {
     struct table *t = a->table;
-    if (!t || a->stopping) { unknown(w); return; }
+    if (!t || a->stopping || (a->leaving && t->phase == CLOSED)) { unknown(w); return; }
     snprintf(w->conn, sizeof w->conn, "%llu", (unsigned long long)++t->conns);
     if (t->phase == READY) { begin(a, w); return; }
     want_add(&t->early, w);
@@ -683,6 +700,7 @@ static void read_rows(struct actor *a) {
     u me = op_new(a, O_ROWS, 0);
     if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE state NOT IN (1, 2, 3) ORDER BY saved, number"), 0, 0, me, 0)) op_refused(me);
 }
+struct actor *calls_actor(u user_data) { return ((struct op_ *)(user_data & ~1ull))->a; }
 void calls_done(const rk_completion *c) {
     struct op_ *p = (struct op_ *)(c->user_data & ~1ull), o = *p;
     free(p);

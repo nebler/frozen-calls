@@ -48,6 +48,10 @@ FAULTS = {
     "the seal is not checked": ("damaged", [(C, "return l->text[C_SEAL].n == 32 && !memcmp(l->text[C_SEAL].p, s, 32);", "return 1;")]),
     "a sealed place is not checked": ("damaged", [(C, "(why = place_read(a, l, &place)) && row_stays(why)) built", "0) built")]),
     "a damaged call stays open": ("damaged", [(D, "bool decide_ends_damaged = true;", "bool decide_ends_damaged = false;")]),
+    "the table does not hear that the server stops": ("leaves", [(R, "        calls_leave(a);\n", "        ;\n")]),
+    "an actor goes before the storage has answered": ("leaves", [(C, "if (w && a->leaving) want_add(&t->late, w);\n            else if (w)", "if (w)")]),
+    "computing is not cut when the server stops": ("leaves", [(C, "t->cut = 1, on_cut(t->d), pump(a);", "t->cut = 1;")]),
+    "a table that has left opens again": ("leaves", [(C, "(a->leaving && t->phase == CLOSED)", "0")]),
     "the build is not checked": ("build", [(C, "built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, build_name(), 16)", "built = 1")]),
 }
 
