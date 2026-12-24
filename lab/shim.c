@@ -18,6 +18,8 @@
 //       early (wrong on purpose: removed when any call ends) | late (wrong on purpose: made after the first save)
 //   LAB_SAFE=how        no step of a call begins, so nothing is saved, before somebody outside this server will start the actor again:
 //       stored (the engine has the actor's alarm; needs lab/patches/rivet-alarm-stored.patch) |
+//       stored-order | stored-order-wrong (the same, but first twenty alarms at once, an hour ahead and in 5 s in turn; the last
+//       one is in 5 s, or wrong on purpose an hour ahead: does the engine keep the last?) |
 //       watcher (the actor "watch" knows it; it visits every actor that it knows, see `watcher` below) |
 //       watcher-late (wrong on purpose: the call does not wait for that)
 //   LAB_ENGINE_TIME=1   twice a second, write down the engine's time as Rivet's library tells it (lab/patches/rivet-engine-time.patch)
@@ -222,6 +224,7 @@ static void make_safe(RT *rt, struct actor *a) {
     say("safe_ask", a, 0, 0);
     if (safe_by("stored")) {
         if (!rk_actor_ctx_wait_alarm_stored) say("lab_failed", a, 0, "\"message\":\"this kit has no rk_actor_ctx_wait_alarm_stored\""), abort();
+        if (safe_by("stored-order")) for (int i = 1; i < (safe_by("stored-order-wrong") ? 20 : 21); i++) rk_actor_ctx_set_alarm(rt, a->h, wall_ms() + (i & 1 ? 3600000 : 5000), 0);
         rk_actor_ctx_wait_alarm_stored(rt, a->h, (uint64_t)own(W_STORED, a), 0);
     } else a->known = 0, asking++, name_of(a, key), errand(tell, a, key, lab_true_ns(CLOCK_REALTIME));
 }

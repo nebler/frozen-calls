@@ -159,6 +159,10 @@ class Wire:
                         for i in range(len(body) - 7) if len(body) < 24 else ():
                             t = int.from_bytes(body[i:i + 8], "little")
                             if abs(t - time.time() * 1000) < 86400000: self.h.write("engine_time", ms=t, ahead_ms=round(t - time.time() * 1000, 1), size=len(body), at=i); break
+                    small = up and 9 < len(body) < 200 and int.from_bytes(body[-8:], "little") - time.time() * 1000
+                    if small and body[-9] == 1 and 0 < small < 20000: self.h.write("alarm_passes", size=len(body), lost=bool(self.lose), tail=body[:-9].hex()[-120:])
+                    # an event of one actor that ends in "every alarm up to this time is dealt with"
+                    if small and self.lose_answers and body[-9] == 3 and -20000 < small <= 5: self.answers += 1; self.h.write("answer_lost", ago_ms=round(-small)); continue
                     # an event of one actor that ends in "there is an alarm" and its time, one to twenty seconds ahead
                     if up and self.lose and 9 < len(body) < 200 and body[-9] == 1 and 1000 < int.from_bytes(body[-8:], "little") - time.time() * 1000 < self.within:
                         self.lost += 1; self.h.write("alarm_lost", size=len(body), in_ms=round(int.from_bytes(body[-8:], "little") - time.time() * 1000)); continue
@@ -180,6 +184,7 @@ class Wire:
 
     async def start(self, lab, to, catch=None, hear=False, frames=False):
         self.lose, self.lost, self.within = False, 0, 20000
+        self.lose_answers, self.answers = False, 0
         self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
