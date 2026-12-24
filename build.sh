@@ -47,4 +47,9 @@ clang -O3 -mcpu=native -w runner/server.c runner/wall.c -I"$KIT/rivet/native" "$
     -framework Hypervisor -framework CoreFoundation -framework Security -framework SystemConfiguration \
     -o "$BIN/server" 2> build/logs/build-server.log || { cat build/logs/build-server.log; exit 1; }
 sign "$BIN/server"
+
+# The same server against a stand-in for Rivet, to kill it at every moment (tests/everypoint)
+clang -O2 -w -Dclock_gettime_nsec_np=sim_clock -c runner/server.c -I"$KIT/rivet/native" -o build/obj/sim-server.o
+clang -O2 -w tests/everypoint/rivet.c build/obj/sim-server.o runner/wall.c -Irunner -I"$KIT/rivet/native" -lsqlite3 -framework Hypervisor -o "$BIN/everypoint"
+sign "$BIN/everypoint"
 echo "done"

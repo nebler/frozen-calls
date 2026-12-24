@@ -1,14 +1,14 @@
 # Frozen calls
 
-An experiment: every call of a [Rivet](https://github.com/rivet-dev/rivet) actor written in [Blood](https://github.com/anomalyco/blood) runs in a tiny computer of its own. The computer has no operating system. When the call waits, the computer is frozen into about 4 KB. That frozen call can be saved in the actor's own database, so it survives the server being killed and continues at the line where it stopped.
+An experiment: every call of a [Rivet](https://github.com/rivet-dev/rivet) actor written in [Blood](https://github.com/anomalyco/blood) runs in a tiny computer of its own. The computer has no operating system. When the call waits, it is frozen: only the memory it changed is kept, about 4.4 KB for a small call. That frozen call can be saved in the actor's own database as a row of about 5 to 7 KB, so it survives the server being killed and continues at the line where it stopped.
 
 The actor code is ordinary Blood code for Rivet's kit. It isn't split into steps, and it doesn't know that it was frozen.
 
-This isn't an official Rivet or Blood project. It is a prototype for Apple Silicon Macs and has not been security-tested.
+This isn't an official Rivet or Blood project. It is a prototype for Apple Silicon Macs and has not been security-tested. Run only your own code in it, and read [Known problems](#known-problems) first.
 
 ## What happens to one call
 
-1. The call gets a fresh computer: memory of its own, isolated by the processor (Apple's Hypervisor framework).
+1. The call gets a computer of its own: memory that no other call can see, isolated by the processor (Apple's Hypervisor framework). There is one virtual machine per server process. It is reset and given the call's memory each time a call runs, so no virtual machine is created per call.
 2. It can reach the outside only by asking for something: a database request, an event, the time, or to wait.
 3. While it waits, only the memory that changed since the computer started is kept. No thread is held.
 4. With `DURABLE=1`, each database write and the frozen call are saved in one transaction. After a crash the call continues right after its last write.
@@ -27,7 +27,11 @@ Measured on 2026-12-23 on an M4 Pro with Blood 0.0.19 and a local Rivet engine 3
 
 Rivet's kit doesn't promise to continue calls after a crash, and it limits running calls on purpose. The table shows what freezing adds, not faults in the kit. The 18 to 20 s may depend on local engine settings.
 
-Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time took 3.8 GB, and all finished correctly. 100,000 frozen calls also continued in a different process.
+Read the first row with two cautions. No order stopped halfway, but 1,082 of the 2,000 callers still got an error, because a caller loses its connection when the server is killed (1,138 with Rivet's kit). And the crash row and the kill row were measured on two different servers: `all-walled` does not save calls, `server` does.
+
+The kit has changed since commit `cfa0e60`, and Blood and the engine have newer versions. These numbers have not been measured again.
+
+Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time all finished correctly. That test adds up the memory it keeps (3.8 GB) and does not measure the process. Measured later at 100,000 and 500,000 calls, the process used 4,356 bytes per frozen call, which would be about 4.4 GB for a million. 100,000 frozen calls also continued in a different process.
 
 ## Limits
 
@@ -39,6 +43,18 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 - A call has 128 KB of working memory and 64 KB per request. One computer runs at a time per process.
 
 [docs/plan.md](docs/plan.md) says how these could be fixed, and in which order.
+
+## Known problems
+
+Found in reviews on 2026-12-24 and not fixed yet.
+
+- **A saved call is not checked when it is loaded.** A damaged row, or one changed by the actor's own SQL, can make the server write outside the call's memory or stop. This breaks the isolation, so don't run code you don't trust.
+- **Anything larger than 64 KB is silently treated as empty**, for inputs and for database answers.
+- **A commit whose reply is lost is reported to the actor as a failed write**, although it happened. If a transaction cannot be started, a write can go through without the call's progress being saved.
+- **A call that fails on a bug after it has written something loses its saved state**, and nobody is told.
+- **A wait longer than one hour returns after one hour.**
+- **`tests/everypoint/run.py` can print failed cases and still exit with success.** Read its output, not its exit code.
+- **Everything ran on one machine.** Whether a saved call continues on another machine has not been tested.
 
 ## Run it
 
@@ -60,7 +76,7 @@ DURABLE=1 python3 tests/chaos.py server 600 20 3       # terminal 2: 600 orders,
 python3 tests/chaos.py waiter-plain 600 20 3           # the same with Rivet's kit
 ```
 
-For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `tests/load.py` and `tests/latency.py` describe their use in the first line.
+For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `python3 tests/everypoint/run.py` stops the server at each of 107 moments, and after each restart at each later moment again, and needs no engine (about 4 minutes; `STEP=9` is shorter). `tests/load.py` and `tests/latency.py` describe their use in the first line.
 
 ## Where things are
 
@@ -76,8 +92,13 @@ For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http:
 
 ## Related work
 
-Trigger.dev saves and restores whole processes and virtual machines. DBOS writes the result of a step and its checkpoint in one transaction, with the code split into steps. Golem recovers WebAssembly programs by replaying a log. Temporal, Restate and Rivet's own workflows replay recorded steps. A short search found nobody who saves a frozen call of a few KB in the same transaction as the actor's own write. That search was not thorough.
+- **Trigora** (since September 2026) is the closest. A compiler turns subsets of TypeScript, Python and Rust into programs whose position can be saved, about 4 KB each. Outside work is wrapped in named effects. Its pages don't say that a save shares a transaction with the application's own data.
+- **Cloudflare's Agents SDK** has fibers: the developer saves checkpoints and writes the code that continues from them. Its documentation says "The original closure cannot be replayed automatically".
+- **DBOS** writes the result of a step and its checkpoint in one transaction, with the code split into steps.
+- **Trigger.dev** saves whole processes and virtual machines. **Golem** recovers WebAssembly programs by replaying a log. **Temporal, Restate and Rivet's workflows** replay recorded steps.
+
+What we haven't found elsewhere is the combination: unchanged code, a processor-isolated computer for each call, and a save in the same transaction as the actor's own write.
 
 ## Licence
 
-`packages/inside/raw.blood` contains conversion code copied and changed from Rivet's kit, which is under the [Apache License 2.0](licenses/rivet-Apache-2.0.txt). No licence has been chosen yet for the rest.
+[Apache License 2.0](LICENSE). `packages/inside/raw.blood` contains conversion code copied and changed from Rivet's kit, which is under the same licence ([Rivet's copy](licenses/rivet-Apache-2.0.txt)). `patches/` holds small changes to Rivet's kit that `setup.sh` applies to a fresh download.

@@ -8,8 +8,12 @@ Today only "each of its writes happens once" holds, plus "it finishes" if someth
 
 ## In this order
 
-### 1. A test that kills at every point
-The current test kills the server at random moments. The stand-alone runner can do better: run a call, stop it at each possible point (before the write, between write and answer, after the answer, before the clean-up), continue it, and compare the database with a run that was never stopped. Every later change has to pass this.
+### 1. A test that kills at every point (done)
+`tests/everypoint` runs the real `runner/server.c` against a stand-in for Rivet with a real SQLite file. Two orders and a tour (a loop whose state lives only in local variables) run at the same time. The server is killed at each of the 107 moments, started again, and killed at each moment of the restart: 11,556 stories, 0 wrong (2026-12-23).
+
+Controls show that the check notices faults: without one transaction for write and save 285 of 1,284 stories go wrong, without saved calls 20 of 37. When a caller without an answer sends the same order again, 82 of 107 go wrong. That is what step 2 is for.
+
+It doesn't cover: power loss, faults inside Rivet's real engine, and more than one actor.
 
 ### 2. A call number and a kept answer
 The caller sends a call number. The first write saves that number together with the frozen call. If the caller loses the connection and asks again with the same number, it gets the running call or the finished answer, never a second run. The last save replaces the frozen call with its answer, which is kept for a set time.

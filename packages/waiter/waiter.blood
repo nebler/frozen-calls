@@ -12,6 +12,8 @@ pub shareable service Waiter {
     fn ask(input: Question) -> Answer fails { rivet.Error };
     /// One write, a long wait, a second write. It should never stop between the two.
     fn order(input: Question) -> Answer fails { rivet.Error };
+    /// Four writes and two waits in a loop. What it knows so far lives only in local variables.
+    fn tour(input: Question) -> Answer fails { rivet.Error };
     fn check() -> Totals fails { rivet.Error };
 }
 
@@ -25,8 +27,15 @@ priv struct Row { n: u64 }
 pub fn config() -> rivet.Config {
     rivet.Config {
         action_timeout_ms: 300_000
-        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS asked (id INTEGER PRIMARY KEY, text TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS finished (id INTEGER PRIMARY KEY, name TEXT NOT NULL, first INTEGER NOT NULL)"]
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS asked (id INTEGER PRIMARY KEY, text TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS finished (id INTEGER PRIMARY KEY, name TEXT NOT NULL, first INTEGER NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, name TEXT NOT NULL, step INTEGER NOT NULL, total INTEGER NOT NULL)"]
     }
+}
+
+/// One stop of the tour, in a function of its own.
+fn stop(name: str, step: u64, total: u64) -> u64 needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    let row: Row = rivet.sql"INSERT INTO steps (name, step, total) VALUES (${name}, ${step}, ${total}) RETURNING id AS n".one()?
+    if step % 2 == 0 { std.sys.Clock.sleep(std.time.millis(150)) }
+    total + row.n * (step + 1)
 }
 
 pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
@@ -42,6 +51,18 @@ pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
         std.sys.Clock.sleep(std.time.millis(input.wait_ms))
         let done: Row = rivet.sql"INSERT INTO finished (name, first) VALUES (${input.text}, ${begun.n}) RETURNING id AS n".one()?
         Answer { text: "order ${input.text} was number ${begun.n}", asked: done.n }
+    }
+    fn tour(input: Question) -> Answer fails { rivet.Error } {
+        let total: u64 = 0
+        let seen: Vec<u64> = []
+        for i in 0..4 {
+            total = stop(input.text, i, total)?
+            seen.push(total)
+        }
+        let story = ""
+        for t in seen { story = "$story $t" }
+        let done: Row = rivet.sql"INSERT INTO finished (name, first) VALUES (${story}, ${total}) RETURNING id AS n".one()?
+        Answer { text: story, asked: done.n }
     }
     fn check() -> Totals fails { rivet.Error } {
         rivet.sql"""
