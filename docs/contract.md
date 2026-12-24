@@ -17,7 +17,7 @@
 
 | # | Promise | Today |
 |---|---|---|
-| P1 | **Accepted calls end.** Once servers run and storage answers, every accepted call reaches an outcome, even if nobody asks again. | Partly: a repeating job wakes the actor without a visitor (ran on the real engine, `wake-own`). A call whose build is gone waits, and nothing ends it |
+| P1 | **Accepted calls end.** Once servers run and storage answers, every accepted call reaches an outcome, even if nobody asks again. | Partly: a repeating job wakes the actor without a visitor (ran on the real engine, `tests/everypoint/unvisited.py`). A call whose build is gone waits, and nothing ends it |
 | P2 | **One outcome.** A call number has at most one outcome, and it never changes while it is kept. | No: no number, no kept answer. Only failures after a write are kept |
 | P3 | **Write and place together.** After any stop, a write is in the database if and only if the saved place is after it. | Holds in 1,443 of 1,443 stories (ran, `run.py` with `STEP=9`, one actor, stand-in database) |
 | P4 | **Continue, not restart.** A stopped call goes on from its last save with the same local variables. | As P3 |
@@ -25,7 +25,7 @@
 | P6 | **Repeats are safe.** Same number and same input: the same outcome, for as long as outcomes are kept. Same number and other input: an error, nothing runs. | No: wrong in 84 of 111 (`run.py retry`) |
 | P7 | **Not knowing is said.** A lost connection or a time limit gives "unknown, ask again with this number", never "failed". | Partly: a silent storage gives `wall.unknown` (ran, `each request ...`). There is no number to ask with |
 | P8 | **A failure stays in its call.** A bug, too much computing or too much memory ends that call with a recorded failure. Its earlier writes stay. Other calls are unaffected. | Yes after a first write: recorded with its reason (ran, `a call that fails after a write is recorded`). Before one, only the caller hears it |
-| P9 | **One owner counts.** With two servers that both believe they own an actor, only one can commit; the other's work leaves no trace and reaches no caller. | Rests on Rivet. Held in every order of events that was run (`owner-...` in `tests/real/run.py`); the engine's own refusal was never reached |
+| P9 | **One owner counts.** With two servers that both believe they own an actor, only one can commit; the other's work leaves no trace and reaches no caller. | Rests on Rivet. Held in every order of events that was run, also where the engine itself had to refuse (`tests/real/RESULTS.md`) |
 | P10 | **Calls between actors.** The receiver runs a request once per number; the sender gets that one outcome. | Not built |
 | P11 | **Waits.** A wait never ends before its time on the clock of the server that wakes it. Elapsed time inside a call never goes backwards. | Yes (ran, `a wait of 25 hours ...`, `the clock never runs backwards`). A single wait over `FROZEN_MAX_WAIT_MS`, one hour, ends the call with an error |
 | P12 | **Deploys.** A saved call continues only on the build that made it. If that build is gone, the call stays, is listed, and can be ended. It is never skipped in silence. | Partly: it stays, is logged, and its actor goes on being woken (ran, `a saved call has a wake up`). No list, and no way to end it |
@@ -143,6 +143,8 @@ Added on 2026-12-24. A machine can be told to leave (a drain), or be taken away 
 - **A15** After a machine said "empty" for an actor, it writes no line for that actor.
 - **A16** The next start of the actor comes after "empty", unless the old machine stopped or was given up on.
 - **A17** From "told to leave" to "empty" is never longer than the limit given with the order.
+
+Today, for a server that gets SIGTERM: A15 and A16 held when it was told to stop at every moment of three calls, against the stand-in (ran, `a server that leaves strands nothing`). A17 rests on Rivet's own limit, and on `FROZEN_LEAVE_MS` when Rivet does not answer (ran, `a server ends without rivet`); an order carries no limit of its own yet. For a machine taken away at short notice, nothing was built.
 
 The history records each move from the driver's side as described in `history/FORMAT.md` (`moves`, with the fields `told_ns`, `limit_ns`, `empty_ns`, `next_ns`), and the fields `due_ns` and `elapsed_ns` for waits.
 

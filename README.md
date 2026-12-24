@@ -37,7 +37,7 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 
 ## Limits
 
-- After a crash the caller gets an error, even though the call finishes later. There is no way to fetch the answer yet.
+- After a crash, or when its server is told to stop, the caller gets an error, even though the call finishes later. There is no way to fetch the answer yet.
 - "Exactly once" holds only for the actor's own database. Events and requests to other services can repeat.
 - A frozen call only continues on the same build of the program. A new build leaves it saved and prints a message.
 - A frozen call keeps its actor awake. After a crash, a repeating job wakes the actor. The action name `_frozen` is taken for that.
@@ -53,7 +53,7 @@ Still open:
 - **Not safe for code you don't trust.** The isolation has had no security review. An actor can write to its own database, so also to its saved calls. A forged one is checked and cannot name memory outside the call's computer, but nobody has attacked this yet.
 - **A repeated request runs again.** Calls have no number that a caller could send twice. A caller that repeats an order after a crash gets a second order in 84 of 111 cases (`run.py retry`).
 - **A saved call waits for its own build.** With another build of the program the call stays saved and its actor is woken again and again, but there is no list of such calls and no way to end one.
-- **Continuing can take a while.** After a server dies, Rivet first has to give up on it (46 s by default in our runs), and then an actor that nobody visits is woken within `FROZEN_WAKE_MS`, 60 s unless set.
+- **Continuing can take a while.** After a server dies, Rivet first has to give up on it (46 s by default in our runs), and then an actor that nobody visits is woken within `FROZEN_WAKE_MS`, 15 s unless set.
 - **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.
 - **A wait longer than `FROZEN_MAX_WAIT_MS` (one hour) ends the call** with `wall.wait_too_long`, because `sleep` has no way to tell the actor.
 - **One busy actor's effect on the response time of others is not measured.**
@@ -72,7 +72,9 @@ Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named 
 | The caller could hear an answer before the end of its call was committed | The end is committed first | `nobody hears of an end that is not committed` |
 | A wait over one hour returned after one hour | It ends the call with an error | `a wait of an hour is whole ...` |
 | A copy of a database continued the original's calls | A saved call names its namespace and actor | `saved calls belong to one actor` |
-| Nothing woke an actor after its server died | A repeating job does, on the real engine too | `a saved call has a wake up`, `tests/everypoint/unvisited.py`, the scenarios `wake-own` in `tests/real/run.py` |
+| Nothing woke an actor after its server died | A repeating job does, on the real engine too | `a saved call has a wake up`, `tests/everypoint/unvisited.py` |
+| A server that was told to stop ended at once and left calls stranded | It ends when Rivet says that its actors have left. An actor whose calls are all saved and waiting leaves at once; the others have `FROZEN_FINISH_MS` | `a server that leaves strands nothing`, `a call that waits does not hold its actor`, `tests/everypoint/leaving.py` on the real engine |
+| The server could sleep with work to do, until the next request came: endless calls were not stopped, and a call that had computed for 5 ms could be left lying | It looks again after 1 ms at most | `many requests do not hold up others`, `a crowd whose time has come` |
 | `run.py` ended with success when cases had failed | It exits with 1 | `tests/everypoint/test_run.py` |
 
 ## Run it

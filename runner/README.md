@@ -28,7 +28,9 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
 | `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
 | `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
-| `FROZEN_WAKE_MS` | 60000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
+| `FROZEN_WAKE_MS` | 15000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
+| `FROZEN_FINISH_MS` | 2000 | when an actor has to leave this server, its busy calls may go on for so long. Then each is handed on after its next save, and its caller hears `wall.unknown` |
+| `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
@@ -39,7 +41,7 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 | Error | Meaning |
 |---|---|
 | `wall.not_saved` | the storage failed, and nothing of this call was written |
-| `wall.unknown` | the storage does not answer. The call may still finish |
+| `wall.unknown` | the storage does not answer, or this server is stopping. The call may still finish, here or elsewhere |
 | `wall.lost` | what was saved about the call is gone or damaged |
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
 
@@ -47,8 +49,12 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 
 `_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`format`, `other_namespace`, `other_actor`, `other_build`) stays as it is. A damaged one ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. The last 8 bytes are a sum over the rest, against mistakes and failing disks. It does not stop an actor from forging its own rows, so everything else is checked too. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
 
-Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls. When it fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not.
+Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls. When it fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not. An actor without saved calls loses the job the first time it fires, before the actor would sleep.
+
+## Stopping a server
+
+SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leave, and starts it elsewhere by itself. An actor leaves as soon as all its calls are saved and only wait; `settled` in `dispatch.c` decides that. Calls that are not saved yet hold it until they end or save something, at most until Rivet cuts them off. Nothing is handed on while the storage still owes it an answer, so an actor that has left writes nothing more. The server ends at `RK_REGISTRY_SERVE_ENDED`. `RK_REGISTRY_SHUTDOWN_DONE` comes at once and only says that the actors were told.
 
 ## Tests
 
-`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed).
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). On a real engine: `unvisited.py` (the server is killed) and `leaving.py` (it is told to stop).
