@@ -1,6 +1,10 @@
 # What the real engine did
 
-24 December 2026. Rivet engine 3.1.4 (the downloaded program), kit commit `cfa0e60`, Blood 0.0.19 images, macOS 26.6.1, one busy Mac. Command: `lab/all.sh`, 28 scenarios; all 28 verdicts are the expected ones, after two mistakes in the judge's wake-up rule were found in this run's histories and corrected; the histories were judged again, not recorded again. **ran** unless it says **read**. The times come from a machine doing other work: they show the size, they are not benchmarks. "7 s" and "40 s" are `node_lost_threshold`; 40 s is the default, `start-engine.sh` sets 7 s.
+24 December 2026. Rivet engine 3.1.4 (the downloaded program), kit commit `cfa0e60`, Blood 0.0.19 images, macOS 26.6.1, one busy Mac. Commands: `lab/all.sh`, and for section 5 `python3 tests/real/run.py 'run-wake*'` with a patched library. **ran** unless it says **read** or **inferred**. The times come from a machine doing other work: they show the size, they are not benchmarks. "7 s" and "40 s" are `node_lost_threshold`; 40 s is the default, `start-engine.sh` sets 7 s.
+
+**All verdicts come from `history/check.py`.** The full run had 63 scenarios. 61 gave the verdict written next to them in `run.py`. Two (`guard-armed`, `guard-removed`) did not count, because the kill missed the moment they are about; with that moment made explicit they passed in a second run. The histories of the full run were judged once more after the expected values were made stricter; no verdict changed. They were judged a third time by the checker of `main` f026e67, which wants the end of each wait in the history: the same verdicts. `stale-remove`, its two variants and `false-failure` were added after that and ran by themselves.
+
+**Today's runner breaks two rules in every run.** It keeps no outcomes (A2), and it answers the caller before it stores the end of the call (A5). They are counted apart so that they do not hide anything else. `reply-first` shows the second one by itself: the caller had its answer, the server was stopped, and 19 s later another start ended the same call. The answer was the same only because this program computes the same one again.
 
 ## 1. Does a saved call continue when nobody visits the actor?
 
@@ -18,7 +22,7 @@
 
 - **`rk_actor_ctx_set_alarm` is not safe.** Besides being replaced, it stops healthy actors: when it comes due while the actor is awake, nothing acknowledges it, and after `alarm_ack_timeout_ms` (default 5 minutes, 10 s in the test) the engine stops the actor. The caller hears an error and the call sleeps until a visit. Without an alarm, or with `rk_cron_every`, the same call finishes.
 - **`set_run_wake_at`** (read) is stored in the actor's database and combined with schedules. It is in `rivetkit-core`, Node and WebAssembly can call it, and it is missing from the C header. The header does have the event it causes (`rk_ev_run.has_wake`). It sends its alarm the same way, so the gap after a save would remain.
-- **Smallest thing that works today:** a repeating job, set and confirmed before the first save and deleted when no saved call is left (the deleting was not tried). Its shortest interval is 5 s (read).
+- **What works today:** a repeating job, set and confirmed before the first save, removed when no saved call is left. The design, its races and its cost are in [lab/wake-up.md](../../lab/wake-up.md).
 
 ## 2. Is the old owner shut out when another server takes over?
 
@@ -32,8 +36,11 @@
 | its own thread hangs, Rivet's threads go on, the actor is moved by hand | `transaction_closed` | the same error every time |
 | paused, stuck or cut off for 2 to 4 s only (control) | success | the caller gets its answer |
 
+- **The old owner says "failed" for a call that goes on** (`false-failure`, three pauses of 7 to 13 s). When it comes back, today's runner answers `internal_error` or `remote_indeterminate_result`, although the call then finishes in another life. That breaks A5. In our runs the caller did not hear it: Rivet's gateway had already said `request_outcome_unknown`, which is the honest answer. Do not rely on the gateway: after a failed commit the runner must not report a failure that is not recorded.
 - **`internal_error` does not say whether the commit happened.** Treat every commit error as unknown and read the row again.
-- **The engine's own fence was not reached.** Rivet's library in the old server, or the dead connection, stopped the commit first. That the engine would refuse it as well is only read.
+- **The engine refuses an old owner by itself.** In `refused` the old owner's commit is held back on the wire, the actor moves, the other server finishes the call, and only then does the engine get the commit. Its answer is `depot.head_fence_mismatch`, "actor is not running on this envoy", and the database has one finish. The control `refused-not` holds the same commit back for a second without a move: it is accepted.
+- **An old owner cannot remove the newer owner's wake-up job.** The removal names no life, but it does not get through. In `stale-remove` the old owner is paused just before `rk_cron_delete`; the other server takes over, saves a call and sets the job; the old one goes on and removes. It gets `transaction_closed`, the job is still in the table, and after the new owner is killed the call goes on in a third server without a visit. In the control the new owner removes its own job by mistake, and the call is stranded. (Read: an alarm message from an old owner is ignored too, because the engine applies it only to the life it names.)
+- **A hung server can get its actor back** (`owner-back`: paused for 35 s, nobody else there). It starts a second life of the actor in the same process. The first life's handle stays dead, its 12 further reads and writes fail, and the call finishes once.
 - The old server's process stays up, and the actor's old handle never works again. A new start of the actor on the same server gets a new handle, which does.
 - **A server whose own thread hangs keeps its actors.** Rivet put a moved actor back on the same hanging server once, and no caller got through for 90 s. Another time the move took 60 s.
 
@@ -47,6 +54,30 @@ A caller asks all the time, four actors, three runs.
 | 7 s | 13 s | 26 to 28 s |
 
 So it is the threshold plus about 6 s, and a paused server costs 13 to 15 s more, because its connection must first be found dead. The "15 s" in documents is that connection check (`node_ping_timeout`, read), not the whole time. With nobody asking and no alarm, it never happens.
+
+## 4. What happens when a server is told to leave?
+
+Ten actors, orders arriving, seven actors with short waits and three with waits of 12 s; SIGTERM to one of two servers; nobody visits.
+
+| | Calls that ended without a visit | Next start elsewhere, after SIGTERM |
+|---|---|---|
+| Today's runner (`leave`) | 36 of 40; **4 stranded** | only where a caller asked: 12 s |
+| The same, but it leaves when Rivet says that serving has ended (`leave-whole`) | 39 of 39 | seven actors: 0.5 to 3.2 s; the three with a long wait: 21 to 23 s |
+| Killed half a second later, with the guard (`leave-killed`) | 39 of 39 | already given up: 2 to 3 s; the others: 13 to 15 s |
+| Hung half a second later, with the guard (`leave-hung`) | 40 of 40 | already given up: 2 to 3 s; the others: 31 to 34 s |
+
+- **Today's runner leaves too early.** It exits at `RK_REGISTRY_SHUTDOWN_DONE`, which came 0.15 s after SIGTERM and does not mean that its actors are gone. `RK_REGISTRY_SERVE_ENDED` does. One line in `runner/server.c`: exit only for that event.
+- **Rivet starts the actors elsewhere by itself**, without a visit and without an alarm. This holds only for an orderly leave.
+- **A call that waits should not hold its actor back.** Rivet lets an actor finish for up to `ACTOR_STOP_THRESHOLD` (7 s here, 30 s by default). The three actors with a long wait used all of it, were cut off, and came back only after 21 to 23 s. Their calls were already saved. The runner should let go of an actor as soon as all its calls are saved and waiting.
+- **"Empty" needs care.** Rivet said that an actor had ended while the answer to its last commit was still on the way. The lab counts an actor as gone when Rivet has ended it and every commit is answered. The runner should do the same before it says "empty" (A15).
+
+## 5. Any fault at any moment
+
+Eight runs with seeds 0 to 7 (`random0` to `random7`): a kill, a pause and a network split in random order, at random moments and for 1 to 15 s, while eight actors get orders; servers with the guard, no visits. 150 calls were accepted, 40 of them went on in another life, and all ended once. Four more seeds (`guard-random`) kill the server around the moment when the guard is removed.
+
+## 6. Planted mistakes
+
+`python3 lab/judge.py --planted` damages a passing history in 16 ways; `history/check.py` notices each of them. Two mistakes are planted in the server itself: `guard-early` and `guard-late` strand calls, and A1 says so. Of the 11 damages that the lab's own old judge knew, all have a counterpart there. What the shared format cannot carry is listed in [lab/README.md](../../lab/README.md).
 
 ## Limits
 

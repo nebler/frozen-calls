@@ -1,31 +1,37 @@
 # The lab: the runner on Rivet's real engine, with faults on purpose
 
 ```sh
-lab/all.sh                                    # build and run every scenario, about three minutes; or do it in two steps:
+lab/all.sh                                    # build and run every scenario, about six minutes; or do it in two steps:
 lab/build.sh                                  # build/lab/server; needs the kit and the images (./setup.sh and ./build.sh)
 python3 tests/real/run.py                     # every scenario, side by side
 python3 tests/real/run.py owner-paused        # one scenario
 python3 lab/show.py  build/lab/runs/RUN/owner-paused.jsonl        # what happened, as a timeline
-python3 lab/check.py build/lab/runs/RUN/*.jsonl                   # judged by the contract
-python3 lab/check.py --planted build/lab/runs/RUN/owner-paused.jsonl   # can the judge see mistakes?
+python3 lab/judge.py build/lab/runs/RUN/*.jsonl                   # judged by history/check.py
+python3 lab/judge.py --planted build/lab/runs/RUN/owner-paused.jsonl   # can the judge see mistakes?
+python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run in the format of history/FORMAT.md
 ```
 
-`FC_BUILD=folder` takes the kit, and the image if there is none here, from another checkout's `build` folder. The image has to be linked from this checkout's `runner/`: `tests/everypoint/build.sh` does that in seconds. The lab starts engines of its own on ports 27420 to 27442, refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
+`FC_BUILD=folder` takes the kit and the images from another checkout's `build` folder. The lab starts engines of its own on ports 27420 to 27442, refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
 
 | File | What it is |
 |---|---|
-| `shim.c`, `shim.h` | sit between the server (`runner/server.files`), which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
+| `shim.c`, `shim.h` | sit between `runner/server.c`, which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
 | `lab.py` | engine, servers, callers, faults and the history file |
-| `check.py` | the judge, with planted mistakes |
+| `export.py` | turns the lab's raw notes into the shared history format |
+| `judge.py` | gives that history to `history/check.py`; adds the few checks that format cannot carry, and 16 planted mistakes |
+| `wake-up.md` | the design by which a saved call continues without a visit |
+| `patches/` | a small addition to Rivet's C header, not sent anywhere |
+| `../tests/real/SETTINGS.md` | the engine settings that matter for tests |
 | `show.py` | prints a history |
 | `../tests/real/run.py` | the scenarios, a few lines each |
 
 ## Writing a scenario
 
-A scenario is an async function that gets a `Lab`: start servers with `Server(l, "A", LAB_HOLD="before_commit:2:stop")`, send calls with `l.order(...)`, wait for a moment with `l.h.until("fault", 15, server="A")`, and use `server.fault("stop" | "pause" | "heal" | "go")`. Moments are lines in the history, never guessed delays. Add what must have happened to `REACHED` in `check.py`; a run that never got there does not count.
+A scenario is an async function that gets a `Lab`: start servers with `Server(l, "A", LAB_HOLD="before_commit:2:stop")`, send calls with `l.order(...)`, wait for a moment with `l.h.until("fault", 15, server="A")`, and use `server.fault("stop" | "pause" | "heal" | "go")`. Moments are lines in the history, never guessed delays. Name what must have happened in `l.plan(expect=[...])`, with the words of `history/check.py`; a run that never got there does not count.
 
 ## Limits
 
-- The runner has no call numbers yet. The driver puts a number in the text of each order, so the judge can follow it, but A2, A6, A8 and A10 to A14 cannot be judged.
+- The runner has no call numbers and keeps no outcomes yet. The driver puts a number in the text of each order. A6, A8, A10, A13 and A14 have nothing to check, and every run breaks A2 (no kept outcome) and A5 (the answer leaves first). `judge.py` counts these two as known gaps and shows how often; the scenario `reply-first` counts A5 in full.
+- What the shared format cannot carry, and `judge.py` checks from the raw notes: an old owner that can still **read** (it writes no line), a repeating job left behind, how often an actor was woken for nothing, and times.
 - The journal makes every saved step one row longer, and the server slower. Do not measure speed here.
 - One Mac: all clocks are the same clock.

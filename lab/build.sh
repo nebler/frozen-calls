@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Builds build/lab/server: the files of runner/server.files, unchanged, with lab/shim.c between it and Rivet.
+# Builds build/lab/server: runner/server.c, unchanged, with lab/shim.c between it and Rivet.
 # FC_BUILD=folder points at a checkout's build folder that already holds the kit (rivet/) and the images.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# LAB_BIN=file is where the server goes, and where the scenarios take it from.
+# RIVETKIT_FFI=file uses another build of Rivet's library, for example one with lab/patches/.
 B=${FC_BUILD:-$PWD/build}; KIT=$B/rivet/rivetkit-blood
-[ -e "$KIT/rivet/lib/librivetkit_ffi.a" ] || { echo "no kit in $B: run ./setup.sh, or set FC_BUILD"; exit 1; }
-mkdir -p build/lab
+LIB=${RIVETKIT_FFI:-$KIT/rivet/lib/librivetkit_ffi.a}
+[ -e "$LIB" ] || { echo "no kit in $B: run ./setup.sh, or set FC_BUILD"; exit 1; }
+OUT=${LAB_BIN:-build/lab/server}; mkdir -p build/lab
 I=(-O2 -mcpu=native -w -Irunner -Ilab -I"$KIT/rivet/native")
+clang "${I[@]}" -include lab/shim.h -c runner/server.c -o "$OUT.o"
 clang "${I[@]}" -c lab/shim.c -o build/lab/shim.o
-clang "${I[@]}" -include lab/shim.h $(cat runner/server.files) build/lab/shim.o "$KIT/rivet/lib/librivetkit_ffi.a" -framework Hypervisor \
-    -framework CoreFoundation -framework Security -framework SystemConfiguration -o build/lab/server
-codesign -s - --entitlements runner/ent.plist -f build/lab/server 2>/dev/null
-echo "built build/lab/server"
+clang -O2 -w "$OUT.o" build/lab/shim.o runner/wall.c "$LIB" -framework Hypervisor \
+    -framework CoreFoundation -framework Security -framework SystemConfiguration -Wl,-U,_rk_actor_ctx_set_run_wake_at -o "$OUT"
+codesign -s - --entitlements runner/ent.plist -f "$OUT" 2>/dev/null
+echo "built $OUT"

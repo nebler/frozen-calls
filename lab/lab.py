@@ -7,8 +7,8 @@ import asyncio, hashlib, json, os, shutil, signal, socket, subprocess, time, url
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.environ.get("FC_BUILD", ROOT + "/build")
-IMAGE = next((p for p in (ROOT + "/build/images/waiter.elf", BUILD + "/images/waiter.elf") if os.path.exists(p)), "")    # must be linked from this checkout's runner/
 ENGINE = os.environ.get("RIVET_ENGINE", os.path.expanduser("~/.rivetkit/engine/v3/3.1.4/rivet-engine-aarch64-apple-darwin"))
+SERVER = os.path.abspath(os.environ.get("LAB_BIN", ROOT + "/build/lab/server"))
 now = lambda: time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
 
 
@@ -24,8 +24,8 @@ class History:
     def __init__(self, folder, name):
         self.path, self.run, self.seq = f"{folder}/{name}.jsonl", name, 0
         open(self.path, "w").close()
-        self.write("run", versions=dict(engine=out([ENGINE, "--version"]), engine_sha=sha(ENGINE), server_sha=sha(ROOT + "/build/lab/server"),
-            image_sha=sha(IMAGE), kit=out(["git", "-C", BUILD + "/rivet", "rev-parse", "HEAD"]),
+        self.write("run", versions=dict(engine=out([ENGINE, "--version"]), engine_sha=sha(ENGINE), server_sha=sha(SERVER),
+            image_sha=sha(BUILD + "/images/waiter.elf"), kit=out(["git", "-C", BUILD + "/rivet", "rev-parse", "HEAD"]),
             repo=out(["git", "-C", ROOT, "describe", "--always", "--dirty"]), os=out(["sw_vers", "-productVersion"])))
 
     def write(self, event, /, writer="driver", **more):
@@ -51,24 +51,35 @@ class Engine:
     def __init__(self, folder, port, **pegboard):
         self.folder, self.port, self.pegboard = folder, port, pegboard
 
-    async def start(self):
+    def config(self):
+        return json.dumps({"topology": {"datacenter_label": 1, "datacenters": {"default": {"datacenter_label": 1, "is_leader": True,
+            "peer_url": f"http://127.0.0.1:{self.port + 1}", "public_url": f"http://127.0.0.1:{self.port}/"}}}})
+
+    def settings(self, folder):
+        env = {"API_PEER__HOST": "127.0.0.1", "API_PEER__PORT": self.port + 1, "GUARD__HOST": "127.0.0.1", "GUARD__PORT": self.port,
+            "METRICS__HOST": "127.0.0.1", "METRICS__PORT": self.port + 2, "OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH": folder + "/depot/objects",
+            "AUTH__ADMIN_TOKEN": "default", "RUNTIME__FORCE_SHUTDOWN_DURATION": 10, "RUNTIME__GUARD_SHUTDOWN_DURATION": 1,
+            "RUNTIME__WORKER_SHUTDOWN_DURATION": 1, "STORAGE__AUTO_PROVISION_PARTITIONS": 1, "STORAGE__BALANCING__ENABLED": "false",
+            "STORAGE__COLD_STORE__DISK_CACHE_BYTES": 0, "STORAGE__LOG_DIRECTORY": folder + "/depot/log",
+            "STORAGE__LOG_SHARD__MAX_DISK_BYTES": 1073741824, "STORAGE__STOP_TEARDOWN_MS": 2000, "STORAGE__STOP_TIMEOUT_MS": 6000,
+            "STORAGE__WRITE_TO_COLD_AFTER_MS": 5000}
+        env |= {"PEGBOARD__" + k.upper(): v for k, v in self.pegboard.items()}
+        return {"RIVET__" + k: str(v) for k, v in env.items()}
+
+    def free(self):
         for p in (self.port, self.port + 1, self.port + 2):
             with socket.socket() as s:
                 if s.connect_ex(("127.0.0.1", p)) == 0: raise SystemExit(f"port {p} is in use; that is not our engine")
+
+    async def start(self):
+        self.free()
         for d in ("log", "objects"): os.makedirs(f"{self.folder}/depot/{d}")
-        json.dump({"topology": {"datacenter_label": 1, "datacenters": {"default": {"datacenter_label": 1, "is_leader": True,
-            "peer_url": f"http://127.0.0.1:{self.port + 1}", "public_url": f"http://127.0.0.1:{self.port}/"}}}}, open(self.folder + "/config.json", "w"))
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RIVET")}
-        env |= {"RIVET__API_PEER__HOST": "127.0.0.1", "RIVET__API_PEER__PORT": str(self.port + 1), "RIVET__GUARD__HOST": "127.0.0.1",
-            "RIVET__GUARD__PORT": str(self.port), "RIVET__METRICS__HOST": "127.0.0.1", "RIVET__METRICS__PORT": str(self.port + 2),
-            "RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH": self.folder + "/depot/objects", "RIVET__AUTH__ADMIN_TOKEN": "default",
-            "RIVET__RUNTIME__FORCE_SHUTDOWN_DURATION": "10", "RIVET__RUNTIME__GUARD_SHUTDOWN_DURATION": "1", "RIVET__RUNTIME__WORKER_SHUTDOWN_DURATION": "1",
-            "RIVET__STORAGE__AUTO_PROVISION_PARTITIONS": "1", "RIVET__STORAGE__BALANCING__ENABLED": "false",
-            "RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES": "0", "RIVET__STORAGE__LOG_DIRECTORY": self.folder + "/depot/log",
-            "RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES": "1073741824", "RIVET__STORAGE__STOP_TEARDOWN_MS": "2000",
-            "RIVET__STORAGE__STOP_TIMEOUT_MS": "6000", "RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS": "5000"}
-        env |= {"RIVET__PEGBOARD__" + k.upper(): str(v) for k, v in self.pegboard.items()}
+        with open(self.folder + "/config.json", "w") as f: f.write(self.config())
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RIVET")} | self.settings(self.folder)
         self.p = subprocess.Popen([ENGINE, "--config", self.folder + "/config.json"], env=env, stdout=open(self.folder + "/engine.log", "w"), stderr=subprocess.STDOUT)
+        return await self.healthy()
+
+    async def healthy(self):
         for _ in range(300):
             if self.p.poll() is not None: raise SystemExit("the engine stopped: " + open(self.folder + "/engine.log").read()[-1500:])
             try:
@@ -92,7 +103,7 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
         env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=lab.name,
                     LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=self.go, **more)
-        self.p = subprocess.Popen([ROOT + "/build/lab/server", IMAGE], env=env, cwd=lab.folder,
+        self.p = subprocess.Popen([SERVER, BUILD + "/images/waiter.elf"], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
         lab.h.write("started", server=name, pid=self.p.pid, settings=more)
@@ -101,17 +112,65 @@ class Server:
         if not await self.lab.h.until("registry", 20, server=self.name, what=2): raise RuntimeError(f"{self.name} did not become ready")
         return self
 
-    def fault(self, what):    # stop: kill -9; pause: SIGSTOP; heal: SIGCONT; go: ends "stuck"
+    def fault(self, what):    # stop: kill -9; pause: SIGSTOP; heal: SIGCONT; go: ends "stuck"; drain: SIGTERM, "leave in good order"
         self.lab.h.write("fault", fault=what, server=self.name)
         if what == "go": return open(self.go, "w").close()
-        self.p.send_signal({"stop": signal.SIGKILL, "pause": signal.SIGSTOP, "heal": signal.SIGCONT}[what])
+        self.p.send_signal({"stop": signal.SIGKILL, "pause": signal.SIGSTOP, "heal": signal.SIGCONT, "drain": signal.SIGTERM}[what])
         if what == "stop": self.p.wait()
+
+    async def gone(self, limit):
+        """Waits until the process has ended by itself. Its end is a line in the history."""
+        try: code = await asyncio.to_thread(self.p.wait, limit)
+        except subprocess.TimeoutExpired: return self.lab.h.write("still_there", server=self.name)
+        return self.lab.h.write("exited", server=self.name, code=code)
 
 
 class Wire:
     """A network between a server and the engine that can be cut. While it is cut nothing passes and nobody is told;
-    what was sent meanwhile arrives when it is healed."""
-    async def start(self, lab, to):
+    what was sent meanwhile arrives when it is healed. With `catch` it instead holds back one message, the first WebSocket frame
+    from the server to the engine that contains these bytes; everything else passes. `let_go` sends it on, and what the engine
+    then says is noted as `engine_said`."""
+    def frames(self, buf):
+        """Cuts whole WebSocket frames off the front of `buf`: (bytes, content without its mask)."""
+        while len(buf) >= 2:
+            n, at = buf[1] & 127, 2
+            if n > 125: w = 2 if n == 126 else 8; n, at = int.from_bytes(buf[2:2 + w], "big"), 2 + w
+            m = buf[at:at + 4] if buf[1] & 128 else b""; at += len(m)
+            if len(buf) < at + n: return
+            body = bytes(buf[at:at + n]); raw = bytes(buf[:at + n]); del buf[:at + n]
+            if m and n: body = (int.from_bytes(body, "big") ^ int.from_bytes((bytes(m) * (n // 4 + 1))[:n], "big")).to_bytes(n, "big")
+            yield raw, body
+
+    async def pump_frames(self, r, w, up):
+        """After the greeting, which is plain HTTP, passes frame by frame. Sending is locked, because a held frame returns later."""
+        buf, greeted = bytearray(), False
+        try:
+            while d := await r.read(65536):
+                buf += d
+                if not greeted:
+                    if b"\r\n\r\n" not in buf: continue
+                    h, _, rest = bytes(buf).partition(b"\r\n\r\n")
+                    if b"upgrade: websocket" not in h.lower(): w.write(bytes(buf)); buf.clear(); continue    # an ordinary request
+                    w.write(h + b"\r\n\r\n"); buf[:], greeted = rest, True
+                for raw, body in self.frames(buf):
+                    if up and self.catch and self.catch in body and not self.caught:
+                        self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
+                    if not up and self.listen and len(body) > 8:
+                        self.listen -= 1
+                        self.h.write("engine_said", size=len(body), text="".join(chr(c) if 32 <= c < 127 else "." for c in body[:600]))
+                    w.write(raw)
+                await w.drain()
+        except OSError: pass
+        finally: w.close()
+
+    def let_go(self):
+        raw, w = self.caught
+        self.h.write("let_go", size=len(raw), closed=w.is_closing())
+        self.listen = 12
+        if not w.is_closing(): w.write(raw)
+
+    async def start(self, lab, to, catch=None):
+        self.catch, self.caught, self.listen = catch, None, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
         async def pump(r, w, up):
@@ -127,7 +186,8 @@ class Wire:
             await self.open.wait()
             try: r2, w2 = await asyncio.open_connection("127.0.0.1", to)
             except OSError: return w.close()
-            await asyncio.gather(pump(r, w2, True), pump(r2, w, False))
+            p = self.pump_frames if catch else pump
+            await asyncio.gather(p(r, w2, True), p(r2, w, False))
         self.s = await asyncio.start_server(conn, "127.0.0.1", 0)
         self.port = self.s.sockets[0].getsockname()[1]
         lab.wires.append(self)
@@ -174,30 +234,26 @@ class Lab:
 
     async def order(self, key, number, wait_ms, action="order", limit=30):
         """A caller. `number` is its call number; it is part of the text, because the server has no call numbers yet."""
-        self.h.write("sent", key=key, call=number, action=action)
+        asks = {"text": f"#{number}#", "wait_ms": wait_ms}
+        self.h.write("sent", key=key, call=number, action=action, input=asks)
         try:
-            code, b = await self.action(key, action, {"text": f"#{number}#", "wait_ms": wait_ms}, limit)
+            code, b = await self.action(key, action, asks, limit)
             ok = isinstance(b, dict) and "output" in b
             self.h.write("heard", key=key, call=number, ok=ok, http=code, value=b["output"] if ok else b)
         except (asyncio.TimeoutError, OSError) as e: self.h.write("gave_up", key=key, call=number, why=type(e).__name__)
 
     async def visit(self, key, limit=60, each=5):
-        """Asks the actor something until it answers. Returns when it did, in ns, or None."""
+        """Asks the actor something until it answers: a read by the lab, which is no call of the runner's. Returns when, in ns."""
         self.h.write("visit", key=key)
         end = time.time() + limit
         while time.time() < end:
             try:
-                code, b = await self.action(key, "check", limit=each)
-                if isinstance(b, dict) and "output" in b:
-                    return self.h.write("visit_answered", key=key, value=b["output"])["mono_ns"]
+                code, b = await self.action(key, "lab_sql", "SQL:SELECT 1;;", each)
+                if isinstance(b, dict) and "output" in b: return self.h.write("visit_answered", key=key)["mono_ns"]
                 last = b
             except (asyncio.TimeoutError, OSError) as e: last = type(e).__name__
             await asyncio.sleep(0.2)
         self.h.write("visit_failed", key=key, last=last)
-
-    async def actors(self):
-        code, b = await http(self.engine.port, "GET", "/actors?namespace=default&name=waiter&limit=100")
-        return b
 
     async def sql(self, key, q):
         for _ in range(40):
@@ -209,15 +265,29 @@ class Lab:
         raise RuntimeError(f"cannot read {key}: {b}")
 
     async def collect(self, keys):
-        """Copies the journals and tables into the history. This visits the actors, so it comes last."""
-        for key in keys:
-            t = {n: await self.sql(key, q) for n, q in dict(
-                journal="SELECT pos, call, number, step, life, server, wall_ms FROM _journal ORDER BY pos",
-                started="SELECT id, name FROM started ORDER BY id", finished="SELECT id, name, first FROM finished ORDER BY id",
-                steps="SELECT id, name, step, total FROM steps ORDER BY id", frozen="SELECT id, due FROM _frozen").items()}
-            for r in t["journal"] if isinstance(t["journal"], list) else []:
-                self.h.write("commit", writer="journal", key=key, pos=r[0], row=str(r[1]), call=r[2], step=r[3], life=r[4], server=r[5], at_ms=r[6])
+        """Copies the journals and tables into the notes. This visits the actors, so it comes last."""
+        self.h.write("end")
+        async def one(key):
+            # One statement, so that all tables are of the same moment: the actor may be working while it is read.
+            none = lambda n: ", NULL" * n
+            q = ("SELECT 'journal', pos, event, call, number, step, life, server, value, due, wall FROM _journal"
+                f" UNION ALL SELECT 'started', id, name{none(8)} FROM started UNION ALL SELECT 'finished', id, name, first{none(7)} FROM finished"
+                f" UNION ALL SELECT 'frozen', id, due{none(8)} FROM _frozen"
+                f" UNION ALL SELECT 'jobs', trigger_at, event_id, interval_ms{none(7)} FROM _rivet_schedule_events")
+            for _ in range(15):    # this visit itself may be what makes the server look and remove the job
+                rows = await self.sql(key, q)
+                if not isinstance(rows, list): raise RuntimeError(f"cannot read {key}: {rows}")
+                width = dict(journal=10, started=2, finished=3, frozen=2, jobs=3)
+                t = {n: sorted((r[1:1 + w] for r in rows if r[0] == n), key=lambda r: r[0]) for n, w in width.items()}
+                if t["frozen"] or not t["jobs"]: break
+                await asyncio.sleep(0.2)
             self.h.write("final", key=key, tables=t)
+        await asyncio.gather(*(one(k) for k in keys))
+
+    def plan(self, **p):
+        """What the run is meant to show: `expect` (moments of history/check.py), `end_s`, `seed`, `guard_gone`, `limit_s` to leave,
+        `strict`: rules whose known gaps count in this run."""
+        self.h.write("plan", **p)
 
     def close(self):
         for s in self.servers:
