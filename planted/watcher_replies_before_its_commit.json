@@ -1,0 +1,28 @@
+{
+ "what": "The watcher says stored at once and saves once a second.",
+ "breaks": "A1",
+ "scenario": "waking",
+ "edits": [
+  {
+   "file": "sim/watcher.py",
+   "old": [
+    "            self.waiting.append((conn, whom, due))",
+    "            self.send()"
+   ],
+   "new": [
+    "            self.waiting.append((conn, whom, due))",
+    "            self.out.append((\"stored\", conn, whom, self.last + len(self.waiting)))"
+   ]
+  },
+  {
+   "file": "sim/watcher.py",
+   "old": [
+    "        for actor, (nr, due) in list(self.rows.items()):"
+   ],
+   "new": [
+    "        self.send()",
+    "        for actor, (nr, due) in list(self.rows.items()):"
+   ]
+  }
+ ]
+}

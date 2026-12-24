@@ -60,6 +60,7 @@ def parts(full):
             for s in run.SCENARIOS]
     out += [Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py", *([] if full else ["--seeds", "2"])),
             Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
+            Part("sim-wake-table", 300, r"^as proved: every good way strands nothing", PY, sim + "/wake.py", "--seeds", "30" if full else "5", "--jobs", "1"),
             Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", "busy", "query", "sparse"),
             Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--only-planted", "--jobs", "1"),
             Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
