@@ -87,7 +87,7 @@ If seven commits or starts in a row stay without a clear answer, the actor stops
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
 - A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet.
 - `cancel` and requests between actors exist in `decide.c`, but the shell does not offer them.
-- The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing.
+- The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
 
 ## Tests
