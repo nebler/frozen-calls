@@ -154,6 +154,10 @@ class Wire:
                     if b"upgrade: websocket" not in h.lower(): w.write(bytes(buf)); buf.clear(); continue    # an ordinary request
                     w.write(h + b"\r\n\r\n"); buf[:], greeted = rest, True
                 for raw, body in self.frames(buf):
+                    if not up and self.hear:    # looks for a time of day in small messages: the engine's clock, as every server gets it
+                        for i in range(len(body) - 7) if len(body) < 24 else ():
+                            t = int.from_bytes(body[i:i + 8], "little")
+                            if abs(t - time.time() * 1000) < 86400000: self.h.write("engine_time", ms=t, ahead_ms=round(t - time.time() * 1000, 1), size=len(body), at=i); break
                     if up and self.catch and self.catch in body and not self.caught:
                         self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
                     if not up and self.listen and len(body) > 8:
@@ -170,13 +174,14 @@ class Wire:
         self.listen = 12
         if not w.is_closing(): w.write(raw)
 
-    async def start(self, lab, to, catch=None):
-        self.catch, self.caught, self.listen = catch, None, 0
+    async def start(self, lab, to, catch=None, hear=False):
+        self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
         async def pump(r, w, up):
             try:
                 while d := await r.read(65536):
+                    self.passed += len(d)
                     if up and not self.open.is_set(): self.held += len(d)
                     await self.open.wait()
                     w.write(d); await w.drain()
@@ -187,7 +192,7 @@ class Wire:
             await self.open.wait()
             try: r2, w2 = await asyncio.open_connection("127.0.0.1", to)
             except OSError: return w.close()
-            p = self.pump_frames if catch else pump
+            p = self.pump_frames if catch or hear else pump
             await asyncio.gather(p(r, w2, True), p(r2, w, False))
         self.s = await asyncio.start_server(conn, "127.0.0.1", 0)
         self.port = self.s.sockets[0].getsockname()[1]

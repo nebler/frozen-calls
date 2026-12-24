@@ -3,7 +3,7 @@
 //   LAB_RUN=id
 //   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
 //       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply (the end is stored) | before_end (the end is not stored) |
-//              armed (Rivet confirmed a schedule or cron job) | before_remove | removed (the server's repeating job)
+//              woke (the start of an actor is stored) | armed (Rivet confirmed a schedule or cron job) | before_remove | removed | saved_again (a commit after a removal; the server's repeating job)
 //       how    stop (SIGSTOP, everything stands still) | kill (SIGKILL) |
 //              stuck (only the server's own thread waits until the file LAB_GO exists; Rivet's threads go on)
 //   LAB_WAKE=how:ms     what is left behind at each save so that the actor is woken later:
@@ -14,8 +14,10 @@
 //       clobber (raw, then a schedule one hour ahead, as an actor's own code could make)
 //   LAB_OWN_WAKE=how    the server's own repeating job (FROZEN_WAKE_MS):
 //       off (the server believes it has one: what Rivet does without it) |
+//       keep (a remedy: instead of removing the job, make it come every 12 s) |
 //       early (wrong on purpose: removed when any call ends) | late (wrong on purpose: made after the first save)
 //   LAB_LEAVE=whole     hide RK_REGISTRY_SHUTDOWN_DONE from the server, so that it leaves only when serving has ended
+//   LAB_CLOCK=ms        the server's time of day is wrong by this much (lab/clock.c)
 //   LAB_PROBE=1         after an actor's first storage error, keep trying to read and write its database
 #define LAB_SHIM
 #include <fcntl.h>
@@ -30,9 +32,10 @@
 typedef struct rk_runtime RT;
 typedef struct rk_error ER;
 static rk_str S(const char *s) { return (rk_str){s, strlen(s)}; }
-static int64_t wall_ms(void) { return clock_gettime_nsec_np(CLOCK_REALTIME) / 1000000; }
+uint64_t lab_true_ns(clockid_t);    // lab/clock.c: the history has the right time, also when LAB_CLOCK gives the server a wrong one
+static int64_t wall_ms(void) { return lab_true_ns(CLOCK_REALTIME) / 1000000; }
 
-struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron, job; int64_t probe_at; struct actor *next; };
+struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, gone; int64_t probe_at; struct actor *next; };
 struct call { uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step; struct call *next; };
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
@@ -76,7 +79,7 @@ static void say(const char *event, struct actor *a, struct call *c, const char *
     int n = snprintf(b, sizeof b,
                      "{\"run\":\"%s\",\"writer\":\"server\",\"seq\":%d,\"mono_ns\":%llu,\"wall_ns\":%llu,\"server\":\"%s\","
                      "\"event\":\"%s\",\"actor\":\"%s\",\"key\":\"%s\",\"life\":\"%s\",\"row\":\"%lld\",\"call\":\"%s\",\"step\":%d%s%s}\n",
-                     run, ++seq, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), clock_gettime_nsec_np(CLOCK_REALTIME), me,
+                     run, ++seq, lab_true_ns(CLOCK_MONOTONIC_RAW), lab_true_ns(CLOCK_REALTIME), me,
                      event, a ? a->id : "", key, a ? a->life : "", c ? c->id : 0, num, c ? c->step : 0, *x ? "," : "", x);
     if (write(fd, b, n) != n) abort();
 }
@@ -142,7 +145,7 @@ static void hex(char *o, size_t cap, const void *p, size_t n) {
 }
 static rk_sql_value T(const char *s) { return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const void *)s, strlen(s)}}; }
 static rk_sql_value I(int64_t i) { return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = i}; }
-static int64_t wall_ns(void) { return clock_gettime_nsec_np(CLOCK_REALTIME); }
+static int64_t wall_ns(void) { return lab_true_ns(CLOCK_REALTIME); }
 static int starts(rk_str s, const char *p) { return s.len >= strlen(p) && !memcmp(s.ptr, p, strlen(p)); }
 
 // ---- waking
@@ -195,7 +198,8 @@ enum rk_status lab_cron_delete(RT *rt, uint64_t ctx, rk_str name, uint64_t k, ER
     reach("before_remove", a, &none);
     struct own *o = own(W_REMOVE, a);
     o->k = k;
-    int s = rk_cron_delete(rt, ctx, name, (uint64_t)o, e);
+    // "keep": the alarm is moved, not cleared, so that the engine never holds none while a new one is on its way
+    int s = mistake("keep") ? rk_cron_every(rt, ctx, name, 12000, name, (rk_bytes){0}, true, 0, (uint64_t)o, e) : rk_cron_delete(rt, ctx, name, (uint64_t)o, e);
     say("job_remove", a, 0, "%s", why(s, 0));
     return s;
 }
@@ -411,6 +415,8 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         tables(rt, o);
     } else if (o->what == W_WOKE) {
         say("woke", o->a, 0, "%s", why(c->status, c->error));
+        struct call none = {0};
+        if (!c->status) reach("woke", o->a, &none);
     } else if (o->what == W_END) {
         struct call z = {.id = o->id, .step = step};
         say(c->status ? "end_failed" : "ended", o->a, &z, "%s", why(c->status, c->error));
@@ -423,6 +429,7 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         c->user_data = o->k, pass = !!o->k;
     } else if (o->what == W_REMOVE) {
         say("job_removed", o->a, 0, "%s", why(c->status, c->error));
+        o->a->gone = 1;
         struct call none = {0};
         reach("removed", o->a, &none);
         c->user_data = o->k, pass = !!o->k;
@@ -451,6 +458,7 @@ static int seen(RT *rt, rk_completion *c) {
         if (op == O_COMMIT && c->status) say("save_unknown", k->a, k, "\"during\":\"commit\",%s", why(c->status, c->error));
         else if (op == O_COMMIT) {
             reach("after_commit", k->a, k);
+            if (k->a->gone) reach("saved_again", k->a, k);
             say("saved", k->a, k, 0);
             arm(rt, k->a, 0);
             if (mistake("late") && !k->a->job) k->a->job = 1, job_set(rt, k->a, S("_frozen"), atoll(getenv("FROZEN_WAKE_MS")), S("_frozen"), (rk_bytes){0}, true, 0, 0, 0);
