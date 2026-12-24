@@ -20,9 +20,10 @@ import cluster as C  # noqa: E402
 import decisions  # noqa: E402
 import remote  # noqa: E402
 import rivet  # noqa: E402
+import wake  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 5, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 6, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -333,6 +334,21 @@ def clocks(seed, rules):
     return finish(w, 30 * S, ["A11"])
 
 
+def waking(seed, rules):
+    """Rivet's engine hears of a wake-up only after it was confirmed, and a server often dies just after the first save of a call. Nobody
+    asks twice. The three ways of wake.py that are proved in model/wake take turns."""
+    way = dict(wake.GOOD[seed % len(wake.GOOD)])
+    if way["keep"]:
+        way["keep"] = 40  # a lost message can make a call late by this much, and every call must end in 90 s
+    w = wake.world(seed, rules, way, kills=8, lost_reply=0.01, lost_message=0.01, limits=dict(rivet.TIMES, threshold=7 * S, watchdog=10 * S, patience=8 * S))
+    for i in range(50):
+        call, actor = "c%d" % i, "a%d" % w.rng.randrange(25)
+        w.add_call(call, actor, program(w.rng, long=300 * MS))
+        w.at(20 * S + w.rng.randrange(100 * S), w.ask, call, actor, 1)
+    w.at(20 * S, faults, w, 100 * S, 12 * S, True)
+    return finish(w, 122 * S)
+
+
 DAY, HOUR, MINUTE = 86400 * S, 3600 * S, 60 * S
 WEEKS = {"beat": 5 * MINUTE, "lost_after": 16 * MINUTE, "watchdog": 16 * MINUTE, "rest_after": 10 * MINUTE, "open_again": MINUTE, "keep": 40 * DAY}
 
@@ -415,7 +431,7 @@ def long_fault(w):
         w.split(name, w.rng.sample(["storage", "placement", "callers"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -430,6 +446,7 @@ MOMENTS = {
     "deploys": ["deploy", "a call left without its build", "a call continued by another life"],
     "releases": ["deploy", "an old image deleted", "an actor's tables changed", "calls of two images open in one actor", "a call started again",
                  "a cancelled call", "an actor slept", "a call continued by another life", "a wait that ended in another life"],
+    "waking": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "an actor slept"],
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
