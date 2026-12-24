@@ -177,6 +177,15 @@ def a_saved_call_has_a_wake_up(a):
     row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
     a.rows("UPDATE _frozen SET computer = ?", sealed(row[1][:40] + bytes(8) + row[1][48:])); a.run("_frozen:x")
     if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
+    a.run("sleep:idle")
+    if a.rows(job) != there: wrong.append(f"a row of another build, asleep: jobs {a.rows(job)}")
+    # An actor that goes to sleep with nothing saved takes the job along, or it would be started once more for nothing.
+    every_moment("it sleeps in between", "order:a,sleep:idle,order:c")
+    every_moment("it is to sleep while calls run", "order:a,sleep:now,order:c")
+    a.clean(); code = a.run("order:a,sleep:idle")
+    if code or a.rows(job) or a.heard != ["ok a"]: wrong.append(f"asleep with nothing saved: exit {code}, jobs {a.rows(job)}, heard {a.heard}")
+    a.clean(); code = a.run("order:a,sleep:idle", FAIL="unjob:1:before")
+    if code or a.rows(job) != there: wrong.append(f"asleep, the job cannot be removed: exit {code}, jobs {a.rows(job)}")
     # The storage fails while the job is made or removed.
     for what in ("job:1", "job:2", "unjob:1"):
         for how in ("refuse", "before", "after"):

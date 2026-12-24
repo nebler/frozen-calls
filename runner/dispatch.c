@@ -350,6 +350,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         return;
     case DO_FORGET:
         a->wake_up = REMOVED;
+        if (k->reply)
+            rk_reply_unit(rt, k->reply, 0);
         for (struct call *i = a->all, *n; i; i = n) { // calls that came in the meantime
             n = i->sister;
             if (i->at == AT_WAKE_UP_AGAIN)
@@ -412,8 +414,18 @@ static void completed(struct call *k, const rk_completion *c) {
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
     step(k, e, c);
 }
-// The repeating job has woken the actor: its saved calls go on by themselves. With none left the job goes, or the actor
-// would be woken for ever.
+// With no call left the repeating job goes, or it would start the actor again for nothing. `reply` is Rivet's question,
+// if it waits for this: 0 for none. A call that comes in the meantime makes a new job before it computes.
+static void no_wake_up(struct actor *a, u reply) {
+    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up != THERE) {
+        if (reply)
+            rk_reply_unit(rt, reply, 0);
+        return;
+    }
+    a->wake_up = LEAVING;
+    submit(newcall(a, reply), AT_NO_WAKE_UP);
+}
+// The repeating job has woken the actor: its saved calls go on by themselves.
 static void woken(struct actor *a, const rk_completion *c) {
     static const uint8_t null = 0xf6; // CBOR
     if (c->reply)
@@ -422,10 +434,7 @@ static void woken(struct actor *a, const rk_completion *c) {
         rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel)
         rk_cancel_token_release(rt, c->cancel, 0);
-    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up != THERE)
-        return;
-    a->wake_up = LEAVING;
-    submit(newcall(a, 0), AT_NO_WAKE_UP);
+    no_wake_up(a, 0);
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
@@ -436,6 +445,7 @@ static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_ACTOR_STARTING) {
         const rk_ev_actor_starting *s = c->payload;
         a = calloc(1, sizeof *a);
+        count.starts++;
         a->h = c->actor;
         for (int i = 0; i < ntypes; i++)
             if (types[i].name.len == s->name.len && !memcmp(types[i].name.ptr, s->name.ptr, s->name.len))
@@ -498,6 +508,10 @@ static void handle(const rk_completion *c, struct actor *a) {
             rk_reply_unit(rt, c->reply, 0);
         return;
     }
+    if (c->kind == RK_EV_ON_SLEEP && a) { // the storage still works until this is answered
+        no_wake_up(a, c->reply);
+        return;
+    }
     if (c->kind == RK_EV_ACTOR_ABORTED && a) { // it has to leave: Rivet waits a while for its calls, then cuts them off
         a->leaving = now();
         return;
@@ -515,7 +529,7 @@ static void handle(const rk_completion *c, struct actor *a) {
         if (e == RK_REGISTRY_READY)
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
         if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to
-            fprintf(stderr, "one: ended; %llu calls handed on\n", count.handed_on);
+            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts\n", count.handed_on, count.starts);
             _exit(0);
         }
         return;
