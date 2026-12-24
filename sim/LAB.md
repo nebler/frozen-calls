@@ -1,16 +1,26 @@
 # Is the stand-in like Rivet?
 
 ```sh
-sim/as_lab.py --seeds 20                              # the 28 scenarios of tests/real/run.py, on the simulator
+sim/as_lab.py --seeds 20                              # 28 scenarios of the lab, on the simulator
 sim/as_lab.py --against build/lab/runs/RUN            # also compares each server's and call's events with the engine's history
 history/real/lab.py OUT build/lab/runs/RUN/*.jsonl    # the engine's histories in our format, for model/replay
 ```
 
-The scenario functions and the judge are the lab's files, unchanged. Only the module `lab` is replaced: its engine, servers and callers are the simulator's, with a clock of their own. Servers decide like today's runner ([today.py](today.py)); the placement service has the habits seen on the engine ([rivet.py](rivet.py)).
+The scenario functions and the judge are the lab's files at commit f72e93b, unchanged, kept in `sim/lab28`. The lab has 63 scenarios and another note format since; the 35 newer ones (the wake-up guard, leaving, random faults, refused commits) do not run here. Their histories are replayed through the model, see [model/README.md](../model/README.md). Only the module `lab` is replaced: its engine, servers and callers are the simulator's, with a clock of their own. Servers decide like today's runner ([today.py](today.py)); the placement service has the habits seen on the engine ([rivet.py](rivet.py)).
 
 **Ran** on 24 December 2026, simulator 4, 20 seeds each: **all 28 scenarios end with the verdict that the engine gave.** Four planted changes of the engine's behaviour (`planted/engine_*.json`) each turn one verdict.
 
-**Not done yet: event by event.** The engine's histories are not in the repository and were not available. `--against` and `lab.py` are tested only on simulated files in the lab's format: 186 calls of 84 files, all allowed by the model, 1,629 of 1,629 swaps refused.
+**Event by event** (lab run `1224T170337`, one run on the engine for each scenario, 8 seeds here, the closest seed counts): **17 of 28 scenarios are the same**, for each server and each call. The order among the wake-up lines of one actor (`armed`, `arm_confirmed`, `due`) is not compared; they are milliseconds apart. The other 11:
+
+| Scenario | What differs |
+|---|---|
+| `wake-gap`, `wake-gap-cronfirst`, `wake-schedule-now1`, `wake-schedule-now2` | The kill finds the other calls a few milliseconds earlier or later. `cronfirst`: the engine confirms the job before the rows are read, here after |
+| `owner-paused`, `owner-paused-after`, `owner-split`, `owner-stuck` | When the old owner is back, the engine tells it that its actor has ended. Here it is not told, or for another actor |
+| `owner-paused-after` | The old owner's second error comes when it saves the wait, here at the save after it |
+| `wake-neighbour` | The visited neighbour goes to sleep again before the run ends, here not |
+| `awake-raw` | The engine stops the actor for its unanswered alarm; the caller hears an error, and the same server starts the actor again. Here the actor stays asleep. In both the call is stranded in the time watched |
+
+No difference is in what reaches the database. The last one is a real gap of the stand-in.
 
 | Seconds after the fault | Engine | Simulator |
 |---|---|---|

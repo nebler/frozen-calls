@@ -25,7 +25,7 @@ SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between
 def run_copy(edits, args, script="run.py"):
     folder = tempfile.mkdtemp(prefix="planted-")
     try:
-        for part in ("sim", "history", "lab", "tests/real"):
+        for part in ("sim", "history"):
             shutil.copytree(os.path.join(ROOT, part), os.path.join(folder, part), ignore=shutil.ignore_patterns("__pycache__", "out"))
         for e in edits:
             path, old, new = os.path.join(folder, e["file"]), "\n".join(e["old"]), "\n".join(e["new"])

@@ -49,6 +49,8 @@ A proof here means: all reachable states of a **small** setting were visited. It
 - *The machine stops during the drain.* The same as a loss: the rows are enough. A drain only makes it cheaper.
 - *A commit still on its way at the end.* It lands before the new life starts, or is refused.
 
+**Seen on the real engine** (the lab, not our proof): it refuses an old owner's commit by itself, and an old owner's attempt to remove the newer owner's wake-up job. A server that left without waiting until its actors were gone stranded 4 of 40 calls, one that waited none of 39. That is the reason for "empty" above, and for the alarm: an early exit is a stop like any other. Actors whose calls all wait must be let go at once; otherwise a move took 21 to 23 s.
+
 **Calls between actors**
 1. Save the request, with its number and input, before sending it. Then send exactly the saved bytes, again and again, until the reply is saved. A call that runs again may compute another input.
 2. The number comes from the parent's number and the position in the parent. It never contains an attempt.
@@ -87,10 +89,16 @@ Ran on 24 December 2026 with Blood 0.0.19:
 |---|---|---|---|
 | Real `runner/server.c`, stopped at many moments (`history/real`), 214 stories | 462 | 264; **all 462** with `--deviation answers-first` | 5,814 of 5,814 |
 | Rivet's real engine between two machines (ten runs of the "Other machines" team) | 68 | 40; 62 with `answers-first`; **all 68** with `failures-told` too | 1,247 of 1,247 |
+| Rivet's real engine in the lab, 240 histories of 12 runs, up to 63 scenarios | 1,940 | 720; **1,927** with both options | 4,979 of 4,979 |
 | Simulator 4, 12 scenarios with 3 seeds each | 1,799 | 1,799 | 6,971 of 6,971 |
 
 - **Two differences between today's server and the model.** It answers the caller before the end of the call is committed (A5); `--deviation answers-first` permits exactly this. After a pause it tells "failed" for a call that goes on elsewhere (A7); `--deviation failures-told` leaves these replies out. When outcomes are recorded first and doubt is told as "unknown", neither option may be needed.
 - In the runs between two machines the server does not announce the saves of waits and ends. The replay takes these (156) from the journal, and 10 more that are known only because they failed. It prints both numbers.
 - Left out, and counted by the program: calls that were cancelled, whose row was damaged, or for which three servers acted at once. The model has no words for them.
-- The 28 lab scenarios: `history/real/lab.py` converts their files. The real files were not available; it is tested on simulated files in the same format (186 calls, all allowed with `failures-told`, 1,629 swaps refused).
+- **The 13 refused calls of the lab**, each looked at:
+  - 6 (`leave-whole`, one run): the server said "empty" 70 ms before the answer to its last commit. That is what A15 forbids. The lab has changed its meaning of "empty" since, and later runs are allowed.
+  - 5 (`guard-*`, `random3`, one run of an unfinished lab version): the call ended, was still in the table after a restart, and ended again (A2). None of the 1,130 calls that ended in the later runs did.
+  - 1 (`owner-stuck`): the old life hangs while the same process starts two newer lives, then it speaks again. In the model a server has one life of an actor at a time. The storage shut the old one out.
+  - 1 (`guard-random0`): the server's `loaded` line stands before its `woke` line. Read as disorder in the notes, not proved.
+  - Not replayed: 8 files without calls or in a note format from before the journal.
 - The replay found rule 9 of the handover, and a mistake in the simulator's own way of damaging a row.

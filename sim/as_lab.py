@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The scenarios of the real engine (tests/real/run.py) on the simulator, unchanged, judged by the lab's own judge.
+"""28 scenarios of the real engine on the simulator, unchanged, judged by the judge that the lab had then.
 
   sim/as_lab.py [SCENARIO]... [--seeds 5] [--keep FOLDER] [--against FOLDER]
 
-The scenarios and the judge (lab/check.py) are the files of the lab. Only the module `lab` is another one: this file. Time is
+The scenarios and the judge (sim/lab28) are the files of the lab at commit f72e93b. The lab has more scenarios and another note
+format since. Only the module `lab` is another one: this file. Time is
 the simulator's. Servers decide like today's runner (today.py), the placement service behaves like Rivet (rivet.py).
 --against compares, event by event, with the lab's histories of the same scenarios. Exit code 0: every verdict is the expected
 one (and no history differs), 1: not."""
@@ -35,7 +36,7 @@ def load(name, *path):
 
 
 MS, S = C.MS, C.S
-check = load("check", "lab", "check.py")  # the judge of the lab; the simulator has one of the same name
+check = load("check", "sim", "lab28", "check.py")  # the judge of the lab; the simulator has one of the same name
 ORDER = [{"kind": "saved", "compute": MS}, {"kind": "waiting", "compute": 0}, {"kind": "saved", "compute": MS}, {"kind": "ended", "compute": MS}]
 VISIT = [{"kind": "saved", "compute": MS}, {"kind": "ended", "compute": 0}]
 KEY = '["%s-%s"]'
@@ -464,7 +465,7 @@ def scenarios():
     here = types.ModuleType("lab")
     here.__dict__.update(ROOT=ROOT, Engine=Engine, Lab=Lab, Server=Server, Wire=Wire, http=http)
     sys.modules["lab"] = here
-    real = load("real_run", "tests", "real", "run.py")
+    real = load("real_run", "sim", "lab28", "run.py")
 
     async def to_thread(fn, *args):  # only used to wait for a process
         return await fn(*args)
@@ -503,21 +504,28 @@ def starts(lines):
 
 
 def paths(lines):
-    """What each server did for each call and each actor, in order. Times, bytes and the turns of different calls are left out."""
-    out = collections.defaultdict(list)
+    """What each server did for each call and each actor, in order. Times, bytes and the turns of different calls are left out,
+    and so are the order and the number of wake-up lines that follow each other: they are milliseconds apart."""
+    out, wakeups = collections.defaultdict(list), ("armed", "arm_confirmed", "due")
+    numbers = {(x["key"], x["row"]): x["call"] for x in lines if x.get("row", "0") != "0" and x.get("call")}  # a second life knows only the row
     for x in sorted((x for x in lines if x["writer"] == "server"), key=lambda x: x["mono_ns"]):
         e = x["event"]
         if e == "registry":
             continue
         key = re.sub(r'\W', "", x.get("key") or "").replace(re.sub(r"\W", "", x["run"]), "")
         failed = " failed" if x.get("status") or x.get("ok") is False else ""
-        if x.get("call") and x["call"] != "visit":
-            out[x["server"], key, x["call"]].append(e + failed)
+        call = x.get("call") or numbers.get((x.get("key"), x.get("row")))
+        if call and call != "visit":
+            out[x["server"], key, call].append(e + failed)
         elif e in ("woke", "loaded", "actor_ended", "armed", "arm_confirmed", "due"):
             if e == "loaded":
                 failed += " %s" % ("rows" if x.get("rows") else "nothing")
-            if not (e == "due" and out[x["server"], key, "(actor)"][-1:] == ["due"]):
-                out[x["server"], key, "(actor)"].append(e + failed)
+            path = out[x["server"], key, "(actor)"]
+            if e in wakeups:
+                before = path.pop() if path and path[-1].startswith("wake-up:") else "wake-up:"
+                path.append("wake-up:" + ",".join(sorted(set(before[8:].split(",")) - {""} | {e + failed})))
+            else:
+                path.append(e + failed)
         elif e.startswith("probe") and out[x["server"], key, "(probes)"][-2:].count(e + failed) == 0:
             out[x["server"], key, "(probes)"].append(e + failed)
     return out
