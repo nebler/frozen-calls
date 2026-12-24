@@ -1,0 +1,16 @@
+{
+ "what": "The alarm that started an actor is gone, also if that start fails.",
+ "scenario": "engine",
+ "breaks": "A1",
+ "edits": [
+  {
+   "file": "sim/rivet.py",
+   "old": [
+    "    forgetful = False"
+   ],
+   "new": [
+    "    forgetful = True"
+   ]
+  }
+ ]
+}

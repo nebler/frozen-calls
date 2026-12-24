@@ -6,11 +6,11 @@
   {
    "file": "sim/decisions.py",
    "old": [
-    "            self.change(\"incoming\","
+    "            self.change(\"incoming\", call, row[\"step\"] + 1, child=child, value=value, fault=fault)"
    ],
    "new": [
     "            self.out.append((\"thanks\", child, row[\"child\"][\"to\"]))",
-    "            self.change(\"incoming\","
+    "            self.change(\"incoming\", call, row[\"step\"] + 1, child=child, value=value, fault=fault)"
    ]
   }
  ]

@@ -4,7 +4,7 @@
 namespace first.tests
 
 @derive(Eq, Copy)
-priv enum Bug { None, NoFence, SplitSave, LostAckIsFailure, AnswerBeforeSave, NoCallNumber, TrapForgets, ForgetsEarly, NoWake }
+priv enum Bug { None, NoFence, SplitSave, LostAckIsFailure, AnswerBeforeSave, NoCallNumber, TrapForgets, ForgetsEarly, NoWake, RefusalIsFailure }
 
 /// What a server holds of the call: nothing, the next step, a write not yet saved, a wrong belief that it failed.
 @derive(Eq, Ord, Hash, Copy)
@@ -36,7 +36,10 @@ priv fn mem_of(r: Row) -> Mem { match r { .Absent => .Nothing, .First => .First,
 /// A commit by server i: refused when someone else opened the storage since; the refused server gives up.
 priv fn commit(m: Call, s: State, i: u8, lost: bool, next: Mem, changed: State) -> State {
     let me = at(s, i)
-    if me.owner != s.owner && !(m.bug is .NoFence) { return put(s, i, OFF) }
+    if me.owner != s.owner && !(m.bug is .NoFence) {
+        // A server that was paused comes back, and its commit is refused. The call goes on elsewhere, so this is no failure.
+        return put(s, i, if m.bug is .RefusalIsFailure { Server { owner: me.owner, mem: .BelievesFailed } } else { OFF })
+    }
     let n = changed
     if lost {
         n.lost -= 1
@@ -173,6 +176,12 @@ test "planted: SplitSave" {
 test "planted: LostAckIsFailure" {
     let v = verify.spec<Call, State, Act>(Call { bug: .LostAckIsFailure }).try_explore(.{ name: "call", deadlock: true }).verdict
     dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "LostAckIsFailure: $detail after ${steps.len()} steps", _ => "LostAckIsFailure: other" })
+    v.assert_violated()
+}
+
+test "planted: RefusalIsFailure" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .RefusalIsFailure }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "RefusalIsFailure: $detail after ${steps.len()} steps", _ => "RefusalIsFailure: other" })
     v.assert_violated()
 }
 

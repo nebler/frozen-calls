@@ -19,7 +19,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing")
+SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing", "engine", "resting", "clocks")
 
 
 def run_copy(edits, args, script="run.py"):
@@ -35,8 +35,10 @@ def run_copy(edits, args, script="run.py"):
                 return None, "its lines occur %d times in %s: the mistake must be written again" % (text.count(old), e["file"])
             with open(path, "w") as f:
                 f.write(text.replace(old, new))
-        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True, timeout=900)
         return r.returncode, (r.stdout.strip() or r.stderr.strip()[-600:])
+    except subprocess.TimeoutExpired:
+        return None, "it did not end within 15 minutes"
     finally:
         shutil.rmtree(folder)
 
@@ -48,6 +50,14 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], ["2"], "test_payload.py")
         found = code == 1 and text.endswith("differ")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
+    if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
+        code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
+        found = code == 1 and text.startswith("BAD " + p["breaks"])
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
+    if p["scenario"] == "scale":
+        code, text = run_copy(p["edits"], [p["breaks"]], "scale.py")
+        found = code == 1 and "BROKEN" in text
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1] if text else "")
     code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)

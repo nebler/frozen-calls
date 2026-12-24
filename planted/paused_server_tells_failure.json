@@ -1,0 +1,18 @@
+{
+ "what": "A server that was paused comes back. Its commit is refused, and it tells its callers that the call failed. It goes on elsewhere.",
+ "breaks": "A7",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "    def on_fenced(self, ticket):"
+   ],
+   "new": [
+    "    def on_fenced(self, ticket):",
+    "        for call in list(self.waiting):",
+    "            self.tell(call, (\"reply\", call, None, \"internal error\"))"
+   ]
+  }
+ ]
+}
