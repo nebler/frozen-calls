@@ -11,6 +11,15 @@
    "new": [
     "self.after(max(0, due - self.wall()) // 2, self.due"
    ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            if self.wall() < due:  # the clock was set back meanwhile"
+   ],
+   "new": [
+    "            if False:"
+   ]
   }
  ]
 }

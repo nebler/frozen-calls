@@ -35,8 +35,10 @@ def run_copy(edits, args, script="run.py"):
                 return None, "its lines occur %d times in %s: the mistake must be written again" % (text.count(old), e["file"])
             with open(path, "w") as f:
                 f.write(text.replace(old, new))
-        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(folder, "sim", script)] + args, capture_output=True, text=True, timeout=900)
         return r.returncode, (r.stdout.strip() or r.stderr.strip()[-600:])
+    except subprocess.TimeoutExpired:
+        return None, "it did not end within 15 minutes"
     finally:
         shutil.rmtree(folder)
 

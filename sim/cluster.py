@@ -773,14 +773,15 @@ class World:
             if op["kind"] == "outgoing":
                 self.add_call(op["child"], op["to"], op["program"])
 
-    def ask(self, call, actor, tries=1, input=None, patience=None):
+    def ask(self, call, actor, tries=1, input=None, patience=None, server="placement"):
+        """`server`: this caller has a connection to that server already."""
         self.attempts[call] += 1
         conn = (call, self.attempts[call])
         input = input or self.inputs[call]
         self.sent_at.setdefault(call, self.now)
         self.driver("sent", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1], input_hash=input)
         self.asks[conn] = (actor, input, tries)
-        self.send("callers", "placement", "ask", conn, actor, call, input)
+        self.send("callers", server, "ask", conn, actor, call, input, None)
         self.at(patience or self.limits["patience"], self.on_unknown, conn, call)
 
     def cancel(self, call, actor):

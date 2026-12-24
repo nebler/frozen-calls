@@ -237,7 +237,21 @@ def forks(seed, rules):
     w.at(when + 1, ask_for_old)
 
     w.at(12 * S, damage_one, w, ["a0", "a1", "a2", "a3"])
+    w.at(12 * S, ask_at_start, w, set())
     return finish(w, 18 * S, ["fork", "A13"])
+
+
+def ask_at_start(w, seen):
+    """Whenever an actor with a damaged row starts, somebody asks for that call at once."""
+    for name, server in sorted(w.servers.items()):
+        for actor, slot in sorted(server.actors.items()):
+            if slot["mind"] and (actor, slot["life"]) not in seen:
+                seen.add((actor, slot["life"]))
+                for call, row in sorted(w.storage.actor(actor)["rows"].items()):
+                    if row["state"] == "damaged":
+                        w.ask(call, actor, 1, server=name)
+    if w.now < 40 * S:
+        w.at(2 * MS, ask_at_start, w, seen)
 
 
 def failing(seed, rules):
@@ -269,7 +283,7 @@ def engine(seed, rules):
 
 def resting(seed, rules):
     """Calls wait for up to a minute. Their actors sleep meanwhile, without a server, and are started again when the first
-    call is due, or when somebody asks. Alarm messages are often lost."""
+    call is due, or when somebody asks. Alarm messages are often lost. Some servers stop when they are told to start an actor."""
     w = C.World(seed, rules, servers=4, lost_reply=0.05, lost_message=0.05)
     for i in range(30):
         call, actor = "c%d" % i, "a%d" % w.rng.randrange(6)
@@ -280,7 +294,18 @@ def resting(seed, rules):
         w.add_call(call, actor, ops)
         w.at(w.rng.randrange(50 * S), w.ask, call, actor, 1 if w.rng.random() < 0.5 else 20)
     faults(w, 60 * S, 4 * S, True)
+    w.at(8 * S, stop_at_start, w, 6)
     return finish(w, 60 * S)
+
+
+def stop_at_start(w, times):
+    """The next server that is told to start an actor stops before it does."""
+    name = next((p["server"] for p in w.placement.at.values() if not p["started"] and p["server"] in w.servers), None)
+    if name and times:
+        w.stop(name)
+        w.add_server()
+    if w.now < 60 * S and times:
+        w.at(5 * S if name else 5 * MS, stop_at_start, w, times - 1 if name else times)
 
 
 def clocks(seed, rules):
