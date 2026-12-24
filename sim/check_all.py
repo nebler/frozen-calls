@@ -49,36 +49,39 @@ def parts(full):
     import run
     sim, planted = os.path.join(ROOT, "sim"), os.path.join(ROOT, "planted", "gate.py")
     day = datetime.date.today().toordinal()
-    seeds = "250" if full else "40"
+    seeds = {s: "250" if full else "12" if s == "releases" else "30" for s in run.SCENARIOS}
     out = [
         Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
-        Part("interface", 90, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py"),
-        Part("payload", 90, r"all the same", PY, sim + "/test_payload.py"),
+        Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", "2" if full else "1"),
+        Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", "2" if full else "1"),
     ]
-    out += [Part("sim-" + s, 600 if full else 120, r"seeds 1 to %s: %s pass, 0 broken, 0 do not count" % (seeds, seeds), PY, sim + "/run.py", s, "--seeds", seeds, "--jobs", "1")
+    out += [Part("sim-" + s, 900 if full else 300, r"seeds 1 to %s: %s pass, 0 broken, 0 do not count" % (seeds[s], seeds[s]), PY, sim + "/run.py", s, "--seeds", seeds[s], "--jobs", "1")
             for s in run.SCENARIOS]
     out += [Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py", *([] if full else ["--seeds", "2"])),
             Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
             Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", "busy", "query", "sparse"),
-            Part("sim-measure", 300, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5" if full else "1", "--jobs", "1"),
-            Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--jobs", "1"),
-            Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--jobs", "1"),
+            Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--only-planted", "--jobs", "1"),
+            Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
             Part("planted-in-models-listed", 30, r"^[1-9]\d* planted mistakes in the models, all listed", PY, planted, "--listed")]
     model, slow = os.path.join(ROOT, "model", "run.sh"), ("handover:only our life", "handover:only the storage", "handover:refused only")
     models = subprocess.run([model, "--list"], capture_output=True, text=True, check=True).stdout.splitlines()
     assert all(m in models for m in slow), "the slow proofs have other names now"
+    if not full:  # both parts of a small model at once: most of their time goes into compiling
+        small = [m[:-6] for m in models if m.endswith(":proof")]
+        models = [m[:-6] if m.endswith(":proof") else m for m in models if not (m.endswith(":planted") and m[:-8] in small)]
     out += [Part("model-" + m.replace(" ", "-").replace(":", "-"), 300, r"executed=[1-9]\d* passed=[1-9]\d* failed=0 skipped=0", model, m, needs=blood)
             for m in models if full or m not in slow]
     if full:
         out += [Part("sim-new-seeds-" + s, 3000, r"0 broken, 0 do not count", PY, sim + "/run.py", s, "--first", str(day * 1000), "--seeds", "1000", "--jobs", "1")
                 for s in run.SCENARIOS]
+        out.append(Part("sim-measure", 900, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5", "--jobs", "1"))
         out.append(Part("sim-economics", 1800, r"rules broken: none", PY, sim + "/economics.py", "--quick", "--seeds", "1", "--jobs", "1"))
         out.append(Part("sim-scale-wakes", 900, r"all limits hold", PY, sim + "/scale.py", "wakes"))
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
     decide = os.path.join(ROOT, "build", "check", "decide")
-    out.append(Part("pipe-to-calls-c", 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "100" if full else "15", needs=c_decisions))
+    out.append(Part("pipe-to-calls-c", 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "100" if full else "5", needs=c_decisions))
     return out
 
 

@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from check_all import PY, Part, parts, run_all
+from check_all import PY, ROOT, Part, parts, run_all
 
 
 def python(code):
@@ -70,8 +70,13 @@ class Gate(unittest.TestCase):
         for full in (False, True):
             names = [p.name for p in parts(full)]
             self.assertEqual(len(names), len(set(names)))
-            for kind in ("history-checker", "sim-leaving", "planted-0", "planted-1", "model-table-proof", "model-deploy-planted", "pipe-to-calls-c"):
+            for kind in ("history-checker", "sim-leaving", "planted-0", "planted-1", "model-handover-planted", "pipe-to-calls-c"):
                 self.assertIn(kind, names)
+            for model in os.listdir(os.path.join(ROOT, "model")):
+                if os.path.exists(os.path.join(ROOT, "model", model, model + "_tests.blood")):
+                    found = {n for n in names if n.startswith("model-" + model)}
+                    self.assertTrue("model-" + model in found or {"model-%s-%s" % (model, x) for x in ("proof", "planted")} <= found
+                                    or model == "handover" and len(found) >= 6, (model, found))
         self.assertIn("model-handover-only-our-life", names)
 
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """A green result is worth nothing until a planted mistake turns it red. This gate fails if any planted mistake survives.
 
-  planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models] [--half 0|1] [--listed]
+  planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models] [--half 0|1] [--only-planted] [--listed]
 
 Each planted/NAME.json changes a few lines of the simulator or its decisions (`edits`) and names the rule that must break. The
 change is made in a copy. The unchanged copy must pass the same stories. With --models, every planted mistake written in the
-models must be listed in planted/models.txt and be found; --listed only compares the lists. --half does one half of the work. Mistakes of the checker are in history/test_check.py."""
+models must be listed in planted/models.txt and be found; --listed only compares the lists. --half does one half of the work.
+--only-planted leaves out the unchanged copy, for check.sh, which tells the unchanged stories in other parts. Mistakes of the checker are in history/test_check.py."""
 import argparse
 import concurrent.futures
 import glob
@@ -93,6 +94,7 @@ def main():
     p.add_argument("--seeds", type=int, default=60)
     p.add_argument("--models", action="store_true")
     p.add_argument("--half", type=int, choices=(0, 1))
+    p.add_argument("--only-planted", action="store_true")
     p.add_argument("--listed", action="store_true")
     a = p.parse_args()
     if a.listed:
@@ -104,8 +106,10 @@ def main():
     if a.half is not None:
         names, scenarios = names[a.half::2], SCENARIOS[a.half::2]
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in scenarios]
-        clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
+        clean = []
+        if not a.only_planted:
+            clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in scenarios]
+            clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
         for found, text in pool.map(lambda n: check(n, a.seeds), names):
             print(text, flush=True)
             bad += not found
