@@ -19,6 +19,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `deploy` | Two builds with two formats of saved calls, a rollback, images kept outside the actors, a copy of the actor made at any moment | See below |
 | `images` | Two machines, two actors, two images. New default, rollback, retiring and deleting the old image, a machine that was lost and comes back, a server program that only starts on its newest version | See "Many images" |
 | `tables` | One actor whose tables change with a deploy while a call of the old image is open; cancel, and "start again on new code" | See "Tables" |
+| `wake` | Rivet confirms a wake-up before its engine has it: one actor with up to two calls, its messages to the engine, a watcher that may be lost, replaced or late, repeated and late messages between the two | See "The wake-up is confirmed too early" |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -96,6 +97,30 @@ Nothing else depends on whether a saved call is a memory image or a frame made b
 2. To sleep: set the alarm to that time, wait until it is confirmed, then give the actor back. Until then accept nothing. If somebody asks meanwhile, first set the alarm back to "always".
 3. Alarm messages carry life and number. The newest counts, not the last to arrive.
 4. The engine must keep an alarm that has rung until the started server has set a new one (planted `GoneAfterRinging`). Whether Rivet does is not known.
+
+**The wake-up is confirmed too early** (`wake`, up to 33,801 states)
+
+A confirmed job is only in the actor's database. The engine hears of it by a message that dies with the server. The model strands a saved call after four steps: ask, set the job, save, stop. In all other models the alarm is confirmed when the *engine* has it.
+
+| Way | Does every accepted call end (A1)? |
+|---|---|
+| Today: save when the job is confirmed | No |
+| (a) The job is never removed, only moved to a long interval | No: nothing protects an actor's first job. For later calls yes, but up to one long interval late |
+| (b) Save only when the engine has acknowledged the alarm | **Yes** |
+| (c) Save only when a watcher has stored the actor's name | **Yes** |
+| (a) and (c): the watcher is told only of actors that no alarm of their own has started yet | **Yes**, up to one long interval late |
+
+Rules for (b): the acknowledgement must be that of the newest message; an older one says nothing (planted `OldAckCounts`).
+
+Rules for the watcher, each with a planted mistake:
+1. It says "stored" only after its own commit. A watcher that was replaced and still runs cannot commit, so it says nothing.
+2. It takes no actor until its own alarm has **started it once**. That is the only sign, without (b), that the engine has its alarm. From then on its job is never removed.
+3. **Every request to be stored gets a new number, also when the row is already there.** The first draft kept the number. Then a late "nothing is open" from before removed the new row. The model found it, after 22 steps.
+4. A reply counts only in the life of the actor that asked, and not after its number was given back.
+5. A visit removes nothing. Only the visited actor may say that nothing is open.
+6. With (a) and (c), an actor is no longer new when its own alarm has *started* it, not when its job is confirmed. And the watcher must visit it later than that alarm is due: a visit moves the job on, and the actor would stay new for ever (found in the simulator).
+
+*Taken from Rivet's source, not proved here:* the engine carries out an actor's messages in order, and repeats an alarm until the started actor has set the next one.
 
 ## Replaying recorded histories (C12)
 

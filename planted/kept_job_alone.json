@@ -1,0 +1,16 @@
+{
+ "what": "The job is kept for ever, and nothing protects the first job of an actor.",
+ "breaks": "A1",
+ "scenario": "waking",
+ "edits": [
+  {
+   "file": "sim/wake.py",
+   "old": [
+    "GOOD = [w for name, w in WAYS.items() if name[0] in \"bc\" or \" and c\" in name]"
+   ],
+   "new": [
+    "GOOD = [WAYS[\"a: the job is kept\"]]"
+   ]
+  }
+ ]
+}

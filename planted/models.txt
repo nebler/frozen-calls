@@ -81,3 +81,15 @@ tables LateWakeCommits
 tables StartsAgainTwice
 tables StartsFinishedAgain
 tables StartsAgainInTwoCommits
+wake ConfirmedIsEnough
+wake KeptJobAlone
+wake OldAckCounts
+wake WatcherTrustsItsFirstJob
+wake WatcherRepliesBeforeItsCommit
+wake VisitRemovesTheRow
+wake RemovalWithoutNumber
+wake OldReplyCounts
+wake SavesBeforeTheWatcherKnows
+wake KnownWhenConfirmed
+wake SameNumberAgain
+wake ReplyToAnotherLife
