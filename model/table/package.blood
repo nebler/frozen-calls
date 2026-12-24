@@ -1,0 +1,2 @@
+/// Model 2: the table of calls. Numbers chosen by callers, kept answers, fetching later, two calls at once, retention, cancel.
+Package { name: "table", caps: [], deps: [Dep { name: "verify" }] }

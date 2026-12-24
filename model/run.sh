@@ -1,11 +1,20 @@
 #!/bin/bash
 # Checks every model in every order of events, and every planted mistake. One command:
-#   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.19> model/run.sh [model...]
+#   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.19> model/run.sh [part...]
+# A part is MODEL, MODEL:proofs or MODEL:planted. Two parts run at the same time (JOBS=1 for one).
+# WRAP=<command> puts a command in front of every part, for a machine with a job limiter.
 # Without BLOOD_VERIFY it uses model/pkg/verify, or the copy that setup.sh leaves in build/.
-set -euo pipefail
-cd "$(dirname "$0")"
+set -uo pipefail
+cd "$(dirname "$0")"; here=$PWD
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS="${BLOOD_JOBS:-2}" BLOOD_NO_VERDICT_CACHE=1
 ulimit -c 0
+if [ "${1:-}" = --part ]; then
+    # Parts have stores of their own, so that they do not wait for each other.
+    m=${2%%:*} kind=${2#*:}
+    case $kind in planted) set -- -k "planted:" ;; proofs) set -- -k "proof:" ;; *) set -- ;; esac
+    exec /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
+        blood --db ".blood/$m-$kind" test "$m/${m}_tests.blood" "$@" --show-output
+fi
 if [ ! -e pkg/verify ]; then
     from="${BLOOD_VERIFY:-../build/inside/pkg/verify}"
     [ -f "$from/package.blood" ] || { echo "no verify package at $from; set BLOOD_VERIFY" >&2; exit 2; }
@@ -13,8 +22,10 @@ if [ ! -e pkg/verify ]; then
     cp -R "$from" pkg/verify
 fi
 echo "blood: $(blood --version)"
-[ $# -gt 0 ] || set -- first
-for m in "$@"; do
-    echo "== model $m"
-    /usr/bin/env time -f "$m: %es wall, %MkB peak" blood test "$m/${m}_tests.blood" --show-output 2>&1 || exit 1
-done
+[ $# -gt 0 ] || set -- first:proofs first:planted table:proofs table:planted
+mkdir -p .blood
+printf '%s\n' "$@" | xargs -P "${JOBS:-2}" -I{} bash -c '
+    if '"${WRAP:-}"' "$1/run.sh" --part "$2" >"$1/.blood/$2.log" 2>&1; then r=ok; else r=FAILED; fi
+    [ $r = ok ] || cut -c1-300 "$1/.blood/$2.log"
+    grep -E "^[a-z]+/.*blood:[0-9]+: |executed=|wall," "$1/.blood/$2.log" | sed "s/^[^ ]*blood:[0-9]*: /  /"
+    echo "$r $2"; [ $r = ok ]' _ "$here" {}

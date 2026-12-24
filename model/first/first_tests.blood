@@ -149,7 +149,7 @@ impl verify.Temporal<State, Act, Pred, Law> for Call {
 priv fn size(p: verify.Proof<Act>) -> str {
     match p { .Proved { stats: .Graph { states, edges, depth, .. } } => "proved: $states states, $edges steps, longest story $depth", _ => "not proved" }
 }
-test "every order of events keeps the promises, and an accepted call ends" {
+test "proof: every order of events keeps the promises, and an accepted call ends" {
     let sp = verify.spec<Call, State, Act>(Call { bug: .None })
     let space = sp.try_explore(.{ name: "call", deadlock: true, max_states: .Some(5_000_000) })
     dbg(size(space.verdict))
