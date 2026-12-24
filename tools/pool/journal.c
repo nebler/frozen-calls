@@ -53,6 +53,11 @@ static const char *SETUP[] = {
     "INSERT INTO _journal (event, life, server, build, ms) SELECT 'woke', COALESCE(MAX(life), 0) + 1, ?, ?, " NOW " FROM _journal RETURNING life",
     "SELECT row, MAX(number), MAX(step) FROM _journal WHERE row IN (SELECT id FROM _frozen) GROUP BY row",
 };
+#ifdef NUMBERS // after which of the server's own statements all its tables are there
+#define LAST_TABLE "CREATE INDEX IF NOT EXISTS _calls_kept"
+#else
+#define LAST_TABLE "CREATE TABLE IF NOT EXISTS _frozen ("
+#endif
 enum { LAST = sizeof SETUP / sizeof *SETUP - 1 };
 struct actor { uint64_t h; char id[100]; int64_t life; int open, gone, empty; struct actor *next; }; // open: commits on their way
 struct call { uint64_t k; struct actor *a; char number[80], value[600], table[40]; int64_t row; int op; uint64_t tx; struct call *next; }; // a request on its way
@@ -156,7 +161,7 @@ static struct numbered *numbered(uint64_t k, uint64_t tx) {
     return s;
 }
 static struct numbered *step_new(struct actor *a, rk_str q, const rk_sql_value *v, uint64_t k) { // 0: not a commit of such a call
-    int accept = starts(q, "INSERT INTO _calls");
+    int accept = starts(q, "INSERT INTO _calls") || starts(q, "INSERT OR REPLACE INTO _calls"); // the second: a planted fault
     if (!accept && !starts(q, "UPDATE _calls SET state = ?")) return 0;
     struct numbered *s = calloc(1, sizeof *s);
     s->k = k, s->a = a, s->accept = accept, s->next = steps, steps = s;
@@ -215,7 +220,7 @@ rk_status j_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_value *v, size_
         o->r = row_of(v[0].integer, a);
         rk_sql_execute(rt, ctx, S("SELECT MAX(step) FROM _journal WHERE row = ?"), v, 1, (uint64_t)o, 0);
         call_of(k)->op = NOTHING;
-    } else if (starts(q, "CREATE TABLE IF NOT EXISTS _frozen (")) {
+    } else if (starts(q, LAST_TABLE)) {
         struct own *o = own(SET_UP, a);
         o->at = -1, o->k = k, k = (uint64_t)o;
     } else if (k) call_of(k)->op = NOTHING;
@@ -246,6 +251,7 @@ rk_status j_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value *v, siz
         return rk_sql_tx_execute(rt, tx, q, v, n, k, e);
     }
     struct call *c = call_of(k);
+    if (c->tx != tx) c->a = 0; // the transaction was begun under another name; what is here is of a request long gone
     c->tx = tx;
     if (starts(q, "INSERT INTO _frozen")) c->op = SAVE, c->row = v[0].integer;
     else {
