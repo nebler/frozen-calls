@@ -5,13 +5,12 @@ usage: judge.py NOTES.jsonl...              the verdicts; exits with 1 unless al
        judge.py --planted NOTES.jsonl...    damages each history in many ways and demands that the shared checker notices
 
 KNOWN are the complaints that today's runner earns in every run. They are counted and shown, never hidden, and they end when
-the runner has call numbers and keeps outcomes."""
+the runner keeps the outcomes of calls that succeeded."""
 import collections, copy, sys
 import export
 import check    # history/check.py; export.py put its folder on the path
 
-KNOWN = {("A2", "the kept outcome is not the committed one: None"): "outcomes are not kept",
-         ("A5", "the reply left before this server knew that the outcome was committed"): "the answer leaves before the end is stored"}
+KNOWN = {("A2", "the kept outcome is not the committed one: None"): "the outcome of a call that succeeded is not kept"}
 
 
 def only_here(raw):
@@ -32,7 +31,12 @@ def only_here(raw):
         if l["event"] == "job_removed": gone.discard(at)
         met += l["event"] == "accepting" and at in gone
     if not met and any(l["event"] == "plan" and l.get("removing") for l in raw): void.append("never reached: an order that arrives while the job is being removed")
-    # the guard must be gone at the end, when no saved call is left
+    # "not saved" has to be true
+    for l in raw:
+        if l["event"] == "heard" and not l["ok"] and isinstance(l["value"], dict) and l["value"].get("code") == "not_saved":
+            if any(j[3] == l["call"] for f in raw if f["event"] == "final" for j in f["tables"]["journal"]):
+                bad.append(("L3", l["call"], "the caller heard that nothing was written, and something was", []))
+    # the repeating job must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:
         if l["event"] == "final" and l["tables"].get("jobs") and not l["tables"]["frozen"]:
@@ -54,7 +58,7 @@ def verdict(path):
 
 
 def split(v, strict=()):
-    gap = lambda b: (b[0], b[2]) in KNOWN and b[0] not in strict
+    gap = lambda b: (b[0], b[2]) in KNOWN and b[0] not in strict and not any(l.get("fault") for l in b[3])
     return [b for b in v.broken if not gap(b)], collections.Counter(KNOWN[b[0], b[2]] for b in v.broken if gap(b))
 
 
