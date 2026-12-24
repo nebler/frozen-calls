@@ -15,6 +15,9 @@ struct actor {
     struct type *t;
     struct owner owner;
     int calls, ended, stopping;
+    int resting; // calls that only wait, and are saved as they are
+    int busy;    // this actor is being worked on: it may not go away yet
+    u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
     int waiting;                           // a saved call that this build cannot continue, but another can
     long bytes;                            // of its frozen calls
@@ -34,6 +37,7 @@ struct call {
     u wake; // when to take it from the heap: `due`, or the next try after a failure of the storage
     enum place at;
     int failures, saved, failed; // failed: `pend` holds an error as its outcome, not an answer
+    int resting;                 // counted in its actor's `resting`
     int sent, queued, again, dead,
         held; // sent: a request is on its way. again: taken from the heap, it sends once more
     // held: read from its row, continued when its actor has started
@@ -43,7 +47,8 @@ struct call {
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
 struct counters {
-    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, refused, saves, saved_bytes;
+    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, refused, saves,
+        saved_bytes;
 };
 extern struct counters count;
 extern rk_runtime *rt;

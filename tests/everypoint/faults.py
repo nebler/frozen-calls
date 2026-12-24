@@ -159,7 +159,7 @@ def saved_calls_belong_to_one_actor(a):
 @test
 def a_saved_call_has_a_wake_up(a):
     # Whenever the server stops, saved calls have a job that wakes their actor. An actor with none loses it.
-    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 60000, "_frozen")]
+    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 15000, "_frozen")]
     def every_moment(name, calls):
         kill = saved = 0
         while True:
@@ -413,6 +413,49 @@ def an_actor_that_ends_while_it_starts(a):
     for n in range(1, 40):
         a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(END=n, FROZEN_PAGE=1); wrong += after_a_fault(a, code, f"end at {n} of a start")
     return wrong
+
+
+def left(a):
+    """How long the server took to leave, in ms, and what it did wrong while leaving."""
+    ms = [int(l.split()[1]) for l in a.log if l.startswith("left")]
+    return ms[0] if ms else None, [l for l in a.log if l.split()[0] in ("early", "cut", "after_end", "unanswered")]
+
+
+@test
+def a_server_that_leaves_strands_nothing(a):
+    # It is told to stop at every moment. It ends only when Rivet says that its actor has left, the actor leaves only
+    # when the storage owes it no answer, every caller hears something true, and the next server finishes the rest.
+    wrong = []; handed = 0; a.run(CALLS)
+    for n in range(1, a.moments() + 1):
+        a.clean(); code = a.run(CALLS, LEAVE=n); ms, bad = left(a); where = f"told to stop at {n}"; handed += sum("wall.unknown" in h for h in a.heard)
+        if ms is None or ms > 200 or bad: wrong.append(f"{where}: exit {code}, left after {ms} ms, {bad}")
+        wrong += after_a_fault(a, code, where)
+    return wrong + ([] if handed else ["no call was ever handed on"])
+
+
+@test
+def a_call_that_waits_does_not_hold_its_actor(a):
+    # One call waits for 20 s, another is still busy for up to 270 ms. Both are done, or saved and told so.
+    wrong = []
+    def check(name, calls, moment, heard, most, log, **env):
+        a.clean(); code = a.run(calls, image="probe", LEAVE=moment, **env); ms, bad = left(a)
+        if code or ms is None or ms > most or bad or a.heard != heard: wrong.append(f"{name}: exit {code}, left after {ms} ms, {bad}, heard {a.heard}")
+        a.run(image="probe"); got = sorted(w for w, in a.rows("SELECT what FROM log"))
+        if got != log or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{name}: then {got}")
+    # The moment from which on it waits: saved, and long before its next statement.
+    waits = next(k for k in range(1, 60) if a.clean() or a.run("wait:20000", image="probe", KILL=k) == 137 and a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen WHERE due > 0"))
+    unknown = "error 20000 wall.unknown"
+    check("one that waits", "wait:20000", waits, [unknown], 50, ["after", "before"])
+    both = ["after", "before", "clock ok", "clock ok", "clock ok"]
+    check("beside one that finishes", "wait:20000,clock:90", waits, ["ok 90", unknown], 400, both)
+    check("beside one that takes too long", "wait:20000,clock:90", waits, ["error 90 wall.unknown", unknown], 150, both, FROZEN_FINISH_MS=50)
+    return wrong
+
+
+@test
+def a_server_ends_without_rivet(a):
+    code = a.run("order:a", LEAVE=20, DEAF=1); wrong = [] if code == 1 and "ends itself" in a.err else [f"exit {code}: {a.err[-200:]}"]
+    return wrong + after_a_fault(a, 0, "ended by itself")
 
 
 @test

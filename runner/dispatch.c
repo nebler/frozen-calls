@@ -65,6 +65,34 @@ static void wait_until(struct call *k, u when, int again) {
     frozen(k, 1);
     later(k);
 }
+// The call waits for its time, and its row says all about it.
+static void rest(struct call *k) {
+    rests(k, 1);
+    wait_until(k, k->due, 0);
+}
+// The actor has to leave this server. Its calls go on wherever it starts next, from their rows.
+static void hand_on(struct call *k) {
+    count.handed_on++;
+    tell_error(k, S("wall"), S("unknown"), S("this server is stopping: the call goes on on another one"));
+    drop(k);
+}
+// Calls that are not done in time are handed on between two steps, when the storage owes them no answer.
+static int too_late(struct call *k) {
+    if (!k->a->leaving || now() - k->a->leaving < set.finish_ns || !k->saved || k->sent || k->tx)
+        return 0;
+    hand_on(k);
+    return 1;
+}
+// After any work on an actor. When it has to leave and all its calls only wait, nothing is gained by staying.
+static void settled(struct actor *a) {
+    if (a->leaving && a->resting == a->calls)
+        for (struct call *k = a->all, *n; k; k = n) {
+            n = k->sister;
+            hand_on(k);
+        }
+    a->busy--;
+    actor_gone(a);
+}
 // A clock for one call that never goes back, wherever the call goes on. Between servers it is as good as their times of
 // day; on one server it follows the clock that nobody sets.
 static u own_clock(struct call *k) {
@@ -131,6 +159,7 @@ static enum served serve(struct call *k) {
 static void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     frozen(k, 0);
+    rests(k, 0);
     for (int asked = 1;; asked++) {
         u t = now();
         wall_step(&k->c, in, n);
@@ -199,6 +228,8 @@ static void migrate(struct call *k) {
     }
 }
 static void answer(struct call *k) {
+    if (too_late(k))
+        return;
     struct buf b = k->pend; // `pend` is used again before the computer has read all of this
     k->pend = (struct buf){0};
     go(k, b.p, b.n);
@@ -208,7 +239,7 @@ static void go_on(struct call *k) {
     if (k->pend.n)
         answer(k);
     else
-        wait_until(k, k->due, 0);
+        rest(k);
 }
 // One page of saved calls. They are held until all pages are there and the actor has started. Returns 1 at the last.
 static int hold_page(struct actor *a, const rk_sql_result *q) {
@@ -275,7 +306,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         answer(k);
         return;
     case DO_SLEEP:
-        wait_until(k, k->due, 0);
+        rest(k);
         return;
     case DO_CONTINUE:
         go_on(k);
@@ -368,13 +399,10 @@ static void woken(struct actor *a, const rk_completion *c) {
     a->wake_up = LEAVING;
     submit(newcall(a, 0), AT_NO_WAKE_UP);
 }
-void event(const rk_completion *c) {
-    struct actor *a = c->actor ? *find(c->actor) : 0;
+static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
-        struct call *k = (void *)c->user_data;
-        if (!k)
-            return;
-        completed(k, c);
+        if (c->user_data)
+            completed((void *)c->user_data, c);
         return;
     }
     if (c->kind == RK_EV_ACTOR_STARTING) {
@@ -442,46 +470,70 @@ void event(const rk_completion *c) {
             rk_reply_unit(rt, c->reply, 0);
         return;
     }
+    if (c->kind == RK_EV_ACTOR_ABORTED && a) { // it has to leave: Rivet waits a while for its calls, then cuts them off
+        a->leaving = now();
+        return;
+    }
     if (c->kind == RK_EV_ACTOR_ENDED && a) { // its calls stop here; what is saved may go on elsewhere
         a->ended = 1;
-        a->calls++; // keeps `a` until the last one is let go
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
             drop(k);
         }
-        a->calls--;
-        actor_gone(a);
         return;
     }
     if (c->kind == RK_EV_REGISTRY) {
         rk_registry_event e = c->payload ? ((const rk_ev_registry *)c->payload)->event : RK_REGISTRY_SERVE_ENDED;
         if (e == RK_REGISTRY_READY)
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
-        if (e == RK_REGISTRY_SERVE_ENDED || e == RK_REGISTRY_SHUTDOWN_DONE)
+        if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to
+            fprintf(stderr, "one: ended; %llu calls handed on\n", count.handed_on);
             _exit(0);
+        }
         return;
     }
     if (c->reply)
         rk_reply_unit(rt, c->reply, 0);
 }
+void event(const rk_completion *c) {
+    struct call *k = c->kind == RK_EV_OP_COMPLETE ? (void *)c->user_data : 0;
+    struct actor *a = k ? k->a : c->actor ? *find(c->actor) : 0;
+    if (a)
+        a->busy++;
+    handle(c, a);
+    if (a)
+        settled(a);
+}
+static void run_due(struct call *k) {
+    if (k->again) {
+        if (!too_late(k))
+            submit(k, k->at);
+        return;
+    }
+    ans.n = 0;
+    num(&ans, 0);
+    go(k, ans.p, ans.n);
+}
+static void run_ready(struct call *k) {
+    if (k->dead)
+        drop(k);
+    else if (k->c.state != W_PREEMPTED)
+        answer(k);
+    else if (!too_late(k))
+        go(k, 0, 0);
+}
 void run_some(void) {
     u t = wallclock();
     struct call *k;
+    struct actor *a;
     for (int i = 0; i < 64 && (k = due(t)); i++) {
-        if (k->again) {
-            submit(k, k->at);
-            continue;
-        }
-        ans.n = 0;
-        num(&ans, 0);
-        go(k, ans.p, ans.n);
+        (a = k->a)->busy++;
+        run_due(k);
+        settled(a);
     }
     if ((k = next_ready())) {
-        if (k->dead)
-            drop(k);
-        else if (k->c.state == W_PREEMPTED)
-            go(k, 0, 0);
-        else
-            answer(k);
+        (a = k->a)->busy++;
+        run_ready(k);
+        settled(a);
     }
 }

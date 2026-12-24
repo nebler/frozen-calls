@@ -96,12 +96,18 @@ int main(int argc, char **argv) {
     }
     OK(rk_registry_serve(rt, reg, 0, 0, 0));
     OK(rk_registry_wait_ready(rt, reg, 0, 0));
-    u told = now(), last = 0;
+    u told = now(), last = 0, since = 0;
     int asked = 0;
     for (;;) {
         if ((stopping || processes_alone()) && !asked) {
             asked = 1;
+            since = now();
             rk_registry_shutdown(rt, reg, 0, 0);
+        }
+        // Normally Rivet says when all actors have left, and the server ends there (dispatch.c).
+        if (asked && now() - since > set.leave_ns) {
+            fprintf(stderr, "one: Rivet does not end this server; it ends itself, and what is saved stays\n");
+            _exit(1);
         }
         rk_completion b[256];
         size_t n = 0;
