@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# run.sh [lies [NAME...] | kept ROWS_DIR]: the conformance suite against this system's wall. PRETEND=1 on Linux: the Mac's wall on a pretend
+# hypervisor. `lies`: against a wall that lies about one thing at a time; every lie must be noticed.
+# RUNNER: where kernel.c, boot.S and link.ld are (default: runner/). KEEP=DIR keeps the guest program there.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+R=${RUNNER:-runner}; S=tests/conformance/suite; OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
+FREE="--target=aarch64-none-elf -O2 -ffreestanding -fno-stack-protector -w"
+for f in $R/kernel.c $R/boot.S $S/guest.c $S/regs.S; do clang $FREE -c $f -o "$OUT/$(basename $f).o"; done
+ld.lld --build-id=none -T $R/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=0x40000 "$OUT"/{boot.S,kernel.c,guest.c,regs.S}.o -o "$OUT/guest.elf"
+[ -z "${KEEP:-}" ] || cp "$OUT/guest.elf" "$KEEP/"
+CC="clang -std=gnu11 -O2 -Wall -Wextra -D_GNU_SOURCE"; W=runner/walls
+COMMON="$S/suite.c $W/core.c $W/image.c $W/row.c $W/sha256.c"
+sign() { :; }
+case ${PRETEND:+pretend-}$(uname -s)-$(uname -m) in
+Linux-aarch64) M=$W/process.c; L=-pthread ;;
+pretend-Linux-aarch64) M=$W/apple.c; L="tests/conformance/pretend-apple/pretend.c -Itests/conformance/pretend-apple -pthread" ;;
+Darwin-arm64) M=$W/apple.c; L="-framework Hypervisor"; sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; } ;;
+*) echo "no wall for this system"; exit 1 ;;
+esac
+if [ "${1:-}" != lies ]; then # with `kept`: continue the rows that were saved long ago, with the program kept beside them
+    $CC $COMMON $M $L -o "$OUT/suite"; sign "$OUT/suite"
+    if [ "${1:-}" = kept ] || [ "${1:-}" = keep ]; then "$OUT/suite" "$2/guest.elf" "$1" "$2"; else "$OUT/suite" "$OUT/guest.elf"; fi
+    exit
+fi
+$CC -Dmachine=real_machine ${L##*.c} -c $M -o "$OUT/real.o" 2>/dev/null || $CC -Dmachine=real_machine -Itests/conformance/pretend-apple -c $M -o "$OUT/real.o"
+$CC $COMMON $S/liar.c "$OUT/real.o" $L -o "$OUT/suite"; sign "$OUT/suite"
+bad=0
+"$OUT/suite" "$OUT/guest.elf" > "$OUT/log" || { echo "FAIL: without a lie"; cat "$OUT/log"; exit 1; }
+shift
+[ $# -gt 0 ] || set -- x28 v9 v31-high fpcr flags thread memory leftover no-turns door fault-is-done fault-is-host free-computing wrong-unit asks-for-done answer deaf
+for lie in "$@"; do
+    if LIE=$lie "$OUT/suite" "$OUT/guest.elf" > "$OUT/log" 2>&1; then echo "FAIL: nobody noticed the lie $lie"; bad=1
+    else echo "ok   lie $lie noticed by $(grep -c ^FAIL "$OUT/log"): $(grep ^FAIL "$OUT/log" | head -2 | cut -c6-60 | tr '\n' ',')"; [ -z "${SHOW:-}" ] || cat "$OUT/log"; fi
+done
+exit $bad

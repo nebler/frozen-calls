@@ -1,0 +1,174 @@
+// The small guests of the conformance suite: one program with the runner's own boot.S, kernel.c and link.ld, in which the
+// input chooses what happens. No library, no Blood.
+#include "cases.h"
+typedef unsigned long u;
+enum { BOX = 65536 - 64 };
+extern volatile struct { u len, trap, used, pad[5]; char box[BOX]; } mail;
+extern char __rw[], __ram_end[], __stack_low[], __stack_top[], _start[];
+u wall_door(const char *, u);
+void wall_take(char *, u);
+void *malloc(u);
+void _exit(int);
+int raise(int);
+u regs_turn(u rounds), regs_ask(void);
+__attribute__((noreturn)) void lost_stack(void), jump_to(u);
+static int trap;
+int blood_cdylib_last_trap(void) { return trap; }
+static u in_data = 0x1234567812345678, in_bss[64];
+static u ask(u v) {
+    u a = 0;
+    wall_door((char *)&v, 8);
+    wall_take((char *)&a, 8);
+    return a;
+}
+static char pattern(u i, u seed) { return i * 167 + seed + (i >> 8); }
+static u hash(const volatile char *p, u n) {
+    u h = 14695981039346656037ul;
+    for (u i = 0; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ul;
+    return h;
+}
+static __attribute__((noinline)) u recurse(volatile u *p) {
+    volatile u a[32];
+    a[0] = *p + 1;
+    return recurse(a) + a[31];
+}
+static __attribute__((noinline)) u deep(u n) {
+    volatile u a[8];
+    for (int i = 0; i < 8; i++) a[i] = n * 1000 + i;
+    u bad = n ? deep(n - 1) : ask(1) != 2;
+    for (int i = 0; i < 8; i++) bad += a[i] != n * 1000 + i;
+    return bad;
+}
+static u clock(void) {
+    u v;
+    __asm__ volatile("isb; mrs %0,cntvct_el0" : "=r"(v));
+    return v;
+}
+#define DOOR(n) __asm__ volatile("hvc #" #n ::: "memory")
+u cell_call(const char *in, u n, char *out, u cap) {
+    u r = 0, arg = n >= 16 ? *(const u *)(in + 8) : 0;
+    switch (n ? *in : 0) {
+    case G_ECHO:
+        for (u i = 0; i < n; i++) out[i] = in[i];
+        return n;
+    case G_ASK: // arg questions; each answer is part of the next question
+        r = arg;
+        for (u i = 0; i < arg; i++) r = ask(r * 31 + i) + i;
+        break;
+    case G_ASK_LOOP: // a question, some computing, a question
+        r = ask(1);
+        for (u i = 0; i < arg; i++) __asm__ volatile("add %0,%0,%1" : "+r"(r) : "r"(i));
+        r += ask(2);
+        break;
+    case G_EMPTY_ASK:
+        r = wall_door(in, 0);
+        break;
+    case G_BIG_ASK: { // the largest question; the answer must be the largest too
+        char *b = malloc(BOX);
+        for (u i = 0; i < BOX; i++) b[i] = pattern(i, 5);
+        r = wall_door(b, BOX);
+        wall_take(b, BOX);
+        r = r == BOX ? hash(b, BOX) : r;
+        break;
+    }
+    case G_BIG_RESULT:
+        for (u i = 0; i < cap; i++) out[i] = pattern(i, 9);
+        return cap;
+    case G_LONG_ASK:
+        mail.len = arg;
+        DOOR(2);
+        break;
+    case G_LONG_RESULT:
+        return arg;
+    case G_TRAP:
+        trap = arg;
+        break;
+    case G_LEAVE:
+        arg ? (void)raise(6) : _exit(3);
+        break;
+    case G_DOOR0: DOOR(0); break;
+    case G_DOOR_READY: DOOR(1); break;
+    case G_DOOR5: DOOR(5); break;
+    case G_DOOR_LAST: DOOR(65535); break;
+    case G_LOOP:
+        for (;;) __asm__ volatile("");
+    case G_REGS_TURN: r = regs_turn(arg); break;
+    case G_REGS_ASK: r = regs_ask() + regs_ask(); break;
+    case G_READ: r = *(volatile unsigned char *)arg; break;
+    case G_WRITE: *(volatile unsigned char *)arg = 1; break;
+    case G_JUMP: jump_to(arg);
+    case G_BAD_INSN: __asm__ volatile("udf #0"); break;
+    case G_BREAK: __asm__ volatile("brk #1"); break;
+    case G_SYSCALL: { // a system call of Linux and macOS alike: number in x8 and x16
+        register u x0 __asm__("x0") = 1, x1 __asm__("x1") = (u)in, x2 __asm__("x2") = 1, x8 __asm__("x8") = arg, x16 __asm__("x16") = arg;
+        __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8), "r"(x16) : "memory");
+        r = x0;
+        break;
+    }
+    case G_SECURE_CALL: __asm__ volatile("smc #0" ::: "x0", "x1", "x2", "x3"); break;
+    case G_RECURSE: r = recurse(&arg); break;
+    case G_LOST_STACK: lost_stack();
+    case G_DIRTY: { // writes into everything it owns that this function does not stand on
+        volatile char *p = (volatile char *)__rw + 65536;
+        char *sp = __builtin_frame_address(0);
+        in_data = 99;
+        for (u i = 0; i < 64; i++) in_bss[i] = ~0ul;
+        for (p = __stack_low; p < sp - 4096; p++) *p = 0xa5;
+        for (p = __stack_top; p < __ram_end; p++) *p = 0x5a;
+        if (arg) *(volatile char *)8 = 1;
+        break;
+    }
+    case G_SUM: // everything a call can see when it starts, but the part of the stack in use and its own input
+        r = hash((char *)__rw + 65536, __stack_top - 8192 - (__rw + 65536)) ^ hash(__stack_top + 4096, __ram_end - __stack_top - 4096) ^ in_data ^ in_bss[7];
+        break;
+    case G_HEAP: // more memory than there is: null, and no harm
+        while (malloc(1000)) r++;
+        r = r > 0 && r * 1000 < (u)(__ram_end - __stack_top) && !malloc(1 << 30) && !malloc(~0ul - 64);
+        break;
+    case G_CLOCK: {
+        u a = clock(), b, c;
+        ask(1);
+        b = clock();
+        for (volatile int i = 0; i < 1000; i++) {}
+        c = clock();
+        r = a <= b && b < c;
+        break;
+    }
+    case G_UNALIGNED: {
+        static char s[32];
+        for (int i = 0; i < 32; i++) s[i] = i;
+        __asm__ volatile("ldr %0,[%1]" : "=r"(r) : "r"(s + 1));
+        break;
+    }
+    case G_DEEP_ASK: r = deep(arg); break;
+    case G_WHERE: {
+        u w[] = {(u)_start, (u)__rw, (u)__ram_end, (u)&in_data};
+        for (u i = 0; i < sizeof w; i++) out[i] = ((char *)w)[i];
+        return sizeof w;
+    }
+    case G_FILL_AND_ASK: { // all memory a program can get holds a value over a question
+        u n = 0, *b[600], k = 63;
+        for (; n < 600 && (b[n] = malloc(k * 8)); n++)
+            for (u i = 0; i < k; i++) b[n][i] = arg + n * k + i;
+        ask(n);
+        r = n;
+        for (u j = 0; j < n; j++)
+            for (u i = 0; i < k; i++) if (b[j][i] != arg + j * k + i) r = 0;
+        break;
+    }
+    case G_WRITE_AND_ASK: // memory written before a question is there after it, in data, bss, stack and heap
+    {
+        volatile u onstack[4] = {arg, arg + 1, arg + 2, arg + 3};
+        volatile u *h = malloc(4096);
+        in_data = arg;
+        in_bss[63] = arg * 3;
+        for (int i = 0; i < 512; i++) h[i] = arg + i;
+        ask(arg);
+        r = in_data == arg && in_bss[63] == arg * 3 && onstack[3] == arg + 3;
+        for (int i = 0; i < 512; i++) r &= h[i] == arg + i;
+        break;
+    }
+    }
+    *(u *)out = r;
+    return 8;
+}
