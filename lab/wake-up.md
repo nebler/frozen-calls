@@ -2,6 +2,10 @@
 
 Rivet starts an actor when somebody asks it something, when an alarm is due, or when its server leaves in good order. It does not start an actor again because its server died. So a saved call on a dead server stays saved, and nothing happens, until somebody asks. The runner must leave an alarm behind. This page says how. Everything marked *ran* was run in this lab with the scenario named; the rest was read in Rivet's source (commit `cfa0e60`).
 
+## What the server has now
+
+The split server has such a job of its own: `FROZEN_WAKE_MS`, 60 s unless set. It differs from this page in two ways. It sets the job at every start of an actor, not before the first save; and it removes it at the job's next beat, not when the last call ends. So it needs no count of the saved calls, and an actor that was used is started once more for nothing. The scenarios named here now test that job; `LAB_OWN_WAKE` switches it off or plants the two mistakes. What it did: [RESULTS.md](../tests/real/RESULTS.md), section 0. The rest of this page is the design as it was first tried in the lab.
+
 ## The rule
 
 > **While an actor has a saved call, or is about to save one, it has a confirmed repeating job. When the last saved call is gone, the job goes.**
