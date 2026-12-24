@@ -1,0 +1,27 @@
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "settings.h"
+struct settings set;
+static u number(const char *name, u usual, u least, u most) {
+    const char *s = getenv(name);
+    if (!s)
+        return usual;
+    char *end;
+    errno = 0;
+    u v = strtoull(s, &end, 10);
+    if (*s < '0' || *s > '9' || *end || errno || v < least || v > most) {
+        fprintf(stderr, "%s has to be a number from %llu to %llu\n", name, least, most);
+        exit(1);
+    }
+    return v;
+}
+void settings_read(void) {
+    set.cpu_ns = number("FROZEN_CPU_MS", 1000, 1, MOST_CPU_NS / 1000000) * 1000000;
+    set.turn_ns = number("FROZEN_TURN_US", 5000, 100, 1000000) * 1000;
+    set.max_wait_ns = number("FROZEN_MAX_WAIT_MS", 3600000, 1, 10ull * 365 * 86400000) * 1000000;
+    set.actor_calls = number("FROZEN_ACTOR_CALLS", 10000, 1, 100000000);
+    set.actor_bytes = number("FROZEN_ACTOR_BYTES", 256ull << 20, 1, 1ull << 40);
+    set.wake_ms = number("FROZEN_WAKE_MS", 60000, 5000, 86400000); // 5 s is the least that Rivet takes
+    set.page = number("FROZEN_PAGE", 500, 1, 100000);
+}

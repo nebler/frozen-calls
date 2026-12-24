@@ -91,12 +91,15 @@ size_t strlen(const char *p) {
 }
 static char *top;
 static u used;
+static void no_memory(void);
 static void *grab(size_t k, size_t al) {
     if (!top)
         top = __heap;
     char *r = (char *)(((u)top + al - 1) & ~(al - 1));
-    if (k > (u)(__ram_end - r) || r > __ram_end)
+    if (r > __ram_end || k > (u)(__ram_end - r)) {
+        no_memory();
         return 0;
+    }
     top = r + k;
     used = top - __heap;
     return r;
@@ -258,10 +261,19 @@ int blood_last_trap_msg(char *, size_t) __attribute__((weak));
 // hvc 1: ready for a call. hvc 2: a request is in the box, freeze me until the answer is there. hvc 3: done.
 enum { BOX = 65536 - 64 };
 struct mail {
-    u len, trap, used, pad[5];
+    u len, trap, used, no_memory, pad[4]; // no_memory: an allocation failed since the last request
     char box[BOX];
 };
 __attribute__((section(".mail"), used)) volatile struct mail mail;
+static void no_memory(void) {
+    mail.no_memory = 1;
+}
+static u put(u at, const char *p) {
+    u n = strlen(p);
+    memcpy((char *)mail.box + at, &n, 8);
+    memcpy((char *)mail.box + at + 8, p, n);
+    return at + 8 + n;
+}
 static __attribute__((noinline)) void wipe(void) {
     u sp;
     __asm__("mov %0,sp" : "=r"(sp));
@@ -269,27 +281,19 @@ static __attribute__((noinline)) void wipe(void) {
         if (*(volatile u *)p)
             *(volatile u *)p = 0;
 }
-// Leftovers in scratch registers would only make a frozen computer bigger.
-#define ZX                                                                                                             \
-    "mov x0,#0;mov x1,#0;mov x2,#0;mov x3,#0;mov x4,#0;mov x5,#0;mov x6,#0;mov x7,#0;mov x8,#0;mov x9,#0;mov "         \
-    "x10,#0;mov x11,#0;mov x12,#0;mov x13,#0;mov x14,#0;mov x15,#0;mov x16,#0;mov x17,#0;"
-#define ZV                                                                                                             \
-    "movi v0.2d,#0;movi v1.2d,#0;movi v2.2d,#0;movi v3.2d,#0;movi v4.2d,#0;movi v5.2d,#0;movi v6.2d,#0;movi "          \
-    "v7.2d,#0;movi v16.2d,#0;movi v17.2d,#0;movi v18.2d,#0;movi v19.2d,#0;movi v20.2d,#0;movi v21.2d,#0;movi "         \
-    "v22.2d,#0;movi v23.2d,#0;movi v24.2d,#0;movi v25.2d,#0;movi v26.2d,#0;movi v27.2d,#0;movi v28.2d,#0;movi "        \
-    "v29.2d,#0;movi v30.2d,#0;movi v31.2d,#0;"
-#define CL                                                                                                             \
-    "memory", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",    \
-        "x16", "x17", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", \
-        "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
+// Both put every register that a function must keep on the stack and leave with all registers zero (boot.S). So all there
+// is to a frozen computer is its memory, and it always continues at the same place.
+void wall_ready(void), wall_ask(void);
 u wall_door(const char *ask, size_t n) {
-    if (n > BOX)
-        return 0;
+    if (n > BOX) { // answered in here: the outside never sees it
+        *(volatile u *)mail.box = 1;
+        return mail.len = put(put(put(8, "wall"), "too_large"), "a request can have at most 65472 bytes");
+    }
     memcpy((char *)mail.box, ask, n);
     mail.len = n;
     mail.used = used;
     wipe();
-    __asm__ volatile(ZX ZV "hvc #2" ::: CL);
+    wall_ask();
     return mail.len;
 }
 void wall_take(char *out, size_t n) {
@@ -310,7 +314,7 @@ void kmain(void) {
         mail.len = 0;
     }
     wipe();
-    __asm__ volatile(ZX ZV "hvc #1" ::: CL);
+    wall_ready();
     u n = mail.len;
     char *in = malloc(n + 1);
     memcpy(in, (char *)mail.box, n);

@@ -1,0 +1,52 @@
+# The runner
+
+`server.files` lists what the server is made of. No file here depends on Rivet's library except through `rivetkit.h`.
+
+| File | What it does |
+|---|---|
+| `server.c` | reads the image and the settings, connects to Rivet, and turns the wheel. No decisions |
+| `dispatch.c` | Rivet's events, the computers' requests, and carrying out what `step.c` decides |
+| `step.c` | what a call does next after each answer or failure of the storage. No clock, input or output |
+| `store.c` | the SQL: saving a call, reading it back, recording how it ended |
+| `row.c` | a saved call as bytes, and the checks when it is read |
+| `owner.c` | which actor in which namespace this is, as Rivet says |
+| `life.c` | actors and calls in memory, from first to last |
+| `queue.c` | who runs next. Knows no clock |
+| `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
+| `clock.c`, `settings.c` | the two clocks; the limits |
+| `wall.c`, `kernel.c`, `boot.S`, `link.ld` | the computers |
+
+## Settings
+
+A value that is not a number in the allowed range stops the server at its start.
+
+| Name | Usual | What a call over it gets |
+|---|---|---|
+| `FROZEN_CPU_MS` | 1000 | `user.actor_crashed`. Counts over all servers the call runs on |
+| `FROZEN_TURN_US` | 5000 | others get their turn first |
+| `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
+| `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
+| `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
+| `FROZEN_WAKE_MS` | 60000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
+| `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
+
+The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
+
+## What a caller can hear from the runner
+
+| Error | Meaning |
+|---|---|
+| `wall.not_saved` | the storage failed, and nothing of this call was written |
+| `wall.unknown` | the storage does not answer. The call may still finish |
+| `wall.lost` | what was saved about the call is gone or damaged |
+| `wall.too_large` | input, answer or database answer over 65,472 bytes |
+
+## In the actor's database
+
+`_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`format`, `other_namespace`, `other_actor`, `other_build`) stays as it is. A damaged one ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. There is no checksum: damage that still makes a possible row goes unnoticed. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
+
+Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls. When it fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not.
+
+## Tests
+
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed).

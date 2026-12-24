@@ -1,7 +1,10 @@
+#pragma once
 #include <stddef.h>
 #include <stdint.h>
 typedef uint64_t u;
-enum { W_DOOR = 1, W_DONE = 2, W_CRASHED = 3, W_PREEMPTED = 4 };
+enum { W_DOOR = 1, W_DONE = 2, W_CRASHED = 3, W_PREEMPTED = 4, W_TOO_LARGE = 5 };
+enum { WHY_NO_MEMORY = 1 }; // `why` of a crash: the program asked for more memory than its computer has
+enum { WALL_BOX = 65536 - 64 }; // the most bytes that cross at once, in either direction
 struct chg {
     uint32_t i, v0, v1;
 } __attribute__((packed));
@@ -16,7 +19,10 @@ struct comp {
 };
 void wall_boot(const char *elf); // on the thread that will run the computers
 void wall_step(struct comp *, const char *in,
-               size_t n); // start (n bytes in) or continue it until it asks, ends, crashes or its turn is over
+               size_t n); // start (n bytes in) or continue it until it asks, ends, crashes, says more than fits or its turn is over
 void wall_drop(struct comp *);
+// Whether `n` changes that were read from outside can be continued: only words of the computer's own memory, none in the
+// box, in rising order. A computer in W_DOOR has no others: its registers lie in its memory. `changes` may lie anywhere.
+int wall_check(const void *changes, uint32_t n);
 u wall_private_bytes(void), wall_code_bytes(void);
 extern u wall_image, wall_slice_ns, wall_boot_ns, wall_heap_used;
