@@ -51,7 +51,7 @@ def check(name, seeds):
     with open(os.path.join(HERE, name + ".json")) as f:
         p = json.load(f)
     if p["scenario"] == "payload":
-        code, text = run_copy(p["edits"], ["2"], "test_payload.py")
+        code, text = run_copy(p["edits"], ["1"], "test_payload.py")
         found = code == 1 and text.endswith("differ")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
     if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
@@ -110,7 +110,7 @@ def main():
         clean = []
         if not a.only_planted:
             clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in scenarios]
-            clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
+            clean.append(pool.submit(run_copy, [], ["1"], "test_payload.py"))
         for found, text in pool.map(lambda n: check(n, a.seeds), names):
             print(text, flush=True)
             bad += not found

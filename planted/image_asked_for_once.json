@@ -6,7 +6,7 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "            self.after(self.w.limits[\"fetch\"], self.try_fetch, build)",
+    "            self.after(self.w.limits[\"fetch\"] * min(60, 2 ** self.fetching[build] // 2), self.try_fetch, build)",
     "            if self.fetching[build] % 5 == 0:"
    ],
    "new": [

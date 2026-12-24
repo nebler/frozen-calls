@@ -327,7 +327,7 @@ class Server:
         self.alive, self.leaving, self.paused_until, self.hung_at = True, None, 0, None
         self.skew = world.rng.randint(-world.limits["skew"], world.limits["skew"])
         self.actors, self.releases, self.serial, self.offset = {}, {}, 0, None
-        self.have, self.fetching = {world.build}, {}  # images on this machine; images that are being fetched, and how often that was tried
+        self.held, self.fetching = {world.build}, {}  # images on this machine; images that are being fetched, and how often that was tried
         self.beat()
 
     def wall(self):
@@ -376,9 +376,9 @@ class Server:
     def image(self, build):
         """The image a call of this build runs in, if this server can get it. Its own it has in memory."""
         if self.w.limits["fetch"]:
-            if build not in self.have:
+            if build not in self.held:
                 self.fetch(build)
-            return build if build in self.have else None
+            return build if build in self.held else None
         if self.w.releases:  # the server program is one thing, the image another: it runs whatever is kept
             return build if build in self.w.images else None
         return build if build == self.build or build in self.w.images else None
@@ -395,17 +395,21 @@ class Server:
             self.w.fetched += 1
             self.after(self.w.rng.randint(20, 500) * MS, self.fetched, build)
         else:
-            self.after(self.w.limits["fetch"], self.try_fetch, build)
+            self.after(self.w.limits["fetch"] * min(60, 2 ** self.fetching[build] // 2), self.try_fetch, build)
             if self.fetching[build] % 5 == 0:  # it does not come: whoever needs it may start somewhere else. The calls stay as they are
                 for actor, slot in list(self.actors.items()):
-                    if slot["mind"] and (build in slot["parked"].values() or build in slot["needs"]):
+                    if slot["mind"] and (build in slot["parked"].values() or any(build == b for b, _ in slot["needs"].values())):
                         self.w.given_back += 1
                         self.drop(actor)
 
     def fetched(self, build):
-        self.have.add(build)
+        self.held.add(build)
         self.fetching.pop(build, None)
         for actor, slot in list(self.actors.items()):
+            for (call, run), (b, row) in list(slot["needs"].items()):
+                if b == build:
+                    slot["needs"].pop((call, run))
+                    self.start_run(actor, slot, call, run, row)
             self.unpark(actor, slot)
 
     def unpark(self, actor, slot):
@@ -439,7 +443,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": set(), "calls": {}, "requests": {}}
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "calls": {}, "requests": {}}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -552,11 +556,11 @@ class Server:
     def start_run(self, actor, slot, call, run, row):
         if self.actors.get(actor) is not slot or (call, run) not in slot["runs"]:
             return
-        build = slot["calls"][call]["build"]
-        if self.w.limits["fetch"] and not self.image(build):  # the transaction gave this new call an image that is not here yet
-            slot["needs"].add(build)
-            return self.after(100 * MS, self.start_run, actor, slot, call, run, row)
-        slot["needs"].discard(build)
+        if self.w.limits["fetch"]:
+            build = slot["calls"][call]["build"]
+            if not self.image(build):  # the transaction gave this new call an image that is not here yet
+                slot["needs"][call, run] = build, row
+                return
         op = self.w.programs[call][row["step"]]
         self.after(op["compute"], self.computed, actor, slot, call, run, row, op)
 

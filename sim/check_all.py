@@ -17,6 +17,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "sim"))
 LOGS, PY = os.path.join(ROOT, "build", "check"), sys.executable
+# A story that grows without end must fail as its part. Otherwise the machine stops the whole gate, and nobody knows which part it was.
+MEMORY = 1200000  # KB for each process of a part in Python
 
 
 class Part:
@@ -96,7 +98,8 @@ def run_part(p, logs=LOGS):
     began, log = time.time(), os.path.join(logs, p.name + ".log")
     with open(log, "w") as f:
         # A session of its own, so that everything the part has started ends with it.
-        process = subprocess.Popen(p.command, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
+        limited = ("sh", "-c", 'ulimit -v %d; exec "$@"' % MEMORY, "sh") if p.command[0] == PY else ()
+        process = subprocess.Popen(limited + tuple(p.command), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
         RUNNING[process] = (p.name, began)
         try:
             code = process.wait(p.seconds)

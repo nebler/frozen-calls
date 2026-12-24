@@ -53,6 +53,11 @@ class Gate(unittest.TestCase):
             time.sleep(0.4)
             self.assertEqual(size, os.path.getsize(mark), "the child of the part still runs")
 
+    def test_a_part_that_takes_all_the_memory_fails_as_that_part(self):
+        good, text = self.gate(self.fine, Part("greedy", 20, "x", *python("x = []\nwhile True: x.append('x' * 10**7)")))
+        self.assertFalse(good, text)
+        self.assertRegex(text, "FAILED +greedy .*MemoryError")
+
     def test_a_gate_that_is_stopped_names_the_part(self):
         code = "import sys; sys.path.insert(0, %r)\nfrom check_all import *\nstop_when_told()\nrun_all([Part('slow', 60, 'x', 'sleep', '60'), Part('later', 60, 'x', 'sleep', '60')], 1, sys.argv[1])"
         with tempfile.TemporaryDirectory() as d:
