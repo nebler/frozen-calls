@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT + "/history")
 import history as H
 
-UNKNOWN = ("request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result", "unknown")    # answers that say "may have happened"; the last is the server's own
+UNKNOWN = ("request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result", "consumer_closed", "unknown")    # answers that say "may have happened"; the last is the server's own
 TURNED_AWAY = ("actor_stopped_while_waiting", "not_saved")    # Rivet: "stopped before accepting the request"; the server: "nothing of it was written". The format calls that refused
 hashed = lambda v: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
 
@@ -88,6 +88,10 @@ def convert(raw):
             commits[server, str(row), step] = f
             add("journal", event, **f)
 
+    # Rivet keeps what a new actor writes while it starts in memory and stores it when the actor is ready. A server that dies before
+    # that takes the start with it, although Rivet had confirmed it. That is no broken promise as long as no call was saved.
+    startup_only = {l["life"] for l in raw if l["event"] == "starting" and l["new"]} - {l["life"] for l in raw if l["event"] in ("saved", "waiting", "ended")}
+
     leaving = {}    # server -> what is known about its departure; moving on purpose, rules A15 to A17
     moves, owner, unanswered, ended, left = {}, {}, {}, set(), None
     keyname = lambda k: json.loads(k)[0][len(run) + 1:] if k else None
@@ -139,6 +143,7 @@ def convert(raw):
             if e == "fault":    # what a server did to itself on the driver's order is the driver's fault
                 add("driver", {"kill": "stop", "stop": "pause", "stuck": "pause"}[l["fault"]], server=l["server"], fault=f"itself, {l['fault']} {l['point']}", **t)
             elif not f["actor"] or f["actor"] not in finals: continue
+            elif life is None and l["life"] in startup_only: continue
             elif e == "woke" and l["status"] == 0: add(w, e, **f)
             elif e == "loaded":
                 j = [s for (srv, r, s), x in commits.items() if r == row and x["life"] < (life or 0)]

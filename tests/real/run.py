@@ -26,11 +26,11 @@ def job_ms(how): return int(how.partition(":")[2]) if how else 60000
 def wake(how=None, visit=None, watch=32, gap=None, n=4):
     async def go(l):
         keys = [f"k{i}" for i in range(n)]
-        l.plan(end_s=watch - 2, expect=["a stop during a call"], guard_gone=how and how.startswith("own:"))
+        l.plan(end_s=watch - 2, expect=["a call continued by another life" if gap == "after_commit:1:kill" else "a stop during a call"], guard_gone=how and how.startswith("own:"))
         more = waking(how)
         a = await Server(l, "A", **more, **({"LAB_HOLD": gap} if gap else {})).ready()
         async def caller(i, k):
-            await asyncio.sleep(0.03 * i if gap else 0)    # so that the moment finds the calls at different places
+            await asyncio.sleep((0.12 if gap.startswith("armed") else 0.03) * i if gap else 0)    # so that the moment finds the calls at different places
             await l.order(k, f"o-{k}", 2500)
         jobs = [asyncio.create_task(caller(*x)) for x in enumerate(keys)]
         if gap: await asyncio.to_thread(a.p.wait, 20)    # it kills itself at the chosen moment, before it can do more
@@ -294,13 +294,17 @@ def overlap(how, hold=None, seed=1, n=24, watch=32, around=(-0.02, 0.05)):
         a = await Server(l, "A", **waking(how), **({"LAB_HOLD": hold} if hold else {})).ready()
         async def two(k):
             first = asyncio.create_task(l.order(k, f"o-{k}-1", 500))
-            x = await l.h.until("arm_confirmed", 15, key=f'["{l.name}-{k}"]')
-            await asyncio.sleep(job_ms(how) / 1000 - (now() - x["mono_ns"]) / 1e9 + dice.uniform(*around))
+            if how.startswith("own-early"):    # the job goes with the first order, while the second one waits
+                await l.h.until("waiting", 15, call=f"o-{k}-1")
+                await asyncio.sleep(0.2)
+            else:
+                x = await l.h.until("arm_confirmed", 15, key=f'["{l.name}-{k}"]')
+                await asyncio.sleep(job_ms(how) / 1000 - (now() - x["mono_ns"]) / 1e9 + dice.uniform(*around))
             await asyncio.gather(first, l.order(k, f"o-{k}-2", 1500))
         jobs = [asyncio.create_task(two(k)) for k in keys]
         if hold: await asyncio.to_thread(a.p.wait, 30)
         else:
-            if not await l.h.until("tick", 30): raise RuntimeError("the job never came")
+            if not await l.h.until("job_removed" if how.startswith("own-early") else "tick", 30): raise RuntimeError("the job never came")
             await asyncio.sleep(dice.uniform(0, 0.9))
             a.fault("stop")
         a2 = await Server(l, "A2", **waking(how)).ready()
@@ -359,6 +363,8 @@ SCENARIOS = {
     "guard-save": (FAST, wake("own:5000", gap="after_commit:9:kill", n=16), "pass"), "guard-armed": (FAST, wake("own:5000", gap="armed:20:kill", n=24), "pass"),
     "guard-remove": (FAST, overlap("own:5000", "before_remove:6:kill"), "pass"), "guard-removed": (FAST, overlap("own:5000", "removed:6:kill"), "pass"),
     **{f"guard-random{i}": (FAST, overlap("own:5000", seed=i), "pass") for i in range(4)},
+    # Rivet confirms what a new actor writes at its start before it is stored. Is that also so for its first saved call?
+    **{f"first-save{i}": (FAST, wake("own:5000", gap="after_commit:1:kill"), "pass") for i in range(6)},
     "guard-early": (FAST, overlap("own-early:5000"), "A1"), "guard-late": (FAST, wake("own-late:5000", gap="after_commit:9:kill", n=16), "A1"),
     "idle-ships": (FAST, idle(None, 130), "pass"), "idle-guard": (FAST, idle("own:5000"), "pass"), "idle-cron5": (FAST, idle("cron:5000"), "pass"), "idle-cron45": (FAST, idle("cron:45000"), "pass"),
     **{f"long-{i}": (FAST, long_wait(f"own:{i}000"), "pass") for i in (5, 15, 45)},
