@@ -20,6 +20,7 @@ async function one({ id, url, action, input, number, how, ms }) {
       const b = await r.json();
       if (!("output" in b)) throw Object.assign(new Error(b.message), { group: b.group, code: b.code });
       if (["unknown", "running"].includes(b.output?.frozen_call)) lost(attempt, `told: ${b.output.frozen_call}`);
+      else if (open === attempt) open = 0; // an outcome
       return b.output;
     } catch (e) { lost(attempt, e.code && e.group ? `${e.group}.${e.code}` : "connection"); throw e; }
   };
