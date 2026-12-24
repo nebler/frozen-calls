@@ -5,11 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "call.h"
+#include "answer.h"
 #include "clock.h"
 #include "queue.h"
-#include "row.h"
-static rk_runtime *rt;
+#include "store.h"
+rk_runtime *rt;
+struct counters count;
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
 static void on_stop(int s) {
@@ -26,51 +27,13 @@ static struct actor **find(u h) {
     return a;
 }
 static int durable;
-static u resumed, refused, saves, saved_bytes;
-static u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns;
 // Counts the memory of a call while it is frozen.
 static void frozen(struct call *k, int yes) {
     long n = yes ? (long)(k->c.n * 12 + k->c.len + sizeof *k) : 0;
-    frozen_bytes += n - k->counted;
+    count.frozen_bytes += n - k->counted;
     k->counted = n;
-    if (frozen_bytes > peak_bytes)
-        peak_bytes = frozen_bytes;
-}
-// The frozen computer as one row in its actor's own database.
-static struct buf blob;
-static rk_status save(struct call *k, int answered) {
-    struct row r = {k->c.cpu, answered, (const char *)k->c.c, k->c.n, k->pend.p, answered ? k->pend.n : 0};
-    blob.n = 0;
-    room(&blob, row_size(&r));
-    row_write(&r, blob.p);
-    blob.n = row_size(&r);
-    rk_sql_value v[3] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id},
-                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->due},
-                         {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)blob.p, blob.n}}};
-    rk_str q = S("INSERT INTO _frozen (id, due, computer) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET due = "
-                 "excluded.due, computer = excluded.computer");
-    saves++;
-    saved_bytes += blob.n;
-    return k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, 3, (u)k, 0) : rk_sql_execute(rt, k->a->h, q, v, 3, (u)k, 0);
-}
-// The call is over. Its row goes, and in the same transaction the reason stays, if it failed.
-static rk_status record(struct call *k) {
-    rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
-    rk_str gone = S("DELETE FROM _frozen WHERE id = ?");
-    if (!k->failed)
-        return rk_sql_execute(rt, k->a->h, gone, &id, 1, (u)k, 0);
-    struct rd r = {k->pend.p, 0, k->pend.n};
-    rk_str g = rt_(&r), c = rt_(&r), m = rt_(&r);
-    char code[200];
-    snprintf(code, sizeof code, "%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
-    rk_sql_value v[4] = {id,
-                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)wallclock()},
-                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)code, strlen(code)}},
-                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)m.ptr, m.len}}};
-    rk_sql_statement s[2] = {
-        {S("INSERT INTO _frozen_failed (id, at, code, message) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"), v, 4},
-        {gone, &id, 1}};
-    return rk_sql_execute_batch(rt, k->a->h, s, 2, (u)k, 0);
+    if (count.frozen_bytes > count.peak_bytes)
+        count.peak_bytes = count.frozen_bytes;
 }
 static void actor_gone(struct actor *a) {
     if (a->ended && !a->calls) {
@@ -91,8 +54,8 @@ static struct call *newcall(struct actor *a, u reply) {
         a->all->me = &k->sister;
     a->all = k;
     a->calls++;
-    if (++live > peak)
-        peak = live;
+    if (++count.live > count.peak)
+        count.peak = count.live;
     return k;
 }
 // Lets go of a call. This sends nothing for it and changes nothing that is saved.
@@ -120,7 +83,7 @@ static void drop(struct call *k) {
     wall_drop(&k->c);
     free(k->pend.p);
     free(k);
-    live--;
+    count.live--;
 }
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     if (k->reply)
@@ -136,7 +99,7 @@ static void tell_outcome(struct call *k) {
         tell_error(k, g, c, m);
     } else if (k->reply)
         rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0);
-    done++;
+    count.done++;
     drop(k);
 }
 static void conclude(struct call *k) {
@@ -156,82 +119,12 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     k->failed = 1;
     conclude(k);
 }
-static struct buf ans;
-static void deny(rk_str g, rk_str c, rk_str m) {
-    ans.n = 0;
-    num(&ans, 1);
-    txt(&ans, g.ptr, g.len);
-    txt(&ans, c.ptr, c.len);
-    txt(&ans, m.ptr, m.len);
-}
-static void deny_with(rk_error *e) {
-    if (e) {
-        deny(rk_error_group(e), rk_error_code(e), rk_error_message(e));
-        rk_error_free(e);
-    } else
-        deny(S("rivet"), S("failed"), S("the request failed"));
-}
-// The statement in the box, in the transaction of this step if there is one. An event other than EV_DONE means that it
-// was not sent, and `ans` says why.
-static enum event send_statement(struct call *k) {
-    struct rd r = {k->c.box, 8, k->c.len};
-    rk_error *e = 0;
-    rk_str q = rt_(&r);
-    u n = rn(&r);
-    if (n > 999) {
-        deny(S("wall"), S("bad_query"), S("too many values"));
-        return EV_WRONG;
-    }
-    rk_sql_value *v = calloc(n + 1, sizeof *v);
-    for (u i = 0; i < n; i++) {
-        v[i].kind = (rk_sql_value_kind)rn(&r);
-        if (v[i].kind == RK_SQL_INTEGER)
-            v[i].integer = rn(&r);
-        else if (v[i].kind == RK_SQL_FLOAT) {
-            u b = rn(&r);
-            memcpy(&v[i].real, &b, 8);
-        } else if (v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB) {
-            rk_str s = rt_(&r);
-            v[i].bytes = (rk_bytes){(const uint8_t *)s.ptr, s.len};
-        } else
-            v[i].kind = RK_SQL_NULL;
-    }
-    rk_status s = k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, n, (u)k, &e)
-                        : rk_sql_execute(rt, k->inv ? k->inv : k->a->h, q, v, n, (u)k, &e);
-    free(v);
-    if (!s)
-        return EV_DONE;
-    deny_with(e);
-    return s == RK_STATUS_INVALID_ARG ? EV_WRONG : EV_BROKEN;
-}
 static void step(struct call *k, enum event e, const rk_completion *c);
 // Sends the request of a place. One that is refused at once is an event like any other.
 static void submit(struct call *k, enum place p) {
-    enum event e = EV_DONE;
-    rk_status s = 0;
-    rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
     k->at = p;
     frozen(k, 1);
-    if (p == AT_BEGIN)
-        s = rk_sql_begin_transaction(rt, k->inv ? k->inv : k->a->h, 0, S("step"), (u)k, 0);
-    else if (p == AT_STATEMENT) {
-        e = send_statement(k);
-        k->pend.n = 0;
-        raw(&k->pend, ans.p, ans.n);
-    } else if (p == AT_UNDO)
-        s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
-    else if (p == AT_SAVE || p == AT_SAVE_WAIT)
-        s = save(k, p == AT_SAVE);
-    else if (p == AT_COMMIT)
-        s = rk_sql_tx_commit(rt, k->tx, (u)k, 0);
-    else if (p == AT_READ_BACK)
-        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
-    else if (p == AT_RECORD)
-        s = record(k);
-    else if (p == AT_LOAD)
-        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen"), 0, 0, (u)k, 0);
-    if (s)
-        e = EV_BROKEN;
+    enum event e = store_send(k, p);
     if (e == EV_DONE)
         k->sent = 1;
     else
@@ -297,17 +190,16 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     }
 }
-enum { CPU_LIMIT = 1000000000 }; // ns of computing per call
 static void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     frozen(k, 0);
     for (;;) {
         u t = now();
         wall_step(&k->c, in, n);
-        busy_ns += now() - t;
-        slices++;
+        count.busy_ns += now() - t;
+        count.slices++;
         if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > CPU_LIMIT) {
-            crashed++;
+            count.crashed++;
             fail(k, S("user"), S("actor_crashed"), S("the actor computed for more than a second"));
             return;
         }
@@ -324,7 +216,7 @@ static void go(struct call *k, const char *in, size_t n) {
             continue;
         }
         if (k->c.state == W_CRASHED) {
-            crashed++;
+            count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
                 fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
             else
@@ -361,84 +253,6 @@ static void migrate(struct call *k) {
         drop(k);
     }
 }
-static void pack_answer(const rk_completion *c) {
-    ans.n = 0;
-    if (c->status) {
-        if (c->error)
-            deny(rk_error_group(c->error), rk_error_code(c->error), rk_error_message(c->error));
-        else
-            deny_with(0);
-    } else {
-        const rk_op_result *o = c->payload;
-        num(&ans, 0);
-        if (o->kind != RK_OP_SQL_RESULT)
-            return;
-        const rk_sql_result *q = o->sql;
-        num(&ans, q->column_count);
-        for (size_t i = 0; i < q->column_count; i++)
-            txt(&ans, q->columns[i].ptr, q->columns[i].len);
-        num(&ans, q->row_count);
-        for (size_t i = 0; i < q->row_count * q->column_count; i++) {
-            const rk_sql_value *v = q->cells + i;
-            num(&ans, v->kind);
-            if (v->kind == RK_SQL_INTEGER)
-                num(&ans, v->integer);
-            else if (v->kind == RK_SQL_FLOAT)
-                raw(&ans, &v->real, 8);
-            else if (v->kind != RK_SQL_NULL)
-                txt(&ans, v->bytes.ptr, v->bytes.len);
-        }
-    }
-}
-// Puts the answer for the computer into `ans`. Returns 1 if it is an error, also when the answer does not fit.
-static int read_answer(const rk_completion *c) {
-    pack_answer(c);
-    if (ans.n > WALL_BOX)
-        deny(S("wall"), S("too_large"), S("the database's answer has more than 65472 bytes"));
-    return *(u *)ans.p != 0;
-}
-// What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
-// this list does not know counts as the statement's: undoing it then shows whether the storage still works.
-static enum event sort(const rk_completion *c, enum place at) {
-    if (!c->status)
-        return EV_DONE;
-    if (!c->error || c->status != RK_STATUS_ERROR)
-        return EV_BROKEN;
-    rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
-#define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
-    int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");
-    if (at == AT_STATEMENT)
-        return IS(g, "actor") || IS(g, "sqlite") && !too_large && !IS(d, "remote_execution_failed") &&
-                                     !IS(d, "invalid_bind_parameter")
-                   ? EV_BROKEN
-                   : EV_WRONG;
-    return at == AT_SAVE && too_large ? EV_WRONG : EV_BROKEN;
-}
-// Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
-static const char *from_row(struct call *k, const rk_sql_value *v) {
-    struct row r;
-    const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
-                      : v[2].kind != RK_SQL_BLOB ? "not_bytes"
-                                                 : row_read(v[2].bytes.ptr, v[2].bytes.len, CPU_LIMIT, &r);
-    if (why) { // it stays where it is
-        refused++;
-        fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
-        return why;
-    }
-    wall_drop(&k->c);
-    k->id = v[0].integer;
-    k->due = v[1].integer;
-    k->saved = 1;
-    k->c.cpu = r.cpu;
-    k->c.n = k->c.cap = r.n;
-    k->c.c = malloc(r.n * sizeof(struct chg) + 1);
-    memcpy(k->c.c, r.change, r.n * sizeof(struct chg));
-    k->c.state = W_DOOR;
-    k->pend.n = 0;
-    if (r.answered)
-        raw(&k->pend, r.answer, r.len);
-    return 0;
-}
 static void answer(struct call *k) {
     struct buf b = k->pend; // `pend` is used again before the computer has read all of this
     k->pend = (struct buf){0};
@@ -460,7 +274,7 @@ static void continue_all(struct actor *a, const rk_sql_result *q) {
             continue;
         }
         rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
-        resumed++;
+        count.resumed++;
         go_on(k);
     }
 }
@@ -542,7 +356,7 @@ static void completed(struct call *k, const rk_completion *c) {
         migrate(k);
         return;
     }
-    enum event e = sort(c, k->at);
+    enum event e = store_event(c, k->at);
     if (k->at == AT_BEGIN && !c->status)
         k->tx = o->handle;
     if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_SAVE && e == EV_WRONG) {
@@ -750,14 +564,14 @@ int main(int argc, char **argv) {
                 go(k, 0, 0);
         }
         t = now();
-        if (t - told > 1000000000 && (done != last || live)) {
+        if (t - told > 1000000000 && (count.done != last || count.live)) {
             fprintf(stderr,
                     "one: %llu calls inside (most at once %llu, %.0f bytes each), %llu done, %llu crashed, %.2f us per "
                     "turn, %llu saves of %.0f bytes, %llu continued after a restart\n",
-                    live, peak, peak ? (double)peak_bytes / peak : 0, done, crashed,
-                    slices ? busy_ns / 1e3 / slices : 0, saves, saves ? (double)saved_bytes / saves : 0, resumed);
+                    count.live, count.peak, count.peak ? (double)count.peak_bytes / count.peak : 0, count.done, count.crashed,
+                    count.slices ? count.busy_ns / 1e3 / count.slices : 0, count.saves, count.saves ? (double)count.saved_bytes / count.saves : 0, count.resumed);
             told = t;
-            last = done;
+            last = count.done;
         }
     }
 }

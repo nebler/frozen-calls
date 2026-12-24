@@ -30,3 +30,9 @@ struct call {
     struct call *next, *sister, **me;
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
+struct counters {
+    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, refused, saves, saved_bytes;
+};
+extern struct counters count;
+extern rk_runtime *rt;
+enum { CPU_LIMIT = 1000000000 }; // ns of computing per call
