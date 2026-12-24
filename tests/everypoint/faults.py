@@ -303,8 +303,13 @@ def an_actor_that_ends_here_stops_here(a):
     wrong = []; a.run(CALLS)
     for n in range(1, a.moments() + 1):
         a.clean(); code = a.run(CALLS, END=n); wrong += after_a_fault(a, code, f"end at {n}")
-    # The same while it reads its saved calls and continues them.
-    a.clean(); a.run(CALLS, KILL=60); saved = open(a.folder + "/db", "rb").read()
+    return wrong
+
+
+@test
+def an_actor_that_ends_while_it_starts(a):
+    # It ends while it reads its saved calls and continues them.
+    wrong = []; a.run(CALLS, KILL=60); saved = open(a.folder + "/db", "rb").read()
     for n in range(1, 40):
         a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(END=n, FROZEN_PAGE=1); wrong += after_a_fault(a, code, f"end at {n} of a start")
     return wrong

@@ -464,12 +464,13 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     return 0;
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {
-    *o = 1;
+    *o = life;
     regions++;
     return 0;
 }
 rk_status rk_region_end(rk_runtime *r, uint64_t g, rk_error **e) {
-    regions--;
+    if (g == life && !gone) // those of an earlier life ended with it
+        regions--;
     return 0;
 }
 rk_status rk_registry_wait_ready(rk_runtime *r, uint64_t g, uint64_t u, rk_error **e) {
