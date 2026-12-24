@@ -1,0 +1,113 @@
+diff --git a/rivetkit-blood/rivet/native/rivetkit.h b/rivetkit-blood/rivet/native/rivetkit.h
+index 523a730..2781242 100644
+--- a/rivetkit-blood/rivet/native/rivetkit.h
++++ b/rivetkit-blood/rivet/native/rivetkit.h
+@@ -1041,6 +1041,20 @@ enum rk_status rk_schedule_list(struct rk_runtime *runtime,
+                                 uint64_t user_data,
+                                 struct rk_error **out_error);
+ 
++// Sets the time (unix milliseconds) at which this actor must be running, or
++// clears it when `has_wake_at` is false. The deadline is kept with the actor
++// and replaces the one before it, so it survives a lost server. It shares the
++// engine's one alarm with schedules and cron jobs, and neither overwrites the
++// other. When it is due it is consumed: the actor is started if it sleeps,
++// and a host with a run callback gets `RK_EV_RUN` with `has_wake` set.
++// Completes with `RK_OP_UNIT` once it is stored and the alarm was sent.
++enum rk_status rk_actor_ctx_set_run_wake_at(struct rk_runtime *runtime,
++                                            uint64_t ctx,
++                                            bool has_wake_at,
++                                            int64_t wake_at_ms,
++                                            uint64_t user_data,
++                                            struct rk_error **out_error);
++
+ // Creates or replaces a cron job; `timezone` defaults to UTC and
+ // `max_history` to core's default when their flags are false. Completes
+ // with `RK_OP_UNIT`.
+diff --git a/rivetkit-go/internal/ffi/include/rivetkit.h b/rivetkit-go/internal/ffi/include/rivetkit.h
+index 523a730..2781242 100644
+--- a/rivetkit-go/internal/ffi/include/rivetkit.h
++++ b/rivetkit-go/internal/ffi/include/rivetkit.h
+@@ -1041,6 +1041,20 @@ enum rk_status rk_schedule_list(struct rk_runtime *runtime,
+                                 uint64_t user_data,
+                                 struct rk_error **out_error);
+ 
++// Sets the time (unix milliseconds) at which this actor must be running, or
++// clears it when `has_wake_at` is false. The deadline is kept with the actor
++// and replaces the one before it, so it survives a lost server. It shares the
++// engine's one alarm with schedules and cron jobs, and neither overwrites the
++// other. When it is due it is consumed: the actor is started if it sleeps,
++// and a host with a run callback gets `RK_EV_RUN` with `has_wake` set.
++// Completes with `RK_OP_UNIT` once it is stored and the alarm was sent.
++enum rk_status rk_actor_ctx_set_run_wake_at(struct rk_runtime *runtime,
++                                            uint64_t ctx,
++                                            bool has_wake_at,
++                                            int64_t wake_at_ms,
++                                            uint64_t user_data,
++                                            struct rk_error **out_error);
++
+ // Creates or replaces a cron job; `timezone` defaults to UTC and
+ // `max_history` to core's default when their flags are false. Completes
+ // with `RK_OP_UNIT`.
+diff --git a/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h b/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
+index 523a730..2781242 100644
+--- a/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
++++ b/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
+@@ -1041,6 +1041,20 @@ enum rk_status rk_schedule_list(struct rk_runtime *runtime,
+                                 uint64_t user_data,
+                                 struct rk_error **out_error);
+ 
++// Sets the time (unix milliseconds) at which this actor must be running, or
++// clears it when `has_wake_at` is false. The deadline is kept with the actor
++// and replaces the one before it, so it survives a lost server. It shares the
++// engine's one alarm with schedules and cron jobs, and neither overwrites the
++// other. When it is due it is consumed: the actor is started if it sleeps,
++// and a host with a run callback gets `RK_EV_RUN` with `has_wake` set.
++// Completes with `RK_OP_UNIT` once it is stored and the alarm was sent.
++enum rk_status rk_actor_ctx_set_run_wake_at(struct rk_runtime *runtime,
++                                            uint64_t ctx,
++                                            bool has_wake_at,
++                                            int64_t wake_at_ms,
++                                            uint64_t user_data,
++                                            struct rk_error **out_error);
++
+ // Creates or replaces a cron job; `timezone` defaults to UTC and
+ // `max_history` to core's default when their flags are false. Completes
+ // with `RK_OP_UNIT`.
+diff --git a/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs b/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs
+index 501ae3c..4314e5d 100644
+--- a/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs
++++ b/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs
+@@ -227,6 +227,33 @@ pub unsafe extern "C" fn rk_schedule_list(
+ 	})
+ }
+ 
++/// Sets the time (unix milliseconds) at which this actor must be running, or
++/// clears it when `has_wake_at` is false. The deadline is kept with the actor
++/// and replaces the one before it, so it survives a lost server. It shares the
++/// engine's one alarm with schedules and cron jobs, and neither overwrites the
++/// other. When it is due it is consumed: the actor is started if it sleeps,
++/// and a host with a run callback gets `RK_EV_RUN` with `has_wake` set.
++/// Completes with `RK_OP_UNIT` once it is stored and the alarm was sent.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rk_actor_ctx_set_run_wake_at(
++	runtime: *mut rk_runtime,
++	ctx: u64,
++	has_wake_at: bool,
++	wake_at_ms: i64,
++	user_data: u64,
++	out_error: *mut *mut rk_error,
++) -> rk_status {
++	enter(runtime, out_error, |runtime| {
++		let (ctx, cq) = ctx_for(runtime, ctx)?;
++		submit(runtime, cq, user_data, async move {
++			ctx.set_run_wake_at(has_wake_at.then_some(wake_at_ms))
++				.await?;
++			Ok(OpResult::Unit)
++		});
++		Ok(())
++	})
++}
++
+ /// Creates or replaces a cron job; `timezone` defaults to UTC and
+ /// `max_history` to core's default when their flags are false. Completes
+ /// with `RK_OP_UNIT`.
