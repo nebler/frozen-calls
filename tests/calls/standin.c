@@ -85,21 +85,21 @@ static void sql_now(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_resu
 // The journal is written by triggers, so inside the transaction of the commit it tells about, and the server knows nothing
 // of it. A write of the actor belongs to the call whose place is saved in the same transaction.
 static const char *journal =
-    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns);"
+    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns);"
     "CREATE TABLE IF NOT EXISTS _sim_data (n INTEGER PRIMARY KEY, call, step, value_hash);"
     "CREATE TABLE IF NOT EXISTS _sim_jobs (name TEXT PRIMARY KEY, action, every, next, known);";
 #define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE call = NEW.number)"
 #define ENDED "SELECT 'ended', NEW.number, " NEXT ", NEW.life, NEW.build, CASE NEW.state WHEN 1 THEN sim_hash(NEW.answer) END, " \
-    "CASE NEW.state WHEN 2 THEN NEW.fault_group || '.' || NEW.fault_code || ': ' || NEW.fault_message END, sim_now()"
+    "CASE NEW.state WHEN 2 THEN NEW.fault_group || '.' || NEW.fault_code || ': ' || NEW.fault_message END, sim_now(), NEW.elapsed"
 static const char *triggers[] = {
     "_calls", "CREATE TEMP TRIGGER sim_accept AFTER INSERT ON _calls BEGIN "
-    "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now()); END",
+    "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns, elapsed_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now(), NEW.elapsed); END",
     "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
-    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now() "
+    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns, elapsed_ns, due_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now(), NEW.elapsed, NEW.due "
     "WHERE NEW.state = 0 AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); "
-    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now() FROM _sim_data WHERE call IS NULL; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns, elapsed_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now(), NEW.elapsed FROM _sim_data WHERE call IS NULL; "
     "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
-    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3; END",
     "_life", "CREATE TEMP TRIGGER sim_life AFTER INSERT ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "_life", "CREATE TEMP TRIGGER sim_life2 AFTER UPDATE ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
@@ -134,7 +134,7 @@ static void watch(void) { // puts the triggers on every table that exists by now
 }
 static long long seen_to; // journal rows up to here were told to the server
 static void lines(const char *event) { // the server's lines for the commits it is about to make, or was just told about
-    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault FROM _sim_journal WHERE pos > ? ORDER BY pos");
+    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault, coalesce(due_ns, -1), coalesce(elapsed_ns, -1) FROM _sim_journal WHERE pos > ? ORDER BY pos");
     sqlite3_bind_int64(s, 1, seen_to);
     while (sqlite3_step(s) == SQLITE_ROW) {
         const char *e = (const char *)sqlite3_column_text(s, 0), *call = (const char *)sqlite3_column_text(s, 1), *build = (const char *)sqlite3_column_text(s, 4);
@@ -145,6 +145,8 @@ static void lines(const char *event) { // the server's lines for the commits it 
         if (sqlite3_column_type(s, 5) != 5) n += snprintf(x + n, sizeof x - n, ",\"input_hash\":\"%s\"", esc((const char *)sqlite3_column_text(s, 5)));
         if (sqlite3_column_type(s, 6) != 5) n += snprintf(x + n, sizeof x - n, ",\"value_hash\":\"%s\"", esc((const char *)sqlite3_column_text(s, 6)));
         if (sqlite3_column_type(s, 7) != 5) n += snprintf(x + n, sizeof x - n, ",\"fault\":\"%s\"", esc((const char *)sqlite3_column_text(s, 7)));
+        if (sqlite3_column_int64(s, 8) >= 0) n += snprintf(x + n, sizeof x - n, ",\"due_ns\":%lld", sqlite3_column_int64(s, 8));
+        if (sqlite3_column_int64(s, 9) >= 0) n += snprintf(x + n, sizeof x - n, ",\"elapsed_ns\":%lld", sqlite3_column_int64(s, 9));
         if (event && !*call) continue;
         say("server", event ? (!strcmp(event, "try") ? (!strcmp(e, "accepted") ? "accepting" : "saving") : event) : e, ",\"life\":%lld%s", sqlite3_column_int64(s, 3), x);
     }
@@ -241,7 +243,7 @@ static rk_status hear(uint64_t reply, const char *value, const char *fault) {
     must(r != 0, "a second reply to one request");
     point();
     const char *mine = 0;
-    if (fault && !strncmp(fault, "call.", 5)) // the words of the table of calls itself
+    if (fault && !strncmp(fault, "call.", 5) && strncmp(fault, "call.damaged", 12)) // the words of the table of calls itself
         mine = !strncmp(fault, "call.conflict", 13) ? "conflict" : !strncmp(fault, "call.gone", 9) ? "gone" : !strncmp(fault, "call.unknown", 12) || !strncmp(fault, "call.running", 12) ? "" : "refused";
     const char *w = mine ? mine : fault;
     if (!w || *w) {
@@ -268,6 +270,23 @@ rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_s
     snprintf(b, sizeof b, "%.*s.%.*s: %.*s", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
     return hear(reply, 0, b);
 }
+
+// ---- who the actor is
+struct rk_buffer { const char *p; };
+rk_status rk_actor_ctx_actor_id(rk_runtime *r, uint64_t a, struct rk_buffer **o, rk_error **e) {
+    static struct rk_buffer b;
+    b.p = getenv("ACTOR_ID") ?: "a", *o = &b;
+    return 0;
+}
+rk_status rk_actor_ctx_client_config_json(rk_runtime *r, uint64_t a, struct rk_buffer **o, rk_error **e) {
+    static struct rk_buffer b;
+    static char t[300];
+    snprintf(t, sizeof t, "{\"endpoint\":\"http://stand-in\",\"namespace\":\"%s\",\"poolName\":\"p\",\"token\":\"a-secret\"}", getenv("NAMESPACE") ?: "n");
+    b.p = t, *o = &b;
+    return 0;
+}
+rk_bytes rk_buffer_bytes(const struct rk_buffer *b) { return (rk_bytes){(const uint8_t *)b->p, strlen(b->p)}; }
+void rk_buffer_free(struct rk_buffer *b) {}
 
 // ---- Rivet's repeating jobs. A confirmed job is known to the engine only a moment later: when the next request to the
 // database is worked off, or when time passes (tests/real/RESULTS.md: "confirmed is not yet known to the engine").

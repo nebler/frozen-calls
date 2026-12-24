@@ -11,4 +11,5 @@ patch -s -d "$W" -p1 <patches/inside-kit.patch
 mkdir -p "$W/wall"; rsync -a --delete packages/inside packages/waiter tests/calls/actor/careless tests/calls/actor/calls-inside "$W/wall/"
 (cd "$W" && blood build calls-inside --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/calls.a")
 tools/server/image.sh build/obj/calls.a build/images/calls.elf
+OPT=-O1 tools/server/image.sh build/obj/calls.a build/images/calls-other.elf # another build of the same program
 echo "built build/images/calls.elf"
