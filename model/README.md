@@ -15,6 +15,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `table` | Two calls, up to three callers, repeats, other input, late requests, cancel, two ways to forget | See below |
 | `handover` | Two machines, one computing call and one waiting call, late commits, loss, drains, stops during a drain, alarms outside the actor's storage; a machine that hangs, schedules of the application, refusals told only as an error | See below |
 | `between` | A call that asks another actor, which may call back; lost, late and repeated messages; stops on both sides; a damaged row, a deadline, a receiver that never comes back | See below |
+| `sleep` | One actor whose two calls wait; it gives its server back until the first is due. Alarm messages that come late, asks, stops | See below |
 | `deploy` | Two builds with two formats of saved calls, a rollback, images kept outside the actors, a copy of the actor made at any moment | See below |
 
 **Table of calls**
@@ -65,6 +66,12 @@ A proof here means: all reachable states of a **small** setting were visited. It
 Nothing else depends on whether a saved call is a memory image or a frame made by the compiler. In all other models the payload does not occur.
 
 The deploy model has one actor. With many, the question in rule 2 must be asked of each. Database changes between builds are not modelled.
+
+**Sleeping**
+1. The one rule: the alarm outside the actor is never later than the earliest due time of a saved call.
+2. To sleep: set the alarm to that time, wait until it is confirmed, then give the actor back. Until then accept nothing. If somebody asks meanwhile, first set the alarm back to "always".
+3. Alarm messages carry life and number. The newest counts, not the last to arrive.
+4. The engine must keep an alarm that has rung until the started server has set a new one (planted `GoneAfterRinging`). Whether Rivet does is not known.
 
 ## Replaying recorded histories (C12)
 

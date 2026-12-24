@@ -57,3 +57,9 @@ deploy MisreadsFormat
 between DamagedWaits
 between LateReplyWins
 between DeadlineForgetsNumber
+sleep LatestDue
+sleep AcceptsWhileResting
+sleep OldAlarmWins
+sleep NoAlarm
+sleep GoneAfterRinging
+sleep RestsUnasked

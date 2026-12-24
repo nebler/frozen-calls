@@ -19,7 +19,8 @@ def documented():
         code = f.read()
     part = lambda a, b: set(re.findall(r"^\| `(\w+)` \|", text[text.index(a):text.index(b)], re.M))
     events, actions = set(re.findall(r"def on_(\w+)", code)), set(re.findall(r'self\.(?:out\.append|tell)\((?:call, )?\("(\w+)"', code))
-    actions |= set(re.findall(r'\("(kill|commit)",\)', code)) | {"gone", "empty", "reopen"}
+    actions |= set(re.findall(r'\("(kill|commit)",\)', code)) 
+    actions |= {name for args in re.findall(r"self\.leave\((.+)\)", code) for name in re.findall(r'"(\w+)"', args)}
     wrong = sorted(events ^ part("## Events", "## Actions")) + sorted(actions ^ part("## Actions", "## The transaction"))
     print("the document and the code differ: " + ", ".join(wrong) if wrong else "%d events and %d actions, all documented" % (len(events), len(actions)))
     return not wrong
