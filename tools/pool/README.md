@@ -30,7 +30,7 @@ In those runs the test asked the actors something after every stop, which wakes 
 
 **Rehearsals of today's driver, both servers on one Linux machine** (one to six runs per scenario and direction): nothing lost, repeated or stranded, and nobody visited. Actors were back after 13 to 21 s when the engine gives up a silent server after 7 s, and after 58 to 64 s with Rivet's default of 40 s; after a pause 27 to 35 s and 60 to 66 s. The planted server that says "failed" about calls that go on was red (A5).
 
-A server that is told to leave exits at once, so its actors come back only after the engine has given it up: 12 to 19 s, or 46 to 61 s with the default. With the default, calls that arrive in that time can get `guard.request_timeout` after 45 s without ever reaching a server. With `fixes/leave-whole.patch` half of the actors were back within 6.4 s, and the server finished most waiting calls itself.
+The server of row format 4 exited at once when it was told to leave, so its actors come back only after the engine has given it up: 12 to 19 s, or 46 to 61 s with the default. With the default, calls that arrive in that time can get `guard.request_timeout` after 45 s without ever reaching a server. With a patch that let it stay until its actors were gone, half of the actors were back within 6.4 s, and the server finished most waiting calls itself.
 
 ## Running it
 On the machine with the engine, one command that can be left waiting:
@@ -51,9 +51,9 @@ A run passes when `history/check.py` finds no broken rule, no saved call is left
 
     tools/pool/with-engine.sh FOLDER 7 linux python3 tools/pool/load.py -o FOLDER/load
 
-**Ten minutes of that, once with each server** (Linux, process wall, engine 3.1.4 giving up a silent server after 7 s, 40 actors, 2 calls a second, up to four servers; 10 servers killed, 5 told to leave, 15 joined):
+**Ten minutes of that, once with each server, before row format 5** (Linux, process wall, engine 3.1.4 giving up a silent server after 7 s, 40 actors, 2 calls a second, up to four servers; 10 servers killed, 5 told to leave, 15 joined):
 
-| | Today's server | With `fixes/leave-whole.patch` |
+| | That server | With that patch |
 |---|---|---|
 | Accepted calls that finished | 1200 of 1200 | 1199 of 1199 |
 | Accepted and lost, or a saved step made twice | 0 | 0 |
@@ -65,7 +65,9 @@ A run passes when `history/check.py` finds no broken rule, no saved call is left
 
 One run each on a busy machine: it shows that nothing was lost here, not how often something is. The share of late calls depends on how often servers go. A control of 60 s with a server that ignores the saved calls lost 7 of 118 accepted calls and was red.
 
-**Patches,** each built into a copy (`RIVET=... JOURNAL=1 OUT=build/bin/NAME tools/server/build.sh PATCH`, then `SERVER=build/bin/NAME`): `faults/` holds servers with a planted fault, which must be found; `fixes/leave-whole.patch` lets a server that is told to leave stay until its actors are gone. Today's server exits as soon as Rivet has taken the request.
+**Patches,** each built into a copy (`RIVET=... JOURNAL=1 OUT=build/bin/NAME tools/server/build.sh PATCH`, then `SERVER=build/bin/NAME`): `faults/` holds servers with a planted fault, which must be found. The patch for leaving is gone: since row format 5 the server leaves in order by itself. It has not run in these scenarios yet.
+
+**Calls with numbers:** `--numbers` for `pool.py` and `load.py`, with a server that has `calls/` in `runner/server.files`. Callers without an answer ask again with the same number; every second one fetches the answer instead.
 
 **Clean-up:** the scripts stop only processes they started, by number, and delete only temporary folders they made themselves (`mktemp -d`).
 
@@ -86,7 +88,7 @@ What is not quite the format's meaning, because today's server does not have it:
 |---|---|
 | `accepted` | The first commit of the call. A call lost before that was never accepted |
 | the outcome in `ended` and `final.json` | Computed from the tables, as the program computes its answer. So a caller's answer is checked against the data, and "the kept outcome" (part of A2) is not checked |
-| `call` | The number is part of the text the caller sends. Callers ask once; asking twice would be two calls |
+| `call` | Without `--numbers`: the number is part of the text the caller sends. Callers ask once; asking twice would be two calls |
 | build | Bytes 40 to 47 of the saved call, in the order they are stored |
 | `emptied` | Rivet has ended the actor on this server and every commit of it is answered |
 | `heard` with a `fault` | The error the caller got, if it says how the call ended. Errors that say "not known" are `gave_up` |

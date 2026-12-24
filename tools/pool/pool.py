@@ -444,7 +444,7 @@ def summary(results):
         rules = collections.Counter(q for x in full for q in x["rules"]); told = sum((collections.Counter(x["told"]) for x in full), collections.Counter())
         print(f"{' '.join(key):44}{sum(x['ok'] for x in r):3} of {len(r):<3} {sum(x['calls'] for x in full):6}{sum(x['moved'] for x in full):6}{sum(len(x['stranded']) for x in full):9}  {span([t for x in full for t in x['back']])}"
               + (f"  said empty: {sum(x['emptied'][0] for x in full)} of {sum(x['emptied'][1] for x in full)}" if any(x["emptied"][1] for x in full) else "")
-              + (f"  asked again {sum(x['again'] for x in full)}, of these fetched {sum(x['fetched'] for x in full)}, no answer in the end {sum(x['unknown'] for x in full)}" if any(x["again"] for x in full) else "")
+              + (f"  asked again {sum(x.get('again', 0) for x in full)}, of these fetched {sum(x['fetched'] for x in full)}, no answer in the end {sum(x['unknown'] for x in full)}" if any(x.get("again") for x in full) else "")
               + (f"  broken: {dict(rules)}" if rules else "") + (f"  callers heard: {dict(told)}" if told else "") + (f"  not run to the end: {len(r) - len(full)}" if len(r) > len(full) else ""))
 
 
