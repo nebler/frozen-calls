@@ -1,6 +1,6 @@
 # Proposal: what a saved call's row must say
 
-Written for the server before format 4. **Now built** (`runner/row.c`, `tools/row/ROW4.md`): the letters and format, namespace, actor, call number, `due`, checked lengths, a name for each refusal, foreign rows stay as they are. **Not built, and why it matters:** no checksum (a changed word of memory goes on unnoticed), the build number is still a 64-bit sum (fine against mistakes, not against intent), no life number and no save counter (an old copy of the same row is not noticed; Rivet's rule of one owner has to prevent it). What follows is the proposal as it was.
+Written for the server before format 4. **Now built** (`runner/row.c`, `tools/row/ROW5.md`): the letters and format, namespace, actor, call number, `due`, checked lengths, a name for each refusal, foreign rows stay as they are, and since format 5 a sum over the row (64 bits, against mistakes, not against intent). **Not built, and why it matters:** the build number is still a 64-bit sum (fine against mistakes, not against intent), no life number and no save counter (an old copy of the same row is not noticed; Rivet's rule of one owner has to prevent it). What follows is the proposal as it was.
 
 ## Then
 The row in `_frozen` is `(id, due, computer)`. `computer` starts with an 8-byte build number, then: answered, computing time, changes, answer. The server compares the build number and nothing else. So it cannot notice:

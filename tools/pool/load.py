@@ -57,7 +57,7 @@ def report(r, folder):
     sent, end, heard, lives, steps = {}, {}, {}, collections.defaultdict(set), collections.Counter()
     for l in lines:
         c = l.get("call")
-        if l["event"] == "sent": sent[c] = l
+        if l["event"] == "sent": sent.setdefault(c, l)
         elif l["event"] in ("heard", "gave_up"): heard[c] = l
         elif l["writer"] == "journal" and c:
             lives[c].add(l["server"])
@@ -76,6 +76,7 @@ def report(r, folder):
     print(f"  of these, continued on another server     {share(sum(len(lives[c]) > 1 for c in done))}")
     print(f"  of these, the caller got the answer       {share(len(answered & done))}")
     print(f"  of these, only after somebody asked again {share(len(r.notes['stranded']))}")
+    if r.t.numbers: print(f"  the caller asked more than once           {share(r.notes['asked_again'])}, {r.fetched} of them fetched the answer\n  what callers got: {dict(r.notes['errors'])}")
     print(f"accepted and lost                           {share(len(kept - done))}")
     print(f"a saved step made twice                     {share(len(twice))}")
     print(f"never accepted, the caller was told         {share(sum(c not in kept and bool(l.get('fault')) for c, l in heard.items()))}  {dict(faults)}")
@@ -92,7 +93,7 @@ def report(r, folder):
 
 
 async def main(a):
-    t = pool.Test(a.e, a.o, a.deadline); t.stamp = t.first; os.makedirs(a.o, exist_ok=True); server = await asyncio.start_server(t.machine, "127.0.0.1", a.p, limit=1 << 20)
+    t = pool.Test(a.e, a.o, a.deadline, a.numbers); t.stamp = t.first; os.makedirs(a.o, exist_ok=True); server = await asyncio.start_server(t.machine, "127.0.0.1", a.p, limit=1 << 20)
     end = time.time() + 60
     while not t.machines:
         if time.time() > end: sys.exit("no machine: agent.py NAME")
@@ -105,5 +106,5 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for n, d in (("-e", 7640), ("-p", 7610), ("-s", 600), ("-n", 4), ("-a", 40)): p.add_argument(n, type=int, default=d)
     p.add_argument("-r", type=float, default=2); p.add_argument("--every", type=float, default=30); p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--deadline", type=int, default=7); p.add_argument("-o", default=f"{pool.ROOT}/build/pool/load-{time.strftime('%m%dT%H%M%S')}")
+    p.add_argument("--numbers", action="store_true"); p.add_argument("--deadline", type=int, default=7); p.add_argument("-o", default=f"{pool.ROOT}/build/pool/load-{time.strftime('%m%dT%H%M%S')}")
     sys.exit(0 if asyncio.run(main(p.parse_args())) else 1)

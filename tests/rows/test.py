@@ -86,7 +86,7 @@ def damage(r, good):
 
 
 def sets():
-    return sorted(d for d in os.listdir(here) if d.startswith("f1-"))  # format 4 has test4.py
+    return sorted(d for d in os.listdir(here) if d.startswith("f1-"))  # formats 4 and 5 have test5.py
 
 
 def main(a):

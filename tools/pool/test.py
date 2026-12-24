@@ -18,7 +18,7 @@ class M:
 
 
 class T:
-    engine, stamp, versions, end, stop, gone, gone_at = 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
+    numbers, open, engine, stamp, versions, end, stop, gone, gone_at = False, "SELECT id FROM _frozen", 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
 
 
 class Story(pool.Run):

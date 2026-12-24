@@ -21,7 +21,9 @@ anything until every call has ended: the servers' own job must wake them. A call
   calm    nobody is stopped. Also gives the values the others are compared with.
 
 --deadline: after how long the engine gives up a silent server (engine.sh, LOST). With 7 s, the short setting of the tests, the
-servers' job runs every 10 s. With 40 s, Rivet's default, everything has its default, also the job (60 s)."""
+servers' job runs every 10 s. With 40 s, Rivet's default, everything has its default, also the job.
+--numbers: every call has a number of its caller (calls/README.md). Who gets no answer asks again with the same number until it
+has one; every second caller fetches the answer instead (_attach) and only sends again when the call is not there."""
 import argparse, asyncio, collections, hashlib, json, os, statistics, subprocess, sys, time, urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [ROOT + "/history", ROOT + "/lab"]
@@ -41,7 +43,7 @@ hashed = lambda v: hashlib.sha256(json.dumps(v).encode()).hexdigest()[:16]
 class Run:
     def __init__(self, t, name, x, y):
         self.t, self.name, self.x, self.y, self.lines, self.seq = t, name, x, y, [], 0
-        self.end = t.end; self.notes = dict(told={}, stranded=[])
+        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], errors=collections.Counter())
         self.pool = f"{name}-{x.name}-{t.stamp}".lower()  # Rivet takes no capital letters, and its library then retries without a word
         self.count = collections.Counter(); self.servers = {}; self.ids = {}; self.news = asyncio.Event()
 
@@ -71,12 +73,13 @@ class Run:
     def seen(self, event, call, server=None):
         return any(l["event"] == event and l.get("call") == call and server in (None, l.get("server")) for l in self.lines)
 
-    async def action(self, key, action, arg, limit):
+    async def action(self, key, action, arg, limit, args=None):
         q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.pool}-{key}", "rvt-pool": self.pool})
-        return await http(self.t.engine, "POST", f"/gateway/waiter/action/{action}?{q}", {"args": [] if arg is None else [arg]}, limit)
+        return await http(self.t.engine, "POST", f"/gateway/waiter/action/{action}?{q}", {"args": args or ([] if arg is None else [arg])}, limit)
 
     async def call(self, key, action, again="", wait=WAIT):
-        """A caller who asks once. The server has no call numbers yet, so asking twice would be two calls."""
+        """A caller. Without numbers it asks once: asking twice would be two calls."""
+        if self.t.numbers: return await self.insist(key, action, again, wait)
         n = f"{action}-{key}{again}"; f = dict(namespace="default", actor=key, call=n, attempt=1)
         self.write("sent", input_hash=hashed([action, n, wait]), **f)
         try:
@@ -88,6 +91,21 @@ class Run:
         except (asyncio.TimeoutError, OSError): pass
         self.write("gave_up", **f)  # the caller does not know
 
+    async def insist(self, key, action, again, wait):
+        n = f"{action}-{key}{again}"; f = dict(namespace="default", actor=key, call=n); end = time.time() + 2 * self.end; fetches = int(hashed(n), 16) % 2; fetch = False
+        for attempt in range(1, 1000):
+            self.write("sent", attempt=attempt, **({} if fetch else dict(input_hash=hashed([action, n, wait]))), **f); b = None
+            try: code, b = await self.action(key, "_attach" if fetch else action, None, 30, [n] if fetch else [{"text": f"#{n}#", "wait_ms": wait}, {"frozen_call": n}])
+            except (asyncio.TimeoutError, OSError): pass
+            mark = (b.get("metadata") or {}).get("frozen_call") if isinstance(b, dict) and isinstance(b.get("metadata"), dict) else None
+            self.notes["errors"][f"{b.get('group')}.{b.get('code')} {mark or ''}".strip() if isinstance(b, dict) and "code" in b else "answer" if b else "nothing"] += 1
+            if isinstance(b, dict) and "output" in b: self.fetched += fetch; return self.write("heard", attempt=attempt, value_hash=f"{b['output']['text']}|{b['output']['asked']}", **f)
+            if mark in ("conflict", "refused", "gone"): return self.write("heard", attempt=attempt, fault=mark, **f)
+            if mark == "failed": return self.write("heard", attempt=attempt, fault=f"{b.get('group')}.{b.get('code')}", **f)
+            self.write("gave_up", attempt=attempt, **f)
+            if time.time() > end: return
+            fetch = fetches and mark != "not_found"; await asyncio.sleep(0.5)
+
     async def quiet(self, limit=None):
         """Waits until every call that a server began to save has ended, and asks no actor anything. A stopped server may have
         saved or ended a call without a word; then the time runs out, and the journal says afterwards when the call ended."""
@@ -95,7 +113,8 @@ class Run:
         while time.time() < end:
             said = lambda *e: {l["call"] for l in self.lines if l["writer"] == "server" and l["event"] in e and l.get("call")}
             refused = {l["call"] for l in self.lines if l["event"] == "heard" and l.get("fault") == "refused"}
-            if said("saving") and said("saving", "loaded") - refused <= said("ended"): return
+            heard = {l["call"] for l in self.lines if l["event"] == "heard"} if self.t.numbers else set()  # they hear only what is kept
+            if said("saving") and said("saving", "loaded") - refused <= said("ended") | heard: return
             await asyncio.sleep(0.3)
 
     async def read(self, key, q):
@@ -111,7 +130,7 @@ class Run:
         """No saved call left in any database. The servers' own lines are not enough: a stopped server may have ended a call without a word."""
         end = time.time() + limit
         for key in keys:
-            while await self.read(key, "SELECT id FROM _frozen"):
+            while await self.read(key, self.t.open):
                 if time.time() > end: return  # the judge will say which call has no outcome
                 await asyncio.sleep(0.3)
 
@@ -119,7 +138,7 @@ class Run:
         self.ended = time.monotonic_ns(); final = []; journal = []
         for key in keys:
             t = {n: await self.read(key, f"SELECT * FROM {n} ORDER BY 1") for n in ("_journal", "started", "finished", "steps")}
-            left = await self.read(key, "SELECT id FROM _frozen"); rows = t["_journal"]
+            left = await self.read(key, self.t.open); rows = t["_journal"]
             number = {r[2]: r[3] for r in rows if r[3]}
             value = {n: ["|".join(map(str, [n] + r)) for r in t[n]] for n in ("started", "finished", "steps")}
             calls, data, seq = {}, [], 0
@@ -129,14 +148,18 @@ class Run:
                 seq += 1; l = dict(run=self.pool, seed=1, writer="journal", seq=seq, mono_ns=ms * 10**6, wall_ns=ms * 10**6, event=event, namespace="default", actor=key,
                                    life=life, server=server, build=build)
                 if call: l |= dict(call=call, step=step)
-                if v: l["value_hash"] = v
+                if event == "ended" and v: l |= outcome_of(v)
+                elif v: l["value_hash"] = v
                 if event == "waiting": l["due_ns"] = due  # what the server saved
                 if event == "accepted": calls[call] = dict(call=call, build=build, ended=False)
-                if event == "ended":
-                    # The server keeps no outcome. What it must have been follows from the last row of the call.
+                if event == "ended" and not v:
+                    # A call without a number: the server keeps no outcome. What it must have been follows from the last row of the call.
                     l["value_hash"] = self.outcome(call, t); calls[call] |= dict(ended=True, value_hash=l["value_hash"])
                 journal.append(l)
             for vs in value.values(): data += vs
+            if self.t.numbers:  # the kept outcomes themselves
+                for n, build, v in await self.read(key, "SELECT number, build, CASE state WHEN 1 THEN 'answer ' || hex(answer) WHEN 2 THEN 'fault ' || fault_group || '.' || fault_code END FROM _calls"):
+                    if n in calls: calls[n] |= dict(ended=bool(v), **(outcome_of(v) if v else {}))
             final.append(dict(namespace="default", actor=key, data=self.place(key, data, journal), calls=list(calls.values()), saved=len(left)))
         # The time of a commit is the clock of the server that made it; the journal only has the database's clock.
         clock = {(l["server"], l.get("actor"), l.get("call"), l.get("step"), l["event"]): l["wall_ns"] for l in self.lines if l["writer"] == "server"}
@@ -178,7 +201,11 @@ class Run:
         self.notes["stranded"] = sorted({l["call"] for l in journal if l.get("call") and ended.get((l["actor"], l["call"]), 1 << 63) > self.visited + 5 * 10**6})
         self.notes["told"] = dict(collections.Counter(l["fault"] for l in self.lines if l["event"] == "heard" and l.get("fault")))
         moves = self.moves(); self.notes["emptied"] = [sum("empty_ns" in m for m in moves), len(moves)]
-        self.notes["unknown"] = sum(l["event"] == "gave_up" for l in self.lines)
+        heard = {l["call"] for l in self.lines if l["event"] == "heard"}; self.notes["fetched"] = self.fetched
+        self.notes["unknown"] = len({l["call"] for l in self.lines if l["event"] == "gave_up"} - heard)
+        self.notes["asked_again"] = len({l["call"] for l in self.lines if l["event"] == "sent" and l["attempt"] > 1})
+        # Callers who asked again have visited the actors, so nothing can be said here about calls that wait for a visit.
+        if self.t.numbers: self.notes["stranded"] = []
         keep = [{k: v for k, v in l.items() if k in H.FIELDS} for l in self.lines + journal]
         head = H.header(keep, self.pool, 1, self.t.versions, expect, self.end * 10**9); head["ended_ns"] = self.ended
         folder = f"{self.t.out}/{self.t.stamp}-{self.name}-{self.x.name}-to-{self.y.name}"
@@ -226,6 +253,19 @@ class Run:
     @property
     def names(self):
         return {v: k for k, v in self.ids.items()}
+
+
+def outcome_of(v):
+    """The outcome as the triggers write it: "answer HEX", the CBOR of {text, asked}, or "fault group.code"."""
+    how, v = v.split(" ", 1)
+    if how == "fault": return dict(fault=v)
+    b = bytes.fromhex(v); i = 1; got = []
+    for _ in range(4):
+        kind, n = b[i] >> 5, b[i] & 31; i += 1
+        if n > 23: k = 1 << (n - 24); n = int.from_bytes(b[i:i + k], "big"); i += k
+        if kind == 3: got.append(b[i:i + n].decode()); i += n
+        else: got.append(n)
+    got = dict(zip(got[::2], got[1::2])); return dict(value_hash=f"{got['text']}|{got['asked']}")
 
 
 async def scenario(r, undisturbed):
@@ -290,7 +330,8 @@ class Machine:
 
 
 class Test:
-    def __init__(self, engine, out, deadline=7):
+    def __init__(self, engine, out, deadline=7, numbers=False):
+        self.numbers, self.open = numbers, "SELECT 1 FROM _calls WHERE state = 0" if numbers else "SELECT id FROM _frozen"
         self.engine, self.out, self.stamp, self.first = engine, out, "", time.strftime("%H%M%S")
         self.machines, self.runs, self.gone, self.gone_at, self.ready, self.lost, self.plain = {}, {}, {}, {}, set(), 0, {}
         short = deadline < 40
@@ -389,7 +430,7 @@ def look(f):
     moved = sum(len({x.rsplit("-", 1)[1].rstrip("0123456789") for x in ss}) > 1 for ss in lives.values())
     lies = broken_promises(lines); left = sum(a["saved"] for a in final["actors"]); base = os.path.basename(f).split("-", 1)[1]; name = next(x for x in SCENARIOS if base.startswith(x + "-"))
     ok = not v.why and set(v.rules) <= KNOWN and not lies and not left and not n["stranded"]
-    x = dict(name=name, way=base[len(name) + 1:], ok=ok, rules=list(v.rules), void=v.why, calls=len(lives), moved=moved, stranded=n["stranded"], refused_but_written=lies, told=n["told"], unknown=n["unknown"], emptied=n["emptied"],
+    x = dict(name=name, way=base[len(name) + 1:], ok=ok, rules=list(v.rules), void=v.why, calls=len(lives), moved=moved, stranded=n["stranded"], refused_but_written=lies, told=n["told"], unknown=n["unknown"], emptied=n["emptied"], again=n.get("asked_again", 0), fetched=n.get("fetched", 0), errors=n.get("errors", {}),
              back=[t["woke_s"] for t in n["times"]], on=[t["went_on_s"] for t in n["times"] if t["went_on_s"]], folder=os.path.basename(f))
     if not ok: print(f"BAD {base}: broken {','.join(v.rules) or 'nothing'}, stranded {n['stranded']}, refused but written {lies}, saved calls left {left}, {f}\n    " + v.text()[:1500].replace("\n", "\n    "), flush=True)
     return x
@@ -403,6 +444,7 @@ def summary(results):
         rules = collections.Counter(q for x in full for q in x["rules"]); told = sum((collections.Counter(x["told"]) for x in full), collections.Counter())
         print(f"{' '.join(key):44}{sum(x['ok'] for x in r):3} of {len(r):<3} {sum(x['calls'] for x in full):6}{sum(x['moved'] for x in full):6}{sum(len(x['stranded']) for x in full):9}  {span([t for x in full for t in x['back']])}"
               + (f"  said empty: {sum(x['emptied'][0] for x in full)} of {sum(x['emptied'][1] for x in full)}" if any(x["emptied"][1] for x in full) else "")
+              + (f"  asked again {sum(x['again'] for x in full)}, of these fetched {sum(x['fetched'] for x in full)}, no answer in the end {sum(x['unknown'] for x in full)}" if any(x["again"] for x in full) else "")
               + (f"  broken: {dict(rules)}" if rules else "") + (f"  callers heard: {dict(told)}" if told else "") + (f"  not run to the end: {len(r) - len(full)}" if len(r) > len(full) else ""))
 
 
@@ -429,11 +471,11 @@ async def wait(port, n):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-e", type=int, default=7640); p.add_argument("-p", type=int, default=7610); p.add_argument("-o"); p.add_argument("--judge", action="store_true"); p.add_argument("--sum", action="store_true")
-    p.add_argument("-n", type=int, default=1); p.add_argument("--deadline", type=int, default=7); p.add_argument("--wait", action="store_true"); p.add_argument("-m", type=int, default=2)
+    p.add_argument("-n", type=int, default=1); p.add_argument("--deadline", type=int, default=7); p.add_argument("--numbers", action="store_true"); p.add_argument("--wait", action="store_true"); p.add_argument("-m", type=int, default=2)
     p.add_argument("what", nargs="*"); a = p.parse_args()
     if a.sum: r = [json.loads(l) for f in a.what for l in open(f)]; summary(r); sys.exit(finish(r))
     if a.judge: sys.exit(judge(a.what))
     if a.wait: sys.exit(asyncio.run(wait(a.p, a.m)))
     if set(a.what) - set(SCENARIOS): sys.exit(f"scenarios: {' '.join(SCENARIOS)}")
     out = a.o or f"{ROOT}/build/pool/{time.strftime('%m%dT%H%M%S')}"
-    sys.exit(finish(asyncio.run(Test(a.e, out, a.deadline).all(a.p, a.what or SCENARIOS, a.n))))
+    sys.exit(finish(asyncio.run(Test(a.e, out, a.deadline, a.numbers).all(a.p, a.what or SCENARIOS, a.n))))
