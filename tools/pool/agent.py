@@ -66,7 +66,7 @@ def main(name, where="127.0.0.1:7610"):
     said = False
     while True:
         try: why = one_test(name, where)
-        except OSError as e: why = None
+        except (OSError, ValueError): why = None  # ValueError: the connection was cut in the middle of a line
         if why: print(f"{name}: {why}", flush=True); said = False
         if not said: print(f"{name}: waiting for a driver on {where}", flush=True); said = True
         time.sleep(3)
