@@ -89,6 +89,13 @@ static struct actor *actor_of(uint64_t ctx) {
     for (struct actor *a = actors; a; a = a->next) if (a->h == ctx) return a;
     return 0;
 }
+// The server names its requests by addresses, which can come again. So whose a transaction is, is kept by its own handle.
+static struct tx { uint64_t h; struct actor *a; struct tx *next; } *txs;
+static struct actor *tx_actor(uint64_t h) {
+    struct tx *x = txs;
+    while (x && x->h != h) x = x->next;
+    return x ? x->a : 0;
+}
 static struct call *call_of(uint64_t k) {
     struct call *c = calls;
     while (c && c->k != k) c = c->next;
@@ -247,12 +254,12 @@ rk_status j_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value *v, siz
     struct numbered *s = step_new(0, q, v, 0);
     if (s) {
         s->tx = tx;
-        for (struct call *c = calls; c; c = c->next) if (c->tx == tx) c->a ? (void)(s->a = c->a) : (void)strcpy(s->value, c->value);
+        s->a = tx_actor(tx);
+        for (struct call *c = calls; c; c = c->next) if (c->tx == tx) strcpy(s->value, c->value);
         return rk_sql_tx_execute(rt, tx, q, v, n, k, e);
     }
     struct call *c = call_of(k);
-    if (c->tx != tx) c->a = 0; // the transaction was begun under another name; what is here is of a request long gone
-    c->tx = tx;
+    c->tx = tx, c->a = tx_actor(tx);
     if (starts(q, "INSERT INTO _frozen")) c->op = SAVE, c->row = v[0].integer;
     else {
         c->op = WRITE_, *c->table = *c->value = 0;
@@ -420,7 +427,10 @@ static int seen(RT *rt, rk_completion *c) {
         if (op == LOOK && r_) rows_seen(k->a, r_->sql);
         if (op == BEGUN && r_) {
             for (struct call *o = calls; o; o = o->next) if (o->tx == r_->handle) o->tx = 0; // handles can come again
-            k->tx = r_->handle;
+            struct tx *x = txs;
+            while (x && x->h != r_->handle) x = x->next;
+            if (!x) x = calloc(1, sizeof *x), x->h = r_->handle, x->next = txs, txs = x;
+            x->a = k->a;
         }
         if (op == WRITE_ && !c->status) {
             const rk_sql_result *q = ((const rk_op_result *)c->payload)->sql;

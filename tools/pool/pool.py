@@ -43,7 +43,7 @@ hashed = lambda v: hashlib.sha256(json.dumps(v).encode()).hexdigest()[:16]
 class Run:
     def __init__(self, t, name, x, y):
         self.t, self.name, self.x, self.y, self.lines, self.seq = t, name, x, y, [], 0
-        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], errors=collections.Counter())
+        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], errors=collections.Counter(), samples={}, unmarked=0)
         self.pool = f"{name}-{x.name}-{t.stamp}".lower()  # Rivet takes no capital letters, and its library then retries without a word
         self.count = collections.Counter(); self.servers = {}; self.ids = {}; self.news = asyncio.Event()
 
@@ -98,6 +98,8 @@ class Run:
             try: code, b = await self.action(key, "_attach" if fetch else action, None, 30, [n] if fetch else [{"text": f"#{n}#", "wait_ms": wait}, {"frozen_call": n}])
             except (asyncio.TimeoutError, OSError): pass
             mark = (b.get("metadata") or {}).get("frozen_call") if isinstance(b, dict) and isinstance(b.get("metadata"), dict) else None
+            if isinstance(b, dict) and "code" in b: self.notes["samples"].setdefault(b["code"], b)
+            if not mark and isinstance(b, dict) and b.get("group") == "call": mark = b.get("code"); self.notes["unmarked"] += 1  # the mark got lost on the way
             self.notes["errors"][f"{b.get('group')}.{b.get('code')} {mark or ''}".strip() if isinstance(b, dict) and "code" in b else "answer" if b else "nothing"] += 1
             if isinstance(b, dict) and "output" in b: self.fetched += fetch; return self.write("heard", attempt=attempt, value_hash=f"{b['output']['text']}|{b['output']['asked']}", **f)
             if mark in ("conflict", "refused", "gone"): return self.write("heard", attempt=attempt, fault=mark, **f)
