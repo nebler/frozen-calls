@@ -60,6 +60,71 @@ _longjmp:
   cmp w1,#0
   csinc w0,w1,wzr,ne
   ret
+// Leaving with everything parked in memory. The layout below wall_parked is part of the saved format ("door rules 2"):
+// x19 to x30, d8 to d15, fpcr, fpsr, upwards from the address in wall_parked.
+.macro PARK
+  sub sp, sp, #176
+  stp x19,x20,[sp]
+  stp x21,x22,[sp,#16]
+  stp x23,x24,[sp,#32]
+  stp x25,x26,[sp,#48]
+  stp x27,x28,[sp,#64]
+  stp x29,x30,[sp,#80]
+  stp d8,d9,[sp,#96]
+  stp d10,d11,[sp,#112]
+  stp d12,d13,[sp,#128]
+  stp d14,d15,[sp,#144]
+  mrs x0, fpcr
+  mrs x1, fpsr
+  stp x0,x1,[sp,#160]
+  ldr x0, =wall_parked
+  mov x1, sp
+  str x1, [x0]
+  mov x0, #0
+  mov sp, x0
+  msr fpcr, x0
+  msr fpsr, x0
+  msr nzcv, x0
+.irp r,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
+  mov x\r, #0
+.endr
+.irp r,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+  movi d\r, #0
+.endr
+.endm
+.globl wall_ready
+.globl wall_ask
+.balign 16
+wall_ask:
+  PARK
+  hvc #2
+  b wall_resume // not reached: the outside always continues behind "hvc #1"
+wall_ready:
+  PARK
+  hvc #1
+wall_resume:
+  ldr x0, =wall_parked
+  ldr x0, [x0]
+  mov sp, x0
+  ldp x0,x1,[sp,#160]
+  msr fpcr, x0
+  msr fpsr, x1
+  ldp x19,x20,[sp]
+  ldp x21,x22,[sp,#16]
+  ldp x23,x24,[sp,#32]
+  ldp x25,x26,[sp,#48]
+  ldp x27,x28,[sp,#64]
+  ldp x29,x30,[sp,#80]
+  ldp d8,d9,[sp,#96]
+  ldp d10,d11,[sp,#112]
+  ldp d12,d13,[sp,#128]
+  ldp d14,d15,[sp,#144]
+  add sp, sp, #176
+  ret
+.section .bss.wall_parked,"aw",@nobits
+.balign 8
+wall_parked: .skip 8
+.section .text.boot
 .balign 2048
 vectors:
 .rept 16
