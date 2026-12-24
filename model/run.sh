@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks every model in every order of events, and every planted mistake. One command:
 #   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.19> model/run.sh [part...]
-# A part is MODEL, MODEL:proofs or MODEL:planted. Two parts run at the same time (JOBS=1 for one).
+# A part is MODEL, or MODEL:TEXT for the tests whose name contains TEXT. Two parts run at the same time (JOBS=1 for one).
 # WRAP=<command> puts a command in front of every part, for a machine with a job limiter.
 # Without BLOOD_VERIFY it uses model/pkg/verify, or the copy that setup.sh leaves in build/.
 set -uo pipefail
@@ -11,9 +11,9 @@ ulimit -c 0
 if [ "${1:-}" = --part ]; then
     # Parts have stores of their own, so that they do not wait for each other.
     m=${2%%:*} kind=${2#*:}
-    case $kind in planted) set -- -k "planted:" ;; proofs) set -- -k "proof:" ;; *) set -- ;; esac
+if [ "$kind" = "$m" ]; then set --; else set -- -k "$kind"; fi
     exec /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
-        blood --db ".blood/$m-$kind" test "$m/${m}_tests.blood" "$@" --show-output
+        blood --db ".blood/$m-${kind// /_}" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
 fi
 if [ ! -e pkg/verify ]; then
     from="${BLOOD_VERIFY:-../build/inside/pkg/verify}"
@@ -22,7 +22,8 @@ if [ ! -e pkg/verify ]; then
     cp -R "$from" pkg/verify
 fi
 echo "blood: $(blood --version)"
-[ $# -gt 0 ] || set -- first:proofs first:planted table:proofs table:planted
+[ $# -gt 0 ] || set -- first:proof first:planted table:proof table:planted \
+    "handover:only our life" "handover:only the storage" "handover:planned move" "handover:short notice" "handover:same machine" handover:planted
 mkdir -p .blood
 printf '%s\n' "$@" | xargs -P "${JOBS:-2}" -I{} bash -c '
     if '"${WRAP:-}"' "$1/run.sh" --part "$2" >"$1/.blood/$2.log" 2>&1; then r=ok; else r=FAILED; fi

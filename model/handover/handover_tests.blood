@@ -1,0 +1,368 @@
+/// One actor, two machines, checked in every order of events. A machine that leaves may come back as a new one.
+///
+/// Call K is sent by a caller, writes, and answers. Call W was accepted earlier and waits for a time; nobody asks for it.
+/// A commit is a message: it can arrive late, also after its sender was replaced, gave up on it, or died.
+/// A machine can be asked to leave (drain), be declared lost while it still runs, and stop at any moment, also during a drain.
+///
+/// Two fences are modelled apart: `session`, the storage's own check, and `life`, our number, raised when an actor starts
+/// and checked inside every save. Each must be enough alone.
+/// Rules A15 to A17 are proposals for docs/contract.md: A15 a machine that said "empty" acts no more, A16 in a planned move the
+/// old machine stops acting before the new one starts, A17 a drain ends after a fixed amount of work.
+namespace handover.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, NoFence, LifeNotRaised, NoPlaceCheck, NoWake, OneTimeAlarm, AlarmAfterAccept, StaleRetire,
+    ReportsEarly, OldKeepsAnswering, NewStartsFirst, DrainTakesNewWork, CutIsEnd, DrainForgetsAlarm, RetireAfterDoubt,
+}
+/// A place in a call. K: NEW, 0 accepted, 1 written, END. W: 0 waits, END.
+priv const NEW: u8 = 9
+priv const END: u8 = 2
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Mem { No, Run { place: u8 }, Saving }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Sent { No, Way, Did, Fenced, Moved }
+/// A commit on its way: call 0 is K, 1 is W.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Flight { priv at: Sent, priv call: u8, priv from: u8, priv session: u8, priv life: u8 }
+/// `session` 0: this machine does not act for the actor. `lost`: the cluster gave up on it, though it may still run.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Server {
+    priv session: u8, priv life: u8, priv k: Mem, priv w: Mem, priv flight: Flight,
+    priv draining: bool, priv empty: bool, priv lost: bool, priv work: u8,
+    // A commit of this life may still arrive.
+    priv doubtful: bool,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Conn { Idle, At { i: u8 }, Heard, Quit }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // Storage: the newest session and life, both rows.
+    priv session: u8, priv life: u8, priv k: u8, priv w: u8,
+    // The alarm lives outside the actor's storage and carries the life that registered it. 0: none.
+    priv alarm: u8,
+    priv s0: Server, priv s1: Server, priv late: Flight, priv caller: Conn, priv due: bool,
+    priv sends: u8, priv stops: u8, priv losses: u8, priv drains: u8, priv doubts: u8,
+    // What an outside observer remembers.
+    priv k0: u8, priv k1: u8, priv w0: u8, priv top: u8, priv old_commit: bool, priv overlap: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Ask { i: u8 }, Reply { i: u8 }, GiveUp, Quit, Register { i: u8 }, Retire { i: u8 }, Load { i: u8, c: u8 }, Save { i: u8, c: u8 },
+    Apply { i: u8 }, Ack { i: u8 }, Doubt { i: u8 }, Raise { i: u8 }, ApplyLate, Drain { i: u8 }, Cut { i: u8, c: u8 }, Empty { i: u8 }, Leave { i: u8 },
+    Stop { i: u8 }, Lose { i: u8 }, Open { i: u8 }, Time, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { OpenK, OverK, OpenW, OverW }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Move { priv bug: Bug, priv session_checked: bool, priv life_checked: bool, priv start: State }
+
+priv const NONE: Flight = Flight { at: .No, call: 0, from: 0, session: 0, life: 0 }
+priv const OFF: Server = Server { session: 0, life: 0, k: .No, w: .No, flight: NONE, draining: false, empty: false, lost: false, work: 0, doubtful: false }
+priv fn srv(s: State, i: u8) -> Server { if i == 0 { s.s0 } else { s.s1 } }
+priv fn put(s: State, i: u8, v: Server) -> State { let n = s; if i == 0 { n.s0 = v } else { n.s1 = v }; n }
+priv fn mem(v: Server, c: u8) -> Mem { if c == 0 { v.k } else { v.w } }
+priv fn set_mem(v: Server, c: u8, m: Mem) -> Server { let n = v; if c == 0 { n.k = m } else { n.w = m }; n }
+priv fn row(s: State, c: u8) -> u8 { if c == 0 { s.k } else { s.w } }
+priv fn after(c: u8, from: u8) -> u8 { if from == NEW { 0 } else if c == 1 { END } else { from + 1 } }
+priv fn more(n: u8) -> u8 { if n >= 2 { 2 } else { n + 1 } }
+priv fn is_bug(m: Move, b: Bug) -> bool { m.bug == b }
+priv fn idle(v: Server) -> bool { v.k is .No && v.w is .No && v.flight.at is .No }
+priv fn work(v: Server) -> Server { let n = v; if v.draining && v.work < 9 { n.work += 1 }; n }
+priv fn passes(m: Move, s: State, session: u8, life: u8) -> bool {
+    is_bug(m, .NoFence) || ((!m.session_checked || session == s.session) && (!m.life_checked || life == s.life))
+}
+/// This machine's next commit would be accepted.
+priv fn effective(m: Move, s: State, i: u8) -> bool { let v = srv(s, i); v.session != 0 && !v.empty && passes(m, s, v.session, v.life) }
+/// Callers of this machine hear "ask again".
+priv fn detach(s: State, i: u8) -> State { let n = s; if n.caller == (Conn.At { i }) { n.caller = .Idle }; n }
+
+/// The storage gets a commit. One transaction checks the fences and the saved place, writes, and moves the place.
+priv fn apply(m: Move, s: State, f: Flight, mut result: Sent) -> State {
+    let n = s
+    if !passes(m, s, f.session, f.life) { result = .Fenced; return n }
+    if row(s, f.call) != f.from && !is_bug(m, .NoPlaceCheck) { result = .Moved; return n }
+    if f.life < s.top { n.old_commit = true }
+    n.top = f.life
+    if f.call == 1 { n.w0 = more(n.w0); n.w = END } else {
+        if f.from == 0 { n.k0 = more(n.k0) }
+        if f.from == 1 { n.k1 = more(n.k1) }
+        n.k = after(0, f.from)
+    }
+    result = .Did
+    n
+}
+/// The caller of K wants something: a visit.
+priv fn visits(s: State) -> bool { s.caller is .Idle && (s.sends > 0 || s.k != NEW) }
+
+priv fn next(m: Move, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Ask { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || !(s.caller is .Idle) || (s.sends == 0 && s.k == NEW) { return .None }
+            if v.empty && !is_bug(m, .OldKeepsAnswering) { return .None }
+            // A machine that leaves takes no new call: "moving, ask again".
+            if v.draining && !v.empty && !is_bug(m, .DrainTakesNewWork) { return .None }
+            n.caller = Conn.At { i }
+            if s.k != NEW { return .Some(n) }
+            if v.empty { n.sends -= 1; return .Some(n) }
+            if !(v.k is .No) || !(v.flight.at is .No) { return .None }
+            // First the alarm, then the row. Otherwise a stop between the two leaves a call that nothing wakes.
+            if s.alarm != v.life && !is_bug(m, .AlarmAfterAccept) { return .None }
+            n.sends -= 1
+            v.k = .Saving
+            v.flight = Flight { at: .Way, call: 0, from: NEW, session: v.session, life: v.life }
+            .Some(put(n, i, work(v)))
+        },
+        .Reply { i } => {
+            if s.caller != (Conn.At { i }) || s.k != END || srv(s, i).empty { return .None }
+            n.caller = .Heard
+            .Some(n)
+        },
+        .GiveUp => { if !(s.caller is .At { .. }) || s.sends == 0 { return .None }; n.sends -= 1; n.caller = .Idle; .Some(n) },
+        .Quit => { if !(s.caller is .Idle) { return .None }; n.caller = .Quit; .Some(n) },
+        .Register { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || v.empty || s.alarm >= v.life { return .None }
+            if is_bug(m, .AlarmAfterAccept) && (s.k == NEW || s.k == END) && s.w == END { return .None }
+            n.alarm = v.life
+            .Some(n)
+        },
+        // The alarm goes only when a read under this life says that nothing is open, and only if it is still this life's alarm.
+        .Retire { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || v.empty || !idle(v) || s.alarm == 0 { return .None }
+            if is_bug(m, .StaleRetire) { if v.life == s.life && !((s.k == NEW || s.k == END) && s.w == END) { return .None } } else {
+                if v.doubtful && !is_bug(m, .RetireAfterDoubt) { return .None }
+                if s.alarm != v.life || !passes(m, s, v.session, v.life) || !((s.k == NEW || s.k == END) && s.w == END) { return .None }
+                // A call may still come: its accept registers the alarm again first.
+            }
+            n.alarm = 0
+            .Some(n)
+        },
+        .Load { i, c } => {
+            let v = srv(s, i)
+            let place = row(s, c)
+            if v.session == 0 || v.empty || !(mem(v, c) is .No) || place == NEW || place == END || (c == 1 && !s.due) { return .None }
+            if v.draining && !is_bug(m, .DrainTakesNewWork) { return .None }
+            .Some(put(n, i, work(set_mem(v, c, Mem.Run { place }))))
+        },
+        .Save { i, c } => {
+            let v = srv(s, i)
+            let .Run { place } = mem(v, c) else { return .None }
+            if !(v.flight.at is .No) { return .None }
+            v = set_mem(v, c, .Saving)
+            v.flight = Flight { at: .Way, call: c, from: place, session: v.session, life: v.life }
+            .Some(put(n, i, work(v)))
+        },
+        .Apply { i } => {
+            let v = srv(s, i)
+            if !(v.flight.at is .Way) { return .None }
+            let result = Sent.No
+            n = apply(m, s, v.flight, mut result)
+            v.flight.at = result
+            .Some(put(n, i, v))
+        },
+        .Ack { i } => {
+            let v = srv(s, i)
+            let f = v.flight
+            match f.at {
+                .Did => {
+                    let to = after(f.call, f.from)
+                    v.flight = NONE
+                    // A leaving machine stops the call at this save: the row is the hand-off.
+                    let stays = to == END || (v.draining && !is_bug(m, .DrainTakesNewWork)) || v.empty
+                    .Some(put(n, i, work(set_mem(v, f.call, if stays { Mem.No } else { Mem.Run { place: to } }))))
+                },
+                // Somebody else opened the actor: stop acting for it at once.
+                .Fenced => .Some(put(detach(n, i), i, OFF)),
+                .Moved => { v.flight = NONE; .Some(put(n, i, work(set_mem(v, f.call, .No)))) },
+                _ => .None,
+            }
+        },
+        // No reply in time. The commit may still arrive. Drop the call and read its row again; its caller asks again.
+        .Doubt { i } => {
+            let v = srv(s, i)
+            if v.flight.at is .No || s.doubts == 0 || (v.flight.at is .Way && !(s.late.at is .No)) { return .None }
+            n.doubts -= 1
+            if v.flight.at is .Way { n.late = v.flight }
+            v = set_mem(v, v.flight.call, .No)
+            v.flight = NONE
+            v.doubtful = true
+            .Some(put(detach(n, i), i, work(v)))
+        },
+        // A late accept could land after the alarm is gone. So a life with a doubtful commit is closed before the alarm goes:
+        // the machine opens the actor again, if it still owns it. Nothing sent under the old life can land after that.
+        .Raise { i } => {
+            let v = srv(s, i)
+            if !v.doubtful || v.empty || v.draining || !idle(v) || !passes(m, s, v.session, v.life) { return .None }
+            n.session += 1
+            n.life += 1
+            v.session = n.session
+            v.life = n.life
+            v.doubtful = false
+            .Some(put(n, i, v))
+        },
+        .ApplyLate => {
+            if s.late.at is .No { return .None }
+            let ignored = Sent.No
+            n = apply(m, s, s.late, mut ignored)
+            n.late = NONE
+            .Some(n)
+        },
+        .Drain { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || v.draining || s.drains == 0 { return .None }
+            n.drains -= 1
+            v.draining = true
+            .Some(put(n, i, v))
+        },
+        // The call computes too long: back to its last save. Nothing is written.
+        .Cut { i, c } => {
+            let v = srv(s, i)
+            if !v.draining || !(mem(v, c) is .Run { .. }) { return .None }
+            if is_bug(m, .CutIsEnd) { if c == 0 { n.k = END } else { n.w = END } }
+            .Some(put(n, i, work(set_mem(v, c, .No))))
+        },
+        // "This machine is empty": it holds no call, no commit on its way, no caller.
+        .Empty { i } => {
+            let v = srv(s, i)
+            if !v.draining || v.empty || (!idle(v) && !is_bug(m, .ReportsEarly)) { return .None }
+            v.empty = true
+            if is_bug(m, .DrainForgetsAlarm) { n.alarm = 0 }
+            .Some(put(detach(n, i), i, work(v)))
+        },
+        .Leave { i } => if srv(s, i).empty { .Some(put(detach(n, i), i, OFF)) } else { .None },
+        .Stop { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || s.stops == 0 { return .None }
+            n.stops -= 1
+            if v.flight.at is .Way && s.late.at is .No { n.late = v.flight }
+            .Some(put(detach(n, i), i, OFF))
+        },
+        .Lose { i } => {
+            let v = srv(s, i)
+            if v.session == 0 || v.lost || v.empty || s.losses == 0 { return .None }
+            n.losses -= 1
+            v.lost = true
+            .Some(put(n, i, v))
+        },
+        // The cluster starts the actor when a caller asks or an alarm is stored, and nobody acts for it as far as it knows.
+        .Open { i } => {
+            let other = srv(s, 1 - i)
+            let busy = other.session != 0 && !other.empty && !other.lost
+            if busy && !(is_bug(m, .NewStartsFirst) && other.draining) { return .None }
+            if srv(s, i).session != 0 { return .None }
+            if !visits(s) && (s.alarm == 0 || is_bug(m, .NoWake)) { return .None }
+            if busy { n.overlap = true }
+            n.session += 1
+            if !is_bug(m, .LifeNotRaised) { n.life += 1 }
+            if is_bug(m, .OneTimeAlarm) { n.alarm = 0 }
+            let v = OFF
+            v.session = n.session
+            v.life = n.life
+            .Some(put(n, i, v))
+        },
+        .Time => { if s.due { return .None }; n.due = true; .Some(n) },
+        .Rest => .Some(s),
+    }
+}
+priv fn try_act(m: Move, s: State, a: Act, mut out: Vec<Act>) { if next(m, s, a) is .Some(_) { out.push(a) } }
+priv fn all(m: Move, s: State, mut out: Vec<Act>) {
+    for i in 0u8..2u8 {
+        for a in [Act.Ask { i }, .Reply { i }, .Register { i }, .Retire { i }, .Apply { i }, .Ack { i }, .Doubt { i }, .Raise { i }, .Drain { i }, .Empty { i }, .Leave { i }, .Stop { i }, .Lose { i }, .Open { i }] { try_act(m, s, a, mut out) }
+        for c in 0u8..2u8 { for a in [Act.Load { i, c }, .Save { i, c }, .Cut { i, c }] { try_act(m, s, a, mut out) } }
+    }
+    for a in [Act.GiveUp, .Quit, .ApplyLate, .Time] { try_act(m, s, a, mut out) }
+    if out.len() == 0 { out.push(.Rest) }
+}
+
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+
+impl verify.Model<State, Act> for Move {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if effective(m, s, 0) && effective(m, s, 1) { broken.push(bad("A9", "two effective owners")) }
+        if s.old_commit { broken.push(bad("A9", "an old life committed after a new one")) }
+        if s.k0 > 1 || s.k1 > 1 || s.w0 > 1 { broken.push(bad("A3", "a write happened twice")) }
+        if s.k != NEW && (s.k0 != (if s.k >= 1 { 1 } else { 0 }) || s.k1 != (if s.k == END { 1 } else { 0 })) || s.w0 != (if s.w == END { 1 } else { 0 }) {
+            broken.push(bad("A3", "the saved place and the data disagree"))
+        }
+        for i in 0u8..2u8 {
+            let v = srv(s, i)
+            if v.empty && (!idle(v) || s.caller == (Conn.At { i })) { broken.push(bad("A15", "a machine that said it is empty still acts")) }
+            // One save and its reply, or one cut, for each of two calls, and the report.
+            if v.work > 5 { broken.push(bad("A17", "a drain has no fixed end")) }
+        }
+        if s.overlap { broken.push(bad("A16", "the new machine started before the old one stopped")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Move {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p { .OpenK => s.k != NEW, .OverK => s.k == END, .OpenW => true, .OverW => s.w == END }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .OpenK, response: .OverK })
+        props.push(.LeadsTo { trigger: .OpenW, response: .OverW })
+        fair.push(.Weak { law: .Go })
+    }
+}
+
+priv fn story(sends: u8, stops: u8, losses: u8, drains: u8, doubts: u8) -> State {
+    let first = OFF
+    first.session = 1
+    first.life = 1
+    State {
+        session: 1, life: 1, k: NEW, w: 0, alarm: 1, s0: first, s1: OFF, late: NONE, caller: .Idle, due: false,
+        sends, stops, losses, drains, doubts, k0: 0, k1: 0, w0: 0, top: 1, old_commit: false, overlap: false,
+    }
+}
+priv fn proved(name: str, session_checked: bool, life_checked: bool, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Move, State, Act>(Move { bug: .None, session_checked, life_checked, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: loss, only our life number fences" { proved("loss, life", false, true, story(1, 1, 1, 0, 1)) }
+test "proof: loss, only the storage fences" { proved("loss, session", true, false, story(1, 1, 1, 0, 1)) }
+test "proof: a planned move with a late commit" { proved("drain", false, true, story(2, 0, 0, 1, 1)) }
+test "proof: short notice, the machine stops at any moment of its drain" { proved("notice", false, true, story(1, 1, 0, 1, 1)) }
+test "proof: loss and a drain of the same machine" { proved("drain and loss", false, true, story(1, 0, 1, 1, 0)) }
+
+priv fn caught(name: str, bug: Bug, rule: str, what: str, start: State) needs { std.test.Asserts } {
+    let v = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, start }).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn never_ends(name: str, bug: Bug, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Move, State, Act>(Move { bug, session_checked: false, life_checked: true, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    space.verdict.assert_proved()
+    let _ = dbg("$name: A1, an accepted call never ends".clone())
+    verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}
+test "planted: NoFence" { caught("NoFence", .NoFence, "A9", "two effective owners", story(1, 0, 1, 0, 0)) }
+test "planted: LifeNotRaised" { caught("LifeNotRaised", .LifeNotRaised, "A9", "two effective owners", story(1, 0, 1, 0, 0)) }
+test "planted: NoPlaceCheck" { caught("NoPlaceCheck", .NoPlaceCheck, "A3", "a write happened twice", story(0, 0, 0, 0, 1)) }
+test "planted: ReportsEarly" { caught("ReportsEarly", .ReportsEarly, "A15", "a machine that said it is empty still acts", story(1, 0, 0, 1, 0)) }
+test "planted: OldKeepsAnswering" { caught("OldKeepsAnswering", .OldKeepsAnswering, "A15", "a machine that said it is empty still acts", story(1, 0, 0, 1, 0)) }
+test "planted: NewStartsFirst" { caught("NewStartsFirst", .NewStartsFirst, "A16", "the new machine started before the old one stopped", story(1, 0, 0, 1, 0)) }
+test "planted: DrainTakesNewWork" { caught("DrainTakesNewWork", .DrainTakesNewWork, "A17", "a drain has no fixed end", story(1, 0, 0, 1, 0)) }
+test "planted: CutIsEnd" { caught("CutIsEnd", .CutIsEnd, "A3", "the saved place and the data disagree", story(1, 0, 0, 1, 0)) }
+test "planted: NoWake" { never_ends("NoWake", .NoWake, story(1, 1, 0, 0, 0)) }
+test "planted: OneTimeAlarm" { never_ends("OneTimeAlarm", .OneTimeAlarm, story(1, 2, 0, 0, 0)) }
+test "planted: AlarmAfterAccept" { never_ends("AlarmAfterAccept", .AlarmAfterAccept, story(1, 1, 0, 0, 0)) }
+test "planted: StaleRetire" { never_ends("StaleRetire", .StaleRetire, story(1, 1, 1, 0, 0)) }
+test "planted: RetireAfterDoubt" { never_ends("RetireAfterDoubt", .RetireAfterDoubt, story(1, 1, 0, 0, 1)) }
+test "planted: DrainForgetsAlarm" { never_ends("DrainForgetsAlarm", .DrainForgetsAlarm, story(1, 0, 0, 1, 0)) }
