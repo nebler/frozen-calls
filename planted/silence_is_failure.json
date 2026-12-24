@@ -1,0 +1,17 @@
+{
+ "what": "A request without a reply for a while is recorded as failed.",
+ "breaks": "A10",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            self.after(self.w.limits[\"repeat\"], self.say_request,"
+   ],
+   "new": [
+    "            self.after(4 * self.w.limits[\"repeat\"], self.on_answered, actor, call, child, None, \"no reply\")",
+    "            self.after(self.w.limits[\"repeat\"], self.say_request,"
+   ]
+  }
+ ]
+}

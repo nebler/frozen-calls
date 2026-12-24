@@ -12,7 +12,7 @@
    ],
    "new": [
     "    def do_empty(self, actor, slot):",
-    "        self.w.emptied(self.name, actor)",
+    "        self.say_empty(actor, slot)",
     "        slot[\"mind\"].over = slot[\"mind\"].draining = False",
     "        self.release(actor, slot[\"gen\"])",
     ""

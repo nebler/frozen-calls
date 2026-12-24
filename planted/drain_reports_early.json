@@ -23,7 +23,7 @@
    ],
    "new": [
     "    def do_empty(self, actor, slot):",
-    "        self.w.emptied(self.name, actor)",
+    "        self.say_empty(actor, slot)",
     "        self.release(actor, slot[\"gen\"])",
     ""
    ]

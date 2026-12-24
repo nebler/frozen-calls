@@ -1,0 +1,132 @@
+# What a server decides, as an interface
+
+The rules for one actor, apart from everything that touches disk, network, clock or processor. The reference is [decisions.py](decisions.py). The runner's own decision functions fit this interface if the simulator accepts them in its place. **Status: proposed. Tested only with the reference.**
+
+```
+actor   = new(life, me, rows)
+actions = on(actor, event, fields)
+```
+
+- **Pure.** No input, output, clock, randomness or shared state. The same calls give the same actions.
+- **One at a time.** `on` is never called for the same actor from two threads, nor again before the server has taken over the actions of the last call. The server carries them out **in order**.
+- **The end.** `gone`, `empty` and `reopen` are always the last action. After one of them the object gets no more events. It may also simply stop getting events, when the process ends.
+- **Numbers** are signed 64-bit integers. **Call numbers, inputs, values, connections and payloads are opaque**: compared or passed on, never read.
+- **The payload** is the saved computation: a memory image of some KB, or a small frame of some ten bytes made by the compiler. The decisions get a handle and give it back. Nothing here depends on which it is.
+
+## `new`
+
+`life`: the number that the start transaction raised. `me`: namespace and ID of this actor. `rows`: every row of the table of calls, read in the same transaction.
+
+| Row field | Meaning |
+|---|---|
+| `call` | The number |
+| `step` | 0 when accepted, +1 with every commit of this call |
+| `state` | `open` (can compute), `waiting` (for a time), `asking` (another actor), `ended`, `forgotten`, `damaged` |
+| `input` | Hash of the input, or null for a call that was cancelled before it came |
+| `parent` | The call of another actor that asks, or null for a caller from outside |
+| `of` | Namespace and ID of the actor that made the row. Differs from `me` in a copy |
+| `runnable` | The image of its build is here. The server finds this out, the decisions never see a build |
+| `due` | `waiting`: wall time in ns |
+| `child` | `asking`: `call`, `to` and `input` of the saved request |
+| `reply` | `[value, fault]` right after a reply was saved, null after the next commit |
+| `value`, `fault` | `ended`: the outcome. A failure has a `fault` and no `value` |
+| `payload` | Null before the first save and after the end |
+
+## Events
+
+| Event | Fields | When |
+|---|---|---|
+| `opened` | | Once, first |
+| `ask` | `conn`, `call`, `input`, `parent` | A request arrived. `conn` names who waits for the answer |
+| `cancel` | `conn`, `call` | Somebody wants this call to end |
+| `alarm_set` | | The alarm of the last `set_alarm` is stored |
+| `effect` | `call`, `run`, `op` | The computing of this `run` reached its next request. At most once for each `run`, never after `kill` |
+| `committed` | `ticket`, `due` | The transaction happened. `due` only for a wait |
+| `fenced` | `ticket` | It was refused and **certainly did not happen**: another life, or the saved place has moved |
+| `unknown` | `ticket` | No answer in time, or an error that does not say whether it happened |
+| `due` | `call` | The time of `wake_at` has come |
+| `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
+| `thanks` | `call` | The asker has saved our answer |
+| `forget` | `call` | The time to keep an outcome is over |
+| `image_back` | `call` | The missing image is here now |
+| `drain` | `limit` | Leave. Calls may compute this many ns longer |
+| `cut` | | That time is over |
+
+Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
+
+`op` has `kind` and the new `payload`, and: `saved` (`value`: hash of the write), `waiting` (`wait`: ns), `outgoing` (`child`, `to`, `input`), `ended` (`value` or `fault`, no payload).
+
+## Actions
+
+| Action | Fields | The server must |
+|---|---|---|
+| `commit` | `ticket`, `change` | Send one transaction, see below. At most one is on its way for each actor |
+| `run` | `call`, `run`, `row` | Restore the payload (or start from the input), hand in `reply` if there is one, compute until the next request |
+| `kill` | `call`, `run` | Throw this computing away |
+| `reply` | `conn`, `call`, `value`, `fault` | Send the outcome. Faults of the table itself: `conflict` (other input), `refused` (a copy does not have this call), `gone` (forgotten) |
+| `unknown` | `conn`, `call` | Say "unknown, ask again with this number". Never a failure |
+| `wake_at` | `call`, `due`, `step` | Send `due` at that wall time, not earlier |
+| `forget_at` | `call` | Send `forget` when an outcome has been kept long enough |
+| `request` | `call`, `child`, `to`, `input` | Send the saved request, **the same bytes** every time, again and again until `request_done` |
+| `request_done` | `child` | Stop that |
+| `thanks` | `child`, `to` | Tell the other actor, once. If it is lost, the answer is kept longer than needed |
+| `refuse_row` | `call` | Report a damaged row |
+| `set_alarm` | | Store the wake-up outside the actor, repeat until it is stored, then send `alarm_set` |
+| `drop_alarm` | | Delete it, if it is still the one of the last `set_alarm` |
+| `cut_at` | `limit` | Send `cut` after that time |
+| `reopen` | | Run the start transaction again, but only if this life is still the newest. Then a new object |
+| `gone` | | Another life exists. Stop acting for this actor |
+| `empty` | | Nothing of this actor is left here. Say so to the placement service |
+
+## The transaction behind `commit`
+
+`change` has `kind`, `call`, `step`, and by kind:
+
+| `kind` | More fields | Row afterwards |
+|---|---|---|
+| `accepted` | `input`, `parent` | New: step 0, `open`. The server adds build, `of` and start time |
+| `saved` | `value`, `payload` | `open`. The call's writes are in the same transaction |
+| `waiting` | `wait`, `payload` | `waiting`. The server computes `due` once, saves it, and returns it with `committed` |
+| `outgoing` | `child`, `to`, `input`, `payload` | `asking` |
+| `incoming` | `child`, `value`, `fault` | `open`, with `reply`. The payload stays |
+| `ended` | `value` or `fault` | `ended`, payload deleted. If there is no row yet (cancelled before it came), it is made |
+| `forgotten` | | `forgotten`: the number stays, everything else goes |
+
+In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, otherwise the row's step is `step` - 1 and it is not damaged, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
+
+## What stays with the server
+
+The decisions are only right if the server around them does this. For points 1 to 6 a planted mistake turns the simulator or a model red.
+
+1. **The start transaction** refuses a placement number older than the last one, raises the life, and reads the rows. If the actor is placed here again under a newer number, forget the old object and start a new life.
+2. **The wake-up** lives outside the actor's database, survives its own firing, and **has a place of its own that no schedule of the application can overwrite**.
+3. **A watchdog**: when the working thread hangs, the thread that reports to the cluster ends the process. Otherwise the cluster keeps the actor there, or puts it back there.
+4. **Images**: continue a call only in the image of its build and only if the payload's format is known here. Otherwise `runnable` is false. Then the call is listed and the alarm stays.
+5. **Deleting an image** needs both: no machine of that build is left, and every actor has closed the build in a transaction that found no open call for it. A build name is never used twice.
+6. **Elapsed time** of a call is saved with each commit and never falls.
+7. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+
+## Plugging in a program
+
+`sim/run.py --decisions COMMAND` starts COMMAND and talks to it over standard input and output. One JSON object per line in, one JSON array per line out, flushed. `actor` numbers the objects; many live at the same time.
+
+```
+> {"actor": 1, "new": {"life": 3, "me": ["n", "a1"], "rows": [{"call": "c7", "step": 2, "state": "waiting", ...}]}}
+< []
+> {"event": "opened", "actor": 1}
+< [["set_alarm"], ["wake_at", "c7", 1800000009000000000, 2]]
+> {"conn": ["c8", 1], "call": "c8", "input": "5e0c", "parent": null, "actor": 1, "event": "ask"}
+< []
+> {"actor": 1, "event": "alarm_set"}
+< [["commit", 1, {"kind": "accepted", "call": "c8", "step": 0, "input": "5e0c", "parent": null}]]
+```
+
+- Actions are arrays: the name, then the fields in the order of the table. `conn` comes back unchanged. `payload` is a handle like `"p12"`.
+- `sim/run.py --decisions "COMMAND"` must be green: that is the requirement.
+- `sim/test_remote.py 2 "COMMAND"` compares with the reference line by line. That is stricter than needed: another order of independent actions is allowed. It finds differences quickly.
+
+## Open
+
+- **A request whose receiver cannot go on** (damaged row, or image gone for good) leaves the asker waiting until a person cancels one of them. The contract does not say what the asker should hear.
+- After `cancel` of an asking call, the other actor is not told and finishes its work.
+- The database changes between builds are not covered.

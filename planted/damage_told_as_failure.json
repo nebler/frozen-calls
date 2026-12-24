@@ -1,0 +1,18 @@
+{
+ "what": "Callers of a call with a damaged row hear that it failed.",
+ "breaks": "A7",
+ "scenario": "forks",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                self.out.append((\"unknown\", conn, call))",
+    "            elif not self.mine(row):"
+   ],
+   "new": [
+    "                self.out.append((\"reply\", conn, call, None, \"damaged\"))",
+    "            elif not self.mine(row):"
+   ]
+  }
+ ]
+}

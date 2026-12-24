@@ -1,0 +1,16 @@
+{
+ "what": "A damaged row is skipped without a word.",
+ "breaks": "A14",
+ "scenario": "forks",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                self.out.append((\"refuse_row\", call))"
+   ],
+   "new": [
+    "                pass"
+   ]
+  }
+ ]
+}
