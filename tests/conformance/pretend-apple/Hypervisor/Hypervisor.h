@@ -6,7 +6,9 @@
 #include <stdint.h>
 #include <time.h>
 #define CLOCK_UPTIME_RAW CLOCK_MONOTONIC
+uint64_t pretend_computed(void); // the guest computes in another process here, and on the calling thread on a Mac
 static inline uint64_t clock_gettime_nsec_np(clockid_t c) {
+    if (c == CLOCK_THREAD_CPUTIME_ID) return pretend_computed();
     struct timespec t;
     clock_gettime(c, &t);
     return t.tv_sec * 1000000000ull + t.tv_nsec;

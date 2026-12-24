@@ -34,6 +34,7 @@ static int l_run(void *m, struct regs *r, int starting, uint64_t turn, const int
     if (is("fault-is-done") && e == M_FAULT) return 3;
     if (is("fault-is-host") && e == M_FAULT) return M_HOST;
     if (is("free-computing")) *cpu = 0;
+    if (is("wrong-unit")) *cpu = *cpu * 3 / 125; // ticks of 24 MHz, as if they were nanoseconds
     if (is("asks-for-done") && e == 3) return 2;
     if (is("answer") && e == 2 && n % 50 == 0) g.mem[g.data - g.base + 64] ^= 1;
     return e;

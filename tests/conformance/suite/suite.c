@@ -9,6 +9,7 @@
 #include "cases.h"
 #include <pthread.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -293,6 +294,34 @@ static void computing_limit(void) {
     NEED(r == WALL_OVER_LIMIT && wall_why(c) == WHY_CPU && wall_cpu(c) >= 20000000 && turns < 20);
     wall_drop(&c);
 }
+static void paused_time_is_not_computing_time(void) { // the machine does something else for 0.4 s in the middle of a call
+    pid_t me = getpid(), p = fork();
+    if (!p) usleep(10000), kill(me, SIGSTOP), usleep(400000), kill(me, SIGCONT), _exit(0); // stops only this test
+    struct wall_call *c = 0;
+    u t = ms();
+    enum wall_result r = start(&c, G_REGS_TURN, 200000000, 0);
+    t = ms() - t;
+    waitpid(p, 0, 0);
+    NEED(r == WALL_DONE);
+    NEED(t >= 400); // else the pause missed the call and this showed nothing
+    NEED(wall_cpu(c) / 1000000 + 200 < t);
+    wall_drop(&c);
+}
+static void computing_time_has_the_right_size(void) { // nanoseconds, not another unit. The best of ten: the machine may be busy
+    double best = 0;
+    for (int i = 0; i < 10; i++) {
+        struct wall_call *c = 0;
+        struct timespec a, b;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        NEED(start(&c, G_REGS_TURN, 20000000, 0) == WALL_DONE);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double share = wall_cpu(c) / ((b.tv_sec - a.tv_sec) * 1e9 + b.tv_nsec - a.tv_nsec);
+        NEED(share < 1.2);
+        if (share > best) best = share;
+        wall_drop(&c);
+    }
+    NEED(best > 0.2);
+}
 static void size_limit(void) {
     reopen((struct wall_limits){0, 20000});
     struct wall_call *c = 0;
@@ -450,7 +479,7 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(fifty_calls_mixed), C(clock_goes_on), C(drop_while_it_asks), C(reports_a_trap), C(ends_itself), C(unknown_doors), C(reads_wild_memory),
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
-    C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(computing_limit), C(size_limit), C(out_of_memory_inside),
+    C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
     C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(damaged_rows_refused)};
 enum { N = sizeof all / sizeof *all };
 static int one(const char *name) {

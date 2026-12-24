@@ -13,6 +13,8 @@ static struct regs R;
 static uint64_t sysr[PRETEND_SYS_REGS];
 static hv_vcpu_exit_t ex;
 static int vm, maps, started, stop_now;
+static uint64_t computed_ns;
+uint64_t pretend_computed(void) { return computed_ns; }
 hv_return_t hv_vm_create(void *c) { (void)c; return vm++ ? (vm--, 0xfae94002) : 0; }
 hv_return_t hv_vm_destroy(void) { vm = maps = 0; return 0; }
 hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
@@ -35,6 +37,7 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
     }
     uint64_t cpu;
     int e = process_machine.run(proc, &R, !started, 0, &stop_now, &cpu);
+    computed_ns += cpu;
     if (e == M_HOST) return 3;
     if (e == M_TURN) __atomic_store_n(&stop_now, 0, __ATOMIC_SEQ_CST);
     if (e == 1) started = 1;

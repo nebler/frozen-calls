@@ -27,10 +27,13 @@ struct apple {
     uint64_t sys[NS];
     int vm, vcpu, ticking;
     pthread_t ticker;
-    _Atomic uint64_t until; // when the running turn is over; 0 = no limit or nothing runs
+    _Atomic uint64_t until; // when to look whether the running turn is over; 0 = no limit or nothing runs
     _Atomic int closing;
 };
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+// Computing time of this thread, the guest's included: time in which the machine did something else does not count. Not
+// hv_vcpu_get_exec_time: Apple's page says it gives nanoseconds, QEMU's code says it does not.
+static uint64_t computed(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
 static void *tick(void *m) {
     struct apple *a = m;
     while (!a->closing) {
@@ -113,9 +116,9 @@ static int a_run(void *m, struct regs *r, int starting, uint64_t turn, const int
     struct apple *a = m;
     *cpu = 0;
     if (set(a, r, starting)) return M_HOST;
-    uint64_t t = now();
+    uint64_t t = computed();
     int out;
-    a->until = turn ? t + turn : 0;
+    a->until = turn ? now() + turn : 0;
     for (;;) {
         if (hv_vcpu_run(a->cpu)) {
             out = M_HOST;
@@ -123,7 +126,11 @@ static int a_run(void *m, struct regs *r, int starting, uint64_t turn, const int
         }
         if (a->ex->reason == HV_EXIT_REASON_CANCELED) {
             // It may have been meant for an earlier turn.
-            if (!__atomic_load_n(stop, __ATOMIC_SEQ_CST) && !(turn && now() - t >= turn)) continue;
+            uint64_t used = computed() - t;
+            if (!__atomic_load_n(stop, __ATOMIC_SEQ_CST) && !(turn && used >= turn)) {
+                if (turn) a->until = now() + (turn - used); // the clock is ahead of the computing: look again later
+                continue;
+            }
             out = M_TURN;
             break;
         }
@@ -132,7 +139,7 @@ static int a_run(void *m, struct regs *r, int starting, uint64_t turn, const int
         break;
     }
     a->until = 0;
-    *cpu = now() - t;
+    *cpu = computed() - t;
     if (out != M_HOST && get(a, r)) return M_HOST;
     if (starting && out == 1)
         for (int i = 0; i < NS; i++)
