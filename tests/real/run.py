@@ -360,14 +360,17 @@ def overlap(how, hold=None, seed=1, n=24, watch=32, around=(-0.02, 0.05)):
                 await asyncio.sleep(0.2)
             else:
                 x = await l.h.until("arm_confirmed", 15, key=f'["{l.name}-{k}"]')
+                if not x: return await first    # the server was killed before this actor had started
                 await asyncio.sleep(job_ms(how) / 1000 - (now() - x["mono_ns"]) / 1e9 + dice.uniform(*around))
             await asyncio.gather(first, l.order(k, f"o-{k}-2", 1500))
         jobs = [asyncio.create_task(two(k)) for k in keys]
         if hold: await asyncio.to_thread(a.p.wait, 30)
         else:
-            if not await l.h.until("tick", 30 if not how.startswith("own-early") else 0): await l.h.until("job_removed", 1)
             if how.startswith("own-early"):
-                while sum(x["event"] == "job_removed" for x in l.h.lines()) < n / 2: await asyncio.sleep(0.05)
+                for _ in range(400):
+                    if sum(x["event"] == "job_removed" for x in l.h.lines()) >= n / 2: break
+                    await asyncio.sleep(0.05)
+            elif not await l.h.until("tick", 30): raise RuntimeError("the job never came")
             await asyncio.sleep(dice.uniform(0, 0.9))
             a.fault("stop")
         a2 = await Server(l, "A2", **waking(how)).ready()
