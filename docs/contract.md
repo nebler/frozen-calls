@@ -1,0 +1,137 @@
+# The contract, and how each promise is judged
+
+24 December 2026. This is the target. "Today" says what the prototype does. Labels: **ran**, **read**, **inferred**.
+
+## 1. Terms
+
+- **Call**: one request to an actor, named by a **call number** that the caller chooses. This is an *idempotency key*: sending it again does not do the work again.
+- **Accepted**: the call's number, input and first place are committed in the actor's database.
+- **Save**: one database transaction that holds the call's write and its new place in the code.
+- **Outcome**: the one final record of a call: an answer, or a failure with its reason.
+- **Owner**: the server that may commit for an actor now. A server that still thinks so but no longer is, is a **stale owner**. Refusing its commits is **fencing**.
+- **Unknown result**: a commit or a call whose reply never came. It may have happened. It is not a failure.
+
+**The short version.** Each saved step takes effect exactly once. Code between two saves may run more than once. An accepted call gets exactly one outcome. We never say "your code runs exactly once", because it does not.
+
+## 2. What we promise
+
+| # | Promise | Today |
+|---|---|---|
+| P1 | **Accepted calls end.** Once servers run and storage answers, every accepted call reaches an outcome, even if nobody asks again. | No: needs a visitor; other builds are skipped |
+| P2 | **One outcome.** A call number has at most one outcome, and it never changes while it is kept. | No: no number, no kept answer |
+| P3 | **Write and place together.** After any stop, a write is in the database if and only if the saved place is after it. | Holds in 1,284 of 1,284 stories (ran, one actor, stand-in database) |
+| P4 | **Continue, not restart.** A stopped call goes on from its last save with the same local variables. | As P3 |
+| P5 | **Told means recorded.** No caller hears an answer or a failure before that outcome is committed. | No: answer is sent first (read); a wrong failure is told (ran, section 4) |
+| P6 | **Repeats are safe.** Same number and same input: the same outcome, for as long as outcomes are kept. Same number and other input: an error, nothing runs. | No: wrong in 82 of 107 |
+| P7 | **Not knowing is said.** A lost connection or a time limit gives "unknown, ask again with this number", never "failed". | No |
+| P8 | **A failure stays in its call.** A bug, too much computing or too much memory ends that call with a recorded failure. Its earlier writes stay. Other calls are unaffected. | Partly: the record is deleted |
+| P9 | **One owner counts.** With two servers that both believe they own an actor, only one can commit; the other's work leaves no trace and reaches no caller. | Rests on Rivet; never tested |
+| P10 | **Calls between actors.** The receiver runs a request once per number; the sender gets that one outcome. | Not built |
+| P11 | **Waits.** A wait never ends before its time on the clock of the server that wakes it. Elapsed time inside a call never goes backwards. | No: cut at one hour; elapsed time can jump |
+| P12 | **Deploys.** A saved call continues only on the build that made it. If that build is gone, the call stays, is listed, and can be ended. It is never skipped in silence. | No: skipped with a log line |
+| P13 | **Copies stand still.** A fork does not continue the original's calls unless its author says so. | No: untested, the row names no actor |
+| P14 | **Damage is contained.** A damaged saved call is refused and reported. It harms neither the server nor other calls. | No: one planted row stops the server (ran by an earlier round) |
+
+## 3. What we do not promise
+
+- **A whole call is not one transaction.** Other calls of the same actor can run between any two of its requests. Each request alone is *serializable* (as if requests ran one after another).
+- **No undo.** A call that fails after its second write keeps the first two.
+- **Nothing outside the database happens exactly once.** HTTP requests and events may repeat; we hand the outside service a fixed number to recognise repeats. Events to connected clients can also be lost.
+- **No transaction across actors**, and no order between messages of different calls.
+- **No upper limit on lateness.** Rivet by default needs about 45 seconds to give up on a lost server (read).
+- **Nothing after a restored backup.** Calls accepted after the backup are gone, and their outside effects may repeat. From inside the database we cannot detect a restore.
+- **No protection from a hostile actor author**, until the isolation has been reviewed.
+- **`peek` may be out of date** if a stale owner answers it. `attach` may not.
+
+## 4. What rests on Rivet, and how we would notice
+
+| # | Rivet must | Read in the source (kit commit `cfa0e60`) | Our alarm |
+|---|---|---|---|
+| R1 | allow one writer per actor | Ownership numbers and fenced storage (`pegboard-envoy/src/sqlite/mod.rs`). The C interface does not hand us that number | A **life number** of our own: raised in one transaction when an actor starts, checked inside every save. A mismatch stops the call and is counted |
+| R2 | keep what it confirmed | Replies after storage has it | The test driver keeps its own list of confirmed outcomes and compares at the end |
+| R3 | make a transaction whole | SQLite on Rivet's storage | The journal (section 6) is written in the same transaction and must match the data |
+| R4 | say when a commit is unknown | It has a separate error, "may have completed, but its outcome is unknown", and closes the database | Treat **every** commit error as unknown: drop the call from memory and read its row again |
+| R5 | wake a sleeping actor | `set_run_wake_at` is missing from the C header; one-time schedules are deleted before they run, so they run at most once | An outside watcher lists saved calls that are overdue |
+| R6 | not confirm too early during a start | A fork's start holds commits in memory until the start completes, so a confirmation there is not final | Continue no call before the start is complete |
+| R7 | name actors uniquely | A normal fork gets a new ID and `onFork`. A **namespace fork keeps the same actor IDs** and does not run `onFork` | Store namespace *and* actor ID in each row and compare on load |
+
+**New bug, found while writing R4 (ran).** When a commit's reply is an error, the runner tells the program "your write failed" and goes on, while the saved row says something else. I made the stand-in lose the reply of each commit in turn: in 9 of 9 cases a caller was told "error" and the call finished anyway after the restart. When the commit was truly refused: 8 of 9. A caller who then sends it again gets it twice. The stand-in closes the database after the error, as I read Rivet does; I did not run this on the real engine.
+
+## 5. What to copy from the best-tested systems
+
+| Method | What it gives | For us |
+|---|---|---|
+| **Model checking** (TLA+, P, Blood's `verify`): every order of events of a small model | Finds design mistakes before code exists | **Use `pkg/verify`.** It explores all states, checks "eventually", and has a gate for planted bugs. TLA+ adds a second language and no more at our size |
+| **Deterministic simulation** (FoundationDB, TigerBeetle): the real code with fake time, disk and network, driven by one seed | Rare orders become common and repeatable. TigerBeetle has a safety mode and a separate mode that heals the faults and checks for progress | **Copy both modes.** The every-moment test is already this, for one server |
+| **Blood's own simulation** (`std.sim`: disk with power loss and torn writes, network with splits, clock, one seed) | Whole Blood programs under simulation | Not for the runner, which is C and uses the processor's virtualization. Useful for a Blood client library and for actors' own tests |
+| **Antithesis**: a deterministic machine for whole systems | Strongest of its kind | Not possible now: x86-64 only, no virtualization inside. Copy its "sometimes" checks: a run that never reached the interesting moment does not count |
+| **Tear** (Anomaly): drives real programs, shrinks failures, demands a planted bug for each check | Shrinking, replay codes, that rule | Take the rule now. Try it as the driver if our own fault lists grow hard to shrink |
+| **Jepsen**: outside clients record a history on real machines, a checker judges it | Finds what the makers did not imagine | Copy the shape. Its October 2026 report on the workflow engine Orkes Conductor is our closest precedent: calls that vanished, calls marked complete that never ran, a client that silently sent a start twice |
+| **Checkers**: Knossos and Porcupine judge single objects, Elle judges transactions | A search for any legal order, costly in general | We need little of it: each actor writes a journal in the same transaction, so the order is known and one pass is enough. Use `verify.linearizable` for calls whose journal is unavailable; it accepts unknown results |
+| **Fault tools**: process stops, pauses, network splits, LazyFS (drops unflushed writes) | Real failures | Pause a server for longer than Rivet waits, then let it go on. That is the cheapest true stale owner |
+
+## 6. One history format, one checker
+
+Every run, simulated or real, writes lines of JSON. Three writers, so that no single one can hide a loss:
+
+1. **Driver**, outside, the truth about callers: `sent`, `heard`, `gave_up`.
+2. **Server**, one line before and after each act, written straight to a file or pipe: `woke`, `loaded`, `refused_row`, `accepting`, `accepted`, `saving`, `saved`, `save_unknown`, `fenced`, `trapped`, `ended`, `replied`, `waiting`, `due`, `outgoing`, `incoming`.
+3. **Journal**, a table in the actor's own database, test builds only, written inside the same transaction: one row per commit with position, call, step, life. This is the order that really happened.
+
+Fields: `run, seed, writer, seq, mono_ns, wall_ns, server, namespace, actor, life, build, call, attempt, event, step, parent_call, input_hash, value_hash, fault`. Clocks of two machines are never compared, except by a driver's own `mono_ns`. Values are hashes. Fault events (`stop`, `pause`, `split`, `heal`, `deploy`, `fork`) go in the same file. The file starts with versions of everything.
+
+The checker reads all lines plus the final database and applies the assertions A1 to A14 listed at the end of this file. Verdicts: **pass**, **broken** (with the call number and its lines), **does not count** (an expected moment was never reached, or a writer's lines are missing).
+
+## 7. The ladder
+
+Times marked * are estimates from my measured speed: 1,284 stories in 14 s with six workers.
+
+| Rung | Proves | Cannot prove | To build | A run takes |
+|---|---|---|---|---|
+| 0. Model, all orders | The design keeps P1, P2, P3, P5, P6, P9 within its limits | That the code follows the design | First version exists (in `model/`); add two calls, outgoing calls, deploys, forks, waits | 4 s today; aim below 5 min |
+| 1. Every moment, one server | P3, P4 for real code and real frozen computers | Anything with a second server | Exists | 14 s for a ninth, 2 min in full* |
+| 2. More callers, several actors, wrong replies | P2, P5, P6, P7, P8, P14 | Handover | Storage and callers in a process of their own; damaged rows; refused, lost and slow replies | 5 min* |
+| 3. Two servers, one storage, fake time | P1, P9, P10, P11, P12, P13, with stops during handover | That Rivet behaves like the stand-in | Ownership in the stand-in; pausing one server at each moment; two builds; forks; a healing phase | 10 min fixed, all night with new seeds |
+| 4. The same history checker on Rivet's real engine, one Mac | That the stand-in is not a fairy tale | Differences between machines | Driver and fault scripts; the same scenarios as rung 3 | 30 min |
+| 5. Two Macs and the engine on a third machine | P4 and P9 across machines, real network splits | Other processors | clocks set apart on purpose | 1 to 2 h |
+| 6. Storage under power loss | R2 and R3 for a self-hosted engine | Rivet's cloud | LazyFS under the engine on the Linux box | 1 h |
+| 7. Long run and old rows | Leaks, rare orders, rows from every release | Absence of bugs | A store of old rows and images | Days |
+
+Before code: **the table of calls, handover, outgoing calls and the deploy rule must each pass rung 0 first.** The runner's line-by-line behaviour need not be modelled; rungs 1 and 2 test it better.
+
+Joining rungs 0 and 3: replay each recorded history as a path through the model (*trace checking*). A step the model does not allow is a bug in one of the two. This is what stops the model from becoming decoration.
+
+**What the first model covers (ran).** One call with two writes, two servers, three sends, two stops, two takeovers, one lost commit reply, one bug in the call. 27,351 states, 94,406 steps, all checked: P2, P3, P5, P6, P9 hold and accepted calls end. Eight planted mistakes were each found: no fencing, write and save apart, unknown treated as failed, answer before save, no call number, a bug that deletes the record, outcomes forgotten while callers still repeat, no wake-up. The prototype makes the last six, apart from "forgotten early", for which it keeps nothing at all.
+
+## 8. When may we say "correct"?
+
+| Promise | Evidence needed | Honest until then |
+|---|---|---|
+| P3, P4 | Rungs 1, 4, 5, with planted bugs found on each | "Stopped at each of 107 moments on one Mac against a stand-in database: no lost or repeated write" |
+| P2, P5, P6, P7 | Rungs 0, 2, 4 | "Repeating a request can repeat the work" |
+| P1 | Rungs 0 and 3 with nobody visiting, then 4 | "Continues when the actor is next used" |
+| P8, P14 | Rung 2 plus random damage to rows, 24 hours without a server stop | "Contains ordinary bugs in your own code" |
+| P9 | Rungs 0, 3, 4 (paused owner), 5 | "Relies on Rivet's rule of one owner; not tested by us" |
+| P10, P11, P12, P13 | Rungs 0, 3, 4 | "Not supported" |
+
+Publish per promise, never "correct" alone: *"P6 held in N histories with these faults, on these versions; here is the checker, the planted bugs it finds, and how to repeat it."* N random runs without a failure only say that the chance per run, under those same faults, is probably below 3/N. "Proved" is for the model only, with its limits beside it. "Exactly once" needs its object: "each saved step takes effect exactly once". Never "survives anything".
+
+## Assertions
+
+After faults stop and servers run again, for every history:
+
+- **A1** Every accepted call has an outcome within a set time, with no visits. *(checks P1)*
+- **A2** No call number has two outcomes, or an outcome that changed. *(P2)*
+- **A3** The data equals exactly what the journal's steps produce. No step is missing, none is there twice. *(P3)*
+- **A4** Each call's steps are 1, 2, 3 without gaps, and each value computed from local variables equals that of an undisturbed run. *(P4)*
+- **A5** Every outcome a caller heard is the committed one, and was committed before the reply left. *(P5)*
+- **A6** All callers of one number and input hear the same outcome; other input gets an error and adds no step. *(P6)*
+- **A7** A caller that hears "failed" can find that failure recorded. All other trouble is "unknown". *(P7)*
+- **A8** A call that fails has a recorded reason; all neighbours have the outcomes of a run without it. *(P8)*
+- **A9** Life numbers in the journal never go down, and no commit of an old life follows one of a new life. *(P9)*
+- **A10** Every request number between actors has at most one accepted call at the receiver, and the sender's recorded reply equals its outcome. *(P10)*
+- **A11** No wait ends early on the waking server's clock; elapsed time in one call never falls. *(P11)*
+- **A12** Every continued call ran on the build in its row; every other saved call is still listed. *(P12)*
+- **A13** After a fork, no step of an original's call appears in the copy unless allowed. *(P13)*
+- **A14** A damaged row gives one report and no other change; the server stays up. *(P14)*
+- **S (reached)** Each run states which moments must occur, such as "a stop between commit and reply". If one never does, the run does not count.
