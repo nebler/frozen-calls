@@ -350,7 +350,7 @@ def waking(seed, rules):
 
 
 DAY, HOUR, MINUTE = 86400 * S, 3600 * S, 60 * S
-WEEKS = {"beat": 5 * MINUTE, "lost_after": 16 * MINUTE, "watchdog": 16 * MINUTE, "rest_after": 10 * MINUTE, "open_again": MINUTE, "keep": 40 * DAY}
+WEEKS = {"beat": 5 * MINUTE, "lost_after": 16 * MINUTE, "watchdog": 16 * MINUTE, "rest_after": 10 * MINUTE, "open_again": MINUTE, "keep": 40 * DAY, "fetch": MINUTE}
 
 
 def long_program(rng):
@@ -393,10 +393,13 @@ def releases(seed, rules):
             w.at(day * DAY + 8 * HOUR, w.set_default, image)
         if w.rng.random() < 0.5:
             w.at(day * DAY + w.rng.randrange(12 * HOUR), w.new_program)
-    for i in range(4):  # actors that are new after some images have gone
-        call, t = "n%d" % i, w.rng.randrange(3 * DAY, 11 * DAY)
-        w.add_call(call, "new%d" % i, long_program(w.rng))
-        w.at(t, ask_for_hours, w, call, "new%d" % i, 12)
+    for i in range(8):  # actors that are new after some images have gone. They hold a change of their tables back, and get another call
+        actor = "new%d" % (i % 4)
+        t = w.rng.randrange(3 * DAY + 2 * HOUR, 5 * DAY) if i < 4 else w.rng.randrange(5 * DAY, 10 * DAY)
+        w.add_call("n%d" % i, actor, long_program(w.rng) if i > 3 else [{"kind": "waiting", "compute": MS, "wait": 7 * DAY}, {"kind": "ended", "compute": MS}])
+        w.at(t, ask_for_hours, w, "n%d" % i, actor, 12)
+    if w.rng.random() < 0.5:  # one machine that reaches everything but the images, for days
+        w.at(w.rng.randrange(2 * DAY, 8 * DAY), lambda: w.split(w.rng.choice(sorted(w.servers)), ["images"], 3 * DAY))
     t = HOUR
     while t < 12 * DAY:
         w.at(t, long_fault, w)
@@ -428,7 +431,7 @@ def long_fault(w):
     elif kind < 0.7:
         w.pause(name, w.rng.randrange(6 * HOUR))
     else:
-        w.split(name, w.rng.sample(["storage", "placement", "callers"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
+        w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
 SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking)}

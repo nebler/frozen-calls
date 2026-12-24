@@ -20,6 +20,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `images` | Two machines, two actors, two images. New default, rollback, retiring and deleting the old image, a machine that was lost and comes back, a server program that only starts on its newest version | See "Many images" |
 | `tables` | One actor whose tables change with a deploy while a call of the old image is open; cancel, and "start again on new code" | See "Tables" |
 | `wake` | Rivet confirms a wake-up before its engine has it: one actor with up to two calls, its messages to the engine, a watcher that may be lost, replaced or late, repeated and late messages between the two | See "The wake-up is confirmed too early" |
+| `store` | Two machines, one actor, three releases of which two have equal content. Images in a store beside the actors, or in the actor's own database; uploads that break off, a store that is away, a machine that never reaches it, damaged copies | See "Images across machines" |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -121,6 +122,38 @@ Rules for the watcher, each with a planted mistake:
 6. With (a) and (c), an actor is no longer new when its own alarm has *started* it, not when its job is confirmed. And the watcher must visit it later than that alarm is due: a visit moves the job on, and the actor would stay new for ever (found in the simulator).
 
 *Taken from Rivet's source, not proved here:* the engine carries out an actor's messages in order, and repeats an alarm until the started actor has set the next one.
+
+**Images across machines** (`store`, up to 57,534 states)
+
+A saved call names its image. Its actor can start on a machine that has never seen that image.
+
+*Rules wherever images live*
+1. **Not here is not gone.** While the image is missing, the call stays as it is, is listed and keeps its wake-up. Other calls of the actor go on. Only a person ends it (planted `MissingImageEndsTheCall`).
+2. **Compare each copy with the image's hash before the first use**, also one from the machine's own disk after a restart. A copy that does not match is thrown away and fetched again (planted `RunsUnchecked`).
+3. **A machine that cannot get the image gives the actor back** after some tries (planted `KeepsTheActor`). Copies on machines are only a cache: they may be deleted at any time, and one that is too many does no harm.
+4. A server accepts a call only for an image that it holds. Otherwise it fetches first and the caller waits. This is not needed for safety; it keeps a missing image a problem of the caller who can still ask again.
+
+*More rules for a store beside the actors* (a shared object store, or an actor of its own for each image)
+
+5. **Upload, read back, compare, and only then make the image the default.** The machine that built it has it already, so everything seems to work until that machine is gone (planted `DefaultBeforeTheUploadEnds`).
+6. **The key is the release and the hash, not the hash alone.** If an old release comes back with equal content while its first image is being deleted, both would be one object, and the deletion takes the new default away (planted `OneKeyForEqualContent`).
+7. Delete only by the four steps of "Many images", and after the last backup that names the image.
+8. **Giving back helps only if the actor then starts on another machine** (planted `SameMachineAgain`). A server cannot tell Rivet where not to start an actor, and an engine that picks the least busy server may well pick this one again. So a store is needed that every server reaches which can hold an actor.
+
+*More rules for the actor's own database*
+
+9. **The image is written in the same transaction as the first call that names it** (planted `ImageAfterTheCall`). It goes when the last call that names it has ended, in that commit.
+
+| | Shared object store | An actor for each image, in Rivet's storage | The actor's own database |
+|---|---|---|---|
+| Size, with images of about 0.7 MB | Once for each image that is kept | Once for each image | Once for each actor and image with open calls: a million waiting actors are 700 GB |
+| A machine reaches the actor but not the image (rule 8) | Possible | Only while the image's actor has no server | Not possible |
+| Deleting (rule 7) | All actors must be asked | All actors must be asked | Nobody must be asked |
+| Copies and backups of an actor | The image must outlive them | The same | They carry the image |
+
+**Proposal: an actor for each image in Rivet's storage, and a cache on each machine's disk.** It needs no second system, and whoever can hold an actor can reach it. An image in the actor's own database is the simplest to get right and fits a few long waits; it could be added for calls that wait longer than images are kept. *Not known:* how large one value and one transaction may be in Rivet, and how long a cold start takes with 0.7 MB in pieces. The sizes are calculated, not measured.
+
+*Not modelled:* machines with different processors. An image runs only where its processor and the runner's interface fit. Rivet places actors without knowing this, so every server of a pool must be able to run every kept image.
 
 ## Replaying recorded histories (C12)
 

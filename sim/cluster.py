@@ -29,6 +29,7 @@ LIMITS = {
     "keep": 40 * S,                # an outcome is kept this long
     "watchdog": 3 * S,             # a server whose working thread hangs this long ends itself
     "rest_after": 2 * S,           # an actor that heard nothing for this long may sleep until its first call is due
+    "fetch": None,                 # (None: every image is at hand) a server fetches an image that it does not have, and tries again after this time
     "alarm_in": True,              # an alarm is given as "in 60 s", not as "at 14:00"
     "one_clock": False,            # servers use the placement service's time instead of their own wall clock
     "skew": 200 * MS,              # wall clocks of servers differ by up to this much, both ways
@@ -326,6 +327,7 @@ class Server:
         self.alive, self.leaving, self.paused_until, self.hung_at = True, None, 0, None
         self.skew = world.rng.randint(-world.limits["skew"], world.limits["skew"])
         self.actors, self.releases, self.serial, self.offset = {}, {}, 0, None
+        self.have, self.fetching = {world.build}, {}  # images on this machine; images that are being fetched, and how often that was tried
         self.beat()
 
     def wall(self):
@@ -368,17 +370,49 @@ class Server:
                     self.tell(actor, slot["id"], "rest", now=self.wall())
                     if self.actors.get(actor) is not slot:
                         continue
-                for call, build in list(slot["parked"].items()):
-                    if self.image(build):
-                        slot["parked"].pop(call)
-                        self.tell(actor, slot["id"], "image_back", call=call)
+                self.unpark(actor, slot)
         self.after(self.w.limits["beat"], self.beat)
 
     def image(self, build):
         """The image a call of this build runs in, if this server can get it. Its own it has in memory."""
+        if self.w.limits["fetch"]:
+            if build not in self.have:
+                self.fetch(build)
+            return build if build in self.have else None
         if self.w.releases:  # the server program is one thing, the image another: it runs whatever is kept
             return build if build in self.w.images else None
         return build if build == self.build or build in self.w.images else None
+
+    def fetch(self, build):
+        if build not in self.fetching:
+            self.fetching[build] = 0
+            self.try_fetch(build)
+
+    def try_fetch(self, build):
+        """From the store beside the actors. It can be cut off from this machine, or have a bad moment."""
+        self.fetching[build] += 1
+        if build in self.w.images and not self.w.cut(self.name, "images") and self.w.rng.random() > 0.1:
+            self.w.fetched += 1
+            self.after(self.w.rng.randint(20, 500) * MS, self.fetched, build)
+        else:
+            self.after(self.w.limits["fetch"], self.try_fetch, build)
+            if self.fetching[build] % 5 == 0:  # it does not come: whoever needs it may start somewhere else. The calls stay as they are
+                for actor, slot in list(self.actors.items()):
+                    if slot["mind"] and (build in slot["parked"].values() or build in slot["needs"]):
+                        self.w.given_back += 1
+                        self.drop(actor)
+
+    def fetched(self, build):
+        self.have.add(build)
+        self.fetching.pop(build, None)
+        for actor, slot in list(self.actors.items()):
+            self.unpark(actor, slot)
+
+    def unpark(self, actor, slot):
+        for call, build in list(slot["parked"].items()):
+            if self.actors.get(actor) is slot and slot["mind"] and self.image(build):
+                slot["parked"].pop(call)
+                self.tell(actor, slot["id"], "image_back", call=call)
 
     # Starting an actor here: one transaction raises the life and reads the rows.
     def on_default(self, build, nr):
@@ -405,7 +439,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "calls": {}, "requests": {}}
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": set(), "calls": {}, "requests": {}}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -512,8 +546,18 @@ class Server:
         self.tell(actor, slot["id"], result, ticket=ticket, **({"due": c.get("due")} if result == "committed" else {}))
 
     def do_run(self, actor, slot, call, run, row):
-        op = self.w.programs[call][row["step"]]
         slot["runs"][call, run] = self.w.now
+        self.start_run(actor, slot, call, run, row)
+
+    def start_run(self, actor, slot, call, run, row):
+        if self.actors.get(actor) is not slot or (call, run) not in slot["runs"]:
+            return
+        build = slot["calls"][call]["build"]
+        if self.w.limits["fetch"] and not self.image(build):  # the transaction gave this new call an image that is not here yet
+            slot["needs"].add(build)
+            return self.after(100 * MS, self.start_run, actor, slot, call, run, row)
+        slot["needs"].discard(build)
+        op = self.w.programs[call][row["step"]]
         self.after(op["compute"], self.computed, actor, slot, call, run, row, op)
 
     def computed(self, actor, slot, call, run, row, op):
@@ -704,7 +748,7 @@ class World:
         self.now, self.heap, self.order = 0, [], 0
         self.rec = H.Recorder("sim", seed)
         self.programs, self.inputs, self.asks, self.attempts = {}, {}, {}, {}
-        self.splits, self.slow = set(), {}
+        self.splits, self.slow, self.fetched, self.given_back = set(), {}, 0, 0
         self.keeping, self.kept = set(), []  # servers whose cut link keeps the messages, and those messages
         self.servers, self.names = {}, 0
         self.computed_ns = self.useful_ns = 0

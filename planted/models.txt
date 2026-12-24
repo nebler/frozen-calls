@@ -93,3 +93,10 @@ wake SavesBeforeTheWatcherKnows
 wake KnownWhenConfirmed
 wake SameNumberAgain
 wake ReplyToAnotherLife
+store DefaultBeforeTheUploadEnds
+store RunsUnchecked
+store KeepsTheActor
+store MissingImageEndsTheCall
+store OneKeyForEqualContent
+store SameMachineAgain
+store ImageAfterTheCall

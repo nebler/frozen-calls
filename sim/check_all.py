@@ -49,7 +49,7 @@ def parts(full):
     import run
     sim, planted = os.path.join(ROOT, "sim"), os.path.join(ROOT, "planted", "gate.py")
     day = datetime.date.today().toordinal()
-    seeds = {s: "250" if full else "12" if s == "releases" else "30" for s in run.SCENARIOS}
+    seeds = {s: "250" if full else "8" if s == "releases" else "25" for s in run.SCENARIOS}
     out = [
         Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
@@ -65,7 +65,8 @@ def parts(full):
             Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
             Part("planted-in-models-listed", 30, r"^[1-9]\d* planted mistakes in the models, all listed", PY, planted, "--listed")]
     model, slow = os.path.join(ROOT, "model", "run.sh"), ("handover:only our life", "handover:only the storage", "handover:refused only",
-                                                                    "handover:short notice", "handover:reply is lost", "handover:same machine")
+                                                                    "handover:short notice", "handover:reply is lost", "handover:same machine",
+                                                                    "handover:a machine that hangs")
     models = subprocess.run([model, "--list"], capture_output=True, text=True, check=True).stdout.splitlines()
     assert all(m in models for m in slow), "the slow proofs have other names now"
     if not full:  # both parts of a small model at once: most of their time goes into compiling
@@ -83,7 +84,7 @@ def parts(full):
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
     decide = os.path.join(ROOT, "build", "check", "decide")
-    out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "5", needs=c_decisions))
+    out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "3", needs=c_decisions))
     return out
 
 
@@ -184,7 +185,7 @@ def main():
         return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
     began = time.time()
     good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
-    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; six slow proofs of the handover, the table of clocks and the large tables of scale.py run only with --full"))
+    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; seven slow proofs of the handover, the table of clocks and the large tables of scale.py run only with --full"))
     sys.exit(0 if good else 1)
 
 

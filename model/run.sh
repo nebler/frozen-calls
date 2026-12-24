@@ -19,7 +19,7 @@ fi
 list=; [ "${1:-}" != --list ] || { list=1; shift; }
 [ $# -gt 0 ] || set -- "handover:only our life" "handover:only the storage" "handover:short notice" handover:planted \
     table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:reply is lost" "handover:a machine that hangs" first:proof first:planted \
-    sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted images:proof images:planted tables:proof tables:planted wake:proof wake:planted
+    sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted images:proof images:planted tables:proof tables:planted wake:proof wake:planted store:proof store:planted
 [ -z "$list" ] || { printf '%s\n' "$@"; exit; }
 if [ ! -e pkg/verify ]; then
     from="${BLOOD_VERIFY:-../build/inside/pkg/verify}"

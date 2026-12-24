@@ -88,7 +88,7 @@ class Gate(unittest.TestCase):
                 if os.path.exists(os.path.join(ROOT, "model", model, model + "_tests.blood")):
                     found = {n for n in names if n.startswith("model-" + model)}
                     self.assertTrue("model-" + model in found or {"model-%s-%s" % (model, x) for x in ("proof", "planted")} <= found
-                                    or model == "handover" and len(found) >= 3, (model, found))
+                                    or model == "handover" and len(found) >= 2, (model, found))
         self.assertIn("model-handover-only-our-life", names)
 
 
