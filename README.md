@@ -52,7 +52,7 @@ Still open:
 
 - **Not safe for code you don't trust.** The isolation has had no security review. An actor can write to its own database, so also to its saved calls. A forged one is checked and cannot name memory outside the call's computer, but nobody has attacked this yet.
 - **A repeated request runs again.** Calls have no number that a caller could send twice. A caller that repeats an order after a crash gets a second order in 84 of 111 cases (`run.py retry`).
-- **A saved call waits for its own build.** With another build of the program the call stays saved and its actor is woken again and again, but there is no list of such calls and no way to end one.
+- **Old calls need their old program.** With `FROZEN_IMAGES`, a folder that all servers see, a new build continues the calls of older ones on their own images. Without it, or when the image is missing, the call stays saved and its actor is woken again and again. There is no list of such calls and no way to end one, and nothing checks that changed tables still fit an old program.
 - **Continuing can take a while.** After a server dies, Rivet first has to give up on it (46 s by default in our runs), and then an actor that nobody visits is woken within `FROZEN_WAKE_MS`, 15 s unless set.
 - **A call can wait for a visitor after all.** If the server dies just after it set an actor's wake-up job, before Rivet's engine has the alarm, the call waits until its actor is visited (`tests/real/RESULTS.md`, `lab/wake-up.md`).
 - **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.

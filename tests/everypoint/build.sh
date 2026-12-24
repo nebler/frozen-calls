@@ -25,7 +25,7 @@ for b in 1 2 3; do zig cc $FREE -DBUILD=$b -c tests/everypoint/guest.c -o build/
 wait
 image probe 0x60000 build/obj/guest1.o   # build A of the test actor
 image probe-b 0x60000 build/obj/guest2.o # the same actor, two deploys later: other local variables, other replies
-image probe-c 0x60000 build/obj/guest3.o
+image probe-c 0x80000 build/obj/guest3.o # and with more memory
 # The actors are only linked again here. Compiling them is the work of build.sh in the root.
 [ ! -e build/obj/waiter.a ] || image waiter 0x20000 build/obj/waiter.a
 for o in boot kernel guest1 guest2 guest3; do [ -e build/obj/$o.o ]; done

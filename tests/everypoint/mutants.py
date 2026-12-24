@@ -12,6 +12,17 @@ KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/
 F, R = "tests/everypoint/faults.py", "tests/everypoint/run.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
+    ("an old call runs in the new image", "runner/store.c", "    k->c.image = r.image;\n", "", [F, "own image"]),
+    ("an old call is saved as one of the new image", "runner/store.c", "                    k->c.image};", "                    0};", [F, "own image"]),
+    ("the machine keeps the image it has", "runner/wall.c", "    if (im == here)\n        return;\n    if (here) {", "    if (im == here || nall && here)\n        return;\n    if (here) {", [F, "own image"]),
+    ("another image's data stays in place", "runner/wall.c", "    W = (u *)(im->ram + im->ro);\n    base = im->base;", "    W = (u *)(im->ram + im->ro);\n    if (!base) base = im->base;", [F, "take turns"]),
+    ("changes are checked by the size of the new image", "runner/row.c", "wall_fits(image, change,", "wall_fits(0, change,", [F, "rollback"]),
+    ("the sum of an image is not checked", "runner/images.c", "return memcmp(sum, b + n - SUM, SUM) ? \"wrong sum\" : 0;", "return 0;", [F, "missing or damaged"]),
+    ("an image is taken by its name", "runner/images.c", "wall_image_id(im) != id", "0", [F, "missing or damaged"]),
+    ("nobody looks for the image again", "runner/dispatch.c", "&& arrived(a))", "&& 0)", [F, "missing or damaged"]),
+    ("reading again continues calls twice", "runner/dispatch.c", "if (a->at == a->nwas || a->was[a->at].id != a->last)", "if (0)", [F, "missing or damaged"]),
+    ("a server without a store starts", "runner/images.c", "    return !done;", "    return 0;", [F, "missing or damaged"]),
+    ("a damaged image is kept", "runner/images.c", "    int good = there && !judge(there, n);", "    int good = there != 0;", [F, "missing or damaged"]),
     ("start gives up when its turn ends", "runner/server.c", "while (d.state == W_PREEMPTED);", "while (0);", [F, "busy machine"]),
     ("no range check", "runner/row.c", "if (!wall_check(change, (uint32_t)n))", "if (0)", [F, "every damaged"]),
     ("no range check, whole server", "runner/row.c", "if (!wall_check(change, (uint32_t)n))", "if (0)", [F, "harms"]),

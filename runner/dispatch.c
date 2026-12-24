@@ -5,6 +5,7 @@
 #include "answer.h"
 #include "clock.h"
 #include "dispatch.h"
+#include "images.h"
 #include "life.h"
 #include "queue.h"
 #include "settings.h"
@@ -274,6 +275,12 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
     for (size_t i = 0; i < q->row_count; i++) {
         const rk_sql_value *v = q->cells + i * 3;
         a->last = v[0].integer;
+        if (a->up) { // read once more: only those that were left are nobody's, the others run here or have ended
+            while (a->at < a->nwas && a->was[a->at].id < a->last)
+                a->at++;
+            if (a->at == a->nwas || a->was[a->at].id != a->last)
+                continue;
+        }
         struct call *k = newcall(a, 0);
         const char *why = from_row(k, v);
         if (why && row_stays(why)) {
@@ -289,6 +296,26 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
         frozen(k, 1);
     }
     return q->row_count < set.page;
+}
+// Whether an image has arrived that a call of this actor was left for.
+static int arrived(struct actor *a) {
+    images_look_again();
+    for (int i = 0; i < a->waiting; i++)
+        if (a->left[i].image && images_get(a->left[i].image))
+            return 1;
+    return 0;
+}
+static int by_id(const void *x, const void *y) {
+    u a = ((const struct left *)x)->id, b = ((const struct left *)y)->id;
+    return a < b ? -1 : a > b;
+}
+// Reads the saved calls once more and continues those that were left before and can go on now.
+static void read_again(struct actor *a) {
+    a->was = a->left, a->nwas = a->waiting, a->at = 0;
+    a->left = 0, a->waiting = a->room = 0;
+    qsort(a->was, a->nwas, sizeof *a->was, by_id);
+    a->last = 0;
+    submit(newcall(a, 0), AT_LOAD);
 }
 // The computers that were frozen when this actor last ran, continued where they were.
 static void continue_all(struct actor *a) {
@@ -344,7 +371,11 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             submit(k, AT_LOAD);
             return;
         }
-        rk_reply_unit(rt, k->reply, 0);
+        if (k->reply)
+            rk_reply_unit(rt, k->reply, 0);
+        a->up = 1;
+        free(a->was);
+        a->was = 0;
         continue_all(a);
         drop(k);
         return;
@@ -375,7 +406,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         fprintf(stderr, "one: the storage or the computers keep failing; the actor stops and its saved calls stay\n");
         tell_error(k, S("wall"), S("unknown"), S("this server cannot go on with the call: it may still finish"));
         // A start that failed ends the actor by itself.
-        if (k->at != AT_LOAD && k->at != AT_WAKE_UP && !a->stopping) {
+        if ((a->up || k->at != AT_LOAD && k->at != AT_WAKE_UP) && !a->stopping) {
             a->stopping = 1;
             rk_actor_ctx_stop_with_error(rt, a->h, S("the storage does not answer"), 0);
         }
@@ -425,7 +456,7 @@ static void no_wake_up(struct actor *a, u reply) {
     a->wake_up = LEAVING;
     submit(newcall(a, reply), AT_NO_WAKE_UP);
 }
-// The repeating job has woken the actor: its saved calls go on by themselves.
+// The repeating job has woken the actor: its saved calls go on by themselves, also one whose image has arrived since.
 static void woken(struct actor *a, const rk_completion *c) {
     static const uint8_t null = 0xf6; // CBOR
     if (c->reply)
@@ -434,7 +465,10 @@ static void woken(struct actor *a, const rk_completion *c) {
         rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel)
         rk_cancel_token_release(rt, c->cancel, 0);
-    no_wake_up(a, 0);
+    if (a->up && !a->was && a->waiting && !a->leaving && !a->stopping && !a->ended && arrived(a))
+        read_again(a);
+    else
+        no_wake_up(a, 0);
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {

@@ -10,6 +10,9 @@ struct type {
     rk_str *mig;
 };
 enum wake_up { REMOVED, THERE, LEAVING }; // the repeating job that wakes an actor with saved calls
+struct left { // a saved call that this server cannot continue, but another can, or this one once the image is there
+    u id, image;
+};
 struct actor {
     u h;
     struct type *t;
@@ -19,7 +22,11 @@ struct actor {
     int busy;    // this actor is being worked on: it may not go away yet
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
-    int waiting;                           // a saved call that this build cannot continue, but another can
+    int up;                                // it has started: its saved calls are known
+    int waiting, room;                     // how many saved calls are in `left`, and how many fit
+    struct left *left;                     // those that could not be continued here
+    int nwas, at;                          // while they are read once more: how many there were, and the next one
+    struct left *was;                      // and which
     long bytes;                            // of its frozen calls
     u last;                                // the last saved call that was read while it starts
     struct call *all;                      // its calls, linked by `sister`

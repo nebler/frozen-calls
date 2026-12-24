@@ -4,7 +4,7 @@
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
-import collections, os, random, sqlite3, struct, subprocess, sys, tempfile, time
+import collections, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
 
@@ -33,7 +33,7 @@ class Actor:
         return p.returncode
 
     def clean(self):
-        for f in os.listdir(self.folder): os.remove(f"{self.folder}/{f}")
+        for f in os.scandir(self.folder): shutil.rmtree(f) if f.is_dir() else os.remove(f)
 
     def moments(self): return int(next(l for l in self.log if l.startswith("moments")).split()[1])
 
@@ -622,6 +622,95 @@ def a_saved_call_waits_for_its_own_build(a):
     if not a.rows("SELECT 1 FROM _job"): wrong.append("nothing wakes the actor any more")
     code = a.run(image="probe")
     if code or sorted(told(a)) != sorted(TALES["probe"][0] + TALES["probe-b"][0]) or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"after A came back: exit {code}, {told(a)}")
+    return wrong
+
+
+def tales_of(a, letter): return [w for w in told(a) if w[0] == letter]
+
+
+@test
+def a_saved_call_goes_on_in_its_own_image(a):
+    # Three deploys. The servers share a folder of images and nothing else. Each is killed at every moment, and the next build
+    # brings the old calls to their own end, beside a new call of its own.
+    wrong = []; ended = 0; store = a.folder + "/images"; a.run("tale:200", FROZEN_IMAGES=store, image="probe"); n = a.moments()
+    for kill in range(1, n + 1):
+        a.clean(); a.run("tale:200", image="probe", KILL=kill, FROZEN_IMAGES=store); begun = len(tales_of(a, "A")) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else 0
+        a.run("tale:200", image="probe-b", KILL=(kill * 7) % n + 8, FROZEN_IMAGES=store)
+        code = a.run("tale:200", image="probe-c", FROZEN_IMAGES=store); got = {b: tales_of(a, b) for b in "ABC"}
+        want = {l.decode(): lines for lines, l, _ in TALES.values()}
+        if code or got["C"] != want["C"] or got["A"] != want["A"] and (begun or got["A"]) or got["B"] not in ([], want["B"]) or a.rows("SELECT 1 FROM _frozen") or a.recorded():
+            wrong.append(f"killed at {kill}: exit {code}, {got}, {a.recorded()} {a.err[-200:]}")
+        ended += got["A"] == want["A"] and got["B"] == want["B"]
+    return wrong + ([] if ended > n / 4 else [f"only {ended} of {n} stories had saved calls of two old builds"])
+
+
+@test
+def calls_of_three_images_take_turns(a):
+    # All of them compute, are interrupted in the middle, and write. None sees another's memory or registers.
+    wrong = []; env = dict(FROZEN_IMAGES=a.folder + "/images"); calls = ",".join(["tale:150", "burn:2"] * 4)
+    for slice_ns in (5000000, 300000):
+        a.clean()
+        for image in TALES: code = a.run(calls, image=image, KILL=None if image == "probe-c" else 70, SLICE=slice_ns, FROZEN_CPU_MS=100000, **env)
+        got = collections.Counter(told(a)); alone = {}
+        for image in TALES:
+            b = Actor(a.folder + "/alone"); os.makedirs(b.folder, exist_ok=True); b.clean(); b.run("tale:150", image=image); alone[image] = told(b)
+        for image, lines in alone.items():
+            counts = {got.pop(line, 0) for line in lines}
+            if len(counts) != 1 or counts == {0} or image == "probe-c" and counts != {4}: wrong.append(f"turns of {slice_ns} ns: the calls of {image} wrote {counts}")
+        if code or set(got) != {"burnt"} or got["burnt"] % 3 or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"turns of {slice_ns} ns: exit {code}, left over {dict(got)}, {a.recorded()}")
+    return wrong
+
+
+@test
+def a_rollback_continues_calls_of_the_newer_build(a):
+    # C has more memory than A, and its call uses it. After the rollback A's server continues it, with C's image and C's size.
+    env = dict(FROZEN_IMAGES=a.folder + "/images"); a.run("tale:200", image="probe-c", KILL=20, **env)
+    saved = a.rows("SELECT id, computer FROM _frozen"); assert len(saved) == 1
+    code = a.run("tale:200", image="probe", **env); got = {b: tales_of(a, b) for b in "AC"}
+    wrong = [] if code == 0 and got == {"A": TALES["probe"][0], "C": TALES["probe-c"][0]} and not a.rows("SELECT 1 FROM _frozen") else [f"exit {code}, {got}, {a.recorded()}, {a.err[-300:]}"]
+    # A forged row names A's image and a place that only C's computers have. C's server refuses it.
+    row = saved[0][1]; a.run("nap:1", image="probe", **env); names = [f[:16] for f in os.listdir(env["FROZEN_IMAGES"])]; own = struct.unpack_from("<Q", row, 40)[0]
+    other = next(int(n, 16) for n in names if int(n, 16) != own); a.rows("INSERT INTO _frozen SELECT ?, ?, ?", saved[0][0], struct.unpack_from("<Q", row, 56)[0], sealed(row[:40] + struct.pack("<Q", other) + row[48:]))
+    code = a.run("tale:200", image="probe-c", **env)
+    if code or a.recorded() != ["wall.damaged"] or ": place" not in a.err: wrong.append(f"forged: exit {code}, {a.recorded()}, {a.err[-300:]}")
+    return wrong
+
+
+@test
+def an_image_that_is_missing_or_damaged_harms_nobody(a):
+    # The call stays saved, the log says why, new calls run. When the right file is there, the call goes on: at the next beat
+    # of the job that wakes the actor, or at the next start.
+    wrong = []; store = a.folder + "/images"; env = dict(FROZEN_IMAGES=store); aside = a.folder + "/aside"
+    def saved_by_a():
+        a.clean(); a.run("tale:200", image="probe", KILL=20, **env); name, = os.listdir(store); os.rename(f"{store}/{name}", aside)
+        return f"{store}/{name}", open(aside, "rb").read()
+    path, good = saved_by_a(); flip = lambda at: good[:at] + bytes([good[at] ^ 1]) + good[at + 1:]
+    a.clean(); a.run("nap:1", image="probe-b", **env); other = open(f"{store}/{os.listdir(store)[0]}", "rb").read()
+    forms = {"missing": None, "empty": b"", "cut": good[:5000], "longer": good + b"x", "one bit in the head": flip(9), "one bit in the program": flip(len(good) // 2), "one bit in the sum": flip(len(good) - 1), "another image": other}
+    for name, form in forms.items():
+        path, _ = saved_by_a(); saved = a.rows("SELECT * FROM _frozen"); assert len(saved) == 1
+        if form is not None: open(path, "wb").write(form)
+        code = a.run("tale:200", image="probe-b", **env)
+        if code or a.rows("SELECT * FROM _frozen") != saved or tales_of(a, "B") != TALES["probe-b"][0] or "other_build" not in a.err: wrong.append(f"{name}: exit {code}, {told(a)}, {a.err[-300:]}")
+        if form is not None and "cannot be used" not in a.err: wrong.append(f"{name}: the log does not say that the file is bad")
+        # It arrives while the actor runs, beside a call of B that is saved too; the job fires before, soon after and again.
+        assert a.run("tale:300", image="probe-b", KILL=30, **env) == 137 and len(a.rows("SELECT 1 FROM _frozen")) == 2
+        code = a.run("_frozen:x,arrive:x,_frozen:x,_frozen:x,tale:200", image="probe-b", ARRIVE=aside, ARRIVE_AS=path, **env)
+        if code or tales_of(a, "A") != TALES["probe"][0] or a.rows("SELECT 1 FROM _frozen") or len(tales_of(a, "B")) != 9: wrong.append(f"{name}, then it arrives: exit {code}, {told(a)}, {a.err[-300:]}")
+    # The same, killed at every moment.
+    kill = 0
+    while True:
+        kill += 1; path, _ = saved_by_a(); code = a.run("_frozen:x,arrive:x,_frozen:x,tale:200,_frozen:x", image="probe-b", ARRIVE=aside, ARRIVE_AS=path, KILL=kill, **env)
+        if os.path.exists(aside): os.rename(aside, path)
+        again = a.run(image="probe-c", **env)
+        if again or tales_of(a, "A") != TALES["probe"][0] or tales_of(a, "B") not in ([], TALES["probe-b"][0]) or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"it arrives, killed at {kill}: exit {again}, {told(a)}")
+        if code != 137: break
+    # A damaged file of the server's own image is replaced at its start.
+    path, _ = saved_by_a(); open(path, "wb").write(good[:-1]); a.run(image="probe", **env)
+    if open(path, "rb").read() != good or len(os.listdir(store)) != 1: wrong.append("its own damaged image was not replaced")
+    # A server that cannot leave its own image in the store does not start: its calls could not go on elsewhere.
+    a.clean(); open(store, "w").close(); code = a.run("tale:200", image="probe", **env)
+    if code != 1 or "image" not in a.err: wrong.append(f"no store: exit {code}, {a.err[-200:]}")
     return wrong
 
 

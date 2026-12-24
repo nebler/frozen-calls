@@ -33,6 +33,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_FINISH_MS` | 6000 | when an actor has to leave this server, calls that are busy, or whose wait ends in that time, may go on for so long. A longer time gives more callers their answer, a shorter one empties the server sooner. Then each is handed on after its next save, and its caller hears `wall.unknown` |
 | `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
+| `FROZEN_IMAGES` | none | the folder with the program images of all builds. Every server that can get an actor has to see the same one. Without it a saved call waits for a server of its own build |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
@@ -45,6 +46,14 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 | `wall.unknown` | the storage or the computers keep failing, or this server is stopping. The call may still finish, here or elsewhere |
 | `wall.lost` | what was saved about the call is gone or damaged |
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
+
+## Programs of older builds
+
+A saved call names the image of its program, by the number that `wall.c` computes from its memory. With `FROZEN_IMAGES` a server leaves its own image in that folder before it takes any call, and does not start if it cannot. When it reads a saved call of another build it loads that image beside its own and continues the call on it (`images.c`). One process has one machine, and shows it the memory of one image at a time.
+
+A file in the store is `<number>.image`: the letters, where the program lies, the ELF file, and a SHA-256 of all before. It is checked before anything in it runs, and its number is computed anew after loading. A file that is missing or damaged leaves the call where it is, with a line in the log. The repeating job looks again, so the call goes on once the right file is there. Whoever can write to the folder decides which programs run, inside the wall.
+
+Not there yet: nothing deletes an image, neither from the folder nor from memory, a new call always starts on the server's own image, and nothing checks that the tables still fit an old program.
 
 ## In the actor's database
 

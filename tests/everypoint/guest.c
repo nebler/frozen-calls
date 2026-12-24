@@ -95,12 +95,21 @@ static void note_number(const char *what, u v) {
     memcpy(line + n, line + n + k, 20 - k), line[n + 20 - k] = 0;
     note(line, 0);
 }
+// Data that every build starts with, and that differs in each. A call checks it after every wait.
+#define ROW8 BUILD, BUILD * 3, BUILD * 5, BUILD * 7, BUILD * 9, BUILD * 11, BUILD * 13, BUILD * 15
+static volatile u own[64] = {ROW8, ROW8, ROW8, ROW8, ROW8, ROW8, ROW8, ROW8};
+static void pause_(u ns) {
+    wait_(ns);
+    for (int i = 0; i < 64; i++)
+        if (own[i] != BUILD * (2 * (i % 8) + 1))
+            note("the data of another build", 0), __builtin_trap();
+}
 static u tale(u v) {
 #if BUILD == 1
     volatile u first = v, sum = 1;
     note_number("A0 ", first);
     for (volatile u i = 1; i < 3; i++) {
-        wait_(first * 1000000);
+        pause_(first * 1000000);
         sum = sum * 10 + first % 7 + i;
         note_number(i == 1 ? "A1 " : "A2 ", sum);
     }
@@ -110,21 +119,23 @@ static u tale(u v) {
     for (int i = 0; i < 300; i++)
         many[i] = v + i;
     note_number("B0 ", many[0]);
-    wait_(many[0] * 1000000);
+    pause_(many[0] * 1000000);
     volatile u all = 0;
     for (int i = 0; i < 300; i++)
         all += many[i];
     note_number("B1 ", all);
-    wait_(many[0] * 1000000);
+    pause_(many[0] * 1000000);
     note_number("B2 ", all + many[299]);
     return all;
 #else
     volatile char word[24] = "xyz";
     volatile double half = v / 2.0;
+    volatile u *far = (u *)malloc(300000) + 37000; // beyond the memory that the other builds have
+    *far = 1;
     note_number("C0 ", v);
     for (volatile int left = 2; left; left--) {
-        wait_((u)(half * 2) * 1000000);
-        half += word[left], word[left]++;
+        pause_((u)(half * 2) * 1000000);
+        half += *far * word[left], word[left]++;
         note_number(left == 2 ? "C1 " : "C2 ", (u)(half * 4));
     }
     return (u)(half * 4) + word[1];

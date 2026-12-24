@@ -3,6 +3,7 @@
 //   DB=file        the actor's database            KILL=n   die at the n-th moment (0: never)
 //   CALLS=a,b      actions to send, in order: action:text, action:text*n for a text of n bytes, action:n for risky
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
+//                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
 //   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
 //                  what: job unjob any begin statement save wait commit rollback load again end delete
@@ -336,6 +337,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             return 0;
         }
         sleep_next = 0;
+    }
+    if (phase == SEND && answered && calls && !strncmp(calls, "arrive:", 7)) {
+        strsep(&calls, ",");
+        must(!rename(getenv("ARRIVE"), getenv("ARRIVE_AS")), "nothing arrived");
     }
     if (phase == SEND && answered && !sleep_next) {
         char *s = strsep(&calls, ",");
