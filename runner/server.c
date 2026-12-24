@@ -10,6 +10,7 @@
 #include "processes.h"
 #include "queue.h"
 #include "../calls/calls.h"
+#include "../calls/post.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -28,6 +29,10 @@ static void on_stop(int s) {
 int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
     settings_read();
+    if (set.watcher && !post_there()) {
+        fprintf(stderr, "FROZEN_WATCHER=1 needs a way to reach other actors, and this server has none\n");
+        return 1;
+    }
     processes_run(argv);
     wall_slice_ns = set.turn_ns;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
@@ -129,6 +134,7 @@ int main(int argc, char **argv) {
             event(b + i);
         if (n)
             rk_cq_release(rt, cq, id, 0);
+        post_run();
         // Looking costs up to 1 ms when nothing has happened, so ready calls run for about one turn before the next
         // look.
         t = now();

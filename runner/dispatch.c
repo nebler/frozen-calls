@@ -96,7 +96,7 @@ static int soon(struct actor *a) {
 }
 // After any work on an actor. When it has to leave and all its calls wait for longer than they may stay, it goes at
 // once.
-static void settled(struct actor *a) {
+void settled(struct actor *a) {
     if (a->leaving && !a->ended)
         calls_leave(a);
     if (a->leaving && a->resting == a->calls && !soon(a))

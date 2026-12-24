@@ -59,6 +59,13 @@ FAULTS = {
     "an actor with nothing open keeps its job when it sleeps": ("sleeps", [(R, "        no_wake_up(a, c->reply, 0);", "        rk_reply_unit(rt, c->reply, 0);")]),
     "an outcome asked for as a value comes as an error": ("fails", [(C, "    if (value) {\n", "    if (0) {\n")]),
     "a value does not say what it is": ("again", [(C, "    else if (w->value) {\n", "    else if (0) {\n")]),
+    "a call is accepted before the watcher has its actor": ("watched", [(C, "    if (ok && set.watcher) seen_do", "    if (0) seen_do")]),
+    "the watcher is asked only once": ("watched", [(C, "if (!a->table->asking && watched_again(&a->table->seen).store) ask_watcher", "if (0) ask_watcher")]),
+    "an answer that a visit has overtaken is the last word": ("watched", [(C, "if (!a->table->asking && watched_again(", "if (nr <= 0 && watched_again(")]),
+    "a watcher that takes no actors yet counts as asked": ("watched", [(C, "    if (nr > 0) seen_do", "    if (nr >= 0) seen_do")]),
+    "the watcher is not told that nothing is open": ("watched", [(C, "case A_DROP_ALARM: if (set.watcher)", "case A_DROP_ALARM: if (0)")]),
+    "a visit is not answered with what is open": ("watched", [(C, "seen_do(a, watched_visit(&t->seen, nr, nothing_open(t)));", "(void)0;")]),
+    "a visit counts nothing as open while the rows are read": ("watched", [(C, "    if (!t->visit || t->phase != READY) return;", "    if (!t->visit) return;"), (C, "{ return t->phase == READY && t->d->alarm == NO_ALARM; }", "{ return !t->d || t->d->alarm == NO_ALARM; }")]),
     "the build is not checked": ("build", [(C, "built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, build_name(), 16)", "built = 1")]),
 }
 

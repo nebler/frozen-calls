@@ -15,6 +15,11 @@
 //   SLEEP=n       from moment n on (or "idle": once nothing is open) Rivet puts the actor to sleep: it asks, and ends the actor after the answer
 //   WALL=n[:times]   as in rivet.c: the machine under the computers fails
 //   ROUGH=n       from the n-th run of a computer on, three of every four fail: a call goes on, but slowly
+//   ALARMLOST=1   jobs are confirmed, but this server dies before the engine has heard of any of them
+//   WATCHER=how   somebody plays the pool's watcher, with a database of its own (DB.watch) that outlives this server: it keeps
+//                 names, and visits after the time it was told. how: ok | deaf:N (the first N requests get lost) |
+//                 mute:N (they are carried out, but the answer gets lost) | shy:N (it does not take actors yet)
+//   VISIT=n       the watcher visits at moment n, whatever time it is
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
 #define rk_cq_wait base_cq_wait
@@ -339,6 +344,7 @@ rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_
 }
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) { stopped = 1; return 0; }
 static void known(void) {
+    if (getenv("ALARMLOST")) return;
     if (fresh_job) must(!sqlite3_exec(db, "UPDATE _sim_jobs SET known = 1", 0, 0, 0), "jobs");
     fresh_job = 0;
 }
@@ -351,6 +357,7 @@ static int job(struct op *o) {
 }
 static long long next_job(void) { return number("SELECT coalesce(min(next), -1) FROM _sim_jobs WHERE known = 1"); }
 
+static void watch_open(void);
 rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     rk_status s = base_runtime_new(w, b, o, e);
     if (getenv("CLOCK")) clock_ns = atoll(getenv("CLOCK")) - 1800000000000000000ll;
@@ -364,9 +371,82 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     sqlite3_create_function(db, "sim_hash", 1, SQLITE_UTF8, 0, sql_hash, 0, 0);
     sqlite3_create_function(db, "sim_now", 0, SQLITE_UTF8, 0, sql_now, 0, 0);
     must(!sqlite3_exec(db, journal, 0, 0, 0), "journal");
-    watch(), told_all();
+    watch(), told_all(), watch_open();
     return s;
 }
+
+// ---- the pool's watcher, as an actor sees it: calls/post.h, carried out by this program
+#include "../../calls/post.h"
+static sqlite3 *watch_db;
+static struct letter { enum post_to to; char action[16], whom[80]; int64_t x; double at; int stage; void (*then)(void *, int, const uint8_t *, size_t); void *me; struct letter *next; } *letters;
+static long watch_said, visits;
+static long long watch_number(const char *q, const char *whom) {
+    sqlite3_stmt *s;
+    must(!sqlite3_prepare_v2(watch_db, q, -1, &s, 0), q);
+    if (whom) sqlite3_bind_text(s, 1, whom, -1, SQLITE_TRANSIENT);
+    long long n = sqlite3_step(s) == SQLITE_ROW ? sqlite3_column_int64(s, 0) : -1;
+    sqlite3_finalize(s);
+    return n;
+}
+int post_there(void) { return getenv("WATCHER") != 0; }
+static void watch_open(void) {
+    char p[400];
+    if (watch_db || !getenv("WATCHER")) return;
+    snprintf(p, sizeof p, "%s.watch", getenv("DB"));
+    must(!sqlite3_open(p, &watch_db) && !sqlite3_exec(watch_db, "PRAGMA synchronous = OFF; CREATE TABLE IF NOT EXISTS w (whom PRIMARY KEY, nr, due); CREATE TABLE IF NOT EXISTS last (nr); INSERT INTO last SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM last)", 0, 0, 0), "the watcher");
+}
+void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, size_t n, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
+    struct letter *l = calloc(1, sizeof *l), **e = &letters;
+    const uint8_t *end = p + n;
+    must(to == TO_WATCHER && *p++ == 0x82, "a request to the watcher that is no pair");
+    rk_str name = told_text(&p, end);
+    must(name.len < sizeof l->whom && name.len == strlen(getenv("ACTOR_ID") ?: "a1") && !memcmp(name.ptr, getenv("ACTOR_ID") ?: "a1", name.len), "a wrong name for the watcher");
+    must(end - p == 9 && *p == 0x1b, "a count that is none");
+    for (int i = 1; i < 9; i++) l->x = l->x << 8 | p[i];
+    memcpy(l->whom, name.ptr, name.len), strcpy(l->action, action), l->then = then, l->me = me, l->at = clock_ns + after_ms * 1e6 + 1e6;
+    while (*e) e = &(*e)->next;
+    *e = l;
+}
+void post_run(void) { // a request arrives, and its answer comes back a little later: a server can die before, between and after
+    for (struct letter **e = &letters, *l; (l = *e);) {
+        if (l->at > clock_ns) { e = &l->next; continue; }
+        const char *how = getenv("WATCHER");
+        long first = strchr(how, ':') ? atol(strchr(how, ':') + 1) : 0;
+        char q[300];
+        if (!l->stage) {
+            point();
+            int store = !strcmp(l->action, "_store"), odd = store && ++watch_said <= first;
+            l->stage = 1, l->at = clock_ns + 1e6;
+            if (odd && *how == 'd') l->stage = 2, l->at = clock_ns + 1e9;
+            else if (odd && *how == 's') l->x = 0;
+            else {
+                if (store) snprintf(q, sizeof q, "BEGIN; UPDATE last SET nr = nr + 1; INSERT OR REPLACE INTO w SELECT '%s', nr, %lld FROM last; COMMIT", l->whom, (long long)sim_clock(0) / 1000000 + (long long)l->x);
+                else snprintf(q, sizeof q, "DELETE FROM w WHERE whom = '%s' AND nr = %lld", l->whom, (long long)l->x);
+                must(!sqlite3_exec(watch_db, q, 0, 0, 0), q);
+                l->x = watch_number("SELECT nr FROM last", 0);
+                if (odd && *how == 'm') l->stage = 2, l->at = clock_ns + 1e9;
+            }
+            point();
+            e = &l->next;
+            continue;
+        }
+        uint8_t b[9] = {0x1b};
+        for (int i = 0; i < 8; i++) b[8 - i] = l->x >> 8 * i;
+        *e = l->next;
+        if (l->then) l->then(l->me, l->stage == 1, b, l->stage == 1 ? 9 : 0);
+        free(l);
+        point();
+        e = &letters;
+    }
+}
+static long long next_visit(void) {
+    static int early;
+    if (!early && getenv("VISIT") && moment >= atol(getenv("VISIT")) && phase == REST && watch_number("SELECT count(*) FROM w", 0) > 0) {
+        char q[80];
+        snprintf(q, sizeof q, "UPDATE w SET due = %llu", sim_clock(0) / 1000000);
+        early = 1, must(!sqlite3_exec(watch_db, q, 0, 0, 0), "an early visit");
+    }
+    return watch_db ? watch_number("SELECT coalesce(min(due), -1) FROM w", 0) : -1; }
 static int is_commit(struct op *o) { return o->what == COMMIT || o->what == BATCH || (o->what == RUN && !o->tx && strncmp(o->sql, "SELECT", 6) && strncmp(o->sql, "CREATE", 6)); }
 rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, uint64_t ms, size_t *n, uint64_t *id, rk_error **e) {
     if (stopped) { // the server gave the actor up: what is on its way fails, and this life is over
@@ -428,7 +508,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     if (phase == START) {
         // An actor starts when somebody asks for it, or when a job that the engine knows is due.
         if (!reqs) {
-            long long j = next_job();
+            long long j = next_job(), w = next_visit();
+            if (j < 0 || (w >= 0 && w < j)) j = w;
             if (j < 0) goto over;
             if (j * 1000000 > (long long)sim_clock(0)) clock_ns += j * 1000000 - sim_clock(0);
         }
@@ -461,6 +542,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 point();
                 return 0;
             }
+        long long w = next_visit();
+        if (w >= 0 && w * 1000000 <= (long long)sim_clock(0) && !dead) {
+            static uint8_t b[10] = {0x81, 0x1b};
+            uint64_t nr = watch_number("SELECT nr FROM w ORDER BY due LIMIT 1", 0);
+            for (int i = 0; i < 8; i++) b[9 - i] = nr >> 8 * i;
+            must(!sqlite3_exec(watch_db, "UPDATE w SET due = due + 10000 WHERE due = (SELECT min(due) FROM w)", 0, 0, 0), "a visit");
+            c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {"_visit", 6}, .args = {b, 10}}, c->payload = &ev_act;
+            fprintf(lg, "visit\n"), fflush(lg);
+            return 0;
+        }
         long long j = next_job();
         if (j >= 0 && j * 1000000 <= (long long)sim_clock(0) && !dead) {
             static char action[64];
@@ -517,9 +608,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     int left = 0;
     for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0) left = 1;
-    if (phase == REST && !left && !open_replies && !regions && (!settle || number("SELECT count(*) FROM _sim_jobs") == 0 || clock_ns > limit)) {
+    if (phase == REST && !left && !open_replies && !regions && (!settle || (number("SELECT count(*) FROM _sim_jobs") == 0 && next_visit() < 0 && !letters) || clock_ns > limit)) {
     over:
-        fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs"));
+        fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs")), fprintf(lg, "watched %d\n", next_visit() >= 0);
         fflush(lg);
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
@@ -529,6 +620,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     long long to = clock_ns + (ms ? ms : 1) * 1000000, j = next_job();
     if (j >= 0 && j * 1000000 - 1800000000000000000ll < to) to = j * 1000000 - 1800000000000000000ll;
     for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0 && awake_at + q->ms * 1e6 < to) to = awake_at + q->ms * 1e6;
+    long long w = next_visit();
+    if (w >= 0 && w * 1000000 - 1800000000000000000ll < to) to = w * 1000000 - 1800000000000000000ll;
+    for (struct letter *l = letters; l; l = l->next) if (l->at < to) to = l->at;
     clock_ns = to > clock_ns ? to : clock_ns + 1000000;
     if (dead && clock_ns > awake_at + 3000000000ll) goto over; // the database is closed for good: the server gives up
     if (clock_ns > limit + 60000000000ll) {

@@ -7,6 +7,8 @@
 #include "calls.h"
 #include "clock.h"
 #include "decide.h"
+#include "post.h"
+#include "watch.h"
 #include "dispatch.h"
 #include "life.h"
 #include "queue.h"
@@ -72,6 +74,10 @@ struct table {
     uint8_t who[16]; // this start of the actor
     struct kept *kept, *flying; // flying: the call of the commit on its way
     struct want *wants, *early; // early: requests that came before the rows were read
+    struct watched seen;      // what the watcher knows of this actor (watch.h)
+    struct asking *asking;    // our request to be stored that is on its way
+    int64_t visit;            // the watcher was here with this number, before the rows were read
+    char *id;                 // our name for others
     struct want *late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
 };
 // ---- operations: each has a small record, and its address with the lowest bit set is the user_data
@@ -106,6 +112,14 @@ static void hex(const uint8_t *p, char *out) { for (int i = 0; i < 32; i++) spri
 static void cbor_text(struct buf *b, const char *p, size_t n) {
     uint8_t h[5] = {0x7a, n >> 24, n >> 16, n >> 8, n};
     raw(b, h, 5), raw(b, p, n);
+}
+static void cbor_count(struct buf *b, u n) { uint8_t h[9] = {0x1b, n >> 56, n >> 48, n >> 40, n >> 32, n >> 24, n >> 16, n >> 8, n}; raw(b, h, 9); }
+static int64_t cbor_number(const uint8_t *p, size_t n) { // of a count from 0 to 2^63-1, or -1
+    size_t k = n && p[0] < 24 ? 0 : n && p[0] >= 24 && p[0] <= 27 ? 1u << (p[0] - 24) : 99;
+    if (k > 8 || n < 1 + k) return -1;
+    u v = k ? 0 : p[0];
+    for (size_t i = 1; i <= k; i++) v = v << 8 | p[i];
+    return v >> 63 ? -1 : (int64_t)v;
 }
 static void cbor_pair(struct buf *b, const char *key, rk_str v) { cbor_text(b, key, strlen(key)), cbor_text(b, v.ptr, v.len); }
 static void reply_buf(u reply, struct buf *b) { rk_reply_bytes(rt, reply, (rk_bytes){(const uint8_t *)b->p, b->n}, 0), free(b->p); }
@@ -278,8 +292,11 @@ static void end_line(struct kept *e) { // the end of the call: its outcome inste
 
 
 // ---- carrying out what decide.c wants
+struct asking { struct actor *a; }; // 0: nobody waits for this answer any more
+static void forget_asking(struct table *t) { if (t->asking) t->asking->a = 0; t->asking = 0; }
 static void shut(struct actor *a) { // forgets everything in memory; who waits hears "unknown"
     struct table *t = a->table;
+    forget_asking(t), t->seen = (struct watched){.ok = true};
     t->closing = 0, t->epoch++, t->phase = CLOSED, t->flying = 0, t->wants_job = 0;
     while (t->kept) kept_drop(t, t->kept);
     for (struct want *w; (w = want_take(&t->wants, 0));) unknown(w);
@@ -317,11 +334,14 @@ static void open_now(struct actor *a) { // the start is over
 }
 void calls_opening(struct actor *a, u reply) {
     if (!a->table) a->table = calloc(1, sizeof *a->table), arc4random_buf(a->table->who, 16);
-    a->table->start = reply;
+    a->table->start = reply, a->table->seen.ok = true;
+    rk_buffer *id = 0;
+    if (set.watcher && !a->table->id && !rk_actor_ctx_actor_id(rt, a->h, &id, 0)) a->table->id = strndup((const char *)rk_buffer_bytes(id).ptr, rk_buffer_bytes(id).len);
+    if (id) rk_buffer_free(id);
     opening(a, 0);
 }
 static void tell_late(struct table *t) { for (struct want *w; (w = want_take(&t->late, 0));) unknown(w); }
-void calls_closing(struct actor *a) { if (a->table) shut(a), tell_late(a->table); }
+void calls_closing(struct actor *a) { if (a->table) shut(a), tell_late(a->table), free(a->table->id), a->table->id = 0; }
 int calls_open(struct actor *a) {
     struct table *t = a->table;
     return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM);
@@ -348,6 +368,47 @@ static int sweep(struct actor *a) { // answers that were kept long enough go; th
     if (rk_sql_execute(rt, a->h, S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
                                    "WHERE state IN (1, 2) AND ended <= ? AND (SELECT life FROM _life) = ?"), v, 2, me, 0)) op_refused(me);
     return 1;
+}
+// ---- the watcher's knowledge of this actor (watch.h decides). An alarm counts only when the watcher has our name.
+static void ask_watcher(struct actor *, u);
+enum { VISIT_AFTER_MS = 30000, ASK_AGAIN_MS = 2000, NOT_READY_MS = 8000 };
+static void seen_do(struct actor *, struct watched_do);
+static int nothing_open(struct table *t) { return t->phase == READY && t->d->alarm == NO_ALARM; }
+static void answered(void *me, int ok, const uint8_t *p, size_t n) { // the row's number; 0: the watcher does not take actors yet
+    struct asking *q = me;
+    struct actor *a = q->a;
+    free(q);
+    if (!a) return;
+    int64_t nr = ok ? cbor_number(p, n) : -1;
+    a->busy++, a->table->asking = 0;
+    if (nr > 0) seen_do(a, watched_stored(&a->table->seen, nr, nothing_open(a->table)));
+    // Still not stored: also after an answer that a visit has overtaken. It carries no newer number then, and does not count.
+    if (!a->table->asking && watched_again(&a->table->seen).store) ask_watcher(a, nr > 0 ? 0 : nr ? ASK_AGAIN_MS : NOT_READY_MS + arc4random() % NOT_READY_MS); // apart, or it never gets to sleep
+    settled(a);
+}
+static void ask_watcher(struct actor *a, u after_ms) {
+    struct table *t = a->table;
+    struct buf b = {0};
+    forget_asking(t);
+    *(t->asking = malloc(sizeof *t->asking)) = (struct asking){a};
+    raw(&b, "\x82", 1), cbor_text(&b, t->id, strlen(t->id)), cbor_count(&b, VISIT_AFTER_MS);
+    post(TO_WATCHER, (rk_str){0}, "_store", (uint8_t *)b.p, b.n, after_ms, answered, t->asking), free(b.p);
+}
+static void seen_do(struct actor *a, struct watched_do d) {
+    struct table *t = a->table;
+    if (d.store) ask_watcher(a, 0);
+    if (d.remove) {
+        struct buf b = {0};
+        raw(&b, "\x82", 1), cbor_text(&b, t->id, strlen(t->id)), cbor_count(&b, d.remove);
+        post(TO_WATCHER, (rk_str){0}, "_remove", (uint8_t *)b.p, b.n, 0, 0, 0), free(b.p);
+    }
+    if (d.set) on_alarm_set(t->d), pump(a);
+}
+static void visited(struct actor *a) { // once the rows are read it is known whether anything is open
+    struct table *t = a->table;
+    if (!t->visit || t->phase != READY) return;
+    int64_t nr = t->visit;
+    t->visit = 0, seen_do(a, watched_visit(&t->seen, nr, nothing_open(t)));
 }
 static void commit(struct actor *a, struct todo *x) {
     struct table *t = a->table;
@@ -422,9 +483,14 @@ static void pump(struct actor *a) {
             break;
         }
         case A_REFUSE_ROW: fprintf(stderr, "one: saved call %s refused: damaged\n", x->call); break;
-        case A_SET_ALARM: t->wants_job = 1, need_job(a); break;
+        case A_SET_ALARM:
+            t->wants_job = 1;
+            if (set.watcher) seen_do(a, watched_alarm(&t->seen));
+            need_job(a);
+            break;
+        case A_DROP_ALARM: if (set.watcher) seen_do(a, watched_idle(&t->seen)); break; // the job goes when it fires and calls_open says no
         case A_REOPEN: case A_GONE: case A_EMPTY: left = x->what; break;
-        default: break; // A_DROP_ALARM: the job goes when it fires and calls_open says no. A_FORGET_AT: sweep. The rest is for calls between actors
+        default: break; // A_FORGET_AT: sweep. The rest is for calls between actors
         }
     }
     t->pumping = 0;
@@ -444,7 +510,8 @@ void calls_job(struct actor *a, int ok) {
     struct table *t = a->table;
     if (!t || !t->wants_job) return;
     t->wants_job = 0;
-    if (ok) on_alarm_set(t->d), pump(a);
+    if (ok && set.watcher) seen_do(a, watched_job(&t->seen));
+    else if (ok) on_alarm_set(t->d), pump(a);
     else if (t->pumping) t->closing = 1;
     else shut(a); // nothing was accepted, and nothing can be now
 }
@@ -499,6 +566,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
     }
     open_now(a);
     on_opened(t->d), pump(a);
+    if (t->phase == READY) visited(a);
     for (struct want *w; t->phase == READY && (w = want_take(&t->early, 0));) begin(a, w);
 }
 static void enter(struct actor *a, struct want *w) {
@@ -566,6 +634,13 @@ static void let_go(const rk_completion *c) {
 int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
     const uint8_t *p = (const uint8_t *)v->args.ptr;
     size_t n = v->args.len;
+    if (set.watcher && is(v->name, "_visit")) { // that it has started is most of it. The number says which row the watcher may drop
+        static const uint8_t null = 0xf6;
+        int64_t nr = n && p[0] == 0x81 ? cbor_number(p + 1, n - 1) : -1;
+        rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0), let_go(c);
+        if (nr > 0 && a->table && !a->stopping) a->table->visit = nr, calls_woken(a), visited(a);
+        return 1;
+    }
     int kind = is(v->name, "_attach") ? ATTACH : is(v->name, "_peek") ? PEEK : SEND, count = 0;
     rk_str number = {0};
     const uint8_t *arg[2] = {0};

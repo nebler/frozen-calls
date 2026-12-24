@@ -19,6 +19,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   clock    a call measures its own wait with the clock that only goes forward, stopped at every moment
   wall     the machine under the computers fails, once, some times or always, at every run of a computer: no call ends because of that
   sleeps   Rivet puts the actor to sleep at every moment, and nobody visits it after that: the job stays if anything is open
+  watched  the server is stopped at every moment and the engine never heard of its job: the pool's watcher (played by the stand-in)
+           visits the actor, and every accepted call ends. The watcher loses requests and answers, or does not take actors yet
   leaves   the server is told to stop at every moment: the actor goes in order, soon, and its calls go on elsewhere
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
@@ -577,6 +579,27 @@ def m_sleeps():
     return [(k,) for k in ["idle"] + list(range(1, n - 1))] + [(k, "elsewhere") for k in range(1, n + 1, 2)], play, ["asleep with an open call"]
 
 
+def m_watched():
+    on = dict(FROZEN_WATCHER=1, WATCHER="ok"); n, _, known, _ = undisturbed(ORDERS, **on)
+    with tempfile.TemporaryDirectory() as f: s = Story(f); s.run(again(s, ORDERS), FROZEN_WATCHER=0, WATCHER="ok", SETTLE=1); m = s.moments()
+    commits = 9
+    def play(s, k, how="ok", k2=0, watcher=1, visit=0, lose=0):
+        env = dict(FROZEN_WATCHER=watcher, WATCHER=how)
+        if (k, how) == (0, "ok"):
+            s.run(again(s, ORDERS), SETTLE=1, **env); return s.judge(ORDERS, plain=known) + ["an actor that said nothing is open was visited"] * ("visit\n" in open(s.f + "/log").read())
+        s.run(again(s, ORDERS), k, ALARMLOST=1, **env, **(dict(VISIT=visit, LOSE=f"{lose}:lost") if visit else {})); open_ = [r for r in rows(s) if r[1] == 0]
+        if k2: s.run([], k2, ALARMLOST=1, **dict(env, WATCHER="ok"))
+        s.run([], SETTLE=1, **dict(env, WATCHER="ok")); left = [r for r in rows(s) if r[1] == 0]; bad = ["a call was stranded"] if left else []
+        if not watcher: s.moment_names = {"a call was stranded without a watcher"} if left else set(); return []
+        if how != "ok" and not k: s.moment_names = set()
+        if int(s.log["watched"]): bad.append("the watcher still has an actor with nothing open")
+        s.run(again(s, ORDERS), SETTLE=1, **dict(env, WATCHER="ok")); bad += s.judge(ORDERS, plain=known)
+        if open_: s.moment_names = s.moment_names | {"stopped with an open call that the engine knows nothing of"}
+        if int(s.log["jobs"]) or int(s.log["watched"]): bad.append("something still wakes an actor with nothing open")
+        return bad
+    return [(k,) for k in range(n + 1)] + [(k, h) for h in ("deaf:1", "deaf:3", "mute:1", "mute:3", "shy:1", "shy:3") for k in [0] + list(range(1, n + 12, 4))] + [(k, "ok", k2) for k in range(n // 3, n, 9) for k2 in range(1, n, 3)] + [(k, "ok", 0, 0) for k in range(1, m + 1, 2)] + [(v + d, "ok", 0, 1, v, c) for c in range(2, commits + 1, 3) for v in range(n // 4, n, 2) for d in (3, 6)], play, ["stopped with an open call that the engine knows nothing of", "a call was stranded without a watcher"]
+
+
 def m_plain():
     with tempfile.TemporaryDirectory() as f:
         s = Story(f); s.run([s.send(a, numbered=False) for a in ORDERS], SETTLE=1, DURABLE=1); n = s.moments()
@@ -607,7 +630,7 @@ def m_build():
     return [(k,) for k in range(1, n + 1)], play, ["left"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, wall=m_wall, sleeps=m_sleeps, plain=m_plain, build=m_build)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, plain=m_plain, build=m_build)
 
 
 def main(name):
