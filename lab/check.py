@@ -9,9 +9,10 @@ import collections, copy, json, sys
 
 # What must have happened, or the run proves nothing. (event, field=value...)
 REACHED = {
-    "wake": [("fault", dict(fault="stop")), ("waiting", dict(server="A")), ("watch_over", {})],
+    "wake": [("fault", {}), ("saved", dict(server="A")), ("watch_over", {})],
     "owner-paused": [("fault", dict(fault="stop", point=True)), ("released", dict(server="A"))],
     "owner-stuck": [("fault", dict(fault="stuck")), ("released", dict(server="A"))],
+    "owner-split": [("fault", dict(fault="split")), ("save_unknown", dict(server="A"))],
     "takeover": [("fault", {}), ("woke", dict(server="B"))], "default-takeover": [("fault", {}), ("woke", dict(server="B"))],
 }
 
@@ -32,7 +33,7 @@ def judge(L):
     if name.startswith("owner") and "short" not in name:
         if not has(L, "woke", dict(server="B")): void.append("never reached: B takes over")
         # the old owner must really have asked for its commit, or nothing was refused
-        if name in ("owner-paused", "owner-stuck") and not has(L, "save_unknown", dict(server="A")) and not has(L, "saved", dict(server="A", late=True)):
+        if name in ("owner-paused", "owner-stuck"):
             t = next((l["mono_ns"] for l in L if l["event"] == "released"), 0)
             if not any(l["event"] in ("saved", "save_unknown") and l.get("server") == "A" and l["mono_ns"] > t for l in L):
                 void.append("never reached: the answer to the old owner's commit")
@@ -45,10 +46,12 @@ def judge(L):
     for key, t in finals.items():
         J = sorted(commits[key], key=lambda l: l["pos"])
         if any(not isinstance(v, list) for v in t.values()): void.append(f"{key}: a table could not be read"); continue
-        steps = collections.defaultdict(list)
+        steps, rows = collections.defaultdict(list), collections.defaultdict(list)
         for j in J:
             if j["row"] == "-1": bad.append(f"A9 {key}: a write of the old owner {j['server']} is in the database")
-            else: steps[j["call"]].append(j["step"])
+            else: rows[j["row"]].append(j)
+        for row, js in rows.items():
+            if js[0]["call"] != "visit": steps[js[0]["call"]] += [j["step"] for j in js]
         for a, b in zip(J, J[1:]):
             if b["life"] < a["life"]: bad.append(f"A9 {key}: {b['server']} (life {b['life']}) committed after life {a['life']}")
         # A3, A4: an order is started once (step 1) and finished once (step 2), and both agree
@@ -77,13 +80,25 @@ def judge(L):
     # A1: finished before anybody visited
     over = next((l for l in L if l["event"] == "watch_over"), None)
     if over:
-        ended = {l["call"] or l["row"] for l in L if l["event"] == "ended" and l["mono_ns"] < over["mono_ns"]}
-        rows = {l["row"]: l["key"] for l in L if l["event"] == "saved" and l["mono_ns"] < over["mono_ns"]}
+        rows = {l["row"] for l in L if l["event"] == "saved" and l["mono_ns"] < over["mono_ns"] and l["call"] != "visit"}
         ended_rows = {l["row"] for l in L if l["event"] == "ended" and l["mono_ns"] < over["mono_ns"]}
         left = [r for r in rows if r not in ended_rows]
         if not rows: void.append("never reached: a saved call")
         if left: bad.append(f"A1: {len(left)} of {len(rows)} saved calls did not finish" + ("" if over["visited"] == "same" else " without a visit"))
     return bad, void
+
+
+def verdict(path):
+    L = [json.loads(l) for l in open(path)]
+    bad, void = judge(L)
+    return ("does not count" if void else "broken" if bad else "pass"), void + bad
+
+
+def times(path):
+    """Seconds from the fault to the first start of each actor on a server that was started later."""
+    L = [json.loads(l) for l in open(path)]
+    f = next((l for l in L if l["event"] == "fault"), None)
+    return sorted((l["mono_ns"] - f["mono_ns"]) / 1e9 for l in L if f and l["event"] == "woke" and l["server"] != "A" and "other" not in l["key"])
 
 
 def planted(L):

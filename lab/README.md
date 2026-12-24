@@ -6,10 +6,10 @@ python3 tests/real/run.py                     # every scenario, side by side
 python3 tests/real/run.py owner-paused        # one scenario
 python3 lab/show.py  build/lab/runs/RUN/owner-paused.jsonl        # what happened, as a timeline
 python3 lab/check.py build/lab/runs/RUN/*.jsonl                   # judged by the contract
-python3 lab/check.py --planted build/lab/runs/RUN/wake-visited.jsonl   # can the judge see mistakes?
+python3 lab/check.py --planted build/lab/runs/RUN/owner-paused.jsonl   # can the judge see mistakes?
 ```
 
-`FC_BUILD=folder` takes the kit and the images from another checkout's `build` folder. The lab starts engines of its own on ports 27420 to 27432, refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
+`FC_BUILD=folder` takes the kit and the images from another checkout's `build` folder. The lab starts engines of its own on ports 27420 to 27442, refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
 
 | File | What it is |
 |---|---|

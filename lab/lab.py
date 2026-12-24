@@ -85,11 +85,11 @@ class Engine:
 
 class Server:
     """One process of build/lab/server. `more` are the LAB_ settings of lab/shim.c."""
-    def __init__(self, lab, name, **more):
+    def __init__(self, lab, name, port=0, **more):
         self.lab, self.name = lab, name
         self.go = f"{lab.folder}/{lab.name}.{name}.go"
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
-        env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=lab.name,
+        env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=lab.name,
                     LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=self.go, **more)
         self.p = subprocess.Popen([ROOT + "/build/lab/server", BUILD + "/images/waiter.elf"], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
@@ -105,6 +105,37 @@ class Server:
         if what == "go": return open(self.go, "w").close()
         self.p.send_signal({"stop": signal.SIGKILL, "pause": signal.SIGSTOP, "heal": signal.SIGCONT}[what])
         if what == "stop": self.p.wait()
+
+
+class Wire:
+    """A network between a server and the engine that can be cut. While it is cut nothing passes and nobody is told;
+    what was sent meanwhile arrives when it is healed."""
+    async def start(self, lab, to):
+        self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
+        self.open.set()
+        async def pump(r, w, up):
+            try:
+                while d := await r.read(65536):
+                    if up and not self.open.is_set(): self.held += len(d)
+                    await self.open.wait()
+                    w.write(d); await w.drain()
+            except OSError: pass
+            finally: w.close()
+        async def conn(r, w):
+            self.tasks.add(asyncio.current_task())
+            await self.open.wait()
+            try: r2, w2 = await asyncio.open_connection("127.0.0.1", to)
+            except OSError: return w.close()
+            await asyncio.gather(pump(r, w2, True), pump(r2, w, False))
+        self.s = await asyncio.start_server(conn, "127.0.0.1", 0)
+        self.port = self.s.sockets[0].getsockname()[1]
+        lab.wires.append(self)
+        return self
+    def cut(self): self.h.write("fault", fault="split"); self.open.clear()
+    def heal(self): self.h.write("fault", fault="heal", held_bytes=self.held); self.open.set()
+    def close(self):
+        self.s.close()
+        for t in self.tasks: t.cancel()
 
 
 async def http(port, method, path, body=None, limit=20):
@@ -132,6 +163,7 @@ class Lab:
     """One scenario: a pool of its own on an engine, its servers, its callers and its history."""
     def __init__(self, folder, name, engine):
         self.folder, self.name, self.engine, self.servers = folder, name, engine, []
+        self.wires = []
         self.h = History(folder, name)
         self.h.write("engine", settings=engine.pegboard)
 
@@ -189,3 +221,4 @@ class Lab:
     def close(self):
         for s in self.servers:
             if s.p.poll() is None: s.p.kill(); s.p.wait()
+        for w in self.wires: w.close()

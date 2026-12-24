@@ -1,12 +1,13 @@
 // Between runner/server.c and Rivet: writes the history (docs/contract.md, section 6) and carries out faults.
 //   LAB_LOG=file        one line of JSON per event          LAB_SERVER=name   this process in the history
 //   LAB_RUN=id
-//   LAB_HOLD=point:n:how   at the n-th time this process reaches the point, do this to itself:
+//   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
 //       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply
 //       how    stop (SIGSTOP, everything stands still) | kill (SIGKILL) |
 //              stuck (only the server's own thread waits until the file LAB_GO exists; Rivet's threads go on)
 //   LAB_WAKE=how:ms     what is left behind at each save so that the actor is woken later:
 //       raw (rk_actor_ctx_set_alarm) | schedule (rk_schedule_at) | cron (rk_cron_every, once per start) |
+//       cronfirst (the same, but already when the actor starts, before any call is saved) |
 //       clobber (raw, then a schedule one hour ahead, as an actor's own code could make)
 //   LAB_PROBE=1         after an actor's first storage error, keep trying to read and write its database
 #define LAB_SHIM
@@ -94,7 +95,7 @@ static void reach(const char *point, struct actor *a, struct call *c) {
         char *h = getenv("LAB_HOLD");
         if (h && sscanf(h, "%39[^:]:%d:%19s", at, &left, how) != 3) abort();
     }
-    if (!left || strcmp(at, point) || --left) return;
+    if (!left || strcmp(at, point) || !strcmp(c->number, "visit") || --left) return;
     say("fault", a, c, "\"fault\":\"%s\",\"point\":\"%s\"", how, point);
     if (!strcmp(how, "kill")) kill(getpid(), SIGKILL);
     if (!strcmp(how, "stop")) kill(getpid(), SIGSTOP);
@@ -129,7 +130,7 @@ static struct own *own(int what, struct actor *a) {
 static int starts(rk_str s, const char *p) { return s.len >= strlen(p) && !memcmp(s.ptr, p, strlen(p)); }
 
 // ---- waking
-static void arm(RT *rt, struct actor *a) {
+static void arm(RT *rt, struct actor *a, int starting) {
     static char how[20];
     static long long ms = -1;
     if (ms < 0) {
@@ -137,14 +138,14 @@ static void arm(RT *rt, struct actor *a) {
         char *w = getenv("LAB_WAKE");
         if (w && sscanf(w, "%19[^:]:%lld", how, &ms) != 2) abort();
     }
-    if (!ms || !a) return;
+    if (!ms || !a || starting != !strcmp(how, "cronfirst")) return;
     ER *e = 0;
     rk_bytes none = {(void *)"\x80", 1};    // an empty CBOR array
     int s = 0, clobber = !strcmp(how, "clobber");
     if (!strcmp(how, "raw") || clobber) s = rk_actor_ctx_set_alarm(rt, a->h, wall_ms() + ms, &e);
     if (!s && (!strcmp(how, "schedule") || clobber))
         s = rk_schedule_at(rt, a->h, wall_ms() + (clobber ? 3600000 : ms), S("lab_tick"), none, (uint64_t)own(W_ARM, a), &e);
-    if (!strcmp(how, "cron") && !a->cron)
+    if (!strncmp(how, "cron", 4) && !a->cron)
         a->cron = 1, s = rk_cron_every(rt, a->h, S("lab"), ms, S("lab_tick"), none, false, 0, (uint64_t)own(W_ARM, a), &e);
     say("armed", a, 0, "\"how\":\"%s\",\"ms\":%lld,%s", how, ms, why(s, e));
 }
@@ -169,7 +170,7 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
         struct call *c = call_of(k);
         c->op = O_NONE;
         if (starts(q, "SELECT id, due, computer FROM _frozen")) begun(k, ctx)->op = O_LOAD;
-        if (starts(q, "INSERT INTO _frozen")) c->op = O_WAIT, c->id = v[0].integer;
+        if (starts(q, "INSERT INTO _frozen")) c->op = O_WAIT, c->id = v[0].integer, c->a = actor_of(ctx);
     } else if (starts(q, "DELETE FROM _frozen")) {
         struct call c = {.id = v[0].integer};
         for (struct call *x = calls; x; x = x->next) if (x->id == c.id) strcpy(c.number, x->number);
@@ -311,12 +312,12 @@ static int seen(RT *rt, rk_completion *c) {
         else if (op == O_COMMIT) {
             reach("after_commit", k->a, k);
             say("saved", k->a, k, 0);
-            arm(rt, k->a);
+            arm(rt, k->a, 0);
         } else if (op == O_LOAD)
             say("loaded", k->a, 0, "\"rows\":%zu,%s", c->status ? 0 : ((const rk_op_result *)c->payload)->sql->row_count, why(c->status, c->error));
         else if (op == O_WAIT) {
-            say("waiting", k->a, k, "%s", why(c->status, c->error));
-            if (!c->status) arm(rt, k->a);
+            say(c->status ? "refused" : "waiting", k->a, k, "\"during\":\"wait\",%s", why(c->status, c->error));
+            if (!c->status) arm(rt, k->a, 0);
         } else if (op && c->status)
             say("refused", k->a, k, "\"during\":\"%s\",%s", op == O_BEGIN ? "begin" : op == O_SAVE ? "save" : "write", why(c->status, c->error));
         return 1;
@@ -334,6 +335,7 @@ static int seen(RT *rt, rk_completion *c) {
         say("actor_ended", a, 0, "\"reason\":\"%s\"", c->payload ? r[((const rk_ev_actor_ended *)c->payload)->reason & 3] : "");
     } else if (c->kind == RK_EV_ACTOR_ABORTED) say("actor_aborted", a, 0, 0);
     else if (c->kind == RK_EV_REGISTRY && c->payload) say("registry", 0, 0, "\"what\":%d", ((const rk_ev_registry *)c->payload)->event);
+    else if (c->kind == RK_EV_ON_MIGRATE && a) arm(rt, a, 1);
     else if (c->kind == RK_EV_ACTION && a) {
         const rk_ev_action *v = c->payload;
         const char *p = (const char *)v->args.ptr;
@@ -355,6 +357,7 @@ static int seen(RT *rt, rk_completion *c) {
         i->inv = c->invocation, i->reply = c->reply, i->a = a, i->next = invs, invs = i;
         const char *t = memchr(p, '#', n);    // the caller's number is written #like-this#
         const char *z = t ? memchr(t + 1, '#', p + n - t - 1) : 0;
+        strcpy(i->number, "visit");
         if (z) snprintf(i->number, sizeof i->number, "%.*s", (int)(z - t - 1), t + 1);
         struct call k = {0};
         strcpy(k.number, i->number);

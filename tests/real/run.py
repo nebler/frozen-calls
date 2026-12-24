@@ -5,19 +5,22 @@ usage: run.py [SCENARIO]...     all of them without a name; needs lab/build.sh f
 """
 import asyncio, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
-from lab import ROOT, Engine, Lab, Server
+from lab import ROOT, Engine, Lab, Server, Wire, http
+import check
 
 
 # ---- does a saved call continue when nobody visits?  (contract C9)
-def wake(how=None, visit=None, watch=32):
+def wake(how=None, visit=None, watch=32, gap=False):
     async def go(l):
         keys = [f"k{i}" for i in range(4)]
         more = {"LAB_WAKE": how} if how else {}
-        a = await Server(l, "A", **more).ready()
+        a = await Server(l, "A", **more, **({"LAB_HOLD": "after_commit:4:kill"} if gap else {})).ready()
         jobs = [asyncio.create_task(l.order(k, f"o-{k}", 2500)) for k in keys]
-        for k in keys:
-            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("no order reached its wait")
-        a.fault("stop")
+        if gap: await asyncio.to_thread(a.p.wait, 20)    # it kills itself right after its fourth save, before it can do more
+        else:
+            for k in keys:
+                if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("no order reached its wait")
+            a.fault("stop")
         await asyncio.gather(*jobs)
         await Server(l, "A2", **more).ready()
         if visit == "same": await asyncio.gather(*(l.visit(k) for k in keys))
@@ -36,13 +39,14 @@ def owner(hold, move="wait", takeover=True, after=14):
     async def go(l):
         stuck = hold.endswith("stuck")
         a = await Server(l, "A", LAB_HOLD=hold, LAB_PROBE="1").ready()
+        if move == "reschedule": await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))    # so that B looks emptier
         job = asyncio.create_task(l.order("k", "o-1", 500, limit=60))
         f = await l.h.until("fault", 15, server="A")
         if not f: raise RuntimeError("A never reached the point")
         if takeover:
             await Server(l, "B").ready()
             if move == "reschedule":
-                from lab import http
+                await asyncio.sleep(3)
                 l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{f['actor']}/reschedule?namespace=default", {}))
             await l.visit("k", 90)
             if not await l.h.until("ended", 10, server="B"): l.h.write("note", text="B did not finish the call")
@@ -53,6 +57,35 @@ def owner(hold, move="wait", takeover=True, after=14):
         await job
         await l.collect(["k"])
     return go
+
+
+def split(how_long=None):
+    """The network between A and the engine is cut while A waits. A goes on and commits into nothing. B takes over. Then it heals."""
+    async def go(l):
+        w = await Wire().start(l, l.engine.port)
+        a = await Server(l, "A", port=w.port, LAB_PROBE="1").ready()
+        job = asyncio.create_task(l.order("k", "o-1", 2000, limit=60))
+        if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
+        w.cut()
+        if how_long: await asyncio.sleep(how_long)
+        else:
+            await Server(l, "B").ready()
+            await l.visit("k", 90)
+            await l.h.until("ended", 10, server="B")
+        w.heal()
+        await asyncio.sleep(12)
+        await job
+        await l.collect(["k"])
+    return go
+
+
+async def raw_alarm_while_awake(l):
+    """Nothing fails. The alarm set with rk_actor_ctx_set_alarm comes due while the actor is still busy waiting."""
+    await Server(l, "A", LAB_WAKE="raw:3000").ready()
+    await l.order("k", "o-1", 30000, limit=50)
+    await asyncio.sleep(3)
+    l.h.write("watch_over", keys=["k"], visited=None)
+    await l.collect(["k"])
 
 
 # ---- how long until another server has the actor?
@@ -70,15 +103,21 @@ def takeover(what, late=0):
 
 
 FAST = dict(node_lost_threshold=7000, actor_stop_threshold=7000)    # start-engine.sh uses 7000 too
-SCENARIOS = {    # name: (engine settings, scenario)
-    "wake-none": (FAST, wake()), "wake-visited": (FAST, wake(visit="same", watch=5)), "wake-neighbour": (FAST, wake(visit="other")),
-    "wake-raw": (FAST, wake("raw:5000")), "wake-schedule": (FAST, wake("schedule:5000")), "wake-cron": (FAST, wake("cron:5000")),
-    "wake-clobber": (FAST, wake("clobber:5000")),
-    "owner-paused": (FAST, owner("before_commit:2:stop")), "owner-paused-short": (FAST, owner("before_commit:2:stop", takeover=False, after=5)),
-    "owner-paused-after": (FAST, owner("after_commit:1:stop")),
-    "owner-stuck": (FAST, owner("before_commit:2:stuck", "reschedule")), "owner-stuck-short": (FAST, owner("before_commit:2:stuck", takeover=False, after=5)),
-    "takeover-stop": (FAST, takeover("stop")), "takeover-pause": (FAST, takeover("pause")), "takeover-late": (FAST, takeover("stop", 20)),
-    "default-takeover-stop": ({}, takeover("stop")), "default-takeover-pause": ({}, takeover("pause")),
+ACK = dict(alarm_ack_timeout_ms=10000)
+# name: (engine settings, scenario, what the judge must say)
+SCENARIOS = {
+    "wake-none": (FAST, wake(), "A1"), "wake-visited": (FAST, wake(visit="same", watch=5), "pass"),
+    "wake-neighbour": (FAST, wake(visit="other"), "A1"), "wake-raw": (FAST, wake("raw:5000"), "pass"),
+    "wake-clobber": (FAST, wake("clobber:5000"), "A1"), "wake-schedule": (FAST, wake("schedule:5000"), "pass"),
+    "wake-cron": (FAST, wake("cron:5000"), "pass"), "wake-gap": (FAST, wake("schedule:5000", gap=True), "A1"),
+    "wake-gap-cronfirst": (FAST, wake("cronfirst:5000", gap=True), "pass"),
+    "default-wake-schedule": ({}, wake("schedule:5000", watch=75), "pass"), "wake-raw-awake": (ACK, raw_alarm_while_awake, "A1"),
+    "owner-paused": (FAST, owner("before_commit:2:stop"), "pass"), "owner-paused-short": (FAST, owner("before_commit:2:stop", takeover=False, after=5), "pass"),
+    "owner-paused-after": (FAST, owner("after_commit:1:stop"), "pass"),
+    "owner-stuck": (FAST, owner("before_commit:2:stuck", "reschedule"), "pass"), "owner-stuck-short": (FAST, owner("before_commit:2:stuck", takeover=False, after=5), "pass"),
+    "owner-split": (FAST, split(), "pass"), "owner-short-split": (FAST, split(4), "pass"),
+    "takeover-stop": (FAST, takeover("stop"), "pass"), "takeover-pause": (FAST, takeover("pause"), "pass"), "takeover-late": (FAST, takeover("stop", 20), "pass"),
+    "default-takeover-stop": ({}, takeover("stop"), "pass"), "default-takeover-pause": ({}, takeover("pause"), "pass"),
 }
 
 
@@ -86,7 +125,7 @@ async def main():
     names = sys.argv[1:] or list(SCENARIOS)
     folder = f"{ROOT}/build/lab/runs/{time.strftime('%m%dT%H%M%S')}"
     engines = []
-    for i, s in enumerate((FAST, {})):
+    for i, s in enumerate((FAST, {}, ACK)):
         if any(SCENARIOS[n][0] == s for n in names):
             os.makedirs(f"{folder}/engine{i}")
             engines.append(Engine(f"{folder}/engine{i}", 27420 + 10 * i, **s))
@@ -103,5 +142,15 @@ async def main():
     finally:
         for e in engines:
             if hasattr(e, "p"): e.stop()
+    fine = True
+    for n in names:
+        said, why = check.verdict(f"{folder}/{n}.jsonl")
+        want = SCENARIOS[n][2]
+        ok = said == want or (said == "broken" and all(w.startswith(want) for w in why))
+        fine &= ok
+        t = check.times(f"{folder}/{n}.jsonl")
+        print(f"{'ok ' if ok else 'BAD'} {n:24} {said:15} expected {want:5}" + (f" fault to start elsewhere {t[0]:.1f} to {t[-1]:.1f} s" if t else ""))
+        if not ok: print("      " + "\n      ".join(why[:6]))
+    sys.exit(0 if fine else 1)
 
 if __name__ == "__main__": asyncio.run(main())
