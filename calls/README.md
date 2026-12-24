@@ -5,6 +5,10 @@ A caller gives a call a number and may send it as often as it likes. The work is
 | File | What it is |
 |---|---|
 | `decide.c`, `decide.h` | The decisions, without input or output. The C counterpart of `sim/decisions.py` |
+| `watch.c`, `watch.h` | The rules of the watcher and of an actor that it watches, without input or output. The C counterpart of `sim/watcher.py` |
+| `watching.c`, `watching.h` | The watcher itself, as an actor inside the server |
+| `post.c`, `post.h` | Requests to other actors: only the place for it |
+| `cbor.c`, `cbor.h` | The little of CBOR that is needed |
 | `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface and the parts of `runner/`: `store.c` sends the statements, `row.c` writes and checks a place, `owner.c` says whose it is |
 | `client.mjs` | The caller's side |
 | `pipe.c` | `decide.c` as a program that the simulator can ask |
@@ -83,9 +87,28 @@ Rivet does not start the actors of a lost server by itself. The runner's repeati
 
 If seven commits or starts in a row stay without a clear answer, the actor stops, because Rivet closes a database for good after some errors. Its open calls keep the job, so it starts again.
 
-**A confirmed job does not promise that the actor is woken.** Rivet confirms the job before its engine has the alarm. If the server dies in between, a saved call waits until somebody visits the actor (`tests/real/RESULTS.md`). Until there is a second safety net, a caller that needs the call to go on has to ask again with its number.
+**A confirmed job does not promise that the actor is woken.** Rivet confirms the job before its engine has the alarm. If the server dies in between, a saved call waits until somebody visits the actor (`tests/real/RESULTS.md`). The watcher closes this gap. While it is off, a caller that needs the call to go on has to ask again with its number.
 
 **Sleep.** The job stays when Rivet puts the actor to sleep. With `FROZEN_SLEEP_REMOVES_JOB=1` it goes then if nothing is saved; it still stays as long as a call is open, a commit is in doubt or the rows are not read yet.
+
+## The watcher
+
+`FROZEN_WATCHER=1` switches it on. **It is off, and it cannot be switched on with Rivet's real library yet**: Rivet's C interface has no way for one actor to reach another, and `post.c` only holds the place of one. A server without that way refuses to start with `FROZEN_WATCHER=1`. Everything below ran against the stand-in and in the simulator only.
+
+One small actor for each pool, `_frozen_watcher`, lives inside the server. It keeps the name of every actor with open calls. The rules are those of `sim/watcher.py`, proved in `model/wake`; `watch.c` holds them for both sides.
+
+| | |
+|---|---|
+| **Before the first accept** | The actor sends `_store [its ID, 30000]`. It accepts nothing until its job is confirmed **and** the watcher has answered with a number. No answer: again after 2 s |
+| **When nothing is open** | `_remove [its ID, the number]`. If that is lost, the next visit repeats it |
+| **A visit** | The watcher sends `_visit [number]` to an actor it has not heard of for 30 s, then every 10 s. That it starts is most of it: a starting actor goes on with its saved calls. The visited actor alone says whether something is open |
+| **A new watcher** | Takes no actor (it answers 0) until its own job is the first thing that one of its lives hears: then the engine has its alarm. Until then it goes back to sleep at once, and whoever asked waits 8 to 16 s, because each request would start it before its alarm can. Its job is set once and never removed |
+
+- **It costs** about two extra commits, both of the watcher, for each call to an idle actor. An actor whose calls stay open for longer than 30 s is visited every 10 s.
+- **When the watcher is away**, actors that need it accept nothing: callers wait or hear "unknown", and nothing is lost.
+- **That the job comes first proves the alarm** is inferred: from Rivet's source, read by the Cluster and the Real engine teams, by which the engine works off an actor's messages in order. To be checked on the real engine.
+- **Whoever may send actions to any actor may also send these.** A forged `_visit` with a very high number can keep an actor from accepting numbered calls until it starts again; a forged `_remove` with the right number takes its safety net away. The way through Rivet has to keep strangers from these actions.
+- Calls without a number do not use the watcher.
 
 ## When the machine under a computer fails
 
@@ -111,6 +134,8 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
     tests/calls/run.py                every mode; they are described in its first lines
     tests/calls/planted.py            removes each check once; a test must turn red
     OUT=build/bin/everypoint STANDIN=tests/everypoint/rivet.c calls/build.sh    the same server for tests/everypoint
+    tests/calls/watch.py 10           watch.c in the simulator, against the reference; watch_planted.py takes its rules out
+    tests/calls/watcher.py            the watcher as an actor of the server; watcher_planted.py takes its rules out
     node tests/calls/client.mjs       the client, with planted faults
     cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide --sleeps
     tests/calls/decide.py 5           decide.c gives the same histories as the reference, also asleep and at the limit of open calls

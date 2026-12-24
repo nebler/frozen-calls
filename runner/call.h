@@ -22,6 +22,7 @@ struct actor {
     int waiting;                           // a saved call that this build cannot continue, but another can
     long bytes;                            // of its frozen calls
     u last;                                // the last saved call that was read while it starts
+    struct watching *watching;             // only in the watcher of the pool (calls/)
     struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`

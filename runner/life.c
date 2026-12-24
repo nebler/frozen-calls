@@ -32,6 +32,7 @@ void actor_gone(struct actor *a) {
         *p = a->next;
         rk_actor_ctx_release(rt, a->h, 0);
         free(a->table);
+        free(a->watching);
         free(a);
     }
 }

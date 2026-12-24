@@ -5,6 +5,7 @@
 #include <string.h>
 #include "answer.h"
 #include "calls.h"
+#include "cbor.h"
 #include "clock.h"
 #include "decide.h"
 #include "post.h"
@@ -109,18 +110,6 @@ static void hex(const uint8_t *p, char *out) { for (int i = 0; i < 32; i++) spri
 // its own; without the mark a caller could not tell a recorded failure ("failed") from trouble on the way.
 // Rivet's real route keeps only the group and the code of an error. So a caller can ask for values, {"frozen_reply": "value"}:
 // then every outcome is an ordinary answer {"frozen_call": word, ...}, and an error never is one.
-static void cbor_text(struct buf *b, const char *p, size_t n) {
-    uint8_t h[5] = {0x7a, n >> 24, n >> 16, n >> 8, n};
-    raw(b, h, 5), raw(b, p, n);
-}
-static void cbor_count(struct buf *b, u n) { uint8_t h[9] = {0x1b, n >> 56, n >> 48, n >> 40, n >> 32, n >> 24, n >> 16, n >> 8, n}; raw(b, h, 9); }
-static int64_t cbor_number(const uint8_t *p, size_t n) { // of a count from 0 to 2^63-1, or -1
-    size_t k = n && p[0] < 24 ? 0 : n && p[0] >= 24 && p[0] <= 27 ? 1u << (p[0] - 24) : 99;
-    if (k > 8 || n < 1 + k) return -1;
-    u v = k ? 0 : p[0];
-    for (size_t i = 1; i <= k; i++) v = v << 8 | p[i];
-    return v >> 63 ? -1 : (int64_t)v;
-}
 static void cbor_pair(struct buf *b, const char *key, rk_str v) { cbor_text(b, key, strlen(key)), cbor_text(b, v.ptr, v.len); }
 static void reply_buf(u reply, struct buf *b) { rk_reply_bytes(rt, reply, (rk_bytes){(const uint8_t *)b->p, b->n}, 0), free(b->p); }
 static void reply_marked(u reply, int value, rk_str g, rk_str c, rk_str m, const char *word) {
@@ -579,37 +568,6 @@ static void enter(struct actor *a, struct want *w) {
 }
 
 // ---- the number in a request: the second argument of the action, {"frozen_call": "the number"}
-static size_t cbor_skip(const uint8_t *p, size_t n, int deep) { // the length of one value, 0 if it is broken
-    if (!n || deep > 64) return 0;
-    int kind = p[0] >> 5, low = p[0] & 31;
-    u v = low;
-    size_t at = 1;
-    if (low >= 24 && low <= 27) {
-        size_t k = 1u << (low - 24);
-        if (n < 1 + k) return 0;
-        for (v = 0; at <= k; at++) v = v << 8 | p[at];
-    } else if (low > 27 && low < 31) return 0;
-    if (low == 31 && (kind < 2 || kind == 6 || kind == 7)) return 0;
-    if (kind < 2 || kind == 7) return at;
-    if (kind < 4 && low != 31) return v <= n - at ? at + v : 0;
-    if (kind == 6) { size_t k = cbor_skip(p + at, n - at, deep + 1); return k ? at + k : 0; }
-    if (kind == 5 && low != 31) { if (v > n) return 0; v *= 2; }
-    for (u i = 0; low == 31 || i < v; i++) {
-        if (low == 31 && at < n && p[at] == 0xff) return at + 1;
-        size_t k = cbor_skip(p + at, n - at, deep + 1);
-        if (!k) return 0;
-        at += k;
-    }
-    return at;
-}
-static int cbor_text_at(const uint8_t *p, size_t n, rk_str *out) { // a text of known length
-    size_t all = cbor_skip(p, n, 0), head = 1;
-    if (!all || p[0] >> 5 != 3 || (p[0] & 31) == 31) return 0;
-    if ((p[0] & 31) >= 24) head += 1u << ((p[0] & 31) - 24);
-    *out = (rk_str){(const char *)p + head, all - head};
-    return 1;
-}
-static int is(rk_str s, const char *t) { return s.len == strlen(t) && !memcmp(s.ptr, t, s.len); }
 static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { // in a map: is there `name`, and which text (empty: none)
     size_t at = 1, k;
     if (!n || p[0] >> 5 != 5) return 0;
@@ -618,7 +576,7 @@ static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { /
         rk_str key;
         size_t m = at + k < n ? cbor_skip(p + at + k, n - at - k, 0) : 0;
         if (!m) break;
-        if (cbor_text_at(p + at, k, &key) && is(key, name)) {
+        if (cbor_text_at(p + at, k, &key) && cbor_is(key, name)) {
             if (!cbor_text_at(p + at + k, m, out)) out->len = 0;
             return 1;
         }
@@ -634,14 +592,14 @@ static void let_go(const rk_completion *c) {
 int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
     const uint8_t *p = (const uint8_t *)v->args.ptr;
     size_t n = v->args.len;
-    if (set.watcher && is(v->name, "_visit")) { // that it has started is most of it. The number says which row the watcher may drop
+    if (set.watcher && cbor_is(v->name, "_visit")) { // that it has started is most of it. The number says which row the watcher may drop
         static const uint8_t null = 0xf6;
         int64_t nr = n && p[0] == 0x81 ? cbor_number(p + 1, n - 1) : -1;
         rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0), let_go(c);
         if (nr > 0 && a->table && !a->stopping) a->table->visit = nr, calls_woken(a), visited(a);
         return 1;
     }
-    int kind = is(v->name, "_attach") ? ATTACH : is(v->name, "_peek") ? PEEK : SEND, count = 0;
+    int kind = cbor_is(v->name, "_attach") ? ATTACH : cbor_is(v->name, "_peek") ? PEEK : SEND, count = 0;
     rk_str number = {0};
     const uint8_t *arg[2] = {0};
     size_t len[2] = {0};
@@ -655,7 +613,7 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
         if (!count || !cbor_text_at(arg[0], len[0], &number)) number.len = 0;
     } else if (count < 2 || !option(arg[1], len[1], "frozen_call", &number)) return 0; // an ordinary call
     rk_str how = {0};
-    int value = count == 2 && option(arg[1], len[1], "frozen_reply", &how) && is(how, "value");
+    int value = count == 2 && option(arg[1], len[1], "frozen_reply", &how) && cbor_is(how, "value");
     if (!good_number(number)) {
         reply_marked(c->reply, value, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes; nothing was run"), "bad_number");
         let_go(c);

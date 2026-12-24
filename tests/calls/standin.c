@@ -19,6 +19,9 @@
 //   WATCHER=how   somebody plays the pool's watcher, with a database of its own (DB.watch) that outlives this server: it keeps
 //                 names, and visits after the time it was told. how: ok | deaf:N (the first N requests get lost) |
 //                 mute:N (they are carried out, but the answer gets lost) | shy:N (it does not take actors yet)
+//   ACTOR=_frozen_watcher   the pool's watcher itself (tests/calls/watcher.py). KIND raw: ACTION with ARGS as they are; NUMBER "last" or
+//                 "first": ARGS is only the name, and the number is the last or first one that this name was told
+//   FOR=ms        the server ends after this time
 //   VISIT=n       the watcher visits at moment n, whatever time it is
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
@@ -104,6 +107,7 @@ static void sql_now(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_resu
 static const char *journal =
     "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns);"
     "CREATE TABLE IF NOT EXISTS _sim_data (n INTEGER PRIMARY KEY, call, step, value_hash);"
+    "CREATE TABLE IF NOT EXISTS _sim_told (whom, nr);"
     "CREATE TABLE IF NOT EXISTS _sim_jobs (name TEXT PRIMARY KEY, action, every, next, known);";
 #define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE call = NEW.number)"
 #define ENDED "SELECT 'ended', NEW.number, " NEXT ", NEW.life, NEW.build, CASE NEW.state WHEN 1 THEN sim_hash(NEW.answer) END, " \
@@ -231,9 +235,43 @@ static const char *input_hash(struct req *r) {
     memcpy(b, &n, 8), memcpy(b + 8, r->action, n), memcpy(b + 8 + n, r->args, r->nargs);
     return hash(b, 8 + n + r->nargs);
 }
+static long long number(const char *);
+static uint64_t told_number(const char *whom, int first) { // what the watcher told about this name; kept in its database, but not by it
+    char q[300];
+    snprintf(q, sizeof q, "SELECT coalesce(%s(nr), 0) FROM _sim_told WHERE whom = '%s'", first ? "min" : "max", whom);
+    return number(q);
+}
+static void heard_raw(struct req *r, uint64_t reply, rk_bytes b, int ok) {
+    point();
+    uint64_t nr = 0;
+    for (size_t i = 1; ok && i < b.len; i++) nr = nr << 8 | b.ptr[i];
+    fprintf(lg, "answer %s %s %s %llu\n", r->action, r->call, ok ? "ok" : "error", (unsigned long long)nr), fflush(lg);
+    if (ok && !strcmp(r->action, "_store") && nr) { // told means: it is in the database, and the engine has the watcher's alarm
+        char q[300];
+        snprintf(q, sizeof q, "SELECT count(*) FROM _watch WHERE whom = '%s' AND nr >= %llu", r->call, (unsigned long long)nr);
+        must(number(q) == 1, "a watcher that said stored without a row");
+        must(number("SELECT count(*) FROM _sim_jobs WHERE known = 1") == 1, "a watcher that takes actors before the engine has its alarm");
+        snprintf(q, sizeof q, "INSERT INTO _sim_told VALUES ('%s', %llu)", r->call, (unsigned long long)nr);
+        must(!sqlite3_exec(db, q, 0, 0, 0), q);
+    }
+    open_req[reply - 100] = 0, open_replies--;
+    point();
+}
 static void deliver(struct req *r, rk_completion *c) {
     static uint8_t b[10000];
     size_t k = 0;
+    if (!strcmp(r->kind, "raw")) {
+        memcpy(b, r->args, k = r->nargs);
+        if (*r->num != '-') { // [name, number]
+            b[k++] = 0x1b;
+            uint64_t nr = told_number(r->call, *r->num == 'f');
+            for (int i = 7; i >= 0; i--) b[k++] = nr >> 8 * i;
+        }
+        fprintf(lg, "ask %s %s at %llu\n", r->action, r->call, sim_clock(0) / 1000000), fflush(lg);
+        open_req[nreq] = r, r->sent = 1, open_replies++;
+        c->kind = RK_EV_ACTION, c->reply = 100 + nreq++, ev_act = (rk_ev_action){.name = {r->action, strlen(r->action)}, .args = {b, k}}, c->payload = &ev_act;
+        return;
+    }
     int send = !strcmp(r->kind, "send"), numbered = strcmp(r->num, "-");
     r->value = numbered && nreq % 2; // every other caller asks for the outcome as a value, as calls/client.mjs does
     if (send) {
@@ -297,6 +335,7 @@ static rk_str told_text(const uint8_t **p, const uint8_t *end) { // one text of 
 }
 static int same_text(rk_str a, const char *b) { return a.len == strlen(b) && !memcmp(a.ptr, b, a.len); }
 rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) {
+    if (reply >= 100 && open_req[reply - 100] && !strcmp(open_req[reply - 100]->kind, "raw")) return heard_raw(open_req[reply - 100], reply, b, 1), 0;
     if (reply < 100 || !open_req[reply - 100]->value) return hear(reply, hash(b.ptr, b.len), 0);
     static char x[600];
     const uint8_t *p = b.ptr, *end = p + b.len;
@@ -316,6 +355,7 @@ rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e
     return hear(reply, 0, x);
 }
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
+    if (reply >= 100 && open_req[reply - 100] && !strcmp(open_req[reply - 100]->kind, "raw")) return heard_raw(open_req[reply - 100], reply, (rk_bytes){0}, 0), 0;
     if (reply < 100) stopped = 1; // a start that fails ends the actor
     if (reply >= 100 && newest_life() > 0 && strcmp(open_req[reply - 100]->num, "-")) { // a caller with a number must see what kind of error it is
         char want[60];
@@ -355,7 +395,10 @@ static int job(struct op *o) {
     if (o->what == JOB) fresh_job = 1;
     return sqlite3_exec(db, q, 0, 0, 0);
 }
-static long long next_job(void) { return number("SELECT coalesce(min(next), -1) FROM _sim_jobs WHERE known = 1"); }
+// An actor that is awake sees to its jobs by itself, also to one that the engine has not heard of. Only the tests of the watcher look at that.
+static int is_watcher(void) { return !strcmp(getenv("ACTOR") ?: "", "_frozen_watcher"); }
+static const char *fires(void) { return is_watcher() && phase == REST ? "1" : "known = 1"; }
+static long long next_job(void) { char q[100]; snprintf(q, sizeof q, "SELECT coalesce(min(next), -1) FROM _sim_jobs WHERE %s", fires()); return number(q); }
 
 static void watch_open(void);
 rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
@@ -398,6 +441,13 @@ static void watch_open(void) {
 void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, size_t n, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
     struct letter *l = calloc(1, sizeof *l), **e = &letters;
     const uint8_t *end = p + n;
+    if (to == TO_ACTOR) { // the watcher visits
+        int64_t nr = 0;
+        must(n == 10 && *p == 0x81 && p[1] == 0x1b && !strcmp(action, "_visit"), "a visit without a number");
+        for (int i = 2; i < 10; i++) nr = nr << 8 | p[i];
+        fprintf(lg, "visits %.*s %lld at %llu\n", (int)whom.len, whom.ptr, (long long)nr, sim_clock(0) / 1000000), fflush(lg), free(l);
+        return;
+    }
     must(to == TO_WATCHER && *p++ == 0x82, "a request to the watcher that is no pair");
     rk_str name = told_text(&p, end);
     must(name.len < sizeof l->whom && name.len == strlen(getenv("ACTOR_ID") ?: "a1") && !memcmp(name.ptr, getenv("ACTOR_ID") ?: "a1", name.len), "a wrong name for the watcher");
@@ -447,6 +497,7 @@ static long long next_visit(void) {
         early = 1, must(!sqlite3_exec(watch_db, q, 0, 0, 0), "an early visit");
     }
     return watch_db ? watch_number("SELECT coalesce(min(due), -1) FROM w", 0) : -1; }
+rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) { slept = 2; return 0; }
 static int is_commit(struct op *o) { return o->what == COMMIT || o->what == BATCH || (o->what == RUN && !o->tx && strncmp(o->sql, "SELECT", 6) && strncmp(o->sql, "CREATE", 6)); }
 rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, uint64_t ms, size_t *n, uint64_t *id, rk_error **e) {
     if (stopped) { // the server gave the actor up: what is on its way fails, and this life is over
@@ -475,7 +526,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->actor = LIFE + 1, c->kind = RK_EV_ACTOR_ABORTED;
         return 0;
     }
+    if (getenv("FOR") && phase == REST && !going && clock_ns - awake_at > atof(getenv("FOR")) * 1e6) { memset(c, 0, sizeof *c), *n = 1; goto over; }
     if (slept == 2 && !going) {
+        if (is_watcher()) must(!sqlite3_exec(db, "UPDATE _sim_jobs SET known = 1", 0, 0, 0), "jobs"); // it left in good order: the engine has read all that it said
         fprintf(lg, "slept\n"), fflush(lg), going = 1;
         if (open_tx) sql("ROLLBACK"), open_tx = 0;
     }
@@ -555,11 +608,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         long long j = next_job();
         if (j >= 0 && j * 1000000 <= (long long)sim_clock(0) && !dead) {
             static char action[64];
-            sqlite3_stmt *s = ask("SELECT action FROM _sim_jobs WHERE known = 1 ORDER BY next LIMIT 1");
+            char q0[100];
+            snprintf(q0, sizeof q0, "SELECT action FROM _sim_jobs WHERE %s ORDER BY next LIMIT 1", fires());
+            sqlite3_stmt *s = ask(q0);
             sqlite3_step(s), strcpy(action, (const char *)sqlite3_column_text(s, 0)), sqlite3_finalize(s);
             if (!open_tx) {
                 char q[200];
-                snprintf(q, sizeof q, "UPDATE _sim_jobs SET next = next + every * ((%llu - next) / every + 1) WHERE known = 1 AND next <= %llu", sim_clock(0) / 1000000, sim_clock(0) / 1000000);
+                snprintf(q, sizeof q, "UPDATE _sim_jobs SET next = next + every * ((%llu - next) / every + 1) WHERE %s AND next <= %llu", sim_clock(0) / 1000000, fires(), sim_clock(0) / 1000000);
                 must(!sqlite3_exec(db, q, 0, 0, 0), "jobs");
                 static uint8_t none[] = {0x80};
                 c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {action, strlen(action)}, .args = {none, 1}}, c->payload = &ev_act;

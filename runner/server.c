@@ -11,6 +11,7 @@
 #include "queue.h"
 #include "../calls/calls.h"
 #include "../calls/post.h"
+#include "../calls/watching.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -73,6 +74,10 @@ int main(int argc, char **argv) {
         calls_tables(t);
         for (u h = rn(&r); h--;)
             rt_(&r);
+    }
+    if (set.watcher)
+        types[ntypes++] = watching_type();
+    for (struct type *t = types; t < types + ntypes; t++) {
         rk_actor_config c = {.has_database = true,
                              .state_save_interval_ms = -1,
                              .create_state_timeout_ms = -1,
@@ -135,6 +140,7 @@ int main(int argc, char **argv) {
         if (n)
             rk_cq_release(rt, cq, id, 0);
         post_run();
+        watching_run();
         // Looking costs up to 1 ms when nothing has happened, so ready calls run for about one turn before the next
         // look.
         t = now();

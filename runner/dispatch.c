@@ -10,6 +10,7 @@
 #include "settings.h"
 #include "store.h"
 #include "../calls/calls.h"
+#include "../calls/watching.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
@@ -98,7 +99,7 @@ static int soon(struct actor *a) {
 // once.
 void settled(struct actor *a) {
     if (a->leaving && !a->ended)
-        calls_leave(a);
+        calls_leave(a), watching_leave(a);
     if (a->leaving && a->resting == a->calls && !soon(a))
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
@@ -477,7 +478,9 @@ void need_job(struct actor *a) {
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
-        if (c->user_data & 1)
+        if ((c->user_data & 3) == 3)
+            watching_done(c);
+        else if (c->user_data & 1)
             calls_done(c);
         else if (c->user_data)
             completed((void *)c->user_data, c);
@@ -506,6 +509,10 @@ static void handle(const rk_completion *c, struct actor *a) {
         const rk_ev_action *v = c->payload;
         if (v->conn)
             rk_conn_release(rt, v->conn, 0);
+        if (watching_is(a)) {
+            watching_action(c, a, v);
+            return;
+        }
         if (v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
             woken(a, c);
             return;
@@ -540,6 +547,10 @@ static void handle(const rk_completion *c, struct actor *a) {
         free(in.p);
         return;
     }
+    if (c->kind == RK_EV_ON_WAKE && a && watching_is(a)) {
+        watching_opening(a, c->reply);
+        return;
+    }
     if (c->kind == RK_EV_ON_WAKE && a) {
         if (owner_ask(rt, a->h, &a->owner)) { // a start that fails is tried again
             fprintf(stderr, "one: Rivet cannot name the actor yet: it does not start\n");
@@ -562,6 +573,7 @@ static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_ACTOR_ENDED && a) { // its calls stop here; what is saved may go on elsewhere
         a->ended = 1;
         calls_closing(a);
+        watching_closing(a);
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
             drop(k);
@@ -583,7 +595,7 @@ static void handle(const rk_completion *c, struct actor *a) {
 }
 void event(const rk_completion *c) {
     u what = c->kind == RK_EV_OP_COMPLETE ? c->user_data : 0;
-    struct actor *a = what & 1 ? calls_actor(what) : what ? ((struct call *)what)->a : c->actor ? *find(c->actor) : 0;
+    struct actor *a = (what & 3) == 3 ? watching_actor(what) : what & 1 ? calls_actor(what) : what ? ((struct call *)what)->a : c->actor ? *find(c->actor) : 0;
     if (a)
         a->busy++;
     handle(c, a);
