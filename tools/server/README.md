@@ -4,7 +4,7 @@
 
 | Command | What it does |
 |---|---|
-| `tools/server/everypoint.sh LIB.a` | On Linux, builds what `tests/everypoint/build.sh` builds on a Mac: the images `waiter` (from Blood's library `LIB.a`, compiled on a Mac) and `probe`, the server against the stand-in, the same with the address checker, `rowtest` and `steptest`. Then `run.py`, `test_run.py` and `faults.py` in `tests/everypoint` work as on a Mac. |
+| `tools/server/everypoint.sh LIB.a` | On Linux, builds what `tests/everypoint/build.sh` builds on a Mac: the images `waiter` (from Blood's library `LIB.a`, compiled on a Mac) and `probe`, the server against the stand-in, the same with the address checker, `rowtest`, `steptest` and `queuetest`. Then `run.py`, `test_run.py` and `faults.py` in `tests/everypoint` work as on a Mac. |
 | `tools/server/build.sh [PATCH]...` | One server: against the stand-in, or with `RIVET=librivetkit_ffi.a` with Rivet's real library. Patches go into a copy; they are for planted faults. |
 | `tools/server/image.sh LIB.a OUT.elf [PATCH]...` | Links a library with the guest side of the runner. |
 | `tools/server/exchange.sh FOLDER` | One machine's part of a move. Run it on each machine with the other's files in the folder. It needs the program in `FOLDER` as `waiter.elf`, another build of it as `other.elf`, and their `.map` files. |

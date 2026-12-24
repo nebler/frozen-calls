@@ -7,6 +7,7 @@ P=tests/conformance/pretend-apple; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 FREE="clang --target=aarch64-none-elf -O2 -ffreestanding -fno-stack-protector -w"
 tools/server/image.sh "$LIB" build/images/waiter.elf
 $FREE -c tests/everypoint/guest.c -o "$T/guest.o"; HEAP=0x60000 tools/server/image.sh "$T/guest.o" build/images/probe.elf
+tools/server/header.sh # before the jobs below, which all need it
 tools/server/build.sh &
 CC="gcc -g -fsanitize=address" OUT=build/bin/everypoint-checked tools/server/build.sh &
 gcc -O1 -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/steptest
