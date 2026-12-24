@@ -56,7 +56,7 @@ As of 2026-12-24, evening. The "Results" table above is older than these changes
 - A call that fails after a write ends as a recorded failure.
 - A wait longer than one hour is refused, not cut short.
 - The stop-at-every-moment test exits with failure when a case fails.
-- An actor with saved calls leaves a repeating job behind, so its calls continue after a restart with no visit.
+- An actor with saved calls leaves a repeating job behind, so its calls continue after a restart with no visit. One gap is known: if the server dies just after it set that job, before Rivet's engine has the alarm, the call waits until its actor is visited (`tests/real/RESULTS.md`).
 - The end of a call is stored before the caller is answered.
 
 **Still open**
