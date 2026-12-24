@@ -1,5 +1,5 @@
 // Between runner/server.c, which is not changed, and Rivet: writes the history of history/FORMAT.md.
-//   POOL_SERVER=name  this process in the history     POOL_RUN=id   POOL_SEED=n     one JSON line per event on descriptor 3
+//   POOL_SERVER=name  this process in the history     POOL_RUN=id   POOL_SEED=n     one JSON line per event on descriptor POOL_OUT (3)
 //   POOL_KILL=n       kill this process when Rivet confirms its n-th commit, before the server hears of it
 //
 // The journal in the actor's database is written by SQLite triggers on the tables of the server and of the test program.
@@ -53,7 +53,7 @@ static rk_str S(const char *s) { return (rk_str){s, strlen(s)}; }
 static int starts(rk_str s, const char *p) { return s.len >= strlen(p) && !memcmp(s.ptr, p, strlen(p)); }
 static void say(const char *event, struct actor *a, const char *number, int64_t step, const char *value, const char *fault) {
     if (!H.run) {
-        H = (History){.fd = 3, .run = getenv("POOL_RUN"), .writer = "server", .server = getenv("POOL_SERVER"), .seed = atoi(getenv("POOL_SEED") ?: "1")};
+        H = (History){.fd = atoi(getenv("POOL_OUT") ?: "3"), .run = getenv("POOL_RUN"), .writer = "server", .server = getenv("POOL_SERVER"), .seed = atoi(getenv("POOL_SEED") ?: "1")};
         for (int i = 0; i < 8; i++) sprintf(build + 2 * i, "%02X", (int)(wall_image >> 8 * i & 255));
     }
     if (number && !*number) return; // a call without a number is a visit, not part of the test

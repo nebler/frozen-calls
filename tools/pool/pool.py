@@ -16,7 +16,7 @@ sys.path[:0] = [ROOT + "/history", ROOT + "/lab"]
 sys.dont_write_bytecode = True
 import check, history as H
 from lab import http
-WAIT = 3000                    # ms an order waits between its two writes
+WAIT = 6000                    # ms an order waits between its two writes
 END = 60                       # s after the last fault in which every call must end
 # Today's server answers the caller and then removes the saved call, so the answer leaves before the end is committed.
 KNOWN = {"A5"}
@@ -26,7 +26,8 @@ hashed = lambda v: hashlib.sha256(json.dumps(v).encode()).hexdigest()[:16]
 class Run:
     def __init__(self, t, name, x, y):
         self.t, self.name, self.x, self.y, self.lines, self.seq = t, name, x, y, [], 0
-        self.pool = f"{name}-{x.name}-{t.stamp}"; self.count = collections.Counter(); self.servers = {}; self.ids = {}; self.news = asyncio.Event()
+        self.pool = f"{name}-{x.name}-{t.stamp}".lower()  # Rivet takes no capital letters, and its library then retries without a word
+        self.count = collections.Counter(); self.servers = {}; self.ids = {}; self.news = asyncio.Event()
 
     def write(self, event, **f):
         self.seq += 1
@@ -36,7 +37,8 @@ class Run:
         self.count[machine] += 1; s = f"{self.pool}-{machine.name}{self.count[machine]}"
         self.servers[s] = machine; self.t.runs[s] = self
         machine.tell(start=s, engine=self.t.engine, env=dict(env, POOL_RUN=self.pool, POOL_SEED=1, RIVET_POOL=self.pool))
-        await self.until(f"{s} registered", lambda: s in self.t.ready, 30)
+        await self.until(f"{s} registered", lambda: s in self.t.ready or s in self.t.gone, 180)
+        if s not in self.t.ready: raise RuntimeError(f"{s} stopped before it registered")
         return s
 
     def do(self, what, server):
@@ -57,9 +59,9 @@ class Run:
         q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.pool}-{key}", "rvt-pool": self.pool})
         return await http(self.t.engine, "POST", f"/gateway/waiter/action/{action}?{q}", {"args": [] if arg is None else [arg]}, limit)
 
-    async def call(self, key, action):
+    async def call(self, key, action, again=""):
         """A caller who asks once. The server has no call numbers yet, so asking twice would be two calls."""
-        n = f"{action}-{key}"; f = dict(namespace="default", actor=key, call=n, attempt=1)
+        n = f"{action}-{key}{again}"; f = dict(namespace="default", actor=key, call=n, attempt=1)
         self.write("sent", input_hash=hashed([action, n, WAIT]), **f)
         try:
             code, b = await self.action(key, action, {"text": f"#{n}#", "wait_ms": WAIT}, 90)
@@ -86,6 +88,14 @@ class Run:
             except (asyncio.TimeoutError, OSError): pass
             await asyncio.sleep(0.25)
         raise RuntimeError(f"cannot read {key}")
+
+    async def all_ended(self, keys, limit=END):
+        """No saved call left in any database. The servers' own lines are not enough: a stopped server may have ended a call without a word."""
+        end = time.time() + limit
+        for key in keys:
+            while await self.read(key, "SELECT id FROM _frozen"):
+                if time.time() > end: return  # the judge will say which call has no outcome
+                await asyncio.sleep(0.3)
 
     async def collect(self, keys):
         self.ended = time.monotonic_ns(); final = []; journal = []
@@ -148,8 +158,22 @@ class Run:
         keep = [{k: v for k, v in l.items() if k in H.FIELDS} for l in self.lines + journal]
         head = H.header(keep, self.pool, 1, self.t.versions, expect, END * 10**9); head["ended_ns"] = self.ended
         folder = f"{self.t.out}/{self.name}-{self.x.name}-to-{self.y.name}"
+        json.dump(self.takeovers(), open(self.t.out + "/" + os.path.basename(folder) + ".times", "w")) if os.path.isdir(self.t.out) else None
         H.write(folder, head, keep, dict(builds=sorted({l["build"] for l in journal if l["event"] == "woke"}), actors=final), dict(calls=undisturbed))
         return folder
+
+    def takeovers(self):
+        """For every stop or pause: seconds until each actor woke on another server, and the first later step of its call there.
+        All on the driver's clock: when it stopped the server, when the line reached it."""
+        out = []
+        for f in self.lines:
+            if f["writer"] != "driver" or f["event"] not in ("stop", "pause"): continue
+            had = {l["actor"] for l in self.lines if l["event"] == "woke" and l.get("server") == f["server"] and l["at"] < f["mono_ns"]}
+            for a in had:
+                later = [l for l in self.lines if l.get("actor") == a and l["writer"] == "server" and l["server"] != f["server"] and l["at"] > f["mono_ns"]]
+                woke = [l["at"] for l in later if l["event"] == "woke"]; went = [l["at"] for l in later if l["event"] in ("saved", "ended")]
+                if woke: out.append(dict(after=f["event"], actor=a, woke_s=(woke[0] - f["mono_ns"]) / 1e9, went_on_s=(went[0] - f["mono_ns"]) / 1e9 if went else None))
+        return out
 
     @property
     def names(self):
@@ -167,25 +191,23 @@ async def scenario(r, undisturbed):
     if r.name != "calm":
         expect += ["a call continued by another life"]
         if r.name == "commit":
-            await r.until("X stopped itself", lambda: a in r.t.gone, 30); r.write("stop", server=a)
+            await r.until("X stopped itself", lambda: a in r.t.gone, 90); r.write("stop", server=a)
             expect += ["a stop during a call"]; b = await r.start(r.y)
         else:
-            await r.until("every order waits on X", lambda: all(r.seen("waiting", number[k], a) for k in orders), 30)
+            await r.until("every order waits on X", lambda: all(r.seen("waiting", number[k], a) for k in orders), 90)
             b = await r.start(r.y)
             r.do("pause" if r.name == "pause" else "stop", a)
             expect += ["a wait that ended in another life"] + (["pause"] if r.name == "pause" else ["a stop during a call"])
         await asyncio.gather(*(r.visit(k) for k in keys))
         if r.name == "there-and-back":
-            # Another round of calls: saved on Y, continued by a new server on X.
-            await r.until("the first calls ended", lambda: all(r.seen("ended", number[k], b) or r.seen("ended", number[k], a) for k in orders))
+            # Another round of calls to the same actors: saved on Y, continued by a new server on X.
+            await r.all_ended(keys)
             await r.start(r.x)
-            second = [k + "b" for k in orders]
-            jobs += [asyncio.create_task(r.call(k, "order")) for k in second]; keys += second; number |= {k: f"order-{k}" for k in second}
-            await r.until("the second calls wait", lambda: all(r.seen("waiting", number[k]) for k in second), 30)
+            jobs += [asyncio.create_task(r.call(k, "order", "-again")) for k in orders]
+            await r.until("the second calls wait on Y", lambda: all(r.seen("waiting", f"order-{k}-again", b) for k in orders), 90)
             r.do("stop", b)
             await asyncio.gather(*(r.visit(k) for k in keys))
-    accepted = lambda: {l["call"] for l in r.lines if l["event"] == "accepted"}
-    await r.until("all calls ended", lambda: all(r.seen("ended", c) for c in accepted()), END)
+    await r.all_ended(keys)
     if r.name == "pause": r.do("heal", a); await asyncio.sleep(8)  # what X still tries must change nothing
     await asyncio.gather(*jobs)
     for l in (await http(r.t.engine, "GET", f"/actors?namespace=default&name=waiter&limit=100"))[1].get("actors", []):
@@ -207,34 +229,42 @@ class Test:
         self.machines, self.runs, self.gone, self.ready = {}, {}, {}, set()
 
     async def machine(self, r, w):
-        m = Machine(self, json.loads(await r.readline()), w)
-        if m.name in self.machines: m.tell(bye="this name is taken"); return w.close()
+        try: m = Machine(self, json.loads(await r.readline()), w)
+        except (ValueError, KeyError): return w.close()
+        old = self.machines.get(m.name)
+        if old: old.w.close()  # it came back, perhaps through a new tunnel
         self.machines[m.name] = m; print(f"machine {m.name}: {m.hello['system']} {m.hello['machine']}", flush=True)
+        async def ping():
+            while True: m.tell(ping=1); await asyncio.sleep(20)
+        beat = asyncio.create_task(ping())
         try:
             while line := await r.readline():
                 d = json.loads(line)
                 if "gone" in d: s = d["gone"]; self.gone[s] = d["code"]
                 elif "ready" in d: s = d["ready"]; self.ready.add(s)
-                else: s = d["line"]["server"]; self.runs[s].lines.append(d["line"])
+                else: s = d["line"]["server"]; self.runs[s].lines.append(dict(d["line"], at=time.monotonic_ns()))
                 self.runs[s].news.set()
-        finally: self.machines.pop(m.name, None)
+        except OSError: pass
+        finally:
+            beat.cancel()
+            if self.machines.get(m.name) is m: del self.machines[m.name]; print(f"machine {m.name} is gone", flush=True)
 
     async def all(self, port, names):
         server = await asyncio.start_server(self.machine, "127.0.0.1", port, limit=1 << 20)
         try: ok = (await http(self.engine, "GET", "/health", limit=3))[0] == 200
         except (OSError, asyncio.TimeoutError): ok = False
         if not ok: raise SystemExit(f"no engine on port {self.engine}")
-        print(f"waiting for two machines on port {port}: agent.py NAME", flush=True)
+        print(f"waiting for two machines on port {port}, as long as it takes: machine.sh NAME", flush=True)
         while len(self.machines) < 2: await asyncio.sleep(0.2)
         m = sorted(self.machines.values(), key=lambda m: m.name)[:2]
         meta = (await http(self.engine, "GET", "/metadata"))[1]
         repo = subprocess.run(["git", "-C", ROOT, "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
         self.versions = dict(engine=meta, repo=repo, machines={x.name: x.hello for x in m})
-        folders, plain = [], {}
+        folders, plain = [], {}; os.makedirs(self.out, exist_ok=True)
 
         async def one(name, x, y):
             r = Run(self, name, x, y)
-            try: return await asyncio.wait_for(scenario(r, plain), 240)
+            try: return await asyncio.wait_for(scenario(r, plain), 900)
             except Exception as e:
                 print(f"NOT RUN TO ITS END {name} {x.name} to {y.name}: {type(e).__name__} {e}", flush=True)
                 os.makedirs(self.out, exist_ok=True); json.dump(r.lines, open(f"{self.out}/failed-{r.pool}.json", "w"))
@@ -263,7 +293,13 @@ def judge(folders):
             if l["writer"] == "journal" and l["event"] != "woke" and l["server"] not in lives[l["call"]]: lives[l["call"]].append(l["server"])
         moved = sum(len({s.rsplit("-", 1)[1].rstrip("0123456789") for s in ss}) > 1 for ss in lives.values())
         ok = not v.why and set(v.rules) <= KNOWN and not any(a["saved"] for a in final["actors"]); fine &= ok
-        print(f"{'ok ' if ok else 'BAD'} {os.path.basename(f):32} calls={len(lives)} moved={moved} broken={','.join(v.rules) or 'nothing'}{' (known)' if ok and v.rules else ''}")
+        t = json.load(open(f + ".times")) if os.path.exists(f + ".times") else []
+        def span(k):
+            v = [x[k] for x in t if x[k]]
+            return f"{min(v):.1f} to {max(v):.1f} s" if v else "never"
+        if t: took = f" actor back after {span('woke_s')}, its call after {span('went_on_s')}"
+        else: took = ""
+        print(f"{'ok ' if ok else 'BAD'} {os.path.basename(f):32} calls={len(lives)} moved={moved} broken={','.join(v.rules) or 'nothing'}{' (known)' if ok and v.rules else ''}{took}")
         if not ok: print("   ", v.text().replace("\n", "\n    "))
     print("POOL", "passed" if fine else "FAILED"); return 0 if fine else 1
 

@@ -2,12 +2,23 @@
 
 The test: servers on two machines register with one Rivet engine for the same pool. A call is saved on one machine, that machine's server is stopped, Rivet starts the actor on the other machine, and the call continues there. Both directions. `history/check.py` judges the history.
 
-**State:** the parts below were tested without an engine. The test itself has not run yet.
+**State (2026-12-24):** ran on Rivet's engine 3.1.4 with both servers on one Linux machine, in the locked-down process. Not yet between two machines.
+
+| Scenario | Both directions | Actor back on the other server |
+|---|---|---|
+| Stopped while calls wait | 12 of 12 calls continued there | 13 to 20 s after the stop |
+| Stopped right after a commit | 12 of 12 | 13 to 14 s |
+| There and back | 20 of 20 | 13 to 20 s |
+| Paused, let go on later | 12 of 12, and each commit the old server then tried failed | 27 s |
+
+The history of each run was judged by `history/check.py`; only A5 was broken (below). One run of each after the last change to the test, on a shared machine: this shows that it works and how long it roughly takes, not how often it fails. The engine gives up on a server after 7 s here, 40 s by default. Two controls were red (A1), as they must be: a server that ignores the saved calls, and one with another build of the program, which refused them by name.
+
+The driver counts any error as "the caller does not know". So it does not judge that a paused server tells its callers "failed" while the call ends well on the other server; that is a known fault of today's server.
 
 ## Running it
-1. Rivet's engine runs somewhere, for example on port 7640.
-2. `python3 tools/pool/pool.py -e 7640 -p 7610` next to the engine. It waits for two machines.
-3. On each machine: `IMAGE=FOLDER/waiter.elf tools/pool/machine.sh NAME`. The image file is the same on both. A machine that is not the engine's reaches both ports through a tunnel: `ssh -N -L 7640:127.0.0.1:7640 -L 7610:127.0.0.1:7610 SERVER`.
+1. `tools/pool/engine.sh FOLDER` runs Rivet's engine 3.1.4 on port 7640 (its program, data and log stay in the folder).
+2. `python3 tools/pool/pool.py` on the same machine. It waits for two machines, as long as it takes.
+3. On each machine `IMAGE=FOLDER/waiter.elf tools/pool/machine.sh NAME`. The image is the same file on both. On a machine that is not the engine's, put `VIA=ssh-name` before it: the script then keeps a tunnel to that machine open. It can be started at any time and left running; it waits for the driver, and after a test for the next one.
 
 `pool.py` starts, stops and pauses the servers of both machines through `agent.py`, which runs only this one program. The scenarios (`calm`, `wait`, `commit`, `there-and-back`, `pause`) are described at the top of `pool.py`; each runs in both directions. The histories stay in `build/pool/`.
 
