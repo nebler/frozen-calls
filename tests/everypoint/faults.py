@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""One fault at a time: what callers are told, and what the actor's database says afterwards.
+
+usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
+Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
+"""
+import os, random, sqlite3, struct, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from run import problems
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TESTS = {}
+
+
+def test(f):
+    TESTS[f.__name__.replace("_", " ")] = f
+    return f
+
+
+class Actor:
+    """One actor's database and what its callers heard, over several lives of the server."""
+    def __init__(self, folder): self.folder, self.err, self.heard = folder, "", []
+
+    def run(self, calls="", image="waiter", program="everypoint-checked", may_miss=False, **env):
+        """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
+        if image == "probe": env.setdefault("ACTOR", "probe")
+        log = self.folder + "/log"; open(log, "w").close()
+        env = {k: str(v) for k, v in {"DURABLE": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
+        p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
+        self.log = open(log).read().splitlines()
+        self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
+        if "FAIL" in env and not may_miss: assert any(l.startswith("fault") for l in self.log), f"the fault {env['FAIL']} never happened"
+        return p.returncode
+
+    def clean(self):
+        for f in os.listdir(self.folder): os.remove(f"{self.folder}/{f}")
+
+    def moments(self): return int(next(l for l in self.log if l.startswith("moments")).split()[1])
+
+    def recorded(self):
+        """The codes of the failures that were recorded for calls that had written something."""
+        try: return [c for c, in self.rows("SELECT code FROM _frozen_failed")]
+        except sqlite3.OperationalError: return []
+
+    def rows(self, sql, *values):
+        db = sqlite3.connect(self.folder + "/db")
+        try: out = db.execute(sql, values).fetchall(); db.commit(); return out
+        finally: db.close()
+
+
+@test
+def a_busy_machine_does_not_stop_the_start(a):
+    # Turns so short that nearly every start is interrupted.
+    codes = [a.run(SLICE=1, program="everypoint") for _ in range(150)]
+    bad = sum(c != 0 for c in codes)
+    return [f"{bad} of {len(codes)} starts failed: {a.err.splitlines()[-1:]}"] if bad else []
+
+
+BOX = 65472  # what fits in the box between a computer and the server
+
+
+def with_saved_calls(a):
+    """An actor whose server died while several calls were saved."""
+    a.run("order:a,tour:b,order:c", KILL=60); rows = a.rows("SELECT id, computer FROM _frozen ORDER BY id")
+    assert len(rows) >= 2, f"only {len(rows)} saved calls"
+    return rows
+
+
+@test
+def the_decisions_alone(a):
+    p = subprocess.run([ROOT + "/build/bin/steptest"], capture_output=True, text=True); return p.stdout.splitlines() if p.returncode else []
+
+
+@test
+def a_host_that_does_not_check_the_size(a):
+    p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/probe.elf"], capture_output=True, text=True)
+    return [f"exit {p.returncode}: {(p.stdout + p.stderr)[-200:]}"] if p.returncode else []
+
+
+@test
+def every_damaged_byte_of_a_row(a):
+    # rowtest reads and runs all of them with the address checker on.
+    ps = []
+    for i, (_, blob) in enumerate(with_saved_calls(a)):
+        open(f"{a.folder}/row{i}", "wb").write(blob)
+        ps.append(subprocess.Popen([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+    out = [(p.communicate()[0], p.returncode) for p in ps]
+    for o, _ in out: print("     ", o.strip().splitlines()[-1].split("/")[-1])
+    return [f"exit {c}: {o[-600:]}" for o, c in out if c]
+
+
+@test
+def a_damaged_row_harms_nobody_else(a):
+    # The whole server with one damaged row among good ones: it stays up, and the other calls finish.
+    rows = with_saved_calls(a); (victim, good) = rows[0]; saved = open(a.folder + "/db", "rb").read(); rnd = random.Random(1); wrong = []
+    far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
+    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
+    for _ in range(int(os.environ.get("BYTES", 40))):
+        k = rnd.randrange(8, len(good)); forms.append((f"byte {k}", good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]))
+    for name, form in forms:
+        for f in os.listdir(a.folder):
+            if f.startswith("db"): os.remove(f"{a.folder}/{f}")
+        open(a.folder + "/db", "wb").write(saved)
+        a.rows("UPDATE _frozen SET computer = ? WHERE id = ?", form, victim)
+        code = a.run()
+        left = [i for i, in a.rows("SELECT id FROM _frozen")]
+        if code: wrong.append(f"{name}: the server ended with {code}")
+        elif any(i != victim for i in left): wrong.append(f"{name}: another call did not finish")
+        # Told once. A damaged call ends as a recorded failure. A row that may be somebody else's, or another build's, stays.
+        # Some changed bytes make another valid row, as there is no checksum: that call goes on, and may fail in any way, once.
+        told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace"))
+        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("byte"):
+            wrong.append(f"{name}: {told} reports, {len(left)} rows left, recorded {a.recorded()}")
+    return wrong
+
+
+@test
+def saved_calls_belong_to_one_actor(a):
+    # A copied database, a row under another number, a changed time: not continued, told once each. A copy's rows stay as they are.
+    with_saved_calls(a); saved = open(a.folder + "/db", "rb").read(); wrong = []
+    def check(name, why, change=(), all_=True, **env):
+        a.clean(); open(a.folder + "/db", "wb").write(saved)
+        for q in change: a.rows(q)
+        before = a.rows("SELECT * FROM _frozen ORDER BY id"); code = a.run(**env); left = a.rows("SELECT * FROM _frozen ORDER BY id")
+        want = before if all_ else []; count = len(before) if all_ else 1
+        if code or left != want: wrong.append(f"{name}: exit {code}, {len(left)} of {len(before)} rows left, {len(want)} expected")
+        if a.err.count(f"refused a saved call: {why} ") != count: wrong.append(f"{name}: {a.err.count(why)} reports, {count} expected")
+        if a.recorded() != ([] if all_ else ["wall.damaged"]): wrong.append(f"{name}: recorded {a.recorded()}")
+        if "SECRET" in a.err: wrong.append(f"{name}: a token was printed")
+        return code
+    check("another actor", "other_actor", ACTOR_ID="a2")
+    check("another namespace", "other_namespace", NAMESPACE="two")
+    check("names run together", "other_namespace", NAMESPACE="onea", ACTOR_ID="1")
+    last = "(SELECT max(id) FROM _frozen)"
+    check("another number", "number", [f"UPDATE _frozen SET id = id + 1 WHERE id = {last}"], False)
+    check("another time", "number", [f"UPDATE _frozen SET due = due + 1 WHERE id = {last}"], False)
+    # The right one still finishes them all, also when Rivet cannot name it at first.
+    for lives in (0, 1, 3):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(NAMELESS=lives)
+        if code or a.rows("SELECT 1 FROM _frozen") or (p := problems(a.folder)): wrong.append(f"the right actor, nameless for {lives} lives: exit {code}")
+        if a.err.count("cannot name") != lives: wrong.append(f"nameless for {lives} lives: {a.err.count('cannot name')} reports")
+    return wrong
+
+
+@test
+def a_saved_call_has_a_wake_up(a):
+    # Whenever the server stops, saved calls have a job that wakes their actor. An actor with none loses it.
+    wrong = []; job = "SELECT name, every_ms, action FROM _job"; there = [("_frozen", 60000, "_frozen")]
+    def every_moment(name, calls):
+        kill = saved = 0
+        while True:
+            kill += 1; a.clean(); code = a.run(calls, KILL=kill, program="everypoint")
+            rows = a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen"); saved += bool(rows)
+            if rows and a.rows(job) != there: wrong.append(f"{name}: stopped at {kill} with {len(rows)} saved calls and jobs {a.rows(job)}")
+            if code != 137: break
+        if code or not saved or (p := problems(a.folder)): wrong.append(f"{name}: exit {code}, {saved} stories with saved calls")
+    every_moment("from the start", "order:a,order:c")
+    every_moment("the job fires first", "_frozen:x,order:a,order:c")
+    every_moment("the job fires in between", "order:a,_frozen:x,order:c")
+    a.clean(); a.run("order:a"); kept = a.rows(job); code = a.run("_frozen:x")
+    if code or kept != there or a.rows(job) or a.heard != ["ok x"]: wrong.append(f"nothing saved: jobs {kept}, then {a.rows(job)}, heard {a.heard}")
+    # Another build cannot continue the row, but the right one may come: the actor has to go on waking.
+    row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
+    a.rows("UPDATE _frozen SET computer = ?", row[1][:40] + bytes(8) + row[1][48:]); a.run("_frozen:x")
+    if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
+    # The storage fails while the job is made or removed.
+    for what in ("job:1", "job:2", "unjob:1"):
+        for how in ("refuse", "before", "after"):
+            a.clean(); code = a.run("_frozen:x,order:a", FAIL=f"{what}:{how}")
+            if code or a.heard != ["ok x", "ok a"] or a.rows(job) != there or (p := problems(a.folder)): wrong.append(f"{what} {how}: exit {code}, heard {a.heard}, jobs {a.rows(job)}")
+    return wrong
+
+
+def sizes(a, kind, before, **env):
+    """One below, at and one above the limit: the right data, or the error too_large and nothing else."""
+    wrong = []
+    for n in (BOX - 1, BOX, BOX + 1, BOX + 5000):
+        for durable in (1, 0):
+            a.clean()
+            size = n - before
+            call = {"input": f"input:x*{size}", "ask": f"ask:{size}", "answer": f"answer:{size}", "read": "read:1"}[kind]
+            code = a.run(call, image="probe", **({"PAD": size} if kind == "read" else {}), **({} if durable else {"DURABLE": None}))
+            log = [w for w, in a.rows("SELECT what FROM log ORDER BY id")]; heard = a.heard[0].split()
+            told = heard[0] == "error" and heard[-1].endswith(".too_large") or any(w.endswith(".too_large") for w in log)
+            where = f"{kind} of {n} bytes, {'saved' if durable else 'not saved'}"
+            if code: wrong.append(f"{where}: the server ended with {code}: {a.err[-200:]}"); continue
+            if told != (n > BOX): wrong.append(f"{where}: heard {a.heard}, table {[w[:30] for w in log]}")
+            answer = open(a.folder + "/log.0", "rb").read() if heard[0] == "ok" else b""
+            if n <= BOX and kind == "input" and answer != struct.pack("<Q", size): wrong.append(f"{where}: the input came through as {answer!r}")
+            if n <= BOX and kind == "answer" and answer != b"y" * (n - 16): wrong.append(f"{where}: another answer of {len(answer)} bytes")
+            if n <= BOX and kind == "ask" and log != ["n" + "x" * (n - 74)]: wrong.append(f"{where}: another text was written")
+            if durable and a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: a saved call was left")
+            # With saved calls, a statement whose answer does not fit is undone.
+            if kind == "read" and durable and ("read" in log) != (n <= BOX): wrong.append(f"{where}: table {log}")
+    return wrong
+
+
+@test
+def input_at_the_limit(a): return sizes(a, "input", 8 + 13 + 13 + 8 + 8)
+@test
+def request_at_the_limit(a): return sizes(a, "ask", 0)
+@test
+def answer_at_the_limit(a): return sizes(a, "answer", 0)
+@test
+def database_answer_at_the_limit(a): return sizes(a, "read", 8 + 8 + 10 + 11 + 8 + 16 + 16)
+
+
+@test
+def blood_actor_with_a_large_input(a):
+    # Around the limit an actor may also run out of memory, but nobody may get a wrong answer.
+    wrong = []
+    for n in (1000, 10000, 20000, 30000, 40000, 65000, 65400, 66000, 70000):
+        a.run(f"ask:t*{n}"); text = [t for t, in a.rows("SELECT text FROM asked ORDER BY id DESC LIMIT 1")]; why = a.heard[0].split()
+        if why[0] == "ok":
+            if not text or len(text[0]) != n: wrong.append(f"{n} bytes: ok, but the table holds {len(text[0]) if text else 'nothing'}")
+            if b"you asked: t" not in open(a.folder + "/log.0", "rb").read(): wrong.append(f"{n} bytes: a wrong answer")
+        elif not why[-1].endswith((".too_large", ".out_of_memory")): wrong.append(f"{n} bytes: heard {a.heard}")
+    return wrong
+
+
+CALLS = "order:a,tour:b,order:c"
+
+
+def trace(a, name):
+    """How often a call of CALLS ended in the database, and whether it left anything at all."""
+    if name == "b": n = a.rows("SELECT count(*) FROM steps")[0][0]; return n == 4, n > 0
+    ids = [i for i, in a.rows("SELECT id FROM started WHERE name = ?", name)]
+    return bool(ids) and a.rows("SELECT count(*) FROM finished WHERE first = ? AND name = ?", ids[0], name)[0][0] == 1, bool(ids)
+
+
+def after_a_fault(a, code, where):
+    """After any fault of the storage: callers were told nothing false, and everything saved is finished after a restart."""
+    if code: return [f"{where}: the server ended with {code}: {a.err[-300:]}"]
+    heard, wrong = a.heard, [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if a.run(): return wrong + [f"{where}: the restart ended with an error: {a.err[-300:]}"]
+    wrong += [f"{where}: {p}" for p in problems(a.folder)]
+    if a.recorded(): wrong.append(f"{where}: a failure was recorded for a call without a bug")
+    for l in heard:
+        how, name, *why = l.split(); done, any_ = trace(a, name)
+        if how == "ok" and not done: wrong.append(f"{where}: {name} was told ok and is not finished")
+        if how == "error" and why == ["wall.not_saved"] and any_: wrong.append(f"{where}: {name} was told nothing is saved, and something is")
+        if how == "error" and why[0] not in ("wall.not_saved", "wall.unknown"): wrong.append(f"{where}: {name} was told {why[0]}")
+    return wrong
+
+
+def sweep(a, how, **env):
+    """Each request to the database fails once, one after the other."""
+    wrong, n = [], 0
+    while True:
+        n += 1; a.clean(); code = a.run(CALLS, FAIL=f"any:{n}:{how}", may_miss=True, **env)
+        if not any(l.startswith("fault") for l in a.log): break
+        wrong += after_a_fault(a, code, f"request {n} {how} {env or ''} ({next(l for l in a.log if l.startswith('fault'))[6:30]})")
+    return wrong + ([f"only {n - 1} requests"] if n < 30 else [])
+
+
+@test
+def each_request_refused(a): return sweep(a, "refuse")
+@test
+def each_request_not_done(a): return sweep(a, "before")
+@test
+def each_request_done_but_reported_as_failed(a): return sweep(a, "after")
+@test
+def each_request_not_done_and_database_closed(a): return sweep(a, "before", CLOSED=1)
+@test
+def each_request_answer_lost_and_database_closed(a): return sweep(a, "after", CLOSED=1)
+
+
+@test
+def no_transaction_no_write(a):
+    # A transaction that cannot start, and then a kill: a write that went through without its save happens twice.
+    wrong = []
+    for how in ("refuse", "before"):
+        for n in (1, 2, 5):
+            for kill in range(8, 110, 6):
+                a.clean(); code = a.run(CALLS, FAIL=f"begin:{n}:{how}", KILL=kill, may_miss=True, program="everypoint")
+                if code == 137: code = a.run(program="everypoint")
+                wrong += [f"begin {n} {how}, kill {kill}: {p}" for p in (["exit " + str(code)] if code else problems(a.folder))]
+    return wrong
+
+
+@test
+def saved_calls_that_cannot_be_read_are_not_none(a):
+    wrong = []
+    for how in ("refuse", "before"):
+        for times in (1, 3, 20):
+            a.clean(); a.run(CALLS, KILL=60); code = a.run(FAIL=f"load:1:{how}:{times}")
+            wrong += [f"{how}, {times} times: {p}" for p in (["exit " + str(code)] if code else problems(a.folder))]
+    return wrong
+
+
+ENDS = {"trap": "user.actor_crashed", "loop": "user.actor_crashed", "fail": "shop.sold_out", "answer:99999": "wall.too_large", "wait:3600001": "wall.wait_too_long"}
+
+
+@test
+def a_call_that_fails_after_a_write_is_recorded(a):
+    wrong = []
+    for call, code in ENDS.items():
+        call = call if ":" in call else call + ":1"
+        # Undisturbed; and killed right after the write, so that nobody is waiting when it fails.
+        if call.startswith("answer"): continue
+        for kill in (0, 1):
+            a.clean(); end = a.run(call, image="probe", KILL=0); heard = a.heard
+            while kill:
+                a.clean(); end = a.run(call, image="probe", KILL=kill)
+                if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and a.rows("SELECT 1 FROM log"): break
+                kill += 1
+            if kill: assert end == 137; end = a.run(image="probe")
+            got = a.recorded(); log = [w for w, in a.rows("SELECT what FROM log")]
+            where = f"{call}{', killed' if kill else ''}"
+            if end: wrong.append(f"{where}: the server ended with {end}")
+            if not kill and (len(heard) != 1 or heard[0].split()[-1] != code): wrong.append(f"{where}: heard {heard}")
+            if got != [code]: wrong.append(f"{where}: recorded {got}")
+            if log != ["before"]: wrong.append(f"{where}: table {log}")
+            if a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: still saved")
+    # Without a write there is nothing to keep; the caller is told.
+    a.clean(); a.run("early:1", image="probe")
+    if a.heard != ["error 1 user.actor_crashed"]: wrong.append(f"early: heard {a.heard}")
+    return wrong
+
+
+@test
+def nobody_hears_an_answer_before_it_is_recorded(a):
+    wrong = []
+    for how in ("refuse", "before", "after"):
+        a.clean(); code = a.run("order:a", FAIL=f"delete:1:{how}:20")
+        if code or a.heard != ["error a wall.unknown"]: wrong.append(f"{how}: exit {code}, heard {a.heard}")
+    return wrong
+
+
+@test
+def recording_a_failure_can_fail_too(a):
+    wrong = []
+    for how in ("refuse", "before", "after"):
+        for closed in (None, 1):
+            for times in (1, 3, 20):
+                a.clean(); end = a.run("trap:1", image="probe", FAIL=f"end:1:{how}:{times}", CLOSED=closed); heard = a.heard
+                end = end or a.run(image="probe"); got = a.recorded(); where = f"{how}, {times} times, closed {closed}"
+                if end: wrong.append(f"{where}: the server ended with {end} {a.err[-200:]}")
+                if got != ["user.actor_crashed"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: recorded {got}")
+                if heard[0].split()[-1] not in ("user.actor_crashed", "wall.unknown"): wrong.append(f"{where}: heard {heard}")
+    return wrong
+
+
+@test
+def the_actor_sees_its_own_mistakes_only(a):
+    a.run("badsql:1", image="probe"); log = [w for w, in a.rows("SELECT what FROM log")]
+    return [] if a.heard == ["ok 1"] and log == ["before", "told sqlite.remote_execution_failed", "after"] else [f"heard {a.heard}, table {log}"]
+
+
+@test
+def many_impossible_statements(a):
+    return [f"durable {d}: exit {c}, heard {a.heard}" for d in (1, None) if (c := a.run("flood:20000", image="probe", DURABLE=d)) or a.heard != ["ok 20000"]]
+
+
+@test
+def a_wait_of_an_hour_is_whole_and_a_longer_one_is_refused(a):
+    wrong = []
+    for call in ("wait", "waits"):
+        for durable in (1, None):
+            for ms, ok in ((3600000, True), (3600001, False), (90000000, False), (18446744073709, False)):
+                a.clean(); code = a.run(f"{call}:{ms}", image="probe", HOURS=30, DURABLE=durable); log = [w for w, in a.rows("SELECT what FROM log")]
+                if code or a.heard != [f"ok {ms}" if ok else f"error {ms} wall.wait_too_long"] or ("after" in log) != ok: wrong.append(f"{call} {ms} ms, durable {durable}: exit {code}, heard {a.heard}, table {log}")
+    return wrong
+
+
+@test
+def an_actor_that_ends_here_stops_here(a):
+    # The actor ends at every moment while calls run, wait and save, and starts again in the same process.
+    wrong = []; a.run(CALLS)
+    for n in range(1, a.moments() + 1):
+        a.clean(); code = a.run(CALLS, END=n); wrong += after_a_fault(a, code, f"end at {n}")
+    return wrong
+
+
+@test
+def an_actor_that_ends_while_it_starts(a):
+    # It ends while it reads its saved calls and continues them.
+    wrong = []; a.run(CALLS, KILL=60); saved = open(a.folder + "/db", "rb").read()
+    for n in range(1, 40):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(END=n, FROZEN_PAGE=1); wrong += after_a_fault(a, code, f"end at {n} of a start")
+    return wrong
+
+
+@test
+def the_clock_never_runs_backwards(a):
+    # The call moves to a machine that started ten days later, whose time of day is 2 s behind or ahead.
+    wrong = []
+    for up, down in ((864000, 0), (0, 864000)):
+        for skew in (-2, 0, 2):
+            for kill in range(12, 60, 5):
+                a.clean(); code = a.run("clock:200", image="probe", UPTIME=up, KILL=kill)
+                if code == 137: code = a.run(image="probe", UPTIME=down, WALL_S=skew)
+                log = [w for w, in a.rows("SELECT what FROM log")] if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+                if code or any(w != "clock ok" for w in log): wrong.append(f"uptime {up} s then {down} s, {skew} s off, kill {kill}: exit {code}, table {log}")
+    return wrong
+
+
+@test
+def a_wait_of_25_hours_ends_once_and_not_early(a):
+    wrong = []; ms = 90000000
+    for kill in (0, 1):
+        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * 26)
+        if kill: # the second server starts 24 h later, then one 25 h later
+            assert code == 137 and a.rows("SELECT 1 FROM _frozen WHERE due > 1800000000000000000 + 89999000000000"), "not saved while it waits"
+            a.run(image="probe", WALL_S=86400, KILL=6); log = a.rows("SELECT what FROM log")
+            if log != [("before",)]: wrong.append(f"after 24 h: {log}")
+            code = a.run(image="probe", WALL_S=90001)
+        log = [w for w, in a.rows("SELECT what FROM log")]
+        if code or log != ["before", "after"]: wrong.append(f"kill {kill}: exit {code}, table {log}")
+    return wrong
+
+
+@test
+def limits_have_names(a):
+    wrong = []
+    def check(what, want, calls, **env):
+        a.clean(); code = a.run(calls, image="probe", **env)
+        if code or sorted(a.heard) != sorted(want): wrong.append(f"{what}: exit {code}, heard {a.heard}")
+    check("calls per actor", ["ok 50", "ok 50", "error 50 wall.too_many_calls"], "wait:50,wait:50,wait:50", FROZEN_ACTOR_CALLS=2)
+    check("memory per actor", ["ok 50", "error 50 wall.too_much_memory"], "wait:50,wait:50", FROZEN_ACTOR_BYTES=100)
+    check("wait", ["error 60 wall.wait_too_long"], "wait:60", FROZEN_MAX_WAIT_MS=50)
+    check("computing", ["error 1 user.actor_crashed"], "loop:1", FROZEN_CPU_MS=30)
+    a.clean(); code = a.run("wait:1", image="probe", FROZEN_CPU_MS="many")
+    if not code: wrong.append("a setting that is not a number was accepted")
+    return wrong
+
+
+@test
+def computing_time_survives_a_restart(a):
+    # Three rounds of computing. The server is killed after two, and the next one allows only what these two took, as the
+    # row says. The third round is then too much. On its own it would be half of what is allowed.
+    kill, used = 1, 0
+    while not used:
+        a.clean(); code = a.run("burn:30", image="probe", FROZEN_CPU_MS=100000, KILL=kill); kill += 1
+        if code != 137: return ["never killed after the second round"]
+        if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and len(a.rows("SELECT 1 FROM log")) == 2:
+            used, = struct.unpack("<Q", a.rows("SELECT computer FROM _frozen")[0][0][72:80])
+    limit = used // 1000000 + 1; a.run(image="probe", FROZEN_CPU_MS=limit)
+    return [] if a.recorded() == ["user.actor_crashed"] else [f"limit {limit} ms: recorded {a.recorded()}, {len(a.rows('SELECT 1 FROM log'))} rounds"]
+
+
+@test
+def many_requests_do_not_hold_up_others(a):
+    a.run("flood:20000,input:x", image="probe", DURABLE=None, FROZEN_TURN_US=1000000) # the clock never ends its turn
+    return [] if a.heard == ["ok x", "ok 20000"] else [f"heard {a.heard}"]
+
+
+@test
+def saved_calls_are_read_in_pages(a):
+    wrong = []; names = [f"n{i}" for i in range(7)]
+    for page in (1, 3, 7, 100):
+        a.clean(); kill = 90
+        code = a.run(",".join("order:" + n for n in names), KILL=kill); saved = len(a.rows("SELECT 1 FROM _frozen"))
+        assert code == 137 and saved >= 5, (code, saved)
+        code = a.run(FROZEN_PAGE=page); ends = a.rows("SELECT count(*), count(DISTINCT first) FROM finished")
+        if code or a.rows("SELECT 1 FROM _frozen") or ends[0][0] < saved or ends[0][0] != ends[0][1]: wrong.append(f"pages of {page}: exit {code}, {saved} saved, {ends} finished")
+    for n in range(1, 4): # reading a later page fails once
+        a.clean(); a.run(",".join("order:" + n_ for n_ in names), KILL=90)
+        code = a.run(FROZEN_PAGE=2, FAIL=f"load:{n}:before")
+        if code or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"page {n} fails once: exit {code}")
+    return wrong
+
+
+def one(name):
+    t = time.time()
+    with tempfile.TemporaryDirectory() as f:
+        try: wrong = TESTS[name](Actor(f))
+        except Exception as e: wrong = [f"{type(e).__name__}: {e}"]
+    print(f"{'BAD' if wrong else 'ok '} {name} ({time.time() - t:.1f} s)" + "".join(f"\n      {w}" for w in wrong[:6]), flush=True)
+    return not wrong
+
+
+if __name__ == "__main__":
+    names = [n for n in TESTS if not sys.argv[1:] or any(w in n for w in sys.argv[1:])]
+    if not names: sys.exit("no such test")
+    with ThreadPoolExecutor(int(os.environ.get("WORKERS", 6))) as pool: done = list(pool.map(one, names))
+    print(f"{sum(done)} of {len(done)} passed"); sys.exit(not all(done))
