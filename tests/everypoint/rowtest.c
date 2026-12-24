@@ -39,9 +39,29 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
     }
     free(exact);
 }
+// A host that forgets to check the size loses that call, and nothing else.
+static void too_large(void) {
+    static char big[WALL_BOX + 1];
+    struct comp c = {0}, d = {0};
+    wall_step(&c, big, sizeof big);
+    if (c.state != W_TOO_LARGE)
+        bad("too much input was not refused", 0, c.state);
+    wall_drop(&c);
+    u three = 3;
+    do
+        wall_step(&d, (char *)&three, 8);
+    while (d.state == W_PREEMPTED);
+    if (d.state != W_DONE)
+        bad("the next call failed", 0, d.state);
+    wall_drop(&d);
+}
 int main(int argc, char **argv) {
     wall_slice_ns = 1000000;
     wall_boot(argv[1]);
+    if (argc == 2) {
+        too_large();
+        return wrong != 0;
+    }
     words = wall_private_bytes() / 8;
     FILE *f = fopen(argv[2], "rb");
     static char row[200000];

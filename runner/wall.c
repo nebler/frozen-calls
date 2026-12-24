@@ -199,6 +199,11 @@ static void out(struct comp *c) {
     memset(W, 0, BOXALL);
 }
 void wall_step(struct comp *c, const char *in, size_t n) {
+    if (c->state != W_PREEMPTED && n > BOXCAP) { // nothing runs; this call is over
+        wall_drop(c);
+        c->state = W_TOO_LARGE;
+        return;
+    }
     struct mail *m = (void *)W;
     memcpy(regs, regs0, sizeof regs);
     for (uint32_t i = 0; i < c->n; i++) {
@@ -212,10 +217,6 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         if (c->len)
             memcpy(W, c->box, c->len);
     } else {
-        if (n > BOXCAP) { // the caller of this function has to refuse it before
-            fprintf(stderr, "wall: %zu bytes for a box of %d\n", n, BOXCAP);
-            abort();
-        }
         memcpy(m->box, in, n);
         m->len = n;
     }

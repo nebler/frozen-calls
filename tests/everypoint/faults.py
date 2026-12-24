@@ -71,6 +71,12 @@ def the_decisions_alone(a):
 
 
 @test
+def a_host_that_does_not_check_the_size(a):
+    p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf"], capture_output=True, text=True)
+    return [f"exit {p.returncode}: {(p.stdout + p.stderr)[-200:]}"] if p.returncode else []
+
+
+@test
 def every_damaged_byte_of_a_row(a):
     # rowtest reads and runs all of them with the address checker on.
     ps = []

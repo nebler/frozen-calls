@@ -16,6 +16,7 @@ MUTANTS = [
     ("no range check", "runner/row.c", "if (!wall_may_change(c.i, c.v0 | (u)c.v1 << 32))", "if (0)", [F, "every damaged"]),
     ("no range check, whole server", "runner/row.c", "if (!wall_may_change(c.i, c.v0 | (u)c.v1 << 32))", "if (0)", [F, "harms"]),
     ("range one too far", "runner/wall.c", "return i >= BOXALL / 8;", "return i >= BOXALL / 8 - 1;", [F, "every damaged"]),
+    ("too much input is cut off", "runner/wall.c", "    if (c->state != W_PREEMPTED && n > BOXCAP) {", "    if (n > BOXCAP)\n        n = 0;\n    if (0) {", [F, "does not check"]),
     ("order not checked", "runner/row.c", "if (i && c.i <= last)", "if (0)", [F, "every damaged"]),
     ("left-over bytes accepted", "runner/row.c", "if (len != size - at - 8)", "if (len > size - at - 8)", [F, "every damaged"]),
     ("count not checked", "runner/row.c", "if (n > (size - HEAD - 8) / CHANGE)", "if (0)", [F, "every damaged"]),
