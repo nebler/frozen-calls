@@ -1,0 +1,207 @@
+/// Actor A runs call P. P asks actor B for something (request R) and uses the reply. B may have to call back into A (call Q)
+/// before it can answer. Every message can be lost, late or repeated; both servers can stop at any moment.
+/// Each actor alone follows models 2 and 3, so a commit is one step here and a stop loses only memory.
+/// P computes R's input anew each time it runs, and may get another one (it read a clock, or data that changed).
+namespace between.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, SendsBeforeSave, FreshNumber, RepliesBeforeSave, ReceiverForgets, NoMarkerAfterThanks, SilenceIsFailure, NoResend, HoldsTurn,
+}
+/// P: 0 accepted, 1 request saved, 2 reply saved, 3 ended.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Mem { No, Ready, Computed { input: u8 } }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Row { Absent, Open, Asked, Back, Ended, Marker }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // A's database: P's place, the request it saved, the reply it saved. Then A's memory.
+    priv p: u8, priv saved_input: u8, priv saved_reply: u8, priv a_up: bool, priv mem: Mem, priv q: Row,
+    // B's database: the row of R under its number, and of R under a second number (only a planted mistake makes one).
+    priv r: Row, priv r_input: u8, priv r_out: u8, priv r2: Row, priv b_up: bool, priv told_early: bool,
+    // B's memory: somebody asked and has no reply yet. A stop loses it, and only another request brings it back.
+    priv asked: bool,
+    // Messages on their way: requests by input, a reply, a thank-you. Two copies of a request can travel.
+    priv way1: u8, priv way2: u8, priv reply: u8, priv thanks: bool, priv number: u8,
+    priv stops: u8, priv losses: u8, priv repeats: u8,
+    // An outside observer: how often B did R's work, and its first outcome.
+    priv done: u8, priv first: u8, priv callback: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Load, Compute { input: u8 }, SaveRequest, Send, LoseRequest, Arrive, RunR { fails: bool }, AskBack, RunQ, GotBack, Reply, LoseReply, SaveReply,
+    Thanks, Retire, EndP, Timeout, StopA, StopB, StartA, StartB, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Always, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Pair { priv bug: Bug, priv start: State }
+
+/// Outcomes of R: 1 and 2 the answer for that input, FAILED.
+priv const FAILED: u8 = 8
+priv fn is_bug(m: Pair, b: Bug) -> bool { m.bug == b }
+priv fn push(s: State, input: u8) -> Option<State> {
+    let n = s
+    if s.way1 == 0 { n.way1 = input } else if s.way2 == 0 { n.way2 = input } else { return .None }
+    .Some(n)
+}
+priv fn next(m: Pair, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Load => { if !s.a_up || !(s.mem is .No) || s.p != 0 { return .None }; n.mem = .Ready; .Some(n) },
+        .Compute { input } => { if !s.a_up || !(s.mem is .Ready) { return .None }; n.mem = Mem.Computed { input }; .Some(n) },
+        // One commit: the request and "P waits for it".
+        .SaveRequest => {
+            let .Computed { input } = s.mem else { return .None }
+            if !s.a_up { return .None }
+            n.p = 1
+            n.saved_input = input
+            n.mem = .No
+            .Some(n)
+        },
+        // Only a saved request leaves. It is sent again until the reply is saved. Repeats are limited here to keep the model finite,
+        // but one more is always possible when nothing is on its way.
+        .Send => {
+            if !s.a_up { return .None }
+            if is_bug(m, .SendsBeforeSave) && s.mem is .Computed { input } && s.p == 0 && s.repeats > 0 {
+                n.repeats -= 1
+                return push(n, input)
+            }
+            if s.p != 1 { return .None }
+            let quiet = s.way1 == 0 && s.reply == 0 && !s.asked && !(s.r is .Open | .Asked | .Back)
+            if !quiet { if s.repeats == 0 { return .None }; n.repeats -= 1 }
+            if is_bug(m, .NoResend) && s.number != 0 { return .None }
+            if is_bug(m, .FreshNumber) && s.number < 2 { n.number += 1 } else if is_bug(m, .NoResend) { n.number = 1 }
+            push(n, s.saved_input)
+        },
+        .LoseRequest => { if s.way1 == 0 || s.losses == 0 { return .None }; n.losses -= 1; n.way1 = s.way2; n.way2 = 0; .Some(n) },
+        .Arrive => {
+            if !s.b_up || s.way1 == 0 { return .None }
+            n.way1 = s.way2
+            n.way2 = 0
+            if is_bug(m, .FreshNumber) && s.number == 2 && !(s.r is .Absent) { if s.r2 is .Absent { n.r2 = .Open }; return .Some(n) }
+            n.asked = true
+            // One accept per number. A known number changes nothing; its reply is sent by `Reply`.
+            if s.r is .Absent { n.r = .Open; n.r_input = s.way1; n.r_out = 0 }
+            .Some(n)
+        },
+        // B's last commit: the work and the outcome together.
+        .RunR { fails } => {
+            if !s.b_up { return .None }
+            if s.r2 is .Open { if fails { return .None }; n.r2 = .Ended; n.done = if s.done >= 2 { 2 } else { s.done + 1 }; return .Some(n) }
+            if !(if s.callback { s.r is .Back } else { s.r is .Open }) { return .None }
+            n.r = .Ended
+            n.r_out = if fails { FAILED } else { s.r_input }
+            n.done = if s.done >= 2 { 2 } else { s.done + 1 }
+            if s.first == 0 { n.first = n.r_out }
+            .Some(n)
+        },
+        .AskBack => { if !s.b_up || !s.callback || !(s.r is .Open) { return .None }; n.r = .Asked; .Some(n) },
+        // Q runs at A while P waits: a wait gives the turn away.
+        .RunQ => {
+            if !s.a_up || !(s.r is .Asked) || !(s.q is .Absent) || (is_bug(m, .HoldsTurn) && s.p == 1) { return .None }
+            n.q = .Ended
+            .Some(n)
+        },
+        .GotBack => { if !s.b_up || !(s.r is .Asked) || !(s.q is .Ended) { return .None }; n.r = .Back; .Some(n) },
+        .Reply => {
+            if !s.b_up || s.reply != 0 || s.p != 1 { return .None }
+            if is_bug(m, .RepliesBeforeSave) && s.r is .Open && !s.callback && !s.told_early { n.reply = s.r_input; n.told_early = true; return .Some(n) }
+            if !(s.r is .Ended) || !s.asked { return .None }
+            n.reply = s.r_out
+            n.asked = false
+            .Some(n)
+        },
+        .LoseReply => { if s.reply == 0 || s.losses == 0 { return .None }; n.losses -= 1; n.reply = 0; .Some(n) },
+        // One commit: the reply, and P goes on. A second reply finds P past this place.
+        .SaveReply => {
+            if !s.a_up || s.reply == 0 { return .None }
+            n.reply = 0
+            if s.p == 1 { n.p = 2; n.saved_reply = s.reply }
+            .Some(n)
+        },
+        // After the reply is saved, A tells B that it will never ask again. B may then drop the answer, but keeps the number.
+        .Thanks => { if !s.a_up || s.p < 2 || s.thanks || !(s.r is .Ended) { return .None }; n.thanks = true; .Some(n) },
+        .Retire => {
+            if !s.b_up || !(s.r is .Ended) { return .None }
+            if is_bug(m, .ReceiverForgets) { if s.repeats == 0 { return .None }; n.repeats -= 1; n.r = .Absent; return .Some(n) }
+            if !s.thanks { return .None }
+            n.r = if is_bug(m, .NoMarkerAfterThanks) { Row.Absent } else { Row.Marker }
+            n.thanks = false
+            .Some(n)
+        },
+        .EndP => { if !s.a_up || s.p != 2 { return .None }; n.p = 3; .Some(n) },
+        .Timeout => { if !is_bug(m, .SilenceIsFailure) || !s.a_up || s.p != 1 { return .None }; n.p = 2; n.saved_reply = FAILED; .Some(n) },
+        .StopA => { if !s.a_up || s.stops == 0 { return .None }; n.stops -= 1; n.a_up = false; n.mem = .No; .Some(n) },
+        .StopB => { if !s.b_up || s.stops == 0 { return .None }; n.stops -= 1; n.b_up = false; n.asked = false; .Some(n) },
+        .StartA => { if s.a_up { return .None }; n.a_up = true; .Some(n) },
+        .StartB => { if s.b_up { return .None }; n.b_up = true; .Some(n) },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(m: Pair, s: State, mut out: Vec<Act>) {
+    for a in [Act.Load, .Compute { input: 1 }, .Compute { input: 2 }, .SaveRequest, .Send, .LoseRequest, .Arrive, .RunR { fails: false }, .RunR { fails: true }, .AskBack, .RunQ, .GotBack, .Reply, .LoseReply, .SaveReply, .Thanks, .Retire, .EndP, .Timeout, .StopA, .StopB, .StartA, .StartB] {
+        if next(m, s, a) is .Some(_) { out.push(a) }
+    }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Pair {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.done > 1 || !(s.r2 is .Absent) { broken.push(bad("A10", "one request ran twice")) }
+        if s.r_input != 0 && s.p >= 1 && s.r_input != s.saved_input { broken.push(bad("A10", "the receiver works on another request than the sender saved")) }
+        if s.saved_reply != 0 && s.saved_reply != s.first { broken.push(bad("A10", "the saved reply is not the outcome")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Pair {
+    fn holds(_m: Self, p: Pred, s: State) -> bool { match p { .Always => true, .Over => s.p == 3 } }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Always, response: .Over })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn story(stops: u8, losses: u8, repeats: u8, callback: bool) -> State {
+    State {
+        p: 0, saved_input: 0, saved_reply: 0, a_up: true, mem: .No, q: .Absent, r: .Absent, r_input: 0, r_out: 0, r2: .Absent, b_up: true,
+        told_early: false, asked: false, way1: 0, way2: 0, reply: 0, thanks: false, number: 0, stops, losses, repeats, done: 0, first: 0, callback,
+    }
+}
+priv fn proved(name: str, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Pair, State, Act>(Pair { bug: .None, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: one request to another actor" { proved("request", story(3, 3, 3, false)) }
+test "proof: the other actor calls back" { proved("callback", story(3, 3, 3, true)) }
+
+priv fn caught(name: str, bug: Bug, what: str, start: State) needs { std.test.Asserts } {
+    let v = verify.spec<Pair, State, Act>(Pair { bug, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("A10"), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn never_ends(name: str, bug: Bug, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Pair, State, Act>(Pair { bug, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true })
+    space.verdict.assert_proved()
+    let _ = dbg("$name: A1, an accepted call never ends".clone())
+    verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}
+test "planted: SendsBeforeSave" { caught("SendsBeforeSave", .SendsBeforeSave, "the receiver works on another request than the sender saved", story(1, 0, 1, false)) }
+test "planted: FreshNumber" { caught("FreshNumber", .FreshNumber, "one request ran twice", story(1, 1, 1, false)) }
+test "planted: RepliesBeforeSave" { caught("RepliesBeforeSave", .RepliesBeforeSave, "the saved reply is not the outcome", story(1, 0, 0, false)) }
+test "planted: ReceiverForgets" { caught("ReceiverForgets", .ReceiverForgets, "one request ran twice", story(0, 0, 2, false)) }
+test "planted: NoMarkerAfterThanks" { caught("NoMarkerAfterThanks", .NoMarkerAfterThanks, "one request ran twice", story(0, 0, 1, false)) }
+test "planted: SilenceIsFailure" { caught("SilenceIsFailure", .SilenceIsFailure, "the saved reply is not the outcome", story(0, 0, 0, false)) }
+test "planted: NoResend" { never_ends("NoResend", .NoResend, story(0, 1, 0, false)) }
+test "planted: HoldsTurn" { never_ends("HoldsTurn", .HoldsTurn, story(0, 0, 0, true)) }

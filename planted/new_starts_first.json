@@ -1,0 +1,21 @@
+{
+ "what": "The actor starts elsewhere as soon as the old machine is told to leave.",
+ "breaks": "A16",
+ "scenario": "drains",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            self.leaving.add(server)",
+    ""
+   ],
+   "new": [
+    "            self.leaving.add(server)",
+    "            for actor in [a for a, p in self.at.items() if p[\"server\"] == server]:",
+    "                del self.at[actor]",
+    "                self.ensure(actor)",
+    ""
+   ]
+  }
+ ]
+}

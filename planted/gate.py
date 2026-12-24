@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""A green result is worth nothing until a planted mistake turns it red. This gate fails if any planted mistake survives.
+
+  planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models]
+
+Each planted/NAME.json changes a few lines of the simulator or its decisions (`edits`) and names the rule that must break. The
+change is made in a copy. The unchanged copy must pass the same stories. With --models, every planted mistake written in the
+models must be listed in planted/models.txt and be found. Mistakes of the checker are in history/test_check.py."""
+import argparse
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+
+def run_copy(edits, args):
+    folder = tempfile.mkdtemp(prefix="planted-")
+    try:
+        for part in ("sim", "history"):
+            shutil.copytree(os.path.join(ROOT, part), os.path.join(folder, part), ignore=shutil.ignore_patterns("__pycache__", "out"))
+        for e in edits:
+            path, old, new = os.path.join(folder, e["file"]), "\n".join(e["old"]), "\n".join(e["new"])
+            with open(path) as f:
+                text = f.read()
+            if text.count(old) != 1:
+                return None, "its lines occur %d times in %s: the mistake must be written again" % (text.count(old), e["file"])
+            with open(path, "w") as f:
+                f.write(text.replace(old, new))
+        r = subprocess.run([sys.executable, os.path.join(folder, "sim", "run.py")] + args, capture_output=True, text=True)
+        return r.returncode, (r.stdout.strip() or r.stderr.strip()[-600:])
+    finally:
+        shutil.rmtree(folder)
+
+
+def check(name, seeds):
+    with open(os.path.join(HERE, name + ".json")) as f:
+        p = json.load(f)
+    code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
+    found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
+    return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)
+
+
+def models():
+    with open(os.path.join(HERE, "models.txt")) as f:
+        listed = {tuple(line.split()) for line in f if line.strip() and not line.startswith("#")}
+    written = set()
+    for path in glob.glob(os.path.join(ROOT, "model", "*", "*_tests.blood")):
+        with open(path) as f:
+            written |= {(os.path.basename(os.path.dirname(path)), n) for n in re.findall(r'^test "planted: (\w+)"', f.read(), re.M)}
+    bad = ["SURVIVED model %s %s: written but not listed" % x for x in sorted(written - listed)]
+    bad += ["SURVIVED model %s %s: listed but not written" % x for x in sorted(listed - written)]
+    parts = sorted({"%s:planted" % m for m, _ in written})
+    r = subprocess.run([os.path.join(ROOT, "model", "run.sh")] + parts, capture_output=True, text=True)
+    if r.returncode:
+        bad.append("SURVIVED models: %s%s" % (r.stdout[-1500:], r.stderr[-500:]))
+    return bad, "found    %d planted mistakes in the models" % len(written)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("names", nargs="*")
+    p.add_argument("--jobs", type=int, default=2)
+    p.add_argument("--seeds", type=int, default=60)
+    p.add_argument("--models", action="store_true")
+    a = p.parse_args()
+    names = a.names or sorted(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(HERE, "*.json")))
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
+        clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in ("leaving", "drains", "crowded", "returning")]
+        for found, text in pool.map(lambda n: check(n, a.seeds), names):
+            print(text, flush=True)
+            bad += not found
+        for c in clean:
+            code, text = c.result()
+            if code:
+                bad += 1
+                print("the unchanged simulator is not green: " + text)
+    if a.models:
+        lines, summary = models()
+        bad += len(lines)
+        print("\n".join(lines or [summary]))
+    print("%d planted mistakes, %s" % (len(names), "all found" if not bad else "%d problems" % bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

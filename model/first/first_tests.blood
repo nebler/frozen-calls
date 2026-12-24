@@ -1,0 +1,208 @@
+/// One accepted call that writes twice and answers, two servers that may both believe they own its actor, one caller
+/// that may send it again. Every order of: stops, takeovers, lost commit answers, bugs in the call.
+/// Each planted bug must be found; `Bug.None` must hold in every reachable state.
+namespace first.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, NoFence, SplitSave, LostAckIsFailure, AnswerBeforeSave, NoCallNumber, TrapForgets, ForgetsEarly, NoWake }
+
+/// What a server holds of the call: nothing, the next step, a write not yet saved, a wrong belief that it failed.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Mem { Nothing, First, Second, Last, FirstUnsaved, SecondUnsaved, BelievesFailed, Finished }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Row { Absent, First, Second, Last, Done }
+/// Answers: 0 none, 1..8 the value computed by that ownership number, 9 "the call failed".
+@derive(Eq, Ord, Hash, Copy)
+priv struct Server { priv owner: u8, priv mem: Mem }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv owner: u8, priv row: Row, priv answer: u8, priv w1: u8, priv w2: u8, priv wake: bool, priv a: Server, priv b: Server,
+    priv sends: u8, priv heard: u8, priv heard_two: bool, priv stops: u8, priv takeovers: u8, priv lost: u8, priv traps: u8,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Act { Send { s: u8 }, Step { s: u8 }, StepLost { s: u8 }, Reply { s: u8 }, Trap { s: u8 }, Stop { s: u8 }, Open { s: u8 }, Expire, Rest }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Accepted, Done }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Call { priv bug: Bug }
+
+priv const OFF: Server = Server { owner: 0, mem: .Nothing }
+priv fn at(s: State, i: u8) -> Server { if i == 0 { s.a } else { s.b } }
+priv fn put(s: State, i: u8, v: Server) -> State { let n = s; if i == 0 { n.a = v } else { n.b = v }; n }
+priv fn mem_of(r: Row) -> Mem { match r { .Absent => .Nothing, .First => .First, .Second => .Second, .Last => .Last, .Done => .Finished } }
+
+/// A commit by server i: refused when someone else opened the storage since; the refused server gives up.
+priv fn commit(m: Call, s: State, i: u8, lost: bool, next: Mem, changed: State) -> State {
+    let me = at(s, i)
+    if me.owner != s.owner && !(m.bug is .NoFence) { return put(s, i, OFF) }
+    let n = changed
+    if lost {
+        n.lost -= 1
+        // The commit happened, the server does not know. Right: drop the memory and read the row again.
+        return put(n, i, if m.bug is .LostAckIsFailure { Server { owner: me.owner, mem: .BelievesFailed } } else { OFF })
+    }
+    put(n, i, Server { owner: me.owner, mem: next })
+}
+priv fn step(m: Call, s: State, i: u8, lost: bool) -> Option<State> {
+    let me = at(s, i)
+    if lost && s.lost == 0 { return .None }
+    let split = m.bug is .SplitSave
+    match me.mem {
+        .First => .Some(commit(m, s, i, lost, if split { .FirstUnsaved } else { .Second }, { let n = s; n.w1 += 1; if !split { n.row = .Second }; n })),
+        .Second => .Some(commit(m, s, i, lost, if split { .SecondUnsaved } else { .Last }, { let n = s; n.w2 += 1; if !split { n.row = .Last }; n })),
+        .FirstUnsaved => .Some(commit(m, s, i, lost, .Second, { let n = s; n.row = .Second; n })),
+        .SecondUnsaved => .Some(commit(m, s, i, lost, .Last, { let n = s; n.row = .Last; n })),
+        .Last => .Some(commit(m, s, i, lost, .Finished, { let n = s; n.row = .Done; n.answer = me.owner; n })),
+        _ => .None,
+    }
+}
+priv fn hear(s: State, v: u8) -> State {
+    let n = s
+    if s.heard == 0 { n.heard = v } else if s.heard != v { n.heard_two = true }
+    n
+}
+priv fn next(m: Call, s: State, act: Act) -> Option<State> {
+    match act {
+        .Send { s: i } => {
+            let me = at(s, i)
+            if s.sends == 0 || me.owner == 0 { return .None }
+            let n = s
+            n.sends -= 1
+            if s.row is .Absent || m.bug is .NoCallNumber {
+                if !(me.mem is .Nothing | .Finished) { return .None }
+                return .Some(commit(m, n, i, false, .First, { let n = s; n.sends -= 1; n.row = .First; n.wake = !(m.bug is .NoWake); n }))
+            }
+            // Known number: the kept answer, or wait for the call that is already running.
+            if s.row is .Done && me.mem is .Nothing { return .Some(put(n, i, Server { owner: me.owner, mem: .Finished })) }
+            .Some(n)
+        },
+        .Step { s: i } => step(m, s, i, false),
+        .StepLost { s: i } => step(m, s, i, true),
+        .Reply { s: i } => {
+            let me = at(s, i)
+            match me.mem {
+                // The caller hears it, or the reply is lost and only `Stop` or a new send follows.
+                .Finished => if s.row is .Done { .Some(hear(put(s, i, Server { owner: me.owner, mem: .Nothing }), s.answer)) } else { .None },
+                .BelievesFailed => .Some(hear(put(s, i, Server { owner: me.owner, mem: .Nothing }), 9)),
+                .Last => if m.bug is .AnswerBeforeSave && s.heard != me.owner { .Some(hear(s, me.owner)) } else { .None },
+                _ => .None,
+            }
+        },
+        .Trap { s: i } => {
+            let me = at(s, i)
+            if s.traps == 0 || !(me.mem is .First | .Second | .Last) { return .None }
+            let n = s
+            n.traps -= 1
+            if m.bug is .TrapForgets { return .Some(commit(m, n, i, false, .BelievesFailed, { let n = s; n.traps -= 1; n.row = .Absent; n })) }
+            .Some(commit(m, n, i, false, .Finished, { let n = s; n.traps -= 1; n.row = .Done; n.answer = 9; n }))
+        },
+        .Stop { s: i } => { if s.stops == 0 || at(s, i).owner == 0 { return .None }; let n = put(s, i, OFF); n.stops -= 1; .Some(n) },
+        .Open { s: i } => {
+            // Rivet starts the actor when a caller asks or when a wake-up is stored.
+            if at(s, i).owner != 0 || (!s.wake && s.sends == 0) || (s.row is .Done && s.sends == 0) { return .None }
+            let n = s
+            if s.owner != 0 && (s.a.owner == s.owner || s.b.owner == s.owner) { if s.takeovers == 0 { return .None }; n.takeovers -= 1 }
+            n.owner += 1
+            .Some(put(n, i, Server { owner: n.owner, mem: if s.row is .Done { .Nothing } else { mem_of(s.row) } }))
+        },
+        .Expire => { if !(m.bug is .ForgetsEarly) || !(s.row is .Done) || s.sends == 0 { return .None }; let n = s; n.row = .Absent; n.answer = 0; .Some(n) },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(m: Call, s: State, mut out: Vec<Act>) {
+    for i in 0u8..2u8 {
+        for a in [Act.Send { s: i }, .Step { s: i }, .StepLost { s: i }, .Reply { s: i }, .Trap { s: i }, .Stop { s: i }, .Open { s: i }] {
+            if next(m, s, a) is .Some(_) { out.push(a) }
+        }
+    }
+    if next(m, s, .Expire) is .Some(_) { out.push(.Expire) }
+    if out.len() == 0 { out.push(.Rest) }
+}
+
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("call", verify.FailureKind.Custom(what.clone())) }
+
+impl verify.Model<State, Act> for Call {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State { owner: 0, row: .Absent, answer: 0, w1: 0, w2: 0, wake: false, a: OFF, b: OFF, sends: 3, heard: 0, heard_two: false, stops: 2, takeovers: 2, lost: 1, traps: 1 })
+    }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.w1 > 1 || s.w2 > 1 { broken.push(bad("a write happened twice")) }
+        if s.heard_two { broken.push(bad("two different answers")) }
+        if s.heard != 0 && !(s.row is .Done && s.answer == s.heard) && !(m.bug is .ForgetsEarly) { broken.push(bad("told something that is not recorded")) }
+        if (s.row is .Second && s.w1 != 1) || (s.row is .Last && s.w2 != 1) || (s.row is .Done && s.answer != 9 && (s.w1 != 1 || s.w2 != 1)) { broken.push(bad("the saved place and the data disagree")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Call {
+    fn holds(_m: Self, p: Pred, s: State) -> bool { match p { .Accepted => !(s.row is .Absent), .Done => s.row is .Done } }
+    fn law(_m: Self, a: Act) -> Option<Law> { match a { .Step { s: _ } | .Open { s: _ } => .Some(.Go), _ => .None } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Accepted, response: .Done })
+        fair.push(.Weak { law: .Go })
+    }
+}
+
+priv fn size(p: verify.Proof<Act>) -> str {
+    match p { .Proved { stats: .Graph { states, edges, depth, .. } } => "proved: $states states, $edges steps, longest story $depth", _ => "not proved" }
+}
+test "proof: every order of events keeps the promises, and an accepted call ends" {
+    let sp = verify.spec<Call, State, Act>(Call { bug: .None })
+    let space = sp.try_explore(.{ name: "call", deadlock: true, max_states: .Some(5_000_000) })
+    dbg(size(space.verdict))
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: "call" })
+    live.assert_proved()
+}
+
+test "planted: NoFence" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .NoFence }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "NoFence: $detail after ${steps.len()} steps", _ => "NoFence: other" })
+    v.assert_violated()
+}
+
+test "planted: SplitSave" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .SplitSave }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "SplitSave: $detail after ${steps.len()} steps", _ => "SplitSave: other" })
+    v.assert_violated()
+}
+
+test "planted: LostAckIsFailure" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .LostAckIsFailure }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "LostAckIsFailure: $detail after ${steps.len()} steps", _ => "LostAckIsFailure: other" })
+    v.assert_violated()
+}
+
+test "planted: AnswerBeforeSave" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .AnswerBeforeSave }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "AnswerBeforeSave: $detail after ${steps.len()} steps", _ => "AnswerBeforeSave: other" })
+    v.assert_violated()
+}
+
+test "planted: NoCallNumber" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .NoCallNumber }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "NoCallNumber: $detail after ${steps.len()} steps", _ => "NoCallNumber: other" })
+    v.assert_violated()
+}
+
+test "planted: TrapForgets" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .TrapForgets }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "TrapForgets: $detail after ${steps.len()} steps", _ => "TrapForgets: other" })
+    v.assert_violated()
+}
+
+test "planted: ForgetsEarly" {
+    let v = verify.spec<Call, State, Act>(Call { bug: .ForgetsEarly }).try_explore(.{ name: "call", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "ForgetsEarly: $detail after ${steps.len()} steps", _ => "ForgetsEarly: other" })
+    v.assert_violated()
+}
+
+test "planted: NoWake" {
+    let sp = verify.spec<Call, State, Act>(Call { bug: .NoWake })
+    let space = sp.try_explore(.{ name: "call", deadlock: true })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: "call" }).assert_violated()
+}

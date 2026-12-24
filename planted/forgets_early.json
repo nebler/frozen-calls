@@ -1,0 +1,20 @@
+{
+ "what": "A finished call is forgotten while its callers still ask.",
+ "breaks": "A2",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        self.w.work_done(name, c, kind)",
+    ""
+   ],
+   "new": [
+    "        self.w.work_done(name, c, kind)",
+    "        if kind == \"ended\":",
+    "            del a[\"rows\"][c[\"call\"]]",
+    ""
+   ]
+  }
+ ]
+}

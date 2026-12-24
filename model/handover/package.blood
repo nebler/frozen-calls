@@ -1,0 +1,2 @@
+/// Model 3: who may act for an actor. Loss of a server, planned moves, short notice, wake-ups without visitors, life numbers.
+Package { name: "handover", caps: [], deps: [Dep { name: "verify" }] }

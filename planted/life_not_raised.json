@@ -1,0 +1,18 @@
+{
+ "what": "A new start gets the same life number.",
+ "breaks": "A9",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        a[\"life\"] += 1",
+    ""
+   ],
+   "new": [
+    "        a[\"life\"] = a[\"life\"] or 1",
+    ""
+   ]
+  }
+ ]
+}

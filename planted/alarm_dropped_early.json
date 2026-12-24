@@ -1,0 +1,16 @@
+{
+ "what": "The alarm goes when nothing computes, though calls still wait.",
+ "breaks": "A1",
+ "scenario": "leaving",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                and all(r[\"state\"] == \"ended\" for r in self.rows.values())):"
+   ],
+   "new": [
+    "                and all(r[\"state\"] != \"open\" for r in self.rows.values())):"
+   ]
+  }
+ ]
+}
