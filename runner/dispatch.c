@@ -35,7 +35,7 @@ static void conclude(struct call *k) {
     else // nothing was ever written for it
         tell_outcome(k);
 }
-static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
+static void keep_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     struct buf b = {0}; // the texts may lie in the computer's box
     txt(&b, g.ptr, g.len);
     txt(&b, c.ptr, c.len);
@@ -43,6 +43,9 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     free(k->pend.p);
     k->pend = b;
     k->failed = 1;
+}
+static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
+    keep_error(k, g, c, m);
     conclude(k);
 }
 static void step(struct call *k, enum event e, const rk_completion *c);
@@ -213,9 +216,15 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
         const rk_sql_value *v = q->cells + i * 3;
         a->last = v[0].integer;
         struct call *k = newcall(a, 0);
-        if (from_row(k, v)) {
+        const char *why = from_row(k, v);
+        if (why && row_stays(why)) {
             drop(k);
             continue;
+        }
+        if (why) { // nobody can continue it: it ends as a failure, and what it wrote stays
+            k->id = v[0].integer;
+            k->saved = 1;
+            keep_error(k, S("wall"), S("damaged"), S(why));
         }
         k->held = 1;
         frozen(k, 1);
@@ -230,6 +239,10 @@ static void continue_all(struct actor *a) {
             continue;
         k->held = 0;
         rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
+        if (k->failed) {
+            conclude(k);
+            continue;
+        }
         count.resumed++;
         go_on(k);
     }

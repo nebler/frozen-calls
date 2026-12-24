@@ -140,7 +140,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
                       : v[2].kind != RK_SQL_BLOB ? "not_bytes"
                                                  : row_read(v[2].bytes.ptr, v[2].bytes.len, MOST_CPU_NS, &r);
-    if (why) { // it stays where it is
+    if (why) { // the caller decides what becomes of it
         count.refused++;
         if (!strcmp(why, "other_build") || !strcmp(why, "format"))
             k->a->waiting = 1;

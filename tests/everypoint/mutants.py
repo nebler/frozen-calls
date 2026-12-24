@@ -29,6 +29,8 @@ MUTANTS = [
     ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
     ("the wake-up forgets other builds", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->calls ||", [F, "wake up"]),
     ("the wake-up never goes", "runner/dispatch.c", "    a->wake_up = LEAVING;", "    return;", [F, "wake up"]),
+    ("a damaged row is left lying", "runner/dispatch.c", "if (why && row_stays(why))", "if (why)", [F, "belong to"]),
+    ("a copy's rows are recorded as damaged", "runner/dispatch.c", "if (why && row_stays(why))", "if (0)", [F, "belong to"]),
     ("left-over bytes accepted", "runner/row.c", "if (len != size - at - 8)", "if (len > size - at - 8)", [F, "every damaged"]),
     ("count not checked", "runner/row.c", "if (n > (size - HEAD - 8) / CHANGE)", "if (0)", [F, "every damaged"]),
     ("large input is empty", "runner/dispatch.c", "if (in.n > WALL_BOX)", "if (in.n > WALL_BOX) in.n = 0; if (0)", [F, "input at"]),

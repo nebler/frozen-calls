@@ -25,6 +25,9 @@ void row_write(const struct row *r, char *o) {
     if (len)
         memcpy(o + 8, r->answer, len);
 }
+int row_stays(const char *why) {
+    return !strcmp(why, "format") || !strncmp(why, "other_", 6);
+}
 const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r) {
     const char *p = bytes;
     if (size < 8)

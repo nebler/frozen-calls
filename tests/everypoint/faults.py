@@ -106,23 +106,26 @@ def a_damaged_row_harms_nobody_else(a):
         left = [i for i, in a.rows("SELECT id FROM _frozen")]
         if code: wrong.append(f"{name}: the server ended with {code}")
         elif any(i != victim for i in left): wrong.append(f"{name}: another call did not finish")
-        # A row that is refused stays, and is reported once. Some changed bytes make another valid row: those go on.
-        elif left and a.err.count("saved call") != 1: wrong.append(f"{name}: {a.err.count('saved call')} reports for one refused row")
-        elif not left and not name.startswith("byte"): wrong.append(f"{name}: the refused row is gone")
+        # Told once. A damaged call ends as a recorded failure. A row that may be somebody else's, or another build's, stays.
+        # Some changed bytes make another valid row: those go on.
+        told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace"))
+        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, []), (0, 0, ["user.actor_crashed"])] * name.startswith("byte"):
+            wrong.append(f"{name}: {told} reports, {len(left)} rows left, recorded {a.recorded()}")
     return wrong
 
 
 @test
 def saved_calls_belong_to_one_actor(a):
-    # A copied database, a row under another number, a changed time: not continued, told once each, left as they are.
+    # A copied database, a row under another number, a changed time: not continued, told once each. A copy's rows stay as they are.
     with_saved_calls(a); saved = open(a.folder + "/db", "rb").read(); wrong = []
     def check(name, why, change=(), all_=True, **env):
         a.clean(); open(a.folder + "/db", "wb").write(saved)
         for q in change: a.rows(q)
         before = a.rows("SELECT * FROM _frozen ORDER BY id"); code = a.run(**env); left = a.rows("SELECT * FROM _frozen ORDER BY id")
-        want = before if all_ else before[-1:]
+        want = before if all_ else []; count = len(before) if all_ else 1
         if code or left != want: wrong.append(f"{name}: exit {code}, {len(left)} of {len(before)} rows left, {len(want)} expected")
-        if a.err.count(f"refused a saved call: {why} ") != len(want): wrong.append(f"{name}: {a.err.count(why)} reports, {len(want)} expected")
+        if a.err.count(f"refused a saved call: {why} ") != count: wrong.append(f"{name}: {a.err.count(why)} reports, {count} expected")
+        if a.recorded() != ([] if all_ else ["wall.damaged"]): wrong.append(f"{name}: recorded {a.recorded()}")
         if "SECRET" in a.err: wrong.append(f"{name}: a token was printed")
         return code
     check("another actor", "other_actor", ACTOR_ID="a2")
