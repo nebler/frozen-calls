@@ -303,8 +303,29 @@ static struct inv *asked(uint64_t reply) {
     while (i && i->reply != reply) i = i->next;
     return reply ? i : 0;
 }
+// The table's outcome as a value, {"frozen_call": word, ...}: its texts all have a length of 4 bytes (calls/calls.c).
+static size_t long_text(rk_bytes b, size_t at, char out[90]) { // returns where the next one begins, 0 if there is none
+    if (at + 5 > b.len || b.ptr[at] != 0x7a) return 0;
+    size_t n = (size_t)b.ptr[at + 1] << 24 | b.ptr[at + 2] << 16 | b.ptr[at + 3] << 8 | b.ptr[at + 4];
+    if (n > b.len - at - 5) return 0;
+    snprintf(out, 90, "%.*s", (int)n, (const char *)b.ptr + at + 5);
+    return at + 5 + n;
+}
 rk_status j_reply_bytes(RT *rt, uint64_t r, rk_bytes b, ER **e) {
     struct inv *i = asked(r);
+    char key[90], word[90], group[90], code[90];
+    size_t at = long_text(b, 1, key);
+    if (at && !strcmp(key, "frozen_call") && (at = long_text(b, at, word))) {
+        int answered = !strcmp(word, "answered");
+        *said = *said_fault = 0;
+        at = long_text(b, at, key); // "value" or "group"
+        if (at && answered) read_answer(b.ptr + at, b.len - at);
+        else if (at && (at = long_text(b, at, group)) && (at = long_text(b, at, key)) && long_text(b, at, code)) snprintf(said_fault, sizeof said_fault, "%s.%s", group, code);
+        if (!strcmp(word, "conflict") || !strcmp(word, "refused") || !strcmp(word, "gone")) strcpy(said_fault, word);
+        else if (!answered && strcmp(word, "failed")) i = 0; // no outcome
+        if (i) say("replied", i->a, i->number, -1, answered ? said : 0, answered ? 0 : said_fault);
+        return rk_reply_bytes(rt, r, b, e);
+    }
     read_answer(b.ptr, b.len);
     if (i) say("replied", i->a, i->number, -1, said, 0);
     return rk_reply_bytes(rt, r, b, e);

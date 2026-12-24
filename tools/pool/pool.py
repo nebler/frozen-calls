@@ -22,8 +22,8 @@ anything until every call has ended: the servers' own job must wake them. A call
 
 --deadline: after how long the engine gives up a silent server (engine.sh, LOST). With 7 s, the short setting of the tests, the
 servers' job runs every 10 s. With 40 s, Rivet's default, everything has its default, also the job.
---numbers: every call has a number of its caller (calls/README.md). Who gets no answer asks again with the same number until it
-has one; every second caller fetches the answer instead (_attach) and only sends again when the call is not there."""
+--numbers: every call has a number of its caller (calls/README.md), and the callers use calls/client.mjs: who gets no answer asks
+again with the same number until it has one; every second one stops after 8 s and then only fetches the answer (caller.mjs)."""
 import argparse, asyncio, collections, hashlib, json, os, statistics, subprocess, sys, time, urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [ROOT + "/history", ROOT + "/lab"]
@@ -43,7 +43,7 @@ hashed = lambda v: hashlib.sha256(json.dumps(v).encode()).hexdigest()[:16]
 class Run:
     def __init__(self, t, name, x, y):
         self.t, self.name, self.x, self.y, self.lines, self.seq = t, name, x, y, [], 0
-        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], errors=collections.Counter(), samples={}, unmarked=0)
+        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], errors=collections.Counter())
         self.pool = f"{name}-{x.name}-{t.stamp}".lower()  # Rivet takes no capital letters, and its library then retries without a word
         self.count = collections.Counter(); self.servers = {}; self.ids = {}; self.news = asyncio.Event()
 
@@ -73,9 +73,12 @@ class Run:
     def seen(self, event, call, server=None):
         return any(l["event"] == event and l.get("call") == call and server in (None, l.get("server")) for l in self.lines)
 
-    async def action(self, key, action, arg, limit, args=None):
+    def url(self, key, actor="waiter"):
         q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.pool}-{key}", "rvt-pool": self.pool})
-        return await http(self.t.engine, "POST", f"/gateway/waiter/action/{action}?{q}", {"args": args or ([] if arg is None else [arg])}, limit)
+        return f"/gateway/{actor}/action/ACTION?{q}"
+
+    async def action(self, key, action, arg, limit):
+        return await http(self.t.engine, "POST", self.url(key).replace("ACTION", action), {"args": [] if arg is None else [arg]}, limit)
 
     async def call(self, key, action, again="", wait=WAIT):
         """A caller. Without numbers it asks once: asking twice would be two calls."""
@@ -92,21 +95,15 @@ class Run:
         self.write("gave_up", **f)  # the caller does not know
 
     async def insist(self, key, action, again, wait):
-        n = f"{action}-{key}{again}"; f = dict(namespace="default", actor=key, call=n); end = time.time() + 2 * self.end; fetches = int(hashed(n), 16) % 2; fetch = False
-        for attempt in range(1, 1000):
-            self.write("sent", attempt=attempt, **({} if fetch else dict(input_hash=hashed([action, n, wait]))), **f); b = None
-            try: code, b = await self.action(key, "_attach" if fetch else action, None, 30, [n] if fetch else [{"text": f"#{n}#", "wait_ms": wait}, {"frozen_call": n}])
-            except (asyncio.TimeoutError, OSError): pass
-            mark = (b.get("metadata") or {}).get("frozen_call") if isinstance(b, dict) and isinstance(b.get("metadata"), dict) else None
-            if isinstance(b, dict) and "code" in b: self.notes["samples"].setdefault(b["code"], b)
-            if not mark and isinstance(b, dict) and b.get("group") == "call": mark = b.get("code"); self.notes["unmarked"] += 1  # the mark got lost on the way
-            self.notes["errors"][f"{b.get('group')}.{b.get('code')} {mark or ''}".strip() if isinstance(b, dict) and "code" in b else "answer" if b else "nothing"] += 1
-            if isinstance(b, dict) and "output" in b: self.fetched += fetch; return self.write("heard", attempt=attempt, value_hash=f"{b['output']['text']}|{b['output']['asked']}", **f)
-            if mark in ("conflict", "refused", "gone"): return self.write("heard", attempt=attempt, fault=mark, **f)
-            if mark == "failed": return self.write("heard", attempt=attempt, fault=f"{b.get('group')}.{b.get('code')}", **f)
-            self.write("gave_up", attempt=attempt, **f)
-            if time.time() > end: return
-            fetch = fetches and mark != "not_found"; await asyncio.sleep(0.5)
+        """The same through calls/client.mjs (caller.mjs). Every second caller fetches its answer once it has waited 8 s."""
+        n = f"{action}-{key}{again}"; f = dict(namespace="default", actor=key, call=n); how = "fetch" if int(hashed(n), 16) % 2 else "call"
+        async for m in self.t.caller.ask(self.url(key), action, {"text": f"#{n}#", "wait_ms": wait}, n, how, 2 * self.end):
+            if "sent" in m: self.write("sent", attempt=m["sent"], **({} if m["fetch"] else dict(input_hash=hashed([action, n, wait]))), **f)
+            elif "lost" in m: self.notes["errors"][m["why"]] += 1; self.write("gave_up", attempt=m["lost"], **f)
+            elif "value" in m: self.notes["errors"]["answer"] += 1; self.fetched += m["fetched"]; self.write("heard", attempt=m["done"], value_hash=f"{m['value']['text']}|{m['value']['asked']}", **f)
+            elif m["error"] != "CallUnknown":
+                self.notes["errors"][f"{m['error']} {m['code']}"] += 1
+                self.write("heard", attempt=m["done"], fault=m["code"] if m["error"] == "CallRefused" and m["code"] in ("conflict", "refused", "gone") else f"{m['group']}.{m['code']}", **f)
 
     async def quiet(self, limit=None):
         """Waits until every call that a server began to save has ended, and asks no actor anything. A stopped server may have
@@ -320,6 +317,27 @@ async def scenario(r, undisturbed):
     return folder
 
 
+class Caller:
+    """caller.mjs, one process for all callers. Started with the first of them."""
+    def __init__(self, engine): self.engine, self.p, self.open = engine, None, {}
+
+    async def ask(self, url, action, input_, number, how, seconds):
+        if not self.p:
+            self.p = await asyncio.create_subprocess_exec("node", ROOT + "/tools/pool/caller.mjs", str(self.engine), stdin=subprocess.PIPE, stdout=subprocess.PIPE, limit=1 << 24)
+            self.reader = asyncio.create_task(self.read())
+        q = asyncio.Queue(); i = len(self.open); self.open[i] = q
+        self.p.stdin.write((json.dumps(dict(id=i, url=url, action=action, input=input_, number=number, how=how, ms=seconds * 1000)) + "\n").encode())
+        while True:
+            m = await q.get()
+            if m is None: raise RuntimeError("caller.mjs has ended")
+            yield m
+            if "done" in m: return
+
+    async def read(self):
+        while l := await self.p.stdout.readline(): m = json.loads(l); self.open[m["id"]].put_nowait(m)
+        for q in self.open.values(): q.put_nowait(None)
+
+
 class Machine:
     def __init__(self, t, hello, w): self.t, self.name, self.hello, self.w, self.pongs = t, hello["name"], hello, w, []
     def tell(self, **m): self.w.write((json.dumps(m) + "\n").encode())
@@ -334,7 +352,7 @@ class Machine:
 class Test:
     def __init__(self, engine, out, deadline=7, numbers=False):
         self.numbers, self.open = numbers, "SELECT 1 FROM _calls WHERE state = 0" if numbers else "SELECT id FROM _frozen"
-        self.engine, self.out, self.stamp, self.first = engine, out, "", time.strftime("%H%M%S")
+        self.engine, self.out, self.stamp, self.first = engine, out, "", time.strftime("%H%M%S"); self.caller = Caller(engine)
         self.machines, self.runs, self.gone, self.gone_at, self.ready, self.lost, self.plain = {}, {}, {}, {}, set(), 0, {}
         short = deadline < 40
         self.deadline, self.stop, self.end, self.wake = deadline, 7 if short else 30, 60 if short else 180, {"FROZEN_WAKE_MS": 10000} if short else {}
