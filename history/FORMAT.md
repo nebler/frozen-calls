@@ -17,7 +17,7 @@ Every other line has `run`, `seed`, `writer`, `seq`, `event`, and the fields tha
 | `call`, `attempt` | The call number; one attempt is one `sent` with its `heard` or `gave_up` |
 | `step` | 0 for `accepted`, then +1 for each commit of this call. A step of `outgoing` and `incoming` counts for `parent_call` |
 | `parent_call` | For a request between actors: the call that asks. `call` is then the number of the request |
-| `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `damaged` is the reason of a call whose row was damaged. On `incoming`, `deadline` is the asker's own outcome: the time was over. `conflict` (other input under a used number) and `refused` mean: turned away, nothing ran |
+| `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `damaged` is the reason of a call whose row was damaged. On `incoming`, `deadline` is the asker's own outcome: the time was over. `conflict` (other input under a used number) `refused` (a copy does not have this call) and `busy` (too many open calls) mean: turned away, nothing ran |
 | `build` | On `accepted` the build that made the call, on later lines the build that ran it |
 | `input_hash` | The input of a request. On `outgoing` the input that the asker saved, on `accepted` the one the receiver works on |
 | `wall_ns` | The wall clock of the server that wrote the line, or that sent the commit |
@@ -32,7 +32,7 @@ Events beyond the first list of the contract:
 |---|---|---|
 | driver | `drain` | This server is told to leave |
 | driver | `damaged` | The test damaged the row of this call |
-| server | `emptied` | Nothing of this actor is left on this server; it writes no more lines for it |
+| server | `emptied` | Nothing of this actor is left on this server; it writes no more lines for it, unless it starts the actor again. An actor whose calls all wait does this too, to sleep |
 | server, journal | `forgotten` | The kept outcome was deleted on purpose, the number was kept. Later callers hear the fault `gone` |
 
 A caller that does not know writes `gave_up`, never `heard`. A server that answers from a kept outcome writes `loaded` with it before `replied`.

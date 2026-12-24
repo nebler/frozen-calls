@@ -78,6 +78,7 @@ def translate(lines, where, call, early):
 
     begin, finish = min(n for n, _ in own), max(n for n, _ in own)
     first_life = min(x["life"] for _, x in own if "life" in x)
+    told = {x["server"] for x in lines if x["writer"] == "driver" and x["event"] == "drain"}
     stops = {x["server"]: n for n, x in enumerate(lines) if x["writer"] == "driver" and x["event"] == "stop"}
     starts = [(n, x) for n, x in mine if x["writer"] == "journal" and x["event"] == "woke" and x["life"] >= first_life and n < finish]
     heard = {(x["server"], x["life"]) for _, x in mine if x["writer"] == "server" and x["event"] == "woke"}
@@ -98,7 +99,7 @@ def translate(lines, where, call, early):
         word = None
         if e == "woke":
             word = "woke:%d" % x["life"]
-        elif e == "emptied":
+        elif e == "emptied" and x["server"] in told:  # otherwise the actor only sleeps; the model of this is model/sleep
             word = "emptied"
         elif about and e == "loaded":
             word = "loaded:%d" % place(min(x["step"], last)) if n > begin else None

@@ -264,7 +264,33 @@ def engine(seed, rules):
     return finish(w, 60 * S)
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine)}
+def resting(seed, rules):
+    """Calls wait for up to a minute. Their actors sleep meanwhile, without a server, and are started again when the first
+    call is due, or when somebody asks. Alarm messages are often lost."""
+    w = C.World(seed, rules, servers=4, lost_reply=0.05, lost_message=0.05)
+    for i in range(30):
+        call, actor = "c%d" % i, "a%d" % w.rng.randrange(6)
+        ops = program(w.rng, long=100 * MS)
+        for op in ops:
+            if op["kind"] == "waiting":
+                op["wait"] *= 6
+        w.add_call(call, actor, ops)
+        w.at(w.rng.randrange(50 * S), w.ask, call, actor, 1 if w.rng.random() < 0.5 else 20)
+    faults(w, 60 * S, 4 * S, True)
+    return finish(w, 60 * S)
+
+
+def clocks(seed, rules):
+    """The clocks of the machines are up to ten minutes apart and jump by ten minutes. Servers use the placement service's time."""
+    w = C.World(seed, rules, servers=6, lost_reply=0.02, lost_message=0.02, limits={"skew": 600 * S, "one_clock": True})
+    callers(w, 60, 12, 25 * S)
+    faults(w, 30 * S, 2 * S, True)
+    for t in range(3, 30, 3):
+        w.at(t * S, lambda: w.servers and w.jump(w.rng.choice(sorted(w.servers)), w.rng.choice([-600, 600]) * S))
+    return finish(w, 30 * S, ["A11"])
+
+
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -280,6 +306,8 @@ MOMENTS = {
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
+    "resting": ["an actor slept", "a wait that ended in another life", "a call continued by another life"],
+    "clocks": ["pause", "a wait that ended in another life", "a call continued by another life"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 

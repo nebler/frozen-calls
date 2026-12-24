@@ -27,6 +27,9 @@ LIMITS = {
     "repeat": 700 * MS,            # a request to another actor is sent again after this time
     "keep": 40 * S,                # an outcome is kept this long
     "watchdog": 3 * S,             # a server whose working thread hangs this long ends itself
+    "rest_after": 2 * S,           # an actor that heard nothing for this long may sleep until its first call is due
+    "alarm_in": True,              # an alarm is given as "in 60 s", not as "at 14:00"
+    "one_clock": False,            # servers use the placement service's time instead of their own wall clock
     "skew": 200 * MS,              # wall clocks of servers differ by up to this much, both ways
 }
 
@@ -139,6 +142,8 @@ class Placement:
 
     def __init__(self, world):
         self.w, self.seen, self.leaving, self.at, self.alarms, self.gen = world, {}, set(), {}, {}, 0
+        # Alarms by time, and the actors that must be started now. No tick looks at an actor whose time has not come.
+        self.later, self.wanted, self.looked, self.starts = [], {}, 0, 0
         self.schedules, self.down, self.wait_until = {}, False, 0
         self.needs_start = False
         world.at(world.limits["beat"], self.tick)
@@ -151,6 +156,7 @@ class Placement:
         for name in list(self.seen):
             self.w.gave_up_on(name)
         self.seen, self.leaving, self.at, self.down = {}, set(), {}, False
+        self.wanted = {a: True for a in self.alarms if self.ripe(a)}
         self.wait_until = self.w.now + 2 * self.w.limits["beat"]  # let the servers report first
 
     def closed(self, name):
@@ -172,23 +178,44 @@ class Placement:
             self.w.gave_up_on(name)
             for actor in [a for a, p in self.at.items() if p["server"] == name]:
                 del self.at[actor]
-        for actor in self.alarms:
+                self.want(actor)
+        while self.later and self.later[0][0] <= self.w.now + WALL:
+            self.looked += 1
+            _, actor, token = heapq.heappop(self.later)
+            if self.alarms.get(actor, (None,))[0] == token:
+                self.want(actor)
+        for actor in list(self.wanted):
+            self.looked += 1
             self.ensure(actor)
         for actor, p in self.at.items():
             if not p["started"]:
                 self.w.send("placement", p["server"], "start", actor, p["gen"])
 
+    def ripe(self, actor):
+        """Is it time for this actor's alarm? By the clock of the placement service."""
+        return actor in self.alarms and (self.alarms[actor][1] is None or self.alarms[actor][1] <= self.w.now + WALL)
+
+    def want(self, actor):
+        if self.ripe(actor) and actor not in self.at:
+            self.wanted[actor] = True
+
     def ensure(self, actor):
+        if actor in self.at:
+            self.wanted.pop(actor, None)
         if actor in self.at or actor in self.w.nowhere or self.w.now < self.wait_until:
             return
         able = sorted(n for n in self.seen if n not in self.leaving)
         if able:
             self.gen += 1
+            self.starts += 1
+            self.wanted.pop(actor, None)
             self.at[actor] = {"server": self.w.rng.choice(able), "gen": self.gen, "started": False}
             self.w.send("placement", self.at[actor]["server"], "start", actor, self.gen)
 
-    def on_beat(self, server, leaving):
+    def on_beat(self, server, leaving, asked=None):
         self.seen[server] = self.w.now
+        if self.w.limits["one_clock"] and asked is not None:
+            self.w.send("placement", server, "time", self.w.now, asked)
         if leaving:
             self.leaving.add(server)
 
@@ -201,18 +228,24 @@ class Placement:
         p = self.at.get(actor)
         if p and p["gen"] == gen:
             del self.at[actor]
-            if actor in self.alarms:
+            if self.ripe(actor):
                 self.ensure(actor)
+            self.want(actor)
         self.w.send("placement", server, "released_ok", actor, gen)
 
-    def on_alarm(self, server, actor, token):
-        if token > self.alarms.get(actor, (0, 0)):
-            self.alarms[actor] = token
+    def on_alarm(self, server, actor, token, due=None):
+        if token > self.alarms.get(actor, ((0, 0),))[0]:
+            due = None if due is None else self.w.now + WALL + due
+            self.alarms[actor] = (token, due)
+            self.want(actor)
+            if due is not None:
+                heapq.heappush(self.later, (due, actor, token))
         self.w.send("placement", server, "alarm_ok", actor, token)
 
     def on_drop_alarm(self, server, actor, token):
-        if self.alarms.get(actor) == token:
+        if self.alarms.get(actor, (None,))[0] == token:
             del self.alarms[actor]
+            self.wanted.pop(actor, None)
 
     def on_ask(self, conn, actor, call, input, parent=None):
         p = self.at.get(actor)
@@ -240,11 +273,17 @@ class Server:
         self.w, self.name, self.build = world, name, build
         self.alive, self.leaving, self.paused_until, self.hung_at = True, None, 0, None
         self.skew = world.rng.randint(-world.limits["skew"], world.limits["skew"])
-        self.actors, self.releases, self.serial, self.last_wall = {}, {}, 0, 0
+        self.actors, self.releases, self.serial, self.offset = {}, {}, 0, None
         self.beat()
 
     def wall(self):
-        return WALL + self.w.now + self.skew
+        return WALL + self.w.now + (self.skew if self.offset is None else self.offset)
+
+    def on_time(self, theirs, asked):
+        """The placement service's time, in the middle between asking and hearing. A slow answer says little: keep the old one."""
+        took = self.w.now - asked
+        if self.offset is None or took < 20 * MS:
+            self.offset = theirs + took // 2 - self.w.now
 
     def after(self, delay, fn, *args):
         self.w.at(delay, self.wake, fn, args)
@@ -266,13 +305,17 @@ class Server:
                        **dict({"build": self.build}, **f))
 
     def beat(self):
-        self.w.send(self.name, "placement", "beat", self.name, self.leaving is not None)
+        self.w.send(self.name, "placement", "beat", self.name, self.leaving is not None, self.w.now)
         if self.hung_at is not None and self.w.now - self.hung_at > self.w.limits["watchdog"]:
             self.w.stop(self.name)
             self.w.add_server()
             return
         if self.hung_at is None:
             for actor, slot in list(self.actors.items()):
+                if slot["mind"] and self.w.now - slot["heard"] > self.w.limits["rest_after"]:
+                    self.tell(actor, slot["id"], "rest", now=self.wall())
+                    if self.actors.get(actor) is not slot:
+                        continue
                 for call, build in list(slot["parked"].items()):
                     if self.image(build):
                         slot["parked"].pop(call)
@@ -290,6 +333,8 @@ class Server:
             # Placed here again: somebody else may have had the actor in between, so what this server remembers is worth nothing.
             self.forget(actor)
             have = None
+        if self.w.limits["one_clock"] and self.offset is None:
+            return  # without the time nothing is started; the order comes again
         if have:
             if have["mind"]:
                 self.w.send(self.name, "placement", "started", self.name, actor, have["gen"])
@@ -300,7 +345,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "commits": {}, "parked": {}, "calls": {}, "requests": {}}
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "calls": {}, "requests": {}}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -371,6 +416,8 @@ class Server:
     def tell(self, actor, id, event, **f):
         slot = self.slot(actor, id)
         if slot and slot["mind"]:
+            if event not in ("rest", "alarm_set"):
+                slot["heard"] = self.w.now
             for action in slot["mind"].on(event, **f):
                 getattr(self, "do_" + action[0])(actor, slot, *action[1:])
 
@@ -475,23 +522,37 @@ class Server:
             self.tell(actor, slot["id"], "thanks", call=call)
 
     def do_wake_at(self, actor, slot, call, due, step):
-        self.after(max(0, due - self.wall()), self.due, actor, slot, call, step)
+        self.after(max(0, due - self.wall()), self.due, actor, slot, call, due, step)
 
-    def due(self, actor, slot, call, step):
+    def due(self, actor, slot, call, due, step):
         if self.actors.get(actor) is slot:
+            if self.wall() < due:  # the clock was set back meanwhile
+                return self.do_wake_at(actor, slot, call, due, step)
             self.line("due", actor, life=slot["life"], call=call, step=step)
             self.tell(actor, slot["id"], "due", call=call, step=step)
 
-    def do_set_alarm(self, actor, slot):
+    def do_alarm_at(self, actor, slot, due):
+        self.do_set_alarm(actor, slot, due)
+
+    def do_asleep(self, actor, slot):
+        if self.leaving is None:
+            self.line("emptied", actor, life=slot["life"])
+        self.drop(actor)
+
+    def do_set_alarm(self, actor, slot, due=None):
         self.serial += 1
         slot["token"] = (slot["life"], self.serial)
         slot["alarm_ok"] = False
-        self.say_alarm(actor, slot, slot["token"])
+        self.say_alarm(actor, slot, slot["token"], due)
 
-    def say_alarm(self, actor, slot, token):
+    def say_alarm(self, actor, slot, token, due):
         if self.actors.get(actor) is slot and slot["token"] == token and not slot["alarm_ok"]:
-            self.w.send(self.name, "placement", "alarm", self.name, actor, token)
-            self.after(self.w.limits["commit"], self.say_alarm, actor, slot, token)
+            self.w.send(self.name, "placement", "alarm", self.name, actor, token, self.alarm_time(due))
+            self.after(self.w.limits["commit"], self.say_alarm, actor, slot, token, due)
+
+    def alarm_time(self, due):
+        """The placement service has a clock of its own. So it is told how long from now, not a time on this machine's clock."""
+        return None if due is None else due - self.wall() if self.w.limits["alarm_in"] else due - WALL - self.w.now
 
     def on_alarm_ok(self, actor, token):
         slot = self.actors.get(actor)
@@ -530,6 +591,11 @@ class Server:
         else:
             self.w.answer(self.name, "unknown", conn, call)
 
+    def on_left(self, conn, actor, call):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.tell(actor, slot["id"], "left", conn=conn, call=call)
+
     def on_cancel(self, conn, actor, call):
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
@@ -561,7 +627,7 @@ class Server:
 
 
 class World:
-    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement):
+    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server):
         self.rng, self.seed, self.decisions = random.Random(seed), seed, decisions
         self.limits = dict(LIMITS, **(limits or {}))
         self.lost_reply, self.lost_message = lost_reply, lost_message
@@ -576,6 +642,7 @@ class World:
         self.moves, self.drain_times, self.ended_at, self.sent_at = [], {}, {}, {}
         self.build, self.images, self.forced = "b1", {"b1"}, set()
         self.vague, self.payload_kind, self.parents = vague, payloads, {}
+        self.server_class = server
         self.storage, self.placement = Storage(self), placement(self)
         for _ in range(servers):
             self.add_server()
@@ -727,14 +794,23 @@ class World:
         ask = self.asks.pop(conn, None)
         if ask:
             self.driver("heard", namespace=where(ask[0])[0], actor=where(ask[0])[1], call=call, attempt=conn[1], value_hash=value, fault=fault)
+            if fault == "busy" and ask[2] > 1:
+                self.at(self.rng.randint(100 * MS, 1500 * MS), self.ask_again, call, ask[0], ask[2] - 1, ask[1])
 
     def on_unknown(self, conn, call):
         ask = self.asks.pop(conn, None)
         if ask:
             actor, input, tries = ask
+            self.at(self.travel("callers", "placement"), self.hang_up, conn, actor, call)
             self.driver("gave_up", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1])
             if tries > 1:
                 self.at(self.rng.randint(100 * MS, 1500 * MS), self.ask_again, call, actor, tries - 1, input)
+
+    def hang_up(self, conn, actor, call):
+        """A closed connection is noticed by whoever holds the other end. This is not a message that can be lost."""
+        for s in self.servers.values():
+            if actor in s.actors:
+                s.wake(s.on_left, (conn, actor, call))
 
     def ask_again(self, call, actor, tries, input):
         if not getattr(self, "quiet", False):
@@ -744,7 +820,7 @@ class World:
     def add_server(self):
         self.names += 1
         name = "s%d" % self.names
-        self.servers[name] = Server(self, name, self.build)
+        self.servers[name] = self.server_class(self, name, self.build)
         return name
 
     def stop(self, name):
@@ -831,6 +907,12 @@ class World:
                 self.keeping.add(name)
             if length is not None:
                 self.at(length, self.unsplit, pairs)
+
+    def jump(self, name, delta):
+        """Somebody sets the wall clock of this machine. Its running time goes on evenly."""
+        if name in self.servers:
+            self.driver("pause", server=name, fault="its clock jumps by %d s" % (delta // S))
+            self.servers[name].skew += delta
 
     def slow_link(self, name, extra, length):
         self.slow[name] = extra

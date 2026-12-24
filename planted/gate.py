@@ -19,7 +19,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing", "engine")
+SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing", "engine", "resting", "clocks")
 
 
 def run_copy(edits, args, script="run.py"):
@@ -52,6 +52,10 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
         found = code == 1 and text.startswith("BAD " + p["breaks"])
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
+    if p["scenario"] == "scale":
+        code, text = run_copy(p["edits"], [p["breaks"]], "scale.py")
+        found = code == 1 and "BROKEN" in text
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1] if text else "")
     code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)

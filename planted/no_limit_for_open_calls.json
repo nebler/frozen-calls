@@ -1,0 +1,16 @@
+{
+ "what": "An actor accepts however many calls come.",
+ "scenario": "scale",
+ "breaks": "busy",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        return mine + len(coming) >= self.most * (2 if parent else 1)"
+   ],
+   "new": [
+    "        return False"
+   ]
+  }
+ ]
+}

@@ -9,7 +9,7 @@ actions = on(actor, event, fields)
 
 - **Pure.** No input, output, clock, randomness or shared state. The same calls give the same actions.
 - **One at a time.** `on` is never called for the same actor from two threads, nor again before the server has taken over the actions of the last call. The server carries them out **in order**.
-- **The end.** `gone`, `empty` and `reopen` are always the last action. After one of them the object gets no more events. It may also simply stop getting events, when the process ends.
+- **The end.** `gone`, `empty`, `asleep` and `reopen` are always the last action. After one of them the object gets no more events. It may also simply stop getting events, when the process ends.
 - **Numbers** are signed 64-bit integers. **Call numbers, inputs, values, connections and payloads are opaque**: compared or passed on, never read.
 - **The payload** is the saved computation: a memory image of some KB, or a small frame of some ten bytes made by the compiler. The decisions get a handle and give it back. Nothing here depends on which it is.
 
@@ -51,6 +51,8 @@ actions = on(actor, event, fields)
 | `image_back` | `call` | The missing image is here now |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
 | `cut` | | That time is over |
+| `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Without this event the actor never sleeps |
+| `rest` | `now` | Nothing has happened for this actor for a while. `now`: wall time. May be sent at any time, or never |
 
 Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
 
@@ -63,7 +65,7 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `commit` | `ticket`, `change` | Send one transaction, see below. At most one is on its way for each actor |
 | `run` | `call`, `run`, `row` | Restore the payload (or start from the input), hand in `reply` if there is one, compute until the next request |
 | `kill` | `call`, `run` | Throw this computing away |
-| `reply` | `conn`, `call`, `value`, `fault` | Send the outcome. Faults of the table itself: `conflict` (other input), `refused` (a copy does not have this call), `gone` (forgotten) |
+| `reply` | `conn`, `call`, `value`, `fault` | Send the outcome. Faults of the table itself: `conflict` (other input), `refused` (a copy does not have this call), `gone` (forgotten), `busy` (too many open calls, nothing was saved: ask again later) |
 | `unknown` | `conn`, `call` | Say "unknown, ask again with this number". Never a failure |
 | `wake_at` | `call`, `due`, `step` | Send `due` at that wall time, not earlier |
 | `forget_at` | `call` | Send `forget` when an outcome has been kept long enough |
@@ -72,6 +74,8 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `thanks` | `child`, `to` | Tell the other actor, once. If it is lost, the answer is kept longer than needed |
 | `refuse_row` | `call` | Report a damaged row, once in each life. A `commit` that ends the call with the fault `damaged` follows |
 | `set_alarm` | | Store the wake-up outside the actor, repeat until it is stored, then send `alarm_set` |
+| `alarm_at` | `due` | Like `set_alarm`, but the actor is needed only from this wall time on. The newest of both messages counts, whatever arrives later |
+| `asleep` | | The alarm is stored and nothing is to be done. Give the actor back. Always the last action |
 | `drop_alarm` | | Delete it, if it is still the one of the last `set_alarm` |
 | `cut_at` | `limit` | Send `cut` after that time |
 | `reopen` | | Run the start transaction again, but only if this life is still the newest. Then a new object |
@@ -99,12 +103,14 @@ In one transaction: (1) the life is still the newest, (2) for `accepted` there i
 The decisions are only right if the server around them does this. For points 1 to 6 a planted mistake turns the simulator or a model red.
 
 1. **The start transaction** refuses a placement number older than the last one, raises the life, and reads the rows. If the actor is placed here again under a newer number, forget the old object and start a new life.
-2. **The wake-up** lives outside the actor's database, survives its own firing, and **has a place of its own that no schedule of the application can overwrite**.
+2. **The wake-up** lives outside the actor's database, stays until a server that was started by it has set a new one, and **has a place of its own that no schedule of the application can overwrite**.
 3. **A watchdog**: when the working thread hangs, the thread that reports to the cluster ends the process. Otherwise the cluster keeps the actor there, or puts it back there.
 4. **Images**: continue a call only in the image of its build and only if the payload's format is known here. Otherwise `runnable` is false. Then the call is listed and the alarm stays.
 5. **Deleting an image** needs both: no machine of that build is left, and every actor has closed the build in a transaction that found no open call for it. A build name is never used twice.
-6. **Elapsed time** of a call is saved with each commit and never falls.
-7. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+6. **Time.** Every wall time (`due`, `began`, `now`) is the time of the placement service, not of this machine: ask for it with each report, take the middle between asking and hearing, and add the machine's own running time. Start no actor before the first answer. With clocks of their own that are ten minutes apart, machines cut waits short by up to a minute or make them many minutes longer. An alarm is given as "in 60 s", not as a time. Whether Rivet offers its time to a server is open.
+7. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
+8. **Elapsed time** of a call is saved with each commit and never falls.
+9. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
 
 ## Plugging in a program
 

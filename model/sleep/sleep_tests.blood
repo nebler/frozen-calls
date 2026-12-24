@@ -1,0 +1,177 @@
+/// An actor whose calls all wait gives its server back and is started again by the engine's alarm at the earliest due time.
+/// Two calls, due at time 1 and 2. Every order of: asks, time, resting, waking, stops, and alarm messages that come late.
+/// The engine keeps one alarm: 0 = always awake, 1 or 2 = start the actor at that time, NONE = nobody will start it.
+namespace sleep.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, LatestDue, AcceptsWhileResting, OldAlarmWins, NoAlarm, GoneAfterRinging, RestsUnasked }
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Call { Absent, Waiting, Done }
+/// Starting: the "keep me awake" message of this life is not confirmed. Resting: the message with the next due time is not confirmed.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Server { Off, Starting, Awake, Resting }
+/// An alarm message: from which life, the how manieth of that life, and the time.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Alarm { priv life: u8, priv nr: u8, priv time: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv now: u8, priv one: Call, priv two: Call, priv life: u8, priv nr: u8, priv server: Server,
+    /// The engine: does it think that a server has the actor, and its alarm.
+    priv held: bool, priv alarm: Alarm,
+    /// Messages on their way, and whether the newest has arrived.
+    priv m1: Option<Alarm>, priv m2: Option<Alarm>, priv confirmed: bool,
+    priv asks: u8, priv stops: u8, priv rests: u8,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Act { Tick, Ask, Start, Accept { one: bool }, Deliver { first: bool }, Confirmed, Run { one: bool }, Rest, WakeUp, Finish, Stop, Notice, End }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Accepted, Done }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Actor { priv bug: Bug }
+
+priv const NONE: u8 = 9
+priv fn waiting(c: Call) -> bool { c is .Waiting }
+priv fn earliest(s: State) -> u8 { if waiting(s.one) { 1 } else if waiting(s.two) { 2 } else { NONE } }
+priv fn latest(s: State) -> u8 { if waiting(s.two) { 2 } else if waiting(s.one) { 1 } else { NONE } }
+
+/// Sends the next alarm message of this life. There is room for two on their way.
+priv fn tell(s: State, time: u8) -> Option<State> {
+    let n = s
+    n.nr += 1
+    let a = Alarm { life: s.life, nr: n.nr, time: time }
+    if s.m1 is .None { n.m1 = .Some(a) } else if s.m2 is .None { n.m2 = .Some(a) } else { return .None }
+    n.confirmed = false
+    .Some(n)
+}
+priv fn newer(a: Alarm, b: Alarm) -> bool { a.life > b.life || (a.life == b.life && a.nr > b.nr) }
+
+priv fn next(m: Actor, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Tick => { if s.now == 3 { return .None }; n.now += 1 },
+        // Somebody asks a sleeping actor. The engine starts it, alarm or not.
+        .Ask => { if s.asks == 0 || s.held { return .None }; n.asks -= 1; return start(m, n) },
+        .Start => {
+            if s.held || s.alarm.time > s.now { return .None }
+            if m.bug is .GoneAfterRinging && s.alarm.time != 0 { n.alarm.time = NONE }
+            return start(m, n)
+        },
+        .Confirmed => {
+            // The reply to the newest message. A resting server is gone from here, and the engine may start the actor elsewhere.
+            if s.confirmed || s.alarm.life != s.life || s.alarm.nr != s.nr { return .None }
+            n.confirmed = true
+            match s.server {
+                .Starting => { n.server = .Awake },
+                .Resting => { n.server = .Off; n.held = false },
+                _ => { return .None },
+            }
+        },
+        .Accept { one } => {
+            let may = s.server is .Awake || (m.bug is .AcceptsWhileResting && s.server is .Resting)
+            if !may || !((if one { s.one } else { s.two }) is .Absent) || s.now >= (if one { 1 } else { 2 }) { return .None }
+            if one { n.one = .Waiting } else { n.two = .Waiting }
+        },
+        .Run { one } => {
+            if !(s.server is .Awake) || !waiting(if one { s.one } else { s.two }) || s.now < (if one { 1 } else { 2 }) { return .None }
+            if one { n.one = .Done } else { n.two = .Done }
+        },
+        .Rest => {
+            if !(s.server is .Awake) || s.rests == 0 || earliest(s) == NONE || earliest(s) <= s.now { return .None }
+            n.rests -= 1
+            n.server = .Resting
+            if m.bug is .RestsUnasked { n.server = .Off; n.held = false; n.alarm = Alarm { life: s.life, nr: s.nr, time: NONE }; return .Some(n) }
+            return tell(n, if m.bug is .LatestDue { latest(s) } else if m.bug is .NoAlarm { NONE } else { earliest(s) })
+        },
+        // An ask reaches a server that is about to rest: first awake again, then anything else.
+        .WakeUp => {
+            if !(s.server is .Resting) || s.asks == 0 { return .None }
+            n.asks -= 1
+            n.server = .Starting
+            return tell(n, 0)
+        },
+        .Deliver { first } => {
+            match if first { s.m1 } else { s.m2 } {
+                .Some(a) => {
+                    if first { n.m1 = .None } else { n.m2 = .None }
+                    if newer(a, s.alarm) || m.bug is .OldAlarmWins { n.alarm = a }
+                },
+                .None => { return .None },
+            }
+        },
+        // Nothing is open any more: the actor may be forgotten by the engine.
+        .Finish => {
+            if !(s.server is .Awake) || earliest(s) != NONE || s.asks > 0 || (s.one is .Absent && s.two is .Absent) { return .None }
+            n.server = .Off
+            n.held = false
+            n.alarm = Alarm { life: s.life, nr: s.nr, time: NONE }
+        },
+        .Stop => { if s.stops == 0 || s.server is .Off { return .None }; n.stops -= 1; n.server = .Off },
+        .Notice => { if !s.held || !(s.server is .Off) { return .None }; n.held = false },
+        .End => {},
+    }
+    .Some(n)
+}
+priv fn start(_m: Actor, s: State) -> Option<State> {
+    let n = s
+    n.held = true
+    n.life += 1
+    n.nr = 0
+    n.server = .Starting
+    tell(n, 0)
+}
+priv fn all(m: Actor, s: State, mut out: Vec<Act>) {
+    for a in [Act.Tick, .Ask, .Start, .Accept { one: true }, .Accept { one: false }, .Deliver { first: true }, .Deliver { first: false }, .Confirmed,
+              .Run { one: true }, .Run { one: false }, .Rest, .WakeUp, .Finish, .Stop, .Notice] {
+        if next(m, s, a) is .Some(_) { out.push(a) }
+    }
+    if out.len() == 0 { out.push(.End) }
+}
+
+impl verify.Model<State, Act> for Actor {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State { now: 0, one: .Absent, two: .Absent, life: 0, nr: 0, server: .Off, held: false, alarm: Alarm { life: 0, nr: 0, time: NONE },
+            m1: .None, m2: .None, confirmed: false, asks: 3, stops: 2, rests: 3 })
+    }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        // The one rule: whatever happens next, the engine starts the actor no later than its earliest saved call is due.
+        if earliest(s) != NONE && s.alarm.time > earliest(s) {
+            broken.push(verify.FailureId.invariant("sleep", verify.FailureKind.Custom("the alarm is later than a saved call")))
+        }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Actor {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p { .Accepted => earliest(s) != NONE, .Done => earliest(s) == NONE }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { match a { .Stop | .Ask | .WakeUp | .Rest | .Accept { one: _ } | .End => .None, _ => .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Accepted, response: .Done })
+        fair.push(.Weak { law: .Go })
+    }
+}
+
+test "proof: a sleeping actor is woken no later than its earliest call, and every accepted call ends" {
+    let sp = verify.spec<Actor, State, Act>(Actor { bug: .None })
+    let space = sp.try_explore(.{ name: "sleep", deadlock: true, max_states: .Some(5_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "proved: $states states, $edges steps, longest story $depth", _ => "not proved" })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: "sleep" }).assert_proved()
+}
+
+priv fn planted(b: Bug, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Actor, State, Act>(Actor { bug: b }).try_explore(.{ name: "sleep", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail after ${steps.len()} steps", _ => "$name: other" })
+    v.assert_violated()
+}
+test "planted: LatestDue" { planted(.LatestDue, "LatestDue") }
+test "planted: AcceptsWhileResting" { planted(.AcceptsWhileResting, "AcceptsWhileResting") }
+test "planted: OldAlarmWins" { planted(.OldAlarmWins, "OldAlarmWins") }
+test "planted: NoAlarm" { planted(.NoAlarm, "NoAlarm") }
+test "planted: GoneAfterRinging" { planted(.GoneAfterRinging, "GoneAfterRinging") }
+test "planted: RestsUnasked" { planted(.RestsUnasked, "RestsUnasked") }

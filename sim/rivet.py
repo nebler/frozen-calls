@@ -23,7 +23,7 @@ class Rivet(Placement):
     def __init__(self, world):
         super().__init__(world)
         self.needs_start = True
-        self.gone_at, self.slept, self.wakes, self.asks = {}, {}, {}, {}
+        self.gone_at, self.slept, self.wakes, self.asks, self.newest = {}, {}, {}, {}, {}
 
     def tick(self):
         now, t = self.w.now, self.w.limits
@@ -93,8 +93,8 @@ class Rivet(Placement):
         self.w.send("placement", name, "start", actor, self.gen)
         return True
 
-    def on_beat(self, server, leaving):
-        super().on_beat(server, leaving)
+    def on_beat(self, server, leaving, asked=None):
+        super().on_beat(server, leaving, asked)
         self.gone_at.pop(server, None)
 
     def on_started(self, server, actor, gen):
@@ -118,8 +118,10 @@ class Rivet(Placement):
             self.wakes[actor] = (due, token)
 
     # The reference's alarm: a repeating job, confirmed when the engine knows it.
-    def on_alarm(self, server, actor, token):
-        self.wakes[actor] = (self.w.now + self.w.limits["every"], token)
+    def on_alarm(self, server, actor, token, due=None):
+        if token > self.newest.get(actor, (0, 0)):
+            self.newest[actor] = token
+            self.wakes[actor] = (self.w.now + self.w.limits["every"] if due is None else self.w.now + due, token)
         self.w.send("placement", server, "alarm_ok", actor, token)
 
     def on_drop_alarm(self, server, actor, token):

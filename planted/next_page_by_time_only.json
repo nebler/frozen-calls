@@ -1,0 +1,16 @@
+{
+ "what": "The next page of due calls begins after the last time, so calls with the same time are skipped.",
+ "scenario": "scale",
+ "breaks": "query",
+ "edits": [
+  {
+   "file": "sim/scale.py",
+   "old": [
+    "def pages(rows=10_000, page=64, cursor=\"due, call\"):"
+   ],
+   "new": [
+    "def pages(rows=10_000, page=64, cursor=\"due\"):"
+   ]
+  }
+ ]
+}

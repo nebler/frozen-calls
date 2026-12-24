@@ -386,6 +386,8 @@ class Judge:
                 if x["event"] == "emptied":
                     self.v.checked["A15"] += 1
                     empty.setdefault(where, x)
+                elif x["event"] == "woke":
+                    empty.pop(where, None)  # it was started here again, for example after sleeping
                 elif where in empty:
                     self.bad("A15", x.get("call"), "%s said it is empty of %s and still acts" % (name, x["actor"]), empty[where], x)
                     break
@@ -425,6 +427,9 @@ class Judge:
             m.add("a planned move")
         if any("stopped_ns" in t and t["stopped_ns"] < t.get("empty_ns", float("inf")) for t in self.moves):
             m.add("a machine gone before its drain ended")
+        told = {x.get("server") for x in self.driver if x["event"] == "drain"}
+        if any(x["event"] == "emptied" and name not in told for name, rows in self.servers.items() for x in rows):
+            m.add("an actor slept")
         steps = {(w, owner_of_step(x), x["step"], x["life"]) for w, r in self.journal.items() for x in r if x["event"] != "woke"}
         for name, rows in self.servers.items():
             open_ends, unfinished = set(), set()
