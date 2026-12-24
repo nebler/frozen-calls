@@ -310,8 +310,8 @@ class Judge:
     def A11(self):
         for (ns, actor, call), rows in self.calls.items():
             for a, b in zip(rows, rows[1:]):
-                if a["event"] != "waiting":
-                    continue
+                if a["event"] != "waiting" or "due_ns" not in a:
+                    continue  # a writer that does not know the time: not counted as checked
                 self.v.checked["A11"] += 1
                 # The next commit and the server's own `due` lines, each on the clock of the server that wrote it.
                 for x in ([b] if b.get("fault") not in ("cancelled", "damaged") else []) + self.dues.get((ns, actor, call, a["step"]), []):

@@ -36,6 +36,8 @@ A proof here means: all reachable states of a **small** setting were visited. It
 7. The wake-up needs a place of its own. If the application's schedule can replace it, one stop after that schedule leaves the call asleep.
 8. An error that does not say whether the commit happened is treated as a doubtful commit, also when it was a refusal. Until the machine has opened the actor again under a new life, it takes no request and runs nothing.
 
+9. A start can happen twice: its reply is slow, the machine repeats it, and the first reply makes it act under a life that its own second start has ended. It is shut out like any other old owner and starts again. Found by replaying simulated histories; now in the model.
+
 **Moving on purpose (drain).** The machine takes no new call and loads none. A waiting call is already in its row, so it can go at once. A computing call goes at its next save, or is cut back to its last one. The machine says "empty" when it holds no call and has given up on or heard about every commit. Only then may another machine start the actor.
 - *How long?* For each running call at most one save or one cut, then the report. In time: the limit before a cut, plus the limit for a commit reply, plus the report. Without a cut there is no limit.
 - *What does the caller see?* "Moving, ask again with this number", never "failed".
@@ -63,3 +65,18 @@ A proof here means: all reachable states of a **small** setting were visited. It
 Nothing else depends on whether a saved call is a memory image or a frame made by the compiler. In all other models the payload does not occur.
 
 The deploy model has one actor. With many, the question in rule 2 must be asked of each. Database changes between builds are not modelled.
+
+## Replaying recorded histories (C12)
+
+`model/replay/replay.py FOLDER...` asks of each recorded call: is this a path that the handover model allows? The program puts a search behind the **unchanged source** of `model/handover`. The journal and each server keep their own order of lines; nothing is assumed between them. With `--planted` it also swaps every pair of neighbouring events in up to 300 allowed calls, and each result must be refused.
+
+Ran on 24 December 2026 with Blood 0.0.19:
+
+| Histories | Calls | Allowed | Swaps refused |
+|---|---|---|---|
+| Real `runner/server.c`, stopped at many moments (`history/real`), 214 stories | 462 | 323; **all 462** with `--deviation answers-first` | 5,814 of 5,814 |
+| Simulator, 9 scenarios with 3 seeds each | 1,478 | 1,478 | 7,338 of 7,338 |
+
+- **One difference between today's server and the model:** the server answers the caller before the end of the call is committed. `answers-first` permits exactly this. When outcomes are recorded first, the option must no longer be needed.
+- Left out, and counted by the program: calls that were cancelled, whose row was damaged, or for which three servers acted at once. The model has no words for them.
+- The replay found rule 9 of the handover, and a mistake in the simulator's own way of damaging a row.

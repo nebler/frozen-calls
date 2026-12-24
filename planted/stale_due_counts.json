@@ -11,16 +11,6 @@
    "new": [
     "        if row and row[\"step\"] != step and row[\"state\"] != \"asking\":"
    ]
-  },
-  {
-   "file": "sim/cluster.py",
-   "old": [
-    "        self.after(max(0, due - self.wall()), self.due, actor, slot, call, step)"
-   ],
-   "new": [
-    "        self.after(max(0, due - self.wall()), self.due, actor, slot, call, step)",
-    "        self.after(max(0, due - self.wall()) + 300 * MS, self.due, actor, slot, call, step)"
-   ]
   }
  ]
 }

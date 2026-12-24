@@ -11,7 +11,7 @@ ulimit -c 0
 if [ "${1:-}" = --part ]; then
     # Parts have stores of their own, so that they do not wait for each other.
     m=${2%%:*} kind=${2#*:}
-if [ "$kind" = "$m" ]; then set --; else set -- -k "$kind"; fi
+    if [ "$kind" = "$m" ]; then set --; else set -- -k "$kind"; fi
     exec /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
         blood --db ".blood/$m-${kind// /_}" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
 fi
@@ -24,7 +24,7 @@ fi
 echo "blood: $(blood --version)"
 # The slow parts come first, so that two of them run side by side.
 [ $# -gt 0 ] || set -- "handover:only our life" "handover:only the storage" "handover:short notice" handover:planted \
-    table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:a machine that hangs" first:proof first:planted \
+    table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:reply is lost" "handover:a machine that hangs" first:proof first:planted \
     between:proof between:planted deploy:proof deploy:planted
 mkdir -p .blood
 printf '%s\n' "$@" | xargs -P "${JOBS:-2}" -I{} bash -c '

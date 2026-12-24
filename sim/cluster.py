@@ -109,7 +109,7 @@ class Storage:
                            parent_call=c.get("parent"), elapsed_ns=0)
             if kind == "accepted":
                 return "committed"
-        if c["step"] != row["step"] + 1 or (row["state"] == "damaged" and (kind != "ended" or not c.get("fault"))):
+        if c["step"] != row["step"] + 1 or (row["state"] == "damaged" and c.get("fault") != "damaged"):
             return "fenced"
         apply(row, c, c.get("due"))
         row["elapsed"] = c.get("elapsed", row["elapsed"])
@@ -754,7 +754,6 @@ class World:
                     self.stop(name)
                     self.add_server()
             row["state"] = "damaged"
-            self.storage.actor(actor)["life"] += 1  # a commit on its way must not repair it
             self.driver("damaged", namespace=where(actor)[0], actor=where(actor)[1], call=call)
 
     def fork(self, actor, copy_name):

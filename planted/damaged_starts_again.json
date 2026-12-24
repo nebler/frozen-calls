@@ -18,7 +18,7 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "or (row[\"state\"] == \"damaged\" and (kind != \"ended\" or not c.get(\"fault\"))):"
+    "or (row[\"state\"] == \"damaged\" and c.get(\"fault\") != \"damaged\"):"
    ],
    "new": [
     "and row[\"state\"] != \"damaged\":"
