@@ -2,7 +2,8 @@
 //   LAB_LOG=file        one line of JSON per event          LAB_SERVER=name   this process in the history
 //   LAB_RUN=id
 //   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
-//       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply
+//       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply |
+//              armed (Rivet confirmed a schedule or cron job)
 //       how    stop (SIGSTOP, everything stands still) | kill (SIGKILL) |
 //              stuck (only the server's own thread waits until the file LAB_GO exists; Rivet's threads go on)
 //   LAB_WAKE=how:ms     what is left behind at each save so that the actor is woken later:
@@ -292,7 +293,11 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
             pass = 1;
         }
     } else if (o->what == W_SQL) rows(rt, o, c);
-    else if (o->what == W_ARM && c->status) say("arm_failed", o->a, 0, "%s", why(c->status, c->error));
+    else if (o->what == W_ARM) {
+        say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "%s", why(c->status, c->error));
+        struct call none = {0};
+        reach("armed", o->a, &none);
+    }
     else if (o->what == W_READ) say("probe_read", o->a, 0, "\"submitted\":true,%s", why(c->status, c->error));
     else if (o->what == W_POKE) say("probe_write", o->a, 0, "\"submitted\":true,%s", why(c->status, c->error));
     for (struct own **p = &owns; *p; p = &(*p)->next) if (*p == o) { *p = o->next; break; }

@@ -1,6 +1,7 @@
 # The lab: the runner on Rivet's real engine, with faults on purpose
 
 ```sh
+lab/all.sh                                    # build and run every scenario, about three minutes; or do it in two steps:
 lab/build.sh                                  # build/lab/server; needs the kit and the images (./setup.sh and ./build.sh)
 python3 tests/real/run.py                     # every scenario, side by side
 python3 tests/real/run.py owner-paused        # one scenario
@@ -15,7 +16,7 @@ python3 lab/check.py --planted build/lab/runs/RUN/owner-paused.jsonl   # can the
 |---|---|
 | `shim.c`, `shim.h` | sit between `runner/server.c`, which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
 | `lab.py` | engine, servers, callers, faults and the history file |
-| `check.py` | the judge, with ten planted mistakes |
+| `check.py` | the judge, with planted mistakes |
 | `show.py` | prints a history |
 | `../tests/real/run.py` | the scenarios, a few lines each |
 

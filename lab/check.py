@@ -2,13 +2,14 @@
 """Judges histories against the assertions of docs/contract.md that today's runner can be judged by: A1, A3, A4, A5, A7, A9, R2.
 
 usage: check.py HISTORY.jsonl...            prints pass, broken or "does not count" for each, and exits with 1 unless all pass
-       check.py --planted HISTORY.jsonl     damages a passing history in ten ways and demands that each is noticed
+       check.py --planted HISTORY.jsonl     damages a passing history in ten or eleven ways and demands that each is noticed
 Not judged, because the runner has no call numbers and records no outcomes yet: A2, A6, A8, A10 to A14.
 """
 import collections, copy, json, sys
 
 # What must have happened, or the run proves nothing. (event, field=value...)
 REACHED = {
+    "awake": [("saved", dict(server="A")), ("watch_over", {})],
     "wake": [("fault", {}), ("saved", dict(server="A")), ("watch_over", {})],
     "owner-paused": [("fault", dict(fault="stop", point=True)), ("released", dict(server="A"))],
     "owner-stuck": [("fault", dict(fault="stuck")), ("released", dict(server="A"))],
@@ -80,9 +81,11 @@ def judge(L):
     # A1: finished before anybody visited
     over = next((l for l in L if l["event"] == "watch_over"), None)
     if over:
-        rows = {l["row"] for l in L if l["event"] == "saved" and l["mono_ns"] < over["mono_ns"] and l["call"] != "visit"}
-        ended_rows = {l["row"] for l in L if l["event"] == "ended" and l["mono_ns"] < over["mono_ns"]}
-        left = [r for r in rows if r not in ended_rows]
+        # An order is finished by its second commit. Only the journal proves it: a server says "ended" even when its database
+        # is closed, and one that is killed right after a commit cannot say "saved".
+        J = [l for l in L if l["event"] == "commit" and l["call"] not in ("visit", "probe") and l["at_ms"] * 1e6 < over["wall_ns"]]
+        rows = collections.Counter(l["row"] for l in J)
+        left = [r for r, n in rows.items() if n < 2]
         if not rows: void.append("never reached: a saved call")
         if left: bad.append(f"A1: {len(left)} of {len(rows)} saved calls did not finish" + ("" if over["visited"] == "same" else " without a visit"))
     return bad, void
@@ -114,8 +117,9 @@ def planted(L):
     def lie(D): D.append(dict(find(D, "sent"), event="heard", ok=True, value={"text": "", "asked": 99}))
     def forgot(D): j = find(D, "commit", step=2); D.append(dict(find(D, "saved"), row=j["row"], life="B/0/9"))
     def silent(D): D[:] = [l for l in D if not (l["event"] in ("released", "ended", "watch_over"))]
+    def only_ended(D): find(D, "commit", step=2)["at_ms"] = find(D, "watch_over")["wall_ns"] // 10**6 + 5
     ok = True
-    for f in (drop_commit, twice, lost_write, wrong_memory, stale_write, old_life, left, lie, forgot, silent):
+    for f in ((only_ended,) if has(L, "watch_over", {}) else ()) + (drop_commit, twice, lost_write, wrong_memory, stale_write, old_life, left, lie, forgot, silent):
         D = copy.deepcopy(L); f(D); bad, void = judge(D)
         ok &= bool(bad or void)
         print(f"  planted {f.__name__:13} {'noticed: ' + (bad + void)[0] if bad or void else 'NOT NOTICED'}")
