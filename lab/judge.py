@@ -43,6 +43,11 @@ def only_here(raw):
         k = json.loads(l["key"])[0][len(raw[0]["run"]) + 1:] if l.get("writer") == "server" and l["key"] else None
         if l["event"] in ("saved", "waiting", "ended") and k in asked and (k, l["life"]) not in there and l["life"] not in told:
             told.add(l["life"]); bad.append(("L4", l["call"], f"{k}: Rivet confirmed that this was {l['event']}, and the whole life of the actor is gone", []))
+    # a second end, seen by the servers themselves: this does not rest on the lab's journal, which could hide or invent one
+    ends = collections.defaultdict(set)
+    for l in raw:
+        if l["event"] == "ended" and l.get("writer") == "server" and l["row"] != "0": ends[l["key"], l["row"]].add(l["life"])
+    bad += [("L5", None, f"{k} row {r}: Rivet confirmed its end in {len(v)} lives: {', '.join(sorted(v))}", []) for (k, r), v in ends.items() if len(v) > 1]
     # the repeating job must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:
@@ -65,7 +70,9 @@ def verdict(path):
 
 
 def split(v, strict=()):
-    gap = lambda b: (b[0], b[2]) in KNOWN and b[0] not in strict and not any(l.get("fault") for l in b[3])
+    """A gap is known only for a call that succeeded and has one end. A call with two ends keeps every complaint."""
+    twice = {b[1] for b in v.broken if b[2] in ("two outcomes", "the same number was accepted twice")}
+    gap = lambda b: (b[0], b[2]) in KNOWN and b[0] not in strict and b[1] not in twice and not any(l.get("fault") for l in b[3])
     return [b for b in v.broken if not gap(b)], collections.Counter(KNOWN[b[0], b[2]] for b in v.broken if gap(b))
 
 

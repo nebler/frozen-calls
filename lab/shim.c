@@ -233,7 +233,8 @@ static void tables(RT *rt, struct own *o) {
     else rk_sql_execute(rt, n->tx, S(q[0]), 0, 0, n->reply, 0);
 }
 #define LIFE "(SELECT life FROM _journal WHERE event = 'woke' AND server = ?2)"
-// The end of a call: the journal's line, whose trigger deletes the row. The server may try again, so a second one adds nothing.
+// The end of a call: the journal's line, whose trigger deletes the row. The same life may try the same end again, and that adds nothing.
+// An end in another life, or another end, is a second line: A2 has to see it.
 static void the_end(uint64_t ctx, rk_sql_value id, uint64_t k, rk_sql_statement *s) {
     static char was[400];
     static rk_sql_value w[4];
@@ -246,7 +247,7 @@ static void the_end(uint64_t ctx, rk_sql_value id, uint64_t k, rk_sql_statement 
     w[0] = id, w[1] = T(o->a->life), w[2] = T(was), w[3] = I(wall_ns());
     *s = (rk_sql_statement){S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'ended', call, number, "
         "(SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 FROM _journal WHERE call = ?1 AND NOT EXISTS "
-        "(SELECT 1 FROM _journal WHERE call = ?1 AND event = 'ended') LIMIT 1 RETURNING step"), w, 4};
+        "(SELECT 1 FROM _journal WHERE call = ?1 AND event = 'ended' AND server = ?2 AND value = ?3) LIMIT 1 RETURNING step"), w, 4};
 }
 // A call that failed after a save: the server keeps the reason and deletes the row, in one transaction.
 enum rk_status lab_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t n, uint64_t k, ER **e) {
