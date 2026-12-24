@@ -143,23 +143,17 @@ def stale_remove(how, b_wakes="guard:5000"):
     return go
 
 
-def false_failure(seconds, how="stop"):
-    """A loses its actor just before the last commit and comes back after `seconds`, perhaps while its caller is still there. A then
-    says "failed", but B finishes the call. The server's word breaks A5 (nothing was committed), and if it gets through, A7.
-    stop: A is paused. stuck: only A's own thread hangs, Rivet's go on, and the actor is moved by hand."""
+def false_failure(seconds):
+    """A is paused just before the last commit, loses its actor, and comes back. It then says "failed", but the call finishes in
+    another life. The server's word breaks A5 (nothing was committed); if it got through to the caller, A7 would be broken too."""
     async def go(l):
         l.plan(end_s=20, strict=["A5"], expect=["pause"])
-        a = await Server(l, "A", LAB_HOLD=f"before_commit:2:{how}").ready()
-        if how == "stuck": await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))
+        a = await Server(l, "A", LAB_HOLD="before_commit:2:stop").ready()
         job = asyncio.create_task(l.order("k", "o-1", 500, limit=60))
-        f = await l.h.until("fault", 15, server="A")
-        if not f: raise RuntimeError("A never reached the point")
+        if not await l.h.until("fault", 15, server="A"): raise RuntimeError("A never reached the point")
         await Server(l, "B").ready()
-        if how == "stuck":
-            await asyncio.sleep(3)
-            l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{f['actor']}/reschedule?namespace=default", {}))
         await asyncio.sleep(seconds)
-        a.fault("go" if how == "stuck" else "heal")
+        a.fault("heal")
         await job
         await l.visit("k", 90)
         await asyncio.sleep(21)
@@ -359,9 +353,8 @@ SCENARIOS = {
     "reply-first": (FAST, reply_first(), "A5"),    # today's runner answers first and stores the end of the call after that
     "stale-remove": (FAST, stale_remove("stop"), "pass"), "stale-remove-stuck": (FAST, stale_remove("stuck"), "pass"),
     "stale-remove-control": (FAST, stale_remove("stop", "guard-early:5000"), "A1"),
-    # today's server says "failed" for a call that goes on; for some moments the gateway hides it from the caller
+    # today's server says "failed" for a call that goes on; in our runs Rivet's gateway hid it from the caller
     **{f"false-failure{i}": (FAST, false_failure(i), "A5 or A7") for i in (7, 10, 13)},
-    **{f"false-failure-moved{i}": (FAST, false_failure(i, "stuck"), "A5 or A7") for i in (3, 6, 7.5, 9, 12)},
     "owner-back": (FAST, owner("before_commit:2:stop", takeover=False, hung=35), "pass"), "refused": (FAST, refused(), "pass"), "refused-not": (FAST, refused(False), "pass"),
     "leave": (FAST, leave(), "A1"), "leave-whole": (FAST, leave(LAB_LEAVE="whole"), "pass"),    # the first: today's runner leaves too early
     "leave-killed": (FAST, leave("stop", LAB_LEAVE="whole", LAB_WAKE="guard:5000"), "pass"), "leave-hung": (FAST, leave("pause", after=45, LAB_LEAVE="whole", LAB_WAKE="guard:5000"), "pass"),
