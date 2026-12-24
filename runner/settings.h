@@ -1,0 +1,16 @@
+// The limits, read once from the environment. Every one has a name that an operator can change.
+#pragma once
+#include "wall.h"
+struct settings {
+    u cpu_ns;      // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
+    u turn_ns;     // FROZEN_TURN_US: computing time before others get their turn
+    u max_wait_ns; // FROZEN_MAX_WAIT_MS: the longest single wait
+    u actor_calls; // FROZEN_ACTOR_CALLS: calls of one actor at the same time
+    u actor_bytes; // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
+    u wake_ms;     // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
+    u page;        // FROZEN_PAGE: saved calls that are read at once when an actor starts
+};
+enum { MOST_CPU_S = 3600 };
+#define MOST_CPU_NS (MOST_CPU_S * 1000000000ull) // no saved call can have used more
+extern struct settings set;
+void settings_read(void); // ends the program when a setting makes no sense

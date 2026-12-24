@@ -46,17 +46,32 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 
 ## Known problems
 
-Found in reviews on 2026-12-24 and not fixed yet.
+As of 2026-12-24, evening. The "Results" table above is older than these changes and has not been measured again.
 
-- **A saved call is not checked when it is loaded.** A damaged row, or one changed by the actor's own SQL, can make the server write outside the call's memory or stop. This breaks the isolation, so don't run code you don't trust.
-- **Anything larger than 64 KB is silently treated as empty**, for inputs and for database answers.
-- **A commit whose reply is lost is reported to the actor as a failed write**, although it happened. If a transaction cannot be started, a write can go through without the call's progress being saved.
-- **A call that fails on a bug after it has written something loses its saved state**, and nobody is told.
-- **A wait longer than one hour returns after one hour.**
-- **`tests/everypoint/run.py` can print failed cases and still exit with success.** Read its output, not its exit code.
-- **Moves between machines are at an early stage.** On 2026-12-24, 2,000 saved calls of a small counter program moved each way between a Mac (Apple's hypervisor) and a Linux ARM server (an ordinary process, see `runner/walls/`), and all continued with the right result (`tools/move/`). That was at the level of files and test programs. The real server with its database, and Rivet's engine, have not been moved yet.
-- **The Linux process wall in `runner/walls/process.c` is not locked down or reviewed.** It exists to test moves. Don't use it to isolate anything.
-- **On Rivet's real engine a saved call does not continue by itself after a restart.** It continues when its actor is visited, or when the actor left a repeating job behind (`tests/real/RESULTS.md`).
+**Fixed since the first review**, each with a test that failed before the fix (`tests/everypoint/`, `tools/server/`):
+
+- A saved call is checked strictly when it is loaded. A damaged one ends as a recorded failure; one of another build or actor is left alone.
+- Anything larger than 64 KB is refused with a named error.
+- After any commit error the call is dropped from memory and its row is read again.
+- A call that fails after a write ends as a recorded failure.
+- A wait longer than one hour is refused, not cut short.
+- The stop-at-every-moment test exits with failure when a case fails.
+- An actor with saved calls leaves a repeating job behind, so its calls continue after a restart with no visit.
+- The end of a call is stored before the caller is answered.
+
+**Still open**
+
+- **A caller who retries after a crash can make work happen twice**, and cannot fetch the answer afterwards. Call numbers and kept answers are being built.
+- **A saved call continues only on the same build of the program.**
+- **Saved calls have no checksum yet**, and an actor's own SQL can still reach the table they are stored in. Don't run code you don't trust.
+- **A server that is told to leave can strand calls** that were running. Calls that were saved and waiting move.
+- **The Linux process wall in `runner/walls/process.c` is not locked down or reviewed.** It exists to test moves between machines. Don't use it to isolate anything.
+
+**Moves between machines so far**, between a Mac (Apple's hypervisor) and a Linux ARM server (an ordinary process), in both directions:
+
+- Saved calls as files: 2,000 each way, all continued with the right result (`tools/move/`).
+- The server's database, stopped at every moment: 166 saved calls each way, none wrong (`tools/server/`).
+- Through Rivet's engine, with one server on each machine: in one run all 50 calls that were open when their server was stopped or paused continued on the other machine (`tools/pool/`). One run, on busy machines, with a short setting for how fast Rivet gives up on a lost server.
 
 ## Run it
 
