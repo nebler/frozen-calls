@@ -1,0 +1,218 @@
+// The second half of the generated program: model/replay/replay.py puts the source of model/handover in front of it.
+// A story is one call of one actor, as the three sources of its history saw it: the journal, and the servers in two places.
+// The search asks: is there an order of these lines, with steps of the model between them, that the model allows? Each source keeps
+// its own order. Nothing is assumed between sources, because the clocks of two machines are never compared.
+
+/// One line of a history. `life` and `place` are the values in the line; `at` is the call's place, END after its last commit.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Seen {
+    // Journal: a start of the actor (`heard`: did the server learn of it), a commit from a place.
+    Start { i: u8, life: u8, heard: bool }, Commit { life: u8, from: u8 },
+    // Server: it wakes, reads the row, sends an accept or a save, learns the result, answers, says "empty", is gone.
+    Woke { life: u8 }, Loaded { place: u8 }, Accepting, Saving { from: u8 }, Saved { from: u8 }, Refused, Unknown, Replied, Emptied, Gone,
+    // Only with the deviation "answers first": a reply that leaves before the end of the call is recorded.
+    Early,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv struct Node {
+    priv s: State, priv j: u8, priv p0: u8, priv p1: u8,
+    // What each server has written so far: the life it announced (0: none), and in it, whether it has read or made the row, and
+    // whether it knows that the call has ended.
+    priv life0: u8, priv life1: u8, priv read0: bool, priv read1: bool, priv end0: bool, priv end1: bool,
+}
+/// `life` 0: the line names none.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Line { priv e: Seen, priv life: u8 }
+priv struct Story { priv name: str, priv first: u8, priv life: u8, priv journal: Vec<Line>, priv zero: Vec<Line>, priv one: Vec<Line> }
+
+/// The model has two writes. Here a call has as many steps as in its history: its places are END - steps .. END. Budgets never run out,
+/// and what only an observer counts is cleared, so that equal situations are equal.
+priv fn norm(s: State, first: u8) -> State {
+    let n = s
+    if n.k == 0 { n.k = first }
+    for i in 0u8..2u8 {
+        let v = srv(n, i)
+        if v.k == (Mem.Run { place: 0 }) { v.k = Mem.Run { place: first } }
+        v.work = 0
+        n = put(n, i, v)
+    }
+    n.sends = 200; n.stops = 200; n.losses = 200; n.drains = 200; n.doubts = 200; n.hangs = 0; n.schedules = 0; n.ghosts = 200
+    n.k0 = 0; n.k1 = 0; n.w0 = 0; n.w = 0; n.top = 0; n.old_commit = false; n.overlap = false; n.caller = .Idle
+    n
+}
+priv fn same_row(a: State, b: State) -> bool { a.k == b.k && a.life == b.life }
+priv fn try_push(m: Move, from: Node, s: Option<State>, first: u8, j: u8, p0: u8, p1: u8, mut out: Vec<Node>) {
+    if s is .Some(v) {
+        let n = from
+        n.s = norm(v, first)
+        n.j += j
+        n.p0 += p0
+        n.p1 += p1
+        out.push(n)
+    }
+}
+
+priv const LEFT: u8 = 255
+priv fn note(mut n: Node, i: u8, life: u8, read: bool, ended: bool) {
+    if i == 0 { n.life0 = life; n.read0 = read; n.end0 = ended } else { n.life1 = life; n.read1 = read; n.end1 = ended }
+}
+priv fn journal_step(m: Move, n: Node, e: Seen, first: u8, mut out: Vec<Node>) {
+    match e {
+        .Start { i, life, heard } => {
+            if !heard {
+                let t = next(m, n.s, .LostStart)
+                if t is .Some(x) { if x.life == life { try_push(m, n, t, first, 1, 0, 0, mut out) } }
+                return
+            }
+            // The model starts an actor for a caller or for an alarm; here a caller is always there.
+            for act in [Act.Open { i }, .Raise { i }] {
+                let s = n.s
+                // A doubtful commit of another call of this actor is not in this story. It makes the machine open the actor again.
+                let v = srv(s, i)
+                if act is .Raise { .. } && v.session != 0 && idle(v) { v.doubtful = true; s = put(s, i, v) }
+                if next(m, s, act) is .Some(t) {
+                    if t.life != life { continue }
+                    try_push(m, n, .Some(t), first, 1, 0, 0, mut out)
+                }
+            }
+        },
+        .Commit { life, from } => {
+            if n.s.k != from || n.s.life != life { return }
+            for act in [Act.Apply { i: 0 }, .Apply { i: 1 }, .ApplyLate] {
+                if next(m, n.s, act) is .Some(t) { if t.k != n.s.k { try_push(m, n, .Some(t), first, 1, 0, 0, mut out) } }
+            }
+        },
+        _ => {},
+    }
+}
+priv fn server_step(m: Move, n: Node, i: u8, line: Line, first: u8, early: bool, mut out: Vec<Node>) {
+    let e = line.e
+    let s = n.s
+    let v = srv(s, i)
+    let (a, b) = if i == 0 { (1u8, 0u8) } else { (0u8, 1u8) }
+    let known = if i == 0 { n.life0 } else { n.life1 }
+    let has_read = if i == 0 { n.read0 } else { n.read1 }
+    let knows_end = if i == 0 { n.end0 } else { n.end1 }
+    // A server writes only under the life it announced last, and nothing after its end.
+    if !(e is .Woke { .. }) && known == 0 { return }
+    if !(e is .Woke { .. } | .Gone) && (known != line.life || known != v.life) { return }
+    // The reply leaves after the server has learned that the end is recorded.
+    if e is .Replied && !knows_end { return }
+    // Going on from a place that this life did not make itself needs the row to be read first.
+    if e is .Saving { .. } && !has_read { return }
+    let t: Option<State> = match e {
+        .Woke { life } => if v.session != 0 && v.life == life { .Some(s) } else { .None },
+        // What it read is what the row held when its life began. Later commits of this life are its own.
+        .Loaded { place } => if v.session != 0 && (v.life != s.life || s.k == place) { .Some(s) } else { .None },
+        .Accepting => if s.k == NEW || v.life != s.life { next(m, s, Act.Ask { i }) } else { .None },
+        .Saving { from } => if v.k == (Mem.Run { place: from }) { next(m, s, Act.Save { i, c: 0 }) } else { .None },
+        .Saved { from } => if v.flight.at is .Did && v.flight.call == 0 && v.flight.from == from { next(m, s, Act.Ack { i }) } else { .None },
+        .Refused => if v.flight.at is .Fenced | .Moved { next(m, s, Act.Ack { i }) } else { .None },
+        .Unknown => if !(v.flight.at is .No) { next(m, s, Act.Doubt { i }) } else { .None },
+        .Replied => { let q = s; q.caller = Conn.At { i }; next(m, q, Act.Reply { i }) },
+        .Early => if early && !v.empty && v.k == (Mem.Run { place: END - 1 }) { .Some(s) } else { .None },
+        .Emptied => next(m, s, Act.Empty { i }),
+        .Gone => if v.session == 0 { .Some(s) } else { next(m, s, Act.Stop { i }) },
+        _ => .None,
+    }
+    let after = n
+    match e {
+        .Woke { life } => note(mut after, i, life, false, false),
+        .Loaded { place } => note(mut after, i, known, true, place == END),
+        .Saved { from } => note(mut after, i, known, true, from == END - 1),
+        .Gone => note(mut after, i, 0, false, false),
+        .Emptied => note(mut after, i, LEFT, false, false), // it can still wake again or stop, and write nothing else
+        _ => {},
+    }
+    try_push(m, after, t, first, 0, a, b, mut out)
+}
+/// Steps of the model that leave no line in the history of this call.
+priv fn silent(m: Move, n: Node, first: u8, mut out: Vec<Node>) {
+    let s = n.s
+    for i in 0u8..2u8 {
+        for act in [Act.Register { i }, .Load { i, c: 0 }, .Apply { i }, .Lose { i }, .Drain { i }, .Cut { i, c: 0 }, .Leave { i }] {
+            if next(m, s, act) is .Some(t) { if same_row(s, t) { try_push(m, n, .Some(t), first, 0, 0, 0, mut out) } }
+        }
+        // Another call of this actor was refused here, or its commit is doubtful: the machine drops the actor.
+        let v = srv(s, i)
+        if v.session != 0 && !passes(m, s, v.session, v.life) { try_push(m, n, next(m, s, Act.Stop { i }), first, 0, 0, 0, mut out) }
+    }
+    if next(m, s, .ApplyLate) is .Some(t) { if same_row(s, t) { try_push(m, n, .Some(t), first, 0, 0, 0, mut out) } }
+}
+
+priv struct Answer { priv ok: bool, priv best: u64, priv j: u8, priv p0: u8, priv p1: u8, priv nodes: u64 }
+priv fn replay(m: Move, h: Story, early: bool) -> Answer {
+    let s = story(0, 0, 0, 0, 0)
+    s.s0 = OFF
+    s.s1 = OFF
+    s.session = h.life
+    s.life = h.life
+    s.alarm = 0
+    let start = Node { s: norm(s, h.first), j: 0, p0: 0, p1: 0, life0: 0, life1: 0, read0: false, read1: false, end0: false, end1: false }
+    let seen = Set.new<Node>()
+    let todo: Vec<Node> = [start]
+    let _ = seen.insert(start)
+    let a = Answer { ok: false, best: 0, j: 0, p0: 0, p1: 0, nodes: 0 }
+    while todo.len() > 0 {
+        let n = todo[todo.len() - 1]
+        let _ = todo.pop() ?? n
+        a.nodes += 1
+        let far = n.j.to_u64() + n.p0.to_u64() + n.p1.to_u64()
+        if far > a.best { a.best = far; a.j = n.j; a.p0 = n.p0; a.p1 = n.p1 }
+        if n.j.to_u64() == h.journal.len() && n.p0.to_u64() == h.zero.len() && n.p1.to_u64() == h.one.len() { a.ok = true; return a }
+        if a.nodes > 400000 { return a }
+        let out: Vec<Node> = []
+        silent(m, n, h.first, mut out)
+        if n.j.to_u64() < h.journal.len() { journal_step(m, n, h.journal[n.j.to_u64()].e, h.first, mut out) }
+        if n.p0.to_u64() < h.zero.len() { server_step(m, n, 0, h.zero[n.p0.to_u64()], h.first, early, mut out) }
+        if n.p1.to_u64() < h.one.len() { server_step(m, n, 1, h.one[n.p1.to_u64()], h.first, early, mut out) }
+        for x in out { if !seen.contains(x) { let _ = seen.insert(x); todo.push(x) } }
+    }
+    a
+}
+
+/// A line is WORD or WORD:NUMBER:NUMBER. A server's line ends with @LIFE. See replay.py.
+priv fn number(s: str) -> u8 fails { std.Malformed, std.Overflow } { std.num.parse_u64(s)?.to_u8() }
+priv fn read(line: str) -> Seen fails { std.Malformed, std.Overflow } {
+    let w = line.split(":")
+    if w[0] == "start" { return Seen.Start { i: number(w[1])?, life: number(w[2])?, heard: w[3] == "1" } }
+    if w[0] == "commit" { return Seen.Commit { life: number(w[1])?, from: number(w[2])? } }
+    if w[0] == "woke" { return Seen.Woke { life: number(w[1])? } }
+    if w[0] == "loaded" { return Seen.Loaded { place: number(w[1])? } }
+    if w[0] == "saving" { return Seen.Saving { from: number(w[1])? } }
+    if w[0] == "saved" { return Seen.Saved { from: number(w[1])? } }
+    if w[0] == "accepting" { return .Accepting }
+    if w[0] == "refused" { return .Refused }
+    if w[0] == "unknown" { return .Unknown }
+    if w[0] == "replied" { return .Replied }
+    if w[0] == "early" { return .Early }
+    if w[0] == "emptied" { return .Emptied }
+    if w[0] == "gone" { return .Gone }
+    fail std.Malformed { at: 0 }
+}
+priv fn lines(text: str) -> Vec<Line> fails { std.Malformed, std.Overflow } {
+    let out: Vec<Line> = []
+    for w in text.split(" ") {
+        if w.is_empty() { continue }
+        let part = w.split("@")
+        out.push(Line { e: read(part[0])?, life: if part.len() > 1 { number(part[1])? } else { 0 } })
+    }
+    out
+}
+pub fn main() {
+    provide { std.sys.Host } {
+        try {
+            let m = Move { bug: .None, session_checked: true, life_checked: true, vague: false, start: story(0, 0, 0, 0, 0) }
+            let text = std.sys.Fs.read_text(std.os.args()[0])?
+            let out = ""
+            for line in text.lines() {
+                let w = line.split("|")
+                if w.len() < 6 { continue }
+                let h = Story { name: w[0].clone(), first: number(w[1])?, life: number(w[2])?, journal: lines(w[3])?, zero: lines(w[4])?, one: lines(w[5])? }
+                let a = replay(m, h, w[6] == "early")
+                out.push("${h.name}|${a.ok}|${a.j}|${a.p0}|${a.p1}|${a.nodes}\n")
+            }
+            std.sys.write_text(std.os.args()[1], out)?
+        } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot read or write"), std.Malformed { .. } => std.sys.Stdio.eprintln("a line is malformed"), std.Overflow { .. } => std.sys.Stdio.eprintln("a number is too large") }
+    }
+}

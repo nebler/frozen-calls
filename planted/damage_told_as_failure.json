@@ -1,17 +1,29 @@
 {
- "what": "Callers of a call with a damaged row hear that it failed.",
- "breaks": "A7",
+ "what": "Callers hear \"damaged\" before that failure is recorded.",
+ "breaks": "A5",
  "scenario": "forks",
  "edits": [
   {
    "file": "sim/decisions.py",
    "old": [
-    "                self.out.append((\"unknown\", conn, call))",
-    "            elif not self.mine(row):"
+    "                self.out.append((\"refuse_row\", call))",
+    ""
    ],
    "new": [
-    "                self.out.append((\"reply\", conn, call, None, \"damaged\"))",
-    "            elif not self.mine(row):"
+    "                self.out.append((\"refuse_row\", call))",
+    "                row.update(state=\"ended\", fault=\"damaged\")",
+    ""
+   ]
+  },
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            elif self.mine(row):",
+    "                self.take_up"
+   ],
+   "new": [
+    "            elif self.mine(row) and row[\"state\"] != \"ended\":",
+    "                self.take_up"
    ]
   }
  ]

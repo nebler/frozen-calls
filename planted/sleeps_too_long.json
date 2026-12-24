@@ -1,0 +1,16 @@
+{
+ "what": "A sleeping actor is woken for its last call, not its first.",
+ "scenario": "resting",
+ "breaks": "A1",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "self.out.append((\"alarm_at\", min(r[\"due\"] for r in mine)))"
+   ],
+   "new": [
+    "self.out.append((\"alarm_at\", max(r[\"due\"] for r in mine) + 200 * 10**9))"
+   ]
+  }
+ ]
+}

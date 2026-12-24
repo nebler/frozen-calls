@@ -1,0 +1,18 @@
+{
+ "what": "An actor goes to sleep and drops the old alarm before the new one is confirmed.",
+ "scenario": "resting",
+ "breaks": "A1",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            self.out.append((\"alarm_at\", min(r[\"due\"] for r in mine)))"
+   ],
+   "new": [
+    "            self.out.append((\"drop_alarm\",))",
+    "            self.out.append((\"alarm_at\", min(r[\"due\"] for r in mine)))",
+    "            self.leave(\"asleep\")"
+   ]
+  }
+ ]
+}

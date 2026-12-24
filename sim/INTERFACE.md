@@ -9,7 +9,7 @@ actions = on(actor, event, fields)
 
 - **Pure.** No input, output, clock, randomness or shared state. The same calls give the same actions.
 - **One at a time.** `on` is never called for the same actor from two threads, nor again before the server has taken over the actions of the last call. The server carries them out **in order**.
-- **The end.** `gone`, `empty` and `reopen` are always the last action. After one of them the object gets no more events. It may also simply stop getting events, when the process ends.
+- **The end.** `gone`, `empty`, `asleep` and `reopen` are always the last action. After one of them the object gets no more events. It may also simply stop getting events, when the process ends.
 - **Numbers** are signed 64-bit integers. **Call numbers, inputs, values, connections and payloads are opaque**: compared or passed on, never read.
 - **The payload** is the saved computation: a memory image of some KB, or a small frame of some ten bytes made by the compiler. The decisions get a handle and give it back. Nothing here depends on which it is.
 
@@ -26,8 +26,8 @@ actions = on(actor, event, fields)
 | `parent` | The call of another actor that asks, or null for a caller from outside |
 | `of` | Namespace and ID of the actor that made the row. Differs from `me` in a copy |
 | `runnable` | The image of its build is here. The server finds this out, the decisions never see a build |
-| `due` | `waiting`: wall time in ns |
-| `child` | `asking`: `call`, `to` and `input` of the saved request |
+| `due` | `waiting`: wall time in ns when it ends |
+| `child` | `asking` (then `due` is the deadline of the request, or null): `call`, `to` and `input` of the saved request |
 | `reply` | `[value, fault]` right after a reply was saved, null after the next commit |
 | `value`, `fault` | `ended`: the outcome. A failure has a `fault` and no `value` |
 | `payload` | Null before the first save and after the end |
@@ -41,20 +41,22 @@ actions = on(actor, event, fields)
 | `cancel` | `conn`, `call` | Somebody wants this call to end |
 | `alarm_set` | | The alarm of the last `set_alarm` is stored |
 | `effect` | `call`, `run`, `op` | The computing of this `run` reached its next request. At most once for each `run`, never after `kill` |
-| `committed` | `ticket`, `due` | The transaction happened. `due` only for a wait |
+| `committed` | `ticket`, `due` | The transaction happened. `due` for a wait or a request with a deadline, else null |
 | `fenced` | `ticket` | It was refused and **certainly did not happen**: another life, or the saved place has moved |
 | `unknown` | `ticket` | No answer in time, or an error that does not say whether it happened |
-| `due` | `call` | The time of `wake_at` has come |
+| `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
 | `thanks` | `call` | The asker has saved our answer |
 | `forget` | `call` | The time to keep an outcome is over |
 | `image_back` | `call` | The missing image is here now |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
 | `cut` | | That time is over |
+| `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Optional, like `rest`: only sent to a program that says it knows both (`--sleeps`) |
+| `rest` | `now` | Nothing has happened for this actor for a while. `now`: wall time. May be sent at any time, or never. Optional |
 
 Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
 
-`op` has `kind` and the new `payload`, and: `saved` (`value`: hash of the write), `waiting` (`wait`: ns), `outgoing` (`child`, `to`, `input`), `ended` (`value` or `fault`, no payload).
+`op` has `kind` and the new `payload`, and: `saved` (`value`: hash of the write), `waiting` (`wait`: ns), `outgoing` (`child`, `to`, `input`, and `wait`: ns until its deadline, or null), `ended` (`value` or `fault`, no payload).
 
 ## Actions
 
@@ -63,15 +65,17 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `commit` | `ticket`, `change` | Send one transaction, see below. At most one is on its way for each actor |
 | `run` | `call`, `run`, `row` | Restore the payload (or start from the input), hand in `reply` if there is one, compute until the next request |
 | `kill` | `call`, `run` | Throw this computing away |
-| `reply` | `conn`, `call`, `value`, `fault` | Send the outcome. Faults of the table itself: `conflict` (other input), `refused` (a copy does not have this call), `gone` (forgotten) |
+| `reply` | `conn`, `call`, `value`, `fault` | Send the outcome. Faults of the table itself: `conflict` (other input), `refused` (a copy does not have this call), `gone` (forgotten), `busy` (too many open calls, nothing was saved: ask again later) |
 | `unknown` | `conn`, `call` | Say "unknown, ask again with this number". Never a failure |
 | `wake_at` | `call`, `due`, `step` | Send `due` at that wall time, not earlier |
 | `forget_at` | `call` | Send `forget` when an outcome has been kept long enough |
 | `request` | `call`, `child`, `to`, `input` | Send the saved request, **the same bytes** every time, again and again until `request_done` |
 | `request_done` | `child` | Stop that |
 | `thanks` | `child`, `to` | Tell the other actor, once. If it is lost, the answer is kept longer than needed |
-| `refuse_row` | `call` | Report a damaged row |
+| `refuse_row` | `call` | Report a damaged row, once in each life. A `commit` that ends the call with the fault `damaged` follows |
 | `set_alarm` | | Store the wake-up outside the actor, repeat until it is stored, then send `alarm_set` |
+| `alarm_at` | `due` | Like `set_alarm`, but the actor is needed only from this wall time on. The newest of both messages counts, whatever arrives later |
+| `asleep` | | The alarm is stored and nothing is to be done. Give the actor back. Always the last action |
 | `drop_alarm` | | Delete it, if it is still the one of the last `set_alarm` |
 | `cut_at` | `limit` | Send `cut` after that time |
 | `reopen` | | Run the start transaction again, but only if this life is still the newest. Then a new object |
@@ -87,24 +91,26 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `accepted` | `input`, `parent` | New: step 0, `open`. The server adds build, `of` and start time |
 | `saved` | `value`, `payload` | `open`. The call's writes are in the same transaction |
 | `waiting` | `wait`, `payload` | `waiting`. The server computes `due` once, saves it, and returns it with `committed` |
-| `outgoing` | `child`, `to`, `input`, `payload` | `asking` |
-| `incoming` | `child`, `value`, `fault` | `open`, with `reply`. The payload stays |
+| `outgoing` | `child`, `to`, `input`, `wait`, `payload` | `asking`. The server computes `due` from `wait` once and saves it |
+| `incoming` | `child`, `value`, `fault` | `open`, with `reply`. The payload stays. The fault `deadline` is the asker's own: the time was over. A reply that comes later changes nothing |
 | `ended` | `value` or `fault` | `ended`, payload deleted. If there is no row yet (cancelled before it came), it is made |
 | `forgotten` | | `forgotten`: the number stays, everything else goes |
 
-In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, otherwise the row's step is `step` - 1 and it is not damaged, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
+In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, otherwise the row's step is `step` - 1, and a damaged row can only get `ended` with a fault, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
 
 ## What stays with the server
 
 The decisions are only right if the server around them does this. For points 1 to 6 a planted mistake turns the simulator or a model red.
 
 1. **The start transaction** refuses a placement number older than the last one, raises the life, and reads the rows. If the actor is placed here again under a newer number, forget the old object and start a new life.
-2. **The wake-up** lives outside the actor's database, survives its own firing, and **has a place of its own that no schedule of the application can overwrite**.
+2. **The wake-up** lives outside the actor's database, stays until a server that was started by it has set a new one, and **has a place of its own that no schedule of the application can overwrite**.
 3. **A watchdog**: when the working thread hangs, the thread that reports to the cluster ends the process. Otherwise the cluster keeps the actor there, or puts it back there.
 4. **Images**: continue a call only in the image of its build and only if the payload's format is known here. Otherwise `runnable` is false. Then the call is listed and the alarm stays.
 5. **Deleting an image** needs both: no machine of that build is left, and every actor has closed the build in a transaction that found no open call for it. A build name is never used twice.
-6. **Elapsed time** of a call is saved with each commit and never falls.
-7. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+6. **Time.** Every wall time (`due`, `began`, `now`) is the time of the placement service, not of this machine: ask for it with each report, take the middle between asking and hearing, and add the machine's own running time. Start no actor before the first answer. With clocks of their own that are ten minutes apart, machines cut waits short by up to a minute or make them many minutes longer. An alarm is given as "in 60 s", not as a time. Whether Rivet offers its time to a server is open.
+7. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
+8. **Elapsed time** of a call is saved with each commit and never falls.
+9. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
 
 ## Plugging in a program
 
@@ -127,6 +133,7 @@ The decisions are only right if the server around them does this. For points 1 t
 
 ## Open
 
-- **A request whose receiver cannot go on** (damaged row, or image gone for good) leaves the asker waiting until a person cancels one of them. The contract does not say what the asker should hear.
+- **A request without a deadline whose receiver lost its image for good** waits until a person cancels one of them. That is decided, not a gap.
+- After a deadline the asker says thanks once. If the receiver ends later than that, it keeps the answer for good. A small leak, no wrong result.
 - After `cancel` of an asking call, the other actor is not told and finishes its work.
 - The database changes between builds are not covered.

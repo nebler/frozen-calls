@@ -1,0 +1,16 @@
+{
+ "what": "A later schedule does not replace the alarm set by hand.",
+ "scenario": "as_lab",
+ "breaks": "wake-clobber",
+ "edits": [
+  {
+   "file": "sim/rivet.py",
+   "old": [
+    "            self.wakes[actor] = (due, token)"
+   ],
+   "new": [
+    "            self.wakes[actor] = min((due, token), self.wakes.get(actor, (due, token)), key=lambda x: x[0])"
+   ]
+  }
+ ]
+}

@@ -5,6 +5,7 @@
 import os
 import re
 import sys
+import types
 
 import remote
 import run
@@ -19,19 +20,22 @@ def documented():
         code = f.read()
     part = lambda a, b: set(re.findall(r"^\| `(\w+)` \|", text[text.index(a):text.index(b)], re.M))
     events, actions = set(re.findall(r"def on_(\w+)", code)), set(re.findall(r'self\.(?:out\.append|tell)\((?:call, )?\("(\w+)"', code))
-    actions |= set(re.findall(r'\("(kill|commit)",\)', code)) | {"gone", "empty", "reopen"}
+    actions |= set(re.findall(r'\("(kill|commit)",\)', code)) 
+    actions |= {name for args in re.findall(r"self\.leave\((.+)\)", code) for name in re.findall(r'"(\w+)"', args)}
     wrong = sorted(events ^ part("## Events", "## Actions")) + sorted(actions ^ part("## Actions", "## The transaction"))
     print("the document and the code differ: " + ", ".join(wrong) if wrong else "%d events and %d actions, all documented" % (len(events), len(actions)))
     return not wrong
 
 
 def main(seeds=2, command=None):
+    reference = run.decisions if not command else types.SimpleNamespace(Actor=run.decisions.Actor)  # another program may not know how to sleep
+    sleeps = not command
     command = command or "%s %s" % (sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "remote.py"))
     bad = 0
     for scenario in sorted(run.SCENARIOS):
         for seed in range(1, seeds + 1):
-            far = remote.Remote(command)
-            a, b = run.SCENARIOS[scenario](seed, run.decisions), run.SCENARIOS[scenario](seed, far)
+            far = remote.Remote(command, sleeps)
+            a, b = run.SCENARIOS[scenario](seed, reference), run.SCENARIOS[scenario](seed, far)
             far.close()
             if a != b:
                 bad += 1
