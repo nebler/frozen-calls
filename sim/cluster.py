@@ -85,12 +85,15 @@ class Storage:
         self.w, self.actors, self.down = world, {}, False
 
     def actor(self, name):
-        return self.actors.setdefault(name, {"life": 0, "gen": 0, "rows": {}, "data": [], "closed": [], "tables": 1, "made_by": "b1"})
+        return self.actors.setdefault(name, {"life": 0, "gen": 0, "rows": {}, "data": [], "closed": [], "tables": 1, "made_by": None})
 
-    # Tables of the actor that a new image wants to change. `made_by` is the image that the present tables belong to.
+    # Tables of the actor that a new image wants to change. `made_by` is the newest image that was written for the present tables: new
+    # calls get it when the default cannot live with them, so it must not be an image that is on its way out.
     def change_tables(self, name, want):
         """The guard and the change, in one transaction. A refusal is no trouble: the actor goes on with the tables it has."""
         a, need = self.actor(name), self.w.needs[want]
+        if need == a["tables"] and want not in a["closed"]:
+            a["made_by"] = want
         if need > a["tables"] and all(need in self.w.lives[r["build"]] for r in a["rows"].values()
                                       if r["state"] not in ("ended", "forgotten") and r["of"] == where(name)):
             a["tables"], a["made_by"] = need, want

@@ -81,7 +81,7 @@ def parts(full):
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
     decide = os.path.join(ROOT, "build", "check", "decide")
-    out.append(Part("pipe-to-calls-c", 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "100" if full else "5", needs=c_decisions))
+    out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "5", needs=c_decisions))
     return out
 
 

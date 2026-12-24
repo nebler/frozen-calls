@@ -89,7 +89,7 @@ Nothing else depends on whether a saved call is a memory image or a frame made b
 5. "Start again on new code" ends the old call as `cancelled` and makes its successor in **one** commit, with a number that follows from the old one. A repeat of the wish, or a wish for a call that has ended, starts nothing.
 6. A cancelled call may still be computing. Its next commit is refused by its saved place (planted `LateWakeCommits`).
 
-*Not in these models.* The two are apart; only the simulator's `releases` has both at once: there an image also stays while some actor's tables are its own. An endless stream of old calls can hold a breaking change back for ever: no new call of the old image would have to be accepted, which means `busy` for some time. Nobody has decided that. Restoring a backup is not covered.
+*Not in these models.* The two are apart; only the simulator's `releases` has both at once: there an image also stays while it is the newest one written for some actor's tables. That rule was wrong at first: the image that *made* the tables was noted, and an actor that was new after the first deletions could give a call to an image that was already going. 6 of 1,250 stories showed it. An endless stream of old calls can hold a breaking change back for ever: no new call of the old image would have to be accepted, which means `busy` for some time. Nobody has decided that. Restoring a backup is not covered.
 
 **Sleeping**
 1. The one rule: the alarm outside the actor is never later than the earliest due time of a saved call.

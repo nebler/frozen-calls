@@ -293,6 +293,8 @@ class Actor:
         if row and row["state"] == "asking" and row["due"] is not None:  # the deadline: the asker records its own outcome
             if not self.draining and not self.busy(call):
                 self.change("incoming", call, row["step"] + 1, child=row["child"]["call"], value=None, fault="deadline")
+        elif self.busy(call):
+            return  # somebody cancels it: that commit is on its way. If it fails, this life is over, and the next one asks for the time again
         elif row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
             self.stay()
             self.ready.append(call)

@@ -72,6 +72,16 @@ def callers(w, calls, actors, during):
             w.at(t + w.rng.randrange(3 * S), w.cancel, call, actor)
 
 
+def cancel_when_due(w, call, actor, tries=100):
+    """Somebody cancels a waiting call at about the moment when its wait is over, so that the two meet on one server."""
+    row = w.storage.actor(actor)["rows"].get(call)
+    server = next((s for s in w.servers.values() if actor in s.actors), None)
+    if row and row["state"] == "waiting" and server:
+        w.at(max(0, row["due"] - server.wall() - w.rng.randrange(6 * MS)), w.cancel, call, actor)
+    elif tries and not (row and row["state"] == "ended"):
+        w.at(20 * MS, cancel_when_due, w, call, actor, tries - 1)
+
+
 def faults(w, during, every, drains):
     """A machine leaves, stops, hangs or loses its network, again and again. New ones join."""
     t = 2 * S
@@ -133,6 +143,11 @@ def crowded(seed, rules):
     """3 servers, 40 calls on 2 actors: the same few actors are handed over again and again."""
     w = C.World(seed, rules, servers=3, lost_reply=0.05, lost_message=0.05)
     callers(w, 40, 2, 20 * S)
+    for i in range(8):
+        call, actor, t = "due%d" % i, "a%d" % (i % 2), w.rng.randrange(20 * S)
+        w.add_call(call, actor, [{"kind": "waiting", "compute": MS, "wait": w.rng.randint(100, 900) * MS}, {"kind": "saved", "compute": MS}, {"kind": "ended", "compute": MS}])
+        w.at(t, w.ask, call, actor, 5)
+        w.at(t, cancel_when_due, w, call, actor)
     faults(w, 20 * S, 1 * S, True)
     return finish(w, 20 * S)
 
@@ -145,7 +160,7 @@ def drains(seed, rules):
         w.add_call("long%d" % i, "a%d" % i, [{"kind": "saved", "compute": 4 * S}, {"kind": "ended", "compute": 50 * MS}])
         w.at(i * 2 * S + w.rng.randrange(S), w.ask, "long%d" % i, "a%d" % i, 20)
     for i in range(1, 10):
-        w.at(i * 2 * S, lambda: (w.leave(w.rng.choice(sorted(w.servers)), 5 * S), w.add_server()))
+        w.at(i * 2 * S, lambda: (w.leave(w.rng.choice([n for n, s in sorted(w.servers.items()) if s.actors] or sorted(w.servers)), 5 * S), w.add_server()))
     return finish(w, 21 * S, ["a planned move", "A15", "A16", "A17"])
 
 
@@ -348,11 +363,11 @@ def releases(seed, rules):
                 w.at(t, end_by_hand, w, call, actor, 8, long_program(w.rng), True)
             else:
                 w.at(t, end_by_hand, w, call, actor, 8)
-    tables, lives_with_newest = 1, ["b1"]
+    tables, lives_with_newest, first = 1, ["b1"], 5 if w.rng.random() < 0.3 else 1  # some teams leave their tables alone for days
     for day in range(1, 11):
         image, kind = "b%d" % (day + 1), w.rng.random()
-        tables += kind < 0.6
-        if kind < 0.3:
+        tables += kind < 0.6 and day >= first
+        if kind < 0.3 and day >= first:
             lives_with_newest = []  # a change that no older image can live with
         w.at(day * DAY, w.release, image, tables, [tables], list(lives_with_newest))
         lives_with_newest.append(image)
@@ -362,6 +377,10 @@ def releases(seed, rules):
             w.at(day * DAY + 8 * HOUR, w.set_default, image)
         if w.rng.random() < 0.5:
             w.at(day * DAY + w.rng.randrange(12 * HOUR), w.new_program)
+    for i in range(4):  # actors that are new after some images have gone
+        call, t = "n%d" % i, w.rng.randrange(3 * DAY, 11 * DAY)
+        w.add_call(call, "new%d" % i, long_program(w.rng))
+        w.at(t, ask_for_hours, w, call, "new%d" % i, 12)
     t = HOUR
     while t < 12 * DAY:
         w.at(t, long_fault, w)
