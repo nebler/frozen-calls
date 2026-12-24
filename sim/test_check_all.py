@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""The gate must be red for every way in which a part can go wrong, also for the quiet ones."""
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+from check_all import PY, Part, parts, run_all
+
+
+def python(code):
+    return PY, "-c", code
+
+
+class Gate(unittest.TestCase):
+    def gate(self, *todo):
+        lines = []
+        with tempfile.TemporaryDirectory() as logs:
+            good = run_all(todo, 2, logs, lines.append)
+        return good, "\n".join(lines)
+
+    fine = Part("fine", 20, "3 checked", *python("print('3 checked')"))
+
+    def test_green(self):
+        good, text = self.gate(self.fine)
+        self.assertTrue(good, text)
+
+    def test_a_failed_part(self):
+        good, text = self.gate(self.fine, Part("bad", 20, "3 checked", *python("print('3 checked'); raise SystemExit(1)")))
+        self.assertFalse(good, text)
+        self.assertRegex(text, "FAILED +bad")
+
+    def test_a_part_that_did_nothing(self):
+        good, text = self.gate(self.fine, Part("idle", 20, "[1-9] checked", *python("print('0 checked')")))
+        self.assertFalse(good, text)
+        self.assertIn("nothing shows", text)
+
+    def test_a_part_that_hangs_ends_with_its_children(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = os.path.join(d, "alive")
+            child = "import time\nwhile True:\n open(%r, 'a').write('x'); time.sleep(.05)" % mark
+            good, text = self.gate(self.fine, Part("hangs", 1.5, "x", *python("import subprocess, sys; subprocess.run([sys.executable, '-c', %r])" % child)))
+            self.assertFalse(good, text)
+            self.assertIn("did not end", text)
+            size = os.path.getsize(mark)
+            time.sleep(0.4)
+            self.assertEqual(size, os.path.getsize(mark), "the child of the part still runs")
+
+    def test_a_command_that_is_not_there(self):
+        good, text = self.gate(self.fine, Part("missing", 20, "x", "/no/such/program"))
+        self.assertFalse(good, text)
+
+    def test_skipping_is_said(self):
+        good, text = self.gate(self.fine, Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))
+        self.assertTrue(good, text)
+        self.assertRegex(text, "SKIPPED +mac .*needs a Mac")
+        self.assertRegex(text, r"1 skipped \(mac\)")
+
+    def test_only_skipped_is_not_green(self):
+        good, text = self.gate(Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))
+        self.assertFalse(good, text)
+
+    def test_every_kind_of_check_is_a_part(self):
+        for full in (False, True):
+            names = [p.name for p in parts(full)]
+            self.assertEqual(len(names), len(set(names)))
+            for kind in ("history-checker", "sim-leaving", "planted-0", "planted-1", "model-table-proof", "model-deploy-planted", "pipe-to-calls-c"):
+                self.assertIn(kind, names)
+        self.assertIn("model-handover-only-our-life", names)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])

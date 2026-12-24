@@ -1,0 +1,16 @@
+{
+ "what": "A new call gets the default image, also when the tables of its actor have not been changed yet, or belong to a later one.",
+ "breaks": "A18",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        return want if a[\"tables\"] in self.w.lives[want] else a[\"made_by\"]"
+   ],
+   "new": [
+    "        return want"
+   ]
+  }
+ ]
+}

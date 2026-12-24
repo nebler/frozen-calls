@@ -1,0 +1,35 @@
+{
+ "what": "When the tables cannot be changed yet, the actor does not start. So the old calls that are in the way never end.",
+ "breaks": "A1",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        a[\"gen\"] = gen",
+    "        a[\"life\"] += 1",
+    ""
+   ],
+   "new": [
+    "        if self.w.releases and self.w.needs[build] > a[\"tables\"] and not all(self.w.needs[build] in self.w.lives[r[\"build\"]] for r in a[\"rows\"].values() if r[\"state\"] not in (\"ended\", \"forgotten\")):",
+    "            return \"later\"",
+    "        a[\"gen\"] = gen",
+    "        a[\"life\"] += 1",
+    ""
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if result is None:",
+    "            self.drop(actor)"
+   ],
+   "new": [
+    "        if result == \"later\":",
+    "            return",
+    "        if result is None:",
+    "            self.drop(actor)"
+   ]
+  }
+ ]
+}

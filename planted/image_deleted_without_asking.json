@@ -1,0 +1,18 @@
+{
+ "what": "An image is deleted when it was replaced long enough ago. Nobody asks the actors.",
+ "breaks": "A1",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        actors = [a for a in actors if not self.storage.close_build(a, image)]",
+    ""
+   ],
+   "new": [
+    "        actors = []",
+    ""
+   ]
+  }
+ ]
+}

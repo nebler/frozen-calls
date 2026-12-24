@@ -8,6 +8,7 @@ sim/run.py leaving --first 17 --seeds 1 --keep out     # one story, with its fil
 sim/measure.py --seeds 3                               # machines taken away at a steady rate
 sim/test_payload.py && sim/test_remote.py              # the payload does not matter; the interface over a pipe
 planted/gate.py --models                               # every planted mistake must be found
+./check.sh                                             # all of this and the models, in short form; --full for the night
 ```
 
 | Scenario | What happens |
@@ -24,8 +25,9 @@ planted/gate.py --models                               # every planted mistake m
 | `engine` | 6 servers, 60 calls, faults for 60 s, on a placement service with the habits of Rivet's real engine, see [LAB.md](LAB.md) |
 | `resting` | Calls wait for up to a minute; their actors sleep meanwhile, without a server. 5% of messages lost |
 | `clocks` | The machines' clocks are up to ten minutes apart and jump by ten minutes. Servers use the placement service's time |
+| `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again |
 
-Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more. Only after that may callers fetch what they missed.
+Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.
 
 ## Plugging in other decisions
 
@@ -160,5 +162,6 @@ In the third row one call had still not ended more than an hour after the faults
 - Whether Rivet behaves like the stand-in. That needs the same scenarios on the real engine.
 - A storage that loses writes it had confirmed. No rule here survives that; the checker only notices it (planted `storage_rolls_back`).
 - A placement service that forgets its alarms (planted `placement_forgets_alarms`): then nothing wakes the calls.
+- Whether a change of tables is harmless to an old image. `releases` is told so.
 - Real speed. The sections above with limited processors show counts and proportions, not what a server can do.
-- Many builds at once, and rollbacks: those are only in the model `deploy`. A fork whose author lets it go on is also only there.
+- A fork whose author lets it go on: that is only in the model `deploy`.

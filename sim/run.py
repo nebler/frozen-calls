@@ -22,7 +22,7 @@ import remote  # noqa: E402
 import rivet  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 4, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 5, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -105,7 +105,7 @@ def length(ops):
     return sum(op.get("compute", 0) + op.get("wait", 0) + length(op.get("program", ())) for op in ops)
 
 
-def finish(w, during, expect=()):
+def finish(w, during, expect=(), tries=1):
     """Heal everything, let nobody ask, and give accepted calls a set time. Only then may callers fetch what they missed."""
     end = max(90 * S, 30 * S + 2 * max(length(p) for p in w.programs.values()))
     w.run(during)
@@ -116,7 +116,7 @@ def finish(w, during, expect=()):
     if all(r["state"] in ("ended", "forgotten") or r["build"] not in w.images for _, _, r in own):
         for name, call, r in own:
             if r["input"] and not r["parent"]:
-                w.at(w.rng.randrange(S), w.ask, call, name, 1)
+                w.at(w.rng.randrange(S), w.ask, call, name, tries)
         w.run(during + end + 10 * S)
     return w.result(VERSIONS, expect, end)
 
@@ -318,7 +318,85 @@ def clocks(seed, rules):
     return finish(w, 30 * S, ["A11"])
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks)}
+DAY, HOUR, MINUTE = 86400 * S, 3600 * S, 60 * S
+WEEKS = {"beat": 5 * MINUTE, "lost_after": 16 * MINUTE, "watchdog": 16 * MINUTE, "rest_after": 10 * MINUTE, "open_again": MINUTE, "keep": 40 * DAY}
+
+
+def long_program(rng):
+    """Saves, and one or two waits: an hour, some days, or a week."""
+    ops = []
+    for _ in range(rng.randint(1, 2)):
+        ops += [{"kind": "saved", "compute": rng.randint(1, 500) * MS},
+                {"kind": "waiting", "compute": MS, "wait": rng.choice([HOUR, 10 * HOUR, 2 * DAY, 4 * DAY, 7 * DAY])}]
+    return ops + [{"kind": "saved", "compute": 5 * MS}, {"kind": "ended", "compute": 5 * MS}]
+
+
+def releases(seed, rules):
+    """Twelve days with a new image every day, and calls that wait for up to a week. Some images change the actors' tables, some of
+    these changes are such that older images cannot live with them. A release is sometimes taken back for some hours. Every image is
+    retired two days after it was replaced. The server program is replaced too, and Rivet starts actors only on the newest one.
+    Some calls are cancelled or started again. A server stops, hangs or is cut off about four times a day."""
+    w = C.World(seed, rules, servers=4, lost_reply=0.02, lost_message=0.02, limits=WEEKS, payloads="mixed", releases=True)
+    for i in range(90):
+        call, actor, t = "c%d" % i, "a%d" % w.rng.randrange(12), w.rng.randrange(12 * DAY)
+        w.add_call(call, actor, long_program(w.rng))
+        w.at(t, ask_for_hours, w, call, actor, 12)
+        kind = w.rng.random()
+        for _ in range(2 if kind < 0.2 else 1 if kind < 0.25 else 0):  # the wish comes twice
+            t += w.rng.randrange(HOUR, 2 * DAY)
+            if kind < 0.2 and getattr(rules, "AGAIN", False):
+                w.at(t, end_by_hand, w, call, actor, 8, long_program(w.rng), True)
+            else:
+                w.at(t, end_by_hand, w, call, actor, 8)
+    tables, lives_with_newest = 1, ["b1"]
+    for day in range(1, 11):
+        image, kind = "b%d" % (day + 1), w.rng.random()
+        tables += kind < 0.6
+        if kind < 0.3:
+            lives_with_newest = []  # a change that no older image can live with
+        w.at(day * DAY, w.release, image, tables, [tables], list(lives_with_newest))
+        lives_with_newest.append(image)
+        w.at((day + 2) * DAY, w.retire, "b%d" % day, HOUR)
+        if w.rng.random() < 0.25:
+            w.at(day * DAY + 2 * HOUR, w.set_default, "b%d" % day)
+            w.at(day * DAY + 8 * HOUR, w.set_default, image)
+        if w.rng.random() < 0.5:
+            w.at(day * DAY + w.rng.randrange(12 * HOUR), w.new_program)
+    t = HOUR
+    while t < 12 * DAY:
+        w.at(t, long_fault, w)
+        t += int(w.rng.expovariate(1.0 / (6 * HOUR))) + 1
+    return finish(w, 12 * DAY, ["deploy", "A18"], 5)
+
+
+def ask_for_hours(w, call, actor, times):
+    """A caller that does not give up: it asks again after some minutes, until the call is known."""
+    if times and call not in w.storage.actor(actor)["rows"] and not getattr(w, "quiet", False):
+        w.ask(call, actor, 2)
+        w.at(w.rng.randrange(20 * MINUTE), ask_for_hours, w, call, actor, times - 1)
+
+
+def end_by_hand(w, call, actor, times, program=None, first=False):
+    """A person cancels a call, or starts it again on new code, and repeats the wish until the call has an outcome. The first wish of
+    the day comes even if it has one."""
+    row = w.storage.actor(actor)["rows"].get(call)
+    if times and row and (first or row["state"] not in ("ended", "forgotten")) and not getattr(w, "quiet", False):
+        w.again(call, actor, program) if program else w.cancel(call, actor)
+        w.at(MINUTE, end_by_hand, w, call, actor, times - 1, program)
+
+
+def long_fault(w):
+    name, kind = w.rng.choice(sorted(w.servers)), w.rng.random()
+    if kind < 0.4:
+        w.stop(name)
+        w.at(w.rng.randrange(HOUR), w.add_server)
+    elif kind < 0.7:
+        w.pause(name, w.rng.randrange(6 * HOUR))
+    else:
+        w.split(name, w.rng.sample(["storage", "placement", "callers"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
+
+
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -331,6 +409,8 @@ MOMENTS = {
     "between": ["a call between actors", "a reply that reached another life", "an outcome forgotten", "a caller too late for the outcome",
                 "a call continued by another life", "an asker heard: damaged", "an asker heard: deadline"],
     "deploys": ["deploy", "a call left without its build", "a call continued by another life"],
+    "releases": ["deploy", "an old image deleted", "an actor's tables changed", "calls of two images open in one actor", "a call started again",
+                 "a cancelled call", "an actor slept", "a call continued by another life", "a wait that ended in another life"],
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
@@ -383,7 +463,7 @@ def main():
     p.add_argument("--keep")
     p.add_argument("--decisions", metavar="COMMAND", help="a program that decides, over a pipe")
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
-    p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest` and `left`")
+    p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest`, `left` and `again`")
     a = p.parse_args()
     if a.decisions and a.sleeps:
         a.decisions = "+" + a.decisions

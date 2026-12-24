@@ -1,0 +1,2 @@
+/// Model 7: which image a new call gets, and when an old image may go.
+Package { name: "images", caps: [], deps: [Dep { name: "verify" }] }

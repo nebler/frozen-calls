@@ -3,8 +3,8 @@ import json
 import os
 
 FIELDS = ("run", "seed", "writer", "seq", "mono_ns", "wall_ns", "server", "namespace", "actor", "life", "build",
-          "call", "attempt", "event", "step", "parent_call", "input_hash", "value_hash", "fault", "due_ns", "elapsed_ns")
-DRIVER = ("sent", "heard", "gave_up")
+          "call", "attempt", "event", "step", "parent_call", "input_hash", "value_hash", "fault", "due_ns", "elapsed_ns", "tables", "successor", "restart_of")
+DRIVER = ("sent", "heard", "gave_up", "image_deleted")
 FAULTS = ("stop", "pause", "split", "heal", "deploy", "fork", "drain", "damaged")
 SERVER = ("woke", "loaded", "refused_row", "accepting", "accepted", "saving", "saved", "save_unknown", "fenced", "trapped",
           "ended", "replied", "waiting", "due", "outgoing", "incoming", "forgotten", "emptied")

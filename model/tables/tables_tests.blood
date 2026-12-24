@@ -1,0 +1,172 @@
+/// One actor whose tables change with a deploy. Call K may be open for a week, call L comes at any moment. K can be cancelled or
+/// started again on new code (its successor R). The server stops at any moment, and a change of the tables is tried at each start.
+///
+/// Image 1 was written for tables 1, image 2 for tables 2. An `additive` change is one that image 1 can live with: somebody has shown
+/// that by running image 1's statements on tables 2. Any other change is `breaking`. Which it is, is an input here, not a result.
+namespace tables.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, ChangesUnderOpenCall, LooksThenChanges, IgnoresTables, RefusalStopsActor, LateWakeCommits, StartsAgainTwice, StartsAgainInTwoCommits, StartsFinishedAgain,
+}
+/// NEW, 0, 1, END (it has its outcome), OVER (cancelled: that is its outcome).
+priv const NEW: u8 = 9
+priv const END: u8 = 2
+priv const OVER: u8 = 3
+@derive(Eq, Ord, Hash, Copy)
+priv struct Call { priv k: u8, priv image: u8 }
+/// `mem`: the place that the running K in memory started from. `looked`: planted, the question was asked in an earlier transaction.
+/// `half`: planted, K is cancelled and its successor is not made yet.
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv up: bool, priv default: u8, priv tables: u8, priv k: Call, priv l: Call, priv r: Call, priv mem: u8, priv looked: bool, priv half: bool,
+    priv stops: u8, priv backs: u8, priv cancels: u8, priv agains: u8,
+    priv successors: u8, priv told: bool, priv wrong_tables: bool, priv late: bool, priv twice: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Start, Stop, Deploy, Rollback, Change, Look, AcceptK, AcceptL, LoadK, SaveK, StepL, StepR, Cancel, Again, SecondHalf, Rest }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Accepted, Over, Told, SuccessorOver, Deployed, ChangedOrBack }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Kind { priv bug: Bug, priv additive: bool, priv start: State }
+
+priv fn is_open(c: Call) -> bool { c.k < END }
+priv fn lives_with(c: Kind, image: u8, tables: u8) -> bool { image == tables || (c.additive && image == 1 && tables == 2) }
+/// The image for a new call: the default if it can live with the tables that this actor has, otherwise the one that they belong to.
+priv fn choose(c: Kind, s: State) -> u8 { if c.bug is .IgnoresTables || lives_with(c, s.default, s.tables) { s.default } else { s.tables } }
+priv fn old_open(s: State) -> bool { (is_open(s.k) && s.k.image == 1) || (is_open(s.l) && s.l.image == 1) || (is_open(s.r) && s.r.image == 1) }
+/// The guard. Its question and the change are one transaction.
+priv fn may_change(c: Kind, s: State) -> bool { c.additive || c.bug is .ChangesUnderOpenCall || !old_open(s) }
+priv fn touch(c: Kind, s: State, x: Call) -> State { let n = s; if !lives_with(c, x.image, s.tables) { n.wrong_tables = true }; n }
+
+priv fn next(c: Kind, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Start => {
+            if s.up { return .None }
+            // The new server program wants new tables. If the guard says no, the actor must start all the same: old calls need it.
+            if c.bug is .RefusalStopsActor && s.default == 2 && s.tables == 1 && !may_change(c, s) { return .None }
+            n.up = true
+        },
+        .Stop => { if !s.up || s.stops == 0 { return .None }; n.stops -= 1; n.up = false; n.mem = NEW; n.looked = false; if s.half { n.half = false } },
+        .Deploy => { if s.default == 2 { return .None }; n.default = 2 },
+        .Rollback => { if s.default == 1 || s.backs == 0 { return .None }; n.backs -= 1; n.default = 1 },
+        .Change => {
+            if !s.up || s.default == 1 || s.tables == 2 { return .None }
+            if c.bug is .LooksThenChanges { if !s.looked { return .None } } else if !may_change(c, s) { return .None }
+            n.tables = 2
+            n.looked = false
+        },
+        .Look => { if !(c.bug is .LooksThenChanges) || !s.up || s.looked || s.default == 1 || s.tables == 2 || !may_change(c, s) { return .None }; n.looked = true },
+        .AcceptK => { if !s.up || s.k.k != NEW { return .None }; n.k = Call { k: 0, image: choose(c, s) } },
+        .AcceptL => { if !s.up || s.l.k != NEW { return .None }; n.l = Call { k: 0, image: choose(c, s) } },
+        .LoadK => { if !s.up || s.mem != NEW || !is_open(s.k) { return .None }; n.mem = s.k.k },
+        // A save checks the place it started from. A cancelled call has no place any more.
+        .SaveK => {
+            if !s.up || s.mem == NEW { return .None }
+            n.mem = NEW
+            if s.k.k != s.mem {
+                if !(c.bug is .LateWakeCommits) || s.k.k != OVER { return .Some(n) }
+                n.late = true
+            }
+            n = touch(c, n, s.k)
+            n.k.k = s.mem + 1
+        },
+        .StepL => { if !s.up || !is_open(s.l) { return .None }; n = touch(c, s, s.l); n.l.k += 1 },
+        .StepR => { if !s.up || !is_open(s.r) { return .None }; n = touch(c, s, s.r); n.r.k += 1 },
+        .Cancel => { if !s.up || s.cancels == 0 || !is_open(s.k) { return .None }; n.cancels -= 1; n.k.k = OVER },
+        // One commit: the old call gets its outcome, which names the successor, and the successor's row is made.
+        .Again => {
+            if !s.up || s.agains == 0 || s.k.k == NEW { return .None }
+            n.agains -= 1
+            if s.k.k == END && !(c.bug is .StartsFinishedAgain) { return .Some(n) } // too late: it hears the outcome
+            if s.k.k == END { n.twice = true }
+            if s.k.k == OVER && !(c.bug is .StartsAgainTwice && s.successors > 0) { return .Some(n) } // it hears what became of it
+            n.k.k = OVER
+            n.told = true
+            if c.bug is .StartsAgainInTwoCommits { n.half = true; return .Some(n) }
+            n.successors += 1
+            n.r = Call { k: 0, image: choose(c, s) }
+        },
+        .SecondHalf => { if !s.up || !s.half { return .None }; n.half = false; n.successors += 1; n.r = Call { k: 0, image: choose(c, s) } },
+        .Rest => {},
+    }
+    .Some(n)
+}
+priv fn all(c: Kind, s: State, mut out: Vec<Act>) {
+    for x in [Act.Start, .Stop, .Deploy, .Rollback, .Change, .Look, .AcceptK, .AcceptL, .LoadK, .SaveK, .StepL, .StepR, .Cancel, .Again, .SecondHalf] {
+        if next(c, s, x) is .Some(_) { out.push(x) }
+    }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Kind {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrong_tables { broken.push(bad("A18", "a call met tables that its image cannot use")) }
+        if s.late { broken.push(bad("A2", "a call went on after its recorded outcome")) }
+        if s.successors > 1 { broken.push(bad("A19", "a call was started again twice")) }
+        if s.twice { broken.push(bad("A19", "a finished call was started again")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Kind {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p {
+            .Accepted => s.k.k != NEW, .Over => s.k.k == END || s.k.k == OVER, .Told => s.told, .SuccessorOver => s.r.k == END,
+            .Deployed => s.default == 2, .ChangedOrBack => s.tables == 2 || s.default == 1,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Accepted, response: .Over })
+        props.push(.LeadsTo { trigger: .Told, response: .SuccessorOver })
+        // With finitely many old calls the change comes. With an endless stream of them it may never come.
+        props.push(.LeadsTo { trigger: .Deployed, response: .ChangedOrBack })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn story(stops: u8, backs: u8, cancels: u8, agains: u8) -> State {
+    let none = Call { k: NEW, image: 0 }
+    State {
+        up: true, default: 1, tables: 1, k: none, l: none, r: none, mem: NEW, looked: false, half: false, stops, backs, cancels, agains,
+        successors: 0, told: false, wrong_tables: false, late: false, twice: false,
+    }
+}
+priv fn proved(name: str, additive: bool, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug: .None, additive, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: a change that old calls can live with" { proved("additive", true, story(2, 2, 1, 2)) }
+test "proof: a change that they cannot live with" { proved("breaking", false, story(2, 2, 1, 2)) }
+
+priv fn caught(name: str, bug: Bug, rule: str, what: str, start: State) needs { std.test.Asserts } {
+    let v = verify.spec<Kind, State, Act>(Kind { bug, additive: false, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn never(name: str, bug: Bug, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug, additive: false, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true })
+    space.verdict.assert_proved()
+    let _ = dbg("$name: A1, an accepted call never ends".clone())
+    verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}
+priv const TABLES: str = "a call met tables that its image cannot use"
+test "planted: ChangesUnderOpenCall" { caught("ChangesUnderOpenCall", .ChangesUnderOpenCall, "A18", TABLES, story(0, 0, 0, 0)) }
+test "planted: LooksThenChanges" { caught("LooksThenChanges", .LooksThenChanges, "A18", TABLES, story(0, 0, 0, 0)) }
+test "planted: IgnoresTables" { caught("IgnoresTables", .IgnoresTables, "A18", TABLES, story(0, 0, 0, 0)) }
+test "planted: RefusalStopsActor" { never("RefusalStopsActor", .RefusalStopsActor, story(1, 0, 0, 0)) }
+test "planted: LateWakeCommits" { caught("LateWakeCommits", .LateWakeCommits, "A2", "a call went on after its recorded outcome", story(0, 0, 1, 0)) }
+test "planted: StartsAgainTwice" { caught("StartsAgainTwice", .StartsAgainTwice, "A19", "a call was started again twice", story(0, 0, 0, 2)) }
+test "planted: StartsFinishedAgain" { caught("StartsFinishedAgain", .StartsFinishedAgain, "A19", "a finished call was started again", story(0, 0, 0, 1)) }
+test "planted: StartsAgainInTwoCommits" { never("StartsAgainInTwoCommits", .StartsAgainInTwoCommits, story(1, 0, 0, 1)) }
