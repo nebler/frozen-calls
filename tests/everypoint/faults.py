@@ -59,6 +59,14 @@ def a_busy_machine_does_not_stop_the_start(a):
 BOX = 65472  # what fits in the box between a computer and the server
 
 
+def sealed(row):
+    """The row with the right sum at its end, as an actor could write it itself."""
+    m = 2**64 - 1; body = row[:-8]; h = len(body)
+    for i in range(0, len(body) // 8 * 8 + 1, 8):
+        h = (h ^ int.from_bytes(body[i:i + 8], "little")) * 0x9E3779B97F4A7C15 & m; h ^= h >> 32
+    return body + struct.pack("<Q", h)
+
+
 def with_saved_calls(a):
     """An actor whose server died while several calls were saved."""
     a.run("order:a,tour:b,order:c", KILL=60); rows = a.rows("SELECT id, computer FROM _frozen ORDER BY id")
@@ -93,10 +101,11 @@ def every_damaged_byte_of_a_row(a):
 def a_damaged_row_harms_nobody_else(a):
     # The whole server with one damaged row among good ones: it stays up, and the other calls finish.
     rows = with_saved_calls(a); (victim, good) = rows[0]; saved = open(a.folder + "/db", "rb").read(); rnd = random.Random(1); wrong = []
-    far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
-    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
+    far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0) + bytes(8); assert sealed(good) == good
+    forms = [("far away", sealed(far)), ("another format", sealed(good[:4] + b"\x63" + good[5:])), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
     for _ in range(int(os.environ.get("BYTES", 40))):
-        k = rnd.randrange(8, len(good)); forms.append((f"byte {k}", good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]))
+        k = rnd.randrange(8, len(good) - 8); bad = good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]
+        forms += [(f"damaged byte {k}", bad), (f"forged byte {k}", sealed(bad))]
     for name, form in forms:
         for f in os.listdir(a.folder):
             if f.startswith("db"): os.remove(f"{a.folder}/{f}")
@@ -107,9 +116,9 @@ def a_damaged_row_harms_nobody_else(a):
         if code: wrong.append(f"{name}: the server ended with {code}")
         elif any(i != victim for i in left): wrong.append(f"{name}: another call did not finish")
         # Told once. A damaged call ends as a recorded failure. A row that may be somebody else's, or another build's, stays.
-        # Some changed bytes make another valid row, as there is no checksum: that call goes on, and may fail in any way, once.
+        # Behind a right sum some changes make another valid row: that call goes on, and may fail in any way, once.
         told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace"))
-        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("byte"):
+        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("forged"):
             wrong.append(f"{name}: {told} reports, {len(left)} rows left, recorded {a.recorded()}")
     return wrong
 
@@ -161,7 +170,7 @@ def a_saved_call_has_a_wake_up(a):
     if code or kept != there or a.rows(job) or a.heard != ["ok x"]: wrong.append(f"nothing saved: jobs {kept}, then {a.rows(job)}, heard {a.heard}")
     # Another build cannot continue the row, but the right one may come: the actor has to go on waking.
     row = with_saved_calls(a)[0]; a.rows("DELETE FROM _frozen WHERE id <> ?", row[0])
-    a.rows("UPDATE _frozen SET computer = ?", row[1][:40] + bytes(8) + row[1][48:]); a.run("_frozen:x")
+    a.rows("UPDATE _frozen SET computer = ?", sealed(row[1][:40] + bytes(8) + row[1][48:])); a.run("_frozen:x")
     if a.rows(job) != there or "other_build" not in a.err: wrong.append(f"a row of another build: jobs {a.rows(job)}")
     # The storage fails while the job is made or removed.
     for what in ("job:1", "job:2", "unjob:1"):
@@ -315,6 +324,26 @@ def a_call_that_fails_after_a_write_is_recorded(a):
     # Without a write there is nothing to keep; the caller is told.
     a.clean(); a.run("early:1", image="probe")
     if a.heard != ["error 1 user.actor_crashed"]: wrong.append(f"early: heard {a.heard}")
+    return wrong
+
+
+@test
+def nobody_hears_of_an_end_that_is_not_committed(a):
+    # The server stops at every moment, also between the commit of the end and the answer. Whoever heard the outcome can
+    # rely on it: the end is in the database. And an end that nobody heard is not run again.
+    wrong = []
+    for call, image, end in (("order:a", "waiter", "SELECT 1 FROM finished"), ("fail:1", "probe", "SELECT 1 FROM _frozen_failed WHERE code = 'shop.sold_out'")):
+        kill = between = 0
+        while True:
+            kill += 1; a.clean(); code = a.run(call, image=image, KILL=kill, program="everypoint")
+            try: open_, ended = len(a.rows("SELECT 1 FROM _frozen")), len(a.rows(end))
+            except sqlite3.OperationalError: open_, ended = 1, 0 # stopped before the tables were there
+            if a.heard and (open_ or ended != 1): wrong.append(f"{call}, stopped at {kill}: heard {a.heard} with {open_} saved calls and {ended} ends")
+            if code != 137: break
+            if ended and not open_ and not a.heard:
+                between += 1; a.run(image=image, program="everypoint")
+                if len(a.rows(end)) != 1 or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{call}, stopped at {kill}: ended {len(a.rows(end))} times")
+        if not between: wrong.append(f"{call}: never stopped between the commit and the answer")
     return wrong
 
 
