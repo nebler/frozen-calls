@@ -20,6 +20,7 @@ WALL = 1_800_000_000 * S
 LIMITS = {
     "latency": (200_000, 3 * MS),  # one way, for every message
     "commit": 400 * MS,            # wait this long for the reply to a commit, then it is unknown
+    "open_again": None,             # (None: as `commit`) a start without a reply is repeated after this time
     "beat": 500 * MS,              # servers report to the placement service
     "lost_after": 3 * S,           # silent for this long: the placement service gives up on a server
     "cut": 1 * S,                  # a drain lets a call compute for this long
@@ -74,7 +75,7 @@ def on_record(c):
     asks = c["kind"] in ("outgoing", "incoming")
     return {"call": c["child"] if asks else c["call"], "parent_call": c["call"] if asks else c.get("parent"), "step": c["step"],
             "value_hash": c.get("value"), "fault": c.get("fault"), "input_hash": c.get("input"), "due_ns": c.get("due"),
-            "elapsed_ns": c.get("elapsed")}
+            "elapsed_ns": c.get("elapsed"), "successor": c.get("successor")}
 
 
 class Storage:
@@ -84,7 +85,24 @@ class Storage:
         self.w, self.actors, self.down = world, {}, False
 
     def actor(self, name):
-        return self.actors.setdefault(name, {"life": 0, "gen": 0, "rows": {}, "data": [], "closed": []})
+        return self.actors.setdefault(name, {"life": 0, "gen": 0, "rows": {}, "data": [], "closed": [], "tables": 1, "made_by": None})
+
+    # Tables of the actor that a new image wants to change. `made_by` is the newest image that was written for the present tables: new
+    # calls get it when the default cannot live with them, so it must not be an image that is on its way out.
+    def change_tables(self, name, want):
+        """The guard and the change, in one transaction. A refusal is no trouble: the actor goes on with the tables it has."""
+        a, need = self.actor(name), self.w.needs[want]
+        if need == a["tables"] and want not in a["closed"]:
+            a["made_by"] = want
+        if need > a["tables"] and all(need in self.w.lives[r["build"]] for r in a["rows"].values()
+                                      if r["state"] not in ("ended", "forgotten") and r["of"] == where(name)):
+            a["tables"], a["made_by"] = need, want
+
+    def choose(self, name, want):
+        """The image of a new call: the default if it can live with the tables of this actor, otherwise the one that made them."""
+        a = self.actor(name)
+        self.change_tables(name, want)
+        return want if a["tables"] in self.w.lives[want] else a["made_by"]
 
     def open(self, name, gen, only_if, server, build, wall):
         a = self.actor(name)
@@ -92,6 +110,8 @@ class Storage:
             return None  # a start that was ordered before a newer one must not take the actor back
         a["gen"] = gen
         a["life"] += 1
+        if self.w.releases:
+            self.change_tables(name, build)
         self.w.journal("woke", name, a["life"], server, build, wall)
         self.w.moved(name, a["life"], server)
         return a["life"], copy.deepcopy(a["rows"])
@@ -102,14 +122,13 @@ class Storage:
             return "fenced"
         row, kind = a["rows"].get(c["call"]), c["kind"]
         if kind == "accepted" or not row:  # without a row: a cancel of a number that nobody has seen yet
-            if (kind == "accepted" and row) or c["build"] in a["closed"]:
+            if kind == "accepted" and row:
                 return "fenced"
-            row = {"step": 0, "input": c.get("input"), "parent": c.get("parent"), "state": "open", "due": None, "value": None,
-                   "fault": None, "payload": None, "reply": None, "child": None, "of": where(name), "build": c["build"],
-                   "began": wall, "elapsed": 0}
-            a["rows"][c["call"]] = row
-            self.w.journal("accepted", name, life, server, c["build"], wall, call=c["call"], step=0, input_hash=c.get("input"),
-                           parent_call=c.get("parent"), elapsed_ns=0)
+            if self.w.releases:
+                c["build"] = self.choose(name, c["build"])
+            if c["build"] in a["closed"]:
+                return "fenced"
+            row = self.insert(name, life, c["call"], c.get("input"), c.get("parent"), c["build"], server, wall)
             if kind == "accepted":
                 return "committed"
         if c["step"] != row["step"] + 1 or (row["state"] == "damaged" and c.get("fault") != "damaged"):
@@ -120,13 +139,29 @@ class Storage:
             a["data"].append({"call": c["call"], "step": c["step"], "value_hash": c["value"]})
         self.w.journal(kind, name, life, server, c["build"], wall, **on_record(c))
         self.w.work_done(name, c, kind)
+        if c.get("successor"):  # started again on new code: the old call's outcome and the new call's row are one commit
+            row["successor"] = c["successor"]
+            if self.w.releases:
+                c["wants"] = self.choose(name, c["wants"])
+            self.insert(name, life, c["successor"], row["input"], None, c["wants"], server, wall, restart_of=c["call"])
         return "committed"
+
+    def insert(self, name, life, call, input, parent, build, server, wall, **f):
+        row = {"step": 0, "input": input, "parent": parent, "state": "open", "due": None, "value": None, "fault": None, "payload": None,
+               "reply": None, "child": None, "of": where(name), "build": build, "began": wall, "elapsed": 0, "successor": None}
+        self.actor(name)["rows"][call] = row
+        self.w.journal("accepted", name, life, server, build, wall, call=call, step=0, input_hash=input, parent_call=parent, elapsed_ns=0, **f)
+        return row
 
     def close_build(self, name, build):
         """One transaction: no open call needs this build, and none can be accepted for it any more."""
         a = self.actor(name)
         if any(r["build"] == build and r["state"] not in ("ended", "forgotten") and r["of"] == where(name) for r in a["rows"].values()):
             return False
+        if self.w.releases:
+            self.change_tables(name, self.w.build)
+            if a["made_by"] == build:
+                return False  # new calls still need it: no later image can live with these tables, or change them yet
         if build not in a["closed"]:
             a["closed"].append(build)
         return True
@@ -144,7 +179,7 @@ class Placement:
         self.w, self.seen, self.leaving, self.at, self.alarms, self.gen = world, {}, set(), {}, {}, 0
         # Alarms by time, and the actors that must be started now. No tick looks at an actor whose time has not come.
         self.later, self.wanted, self.looked, self.starts = [], {}, 0, 0
-        self.schedules, self.down, self.wait_until = {}, False, 0
+        self.schedules, self.down, self.wait_until, self.knows = {}, False, 0, {}
         self.needs_start = False
         world.at(world.limits["beat"], self.tick)
 
@@ -189,7 +224,7 @@ class Placement:
             self.ensure(actor)
         for actor, p in self.at.items():
             if not p["started"]:
-                self.w.send("placement", p["server"], "start", actor, p["gen"])
+                self.w.send("placement", p["server"], "start", actor, p["gen"], self.default())
 
     def ripe(self, actor):
         """Is it time for this actor's alarm? By the clock of the placement service."""
@@ -205,15 +240,24 @@ class Placement:
         if actor in self.at or actor in self.w.nowhere or self.w.now < self.wait_until:
             return
         able = sorted(n for n in self.seen if n not in self.leaving)
+        if self.w.releases:  # like Rivet: only the newest version of the server program that is there
+            newest = max((self.w.program_of[n] for n in able), default=0)
+            able = [n for n in able if self.w.program_of[n] == newest]
         if able:
             self.gen += 1
             self.starts += 1
             self.wanted.pop(actor, None)
             self.at[actor] = {"server": self.w.rng.choice(able), "gen": self.gen, "started": False}
-            self.w.send("placement", self.at[actor]["server"], "start", actor, self.gen)
+            self.w.send("placement", self.at[actor]["server"], "start", actor, self.gen, self.default())
 
-    def on_beat(self, server, leaving, asked=None):
-        self.seen[server] = self.w.now
+    def default(self):
+        """Every order to start an actor carries the default image, so that a server that was away cannot use an old one."""
+        return (self.w.build, self.w.release_nr) if self.w.releases else None
+
+    def on_beat(self, server, leaving, asked=None, knows=0):
+        self.seen[server], self.knows[server] = self.w.now, knows
+        if self.w.releases:
+            self.w.send("placement", server, "default", *self.default())
         if self.w.limits["one_clock"] and asked is not None:
             self.w.send("placement", server, "time", self.w.now, asked)
         if leaving:
@@ -265,12 +309,20 @@ class Placement:
         if p:
             self.w.send("placement", p["server"], "cancel", conn, actor, call)
 
+    def on_again(self, conn, actor, call, successor):
+        p = self.at.get(actor)
+        if p:
+            self.w.send("placement", p["server"], "again", conn, actor, call, successor)
+        else:
+            self.ensure(actor)
+
 
 class Server:
     """One process. Holds the actors placed here and carries out their decisions."""
 
     def __init__(self, world, name, build):
-        self.w, self.name, self.build = world, name, build
+        self.w, self.name, self.build, self.knows, self.program = world, name, build, world.release_nr, world.program
+        world.program_of[name] = world.program
         self.alive, self.leaving, self.paused_until, self.hung_at = True, None, 0, None
         self.skew = world.rng.randint(-world.limits["skew"], world.limits["skew"])
         self.actors, self.releases, self.serial, self.offset = {}, {}, 0, None
@@ -305,7 +357,7 @@ class Server:
                        **dict({"build": self.build}, **f))
 
     def beat(self):
-        self.w.send(self.name, "placement", "beat", self.name, self.leaving is not None, self.w.now)
+        self.w.send(self.name, "placement", "beat", self.name, self.leaving is not None, self.w.now, self.knows)
         if self.hung_at is not None and self.w.now - self.hung_at > self.w.limits["watchdog"]:
             self.w.stop(self.name)
             self.w.add_server()
@@ -324,10 +376,18 @@ class Server:
 
     def image(self, build):
         """The image a call of this build runs in, if this server can get it. Its own it has in memory."""
+        if self.w.releases:  # the server program is one thing, the image another: it runs whatever is kept
+            return build if build in self.w.images else None
         return build if build == self.build or build in self.w.images else None
 
     # Starting an actor here: one transaction raises the life and reads the rows.
-    def on_start(self, actor, gen):
+    def on_default(self, build, nr):
+        if nr > self.knows:
+            self.build, self.knows = build, nr
+
+    def on_start(self, actor, gen, default=None):
+        if default:
+            self.on_default(*default)
         have = self.actors.get(actor)
         if have and gen > have["gen"]:
             # Placed here again: somebody else may have had the actor in between, so what this server remembers is worth nothing.
@@ -347,7 +407,7 @@ class Server:
         self.serial += 1
         slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "calls": {}, "requests": {}}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
-        self.after(self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
+        self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
     def slot(self, actor, id):
         slot = self.actors.get(actor)
@@ -379,7 +439,7 @@ class Server:
             row["runnable"] = image is not None
             if not image and row["state"] not in ("ended", "forgotten", "damaged"):
                 slot["parked"][call] = row["build"]
-            for key in ("build", "began", "elapsed"):  # not the decisions' business
+            for key in ("build", "began", "elapsed", "successor"):  # not the decisions' business
                 del row[key]
         slot["mind"] = self.w.decisions.Actor(slot["life"], where(actor), rows)
         self.w.send(self.name, "placement", "started", self.name, actor, slot["gen"])
@@ -430,6 +490,8 @@ class Server:
         about = slot["calls"].setdefault(c["call"], {"build": self.build, "began": wall, "elapsed": 0})
         c["elapsed"] = about["elapsed"] = max(about["elapsed"], wall - about["began"])
         c["build"] = about["build"]
+        if c.get("successor"):
+            c["wants"] = self.build
         slot["commits"][ticket] = c
         self.line("accepting" if c["kind"] == "accepted" else "saving", actor, life=slot["life"], call=c["call"], step=c["step"], build=c["build"])
         self.w.transaction(self, lambda: self.w.storage.commit(actor, slot["life"], c, self.name, self.wall()),
@@ -443,6 +505,9 @@ class Server:
         if result == "fenced" and self.w.vague:
             result = "unknown"  # Rivet's kit says "internal error" and not whether the commit happened
         event = {"committed": c["kind"], "fenced": "fenced", "unknown": "save_unknown"}[result]
+        slot["calls"][c["call"]]["build"] = c["build"]  # the transaction chose the image of a new call
+        if c.get("successor") and result == "committed":
+            slot["calls"][c["successor"]] = {"build": c["wants"], "began": self.wall(), "elapsed": 0}
         self.line(event, actor, life=slot["life"], build=c["build"], **on_record(c))
         self.tell(actor, slot["id"], result, ticket=ticket, **({"due": c.get("due")} if result == "committed" else {}))
 
@@ -601,6 +666,11 @@ class Server:
         if slot and slot["mind"]:
             self.tell(actor, slot["id"], "cancel", conn=conn, call=call)
 
+    def on_again(self, conn, actor, call, successor):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.tell(actor, slot["id"], "again", conn=conn, call=call, successor=successor)
+
     # Leaving on purpose.
     def on_leave(self, cut=None):
         cut = self.w.limits["cut"] if cut is None else cut
@@ -627,7 +697,7 @@ class Server:
 
 
 class World:
-    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server):
+    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server, releases=False):
         self.rng, self.seed, self.decisions = random.Random(seed), seed, decisions
         self.limits = dict(LIMITS, **(limits or {}))
         self.lost_reply, self.lost_message = lost_reply, lost_message
@@ -641,6 +711,9 @@ class World:
         self.nowhere = set()  # actors that no server ever starts
         self.moves, self.drain_times, self.ended_at, self.sent_at = [], {}, {}, {}
         self.build, self.images, self.forced = "b1", {"b1"}, set()
+        # Releases: images apart from the server program. The number of the default, which tables an image needs and can live with.
+        self.releases, self.release_nr, self.program, self.program_of = releases, 1, 1, {}
+        self.needs, self.lives, self.replaced, self.retired, self.released = {"b1": 1}, {"b1": {1}}, {}, set(), ["b1"]
         self.vague, self.payload_kind, self.parents = vague, payloads, {}
         self.server_class, self.sleeps = server, getattr(decisions, "SLEEPS", False)
         self.storage, self.placement = Storage(self), placement(self)
@@ -725,7 +798,8 @@ class World:
 
     # What happened.
     def journal(self, event, actor, life, server, build, wall, **f):
-        self.rec.add("journal", event, namespace=where(actor)[0], actor=where(actor)[1], life=life, server=server, build=build, wall_ns=wall, **f)
+        tables = self.storage.actor(actor)["tables"] if self.releases else None
+        self.rec.add("journal", event, namespace=where(actor)[0], actor=where(actor)[1], life=life, server=server, build=build, wall_ns=wall, tables=tables, **f)
 
     def driver(self, event, **f):
         self.rec.add("driver", event, mono_ns=self.now, **f)
@@ -790,6 +864,19 @@ class World:
         self.driver("sent", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1])
         self.asks[conn] = (actor, None, 1)
         self.send("callers", "placement", "cancel", conn, actor, call)
+        self.at(self.limits["patience"], self.on_unknown, conn, call)
+
+    def again(self, call, actor, program):
+        """A person starts this call again on new code. Its successor has a number that follows from the old one."""
+        successor = call + "+"
+        self.programs.setdefault(successor, program)  # the wish may come twice
+        self.inputs[successor] = self.inputs[call]
+        self.attempts.setdefault(successor, 0)
+        self.attempts[call] += 1
+        conn = (call, self.attempts[call])
+        self.driver("sent", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1])
+        self.asks[conn] = (actor, None, 1)
+        self.send("callers", "placement", "again", conn, actor, call, successor)
         self.at(self.limits["patience"], self.on_unknown, conn, call)
 
     def on_heard(self, conn, call, value, fault):
@@ -877,6 +964,49 @@ class World:
         self.replace_one(old)
         self.at(2 * S, self.clean, old)
 
+    # Releases: a new image becomes the default. No server ends for it.
+    def release(self, image, needs, lives, also=()):
+        """`also`: older images that somebody has shown to live with the new tables."""
+        self.needs[image], self.lives[image] = needs, set(lives)
+        for old in also:
+            self.lives[old].add(needs)
+        self.images.add(image)
+        self.released.append(image)
+        self.set_default(image)
+
+    def set_default(self, image):
+        if image in self.retired or image not in self.images:
+            return False  # an image that is on its way out can never be the default again; it may be released under a new name
+        self.replaced[self.build] = self.release_nr = self.release_nr + 1
+        self.build = image
+        self.driver("deploy", build=image)
+        return True
+
+    def retire(self, image, every):
+        """Four steps: never the default again; every server that gets actors knows a newer default; list all actors; close it in each."""
+        if image != self.build:
+            self.retired.add(image)
+            self.at(every, self.list_actors, image, every)
+
+    def list_actors(self, image, every):
+        if self.placement.down or any(self.placement.knows[n] < self.replaced[image] for n in self.placement.seen):
+            return self.at(every, self.list_actors, image, every)
+        self.close_in(image, list(self.storage.actors), every)
+
+    def close_in(self, image, actors, every):
+        actors = [a for a in actors if not self.storage.close_build(a, image)]
+        if actors:
+            return self.at(every, self.close_in, image, actors, every)
+        self.images.discard(image)
+        self.driver("image_deleted", build=image)
+
+    def new_program(self):
+        """A new version of the server program. Rivet starts actors only on it from now on; the old servers leave one by one."""
+        self.program += 1
+        for i, name in enumerate(sorted(self.servers)):
+            self.at(i * 700 * MS, self.leave, name, 5 * S)
+            self.add_server()
+
     def replace_one(self, old):
         names = [n for n, s in sorted(self.servers.items()) if s.build == old and s.leaving is None]
         if names:
@@ -945,10 +1075,12 @@ class World:
             self.asks[conn] = self.asks[conn][:2] + (1,)
             self.on_unknown(conn, conn[0])
         # A build counts as available unless somebody deleted it by force: cleaning must never strand a call.
-        final = {"builds": sorted({"b1", "b2"} - self.forced), "actors": [
+        final = {"builds": sorted((set(self.released) if self.releases else {"b1", "b2"}) - self.forced), "actors": [
             {"namespace": where(name)[0], "actor": where(name)[1], "data": a["data"], "calls": [
                 {"call": c, "build": r["build"], "ended": r["state"] == "ended", "value_hash": r["value"], "fault": r["fault"]}
                 for c, r in a["rows"].items()]} for name, a in self.storage.actors.items()]}
+        if self.releases:
+            final["lives_with"] = {b: sorted(t) for b, t in self.lives.items()}
         known = {"calls": {c: undisturbed(c, p) for c, p in self.programs.items()}, "moves": self.moves}
         head = H.header(self.rec.lines, "sim", self.seed, versions, expect, end_ns)
         head["ended_ns"] = self.now

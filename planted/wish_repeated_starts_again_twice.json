@@ -1,0 +1,19 @@
+{
+ "what": "Each time the wish to start again is repeated, another successor is made.",
+ "breaks": "A2",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            self.on_cancel(conn, call, successor)",
+    ""
+   ],
+   "new": [
+    "            self.rows[call][\"state\"] = \"open\"",
+    "            self.on_cancel(conn, call, successor)",
+    ""
+   ]
+  }
+ ]
+}

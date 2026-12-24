@@ -85,6 +85,14 @@ def good():
         commit("s2", "ended", "a", "c3", step=3, value_hash="r3", n="end c3", **two),
         [line("s2", "replied", "a", "c3", attempt=1, value_hash="r3", life=2),
          line("driver", "heard", "a", "c3", attempt=1, value_hash="r3")],
+        [line("driver", "sent", "b", "c4", attempt=1, input_hash="i4")],
+        commit("s1", "accepted", "b", "c4", step=0, input_hash="i4", tables=1, n="accept c4", **one),
+        [line("driver", "sent", "b", "c4", attempt=2)],
+        commit("s1", "ended", "b", "c4", step=1, fault="cancelled", successor="c4+", tables=1, n="end c4", **one),
+        commit("s1", "accepted", "b", "c4+", step=0, input_hash="i4", restart_of="c4", tables=1, n="again c4", **one),
+        [line("s1", "replied", "b", "c4", attempt=2, fault="cancelled", life=1),
+         line("driver", "heard", "b", "c4", attempt=2, fault="cancelled"), line("driver", "gave_up", "b", "c4", attempt=1)],
+        commit("s1", "ended", "b", "c4+", step=1, value_hash="r4", tables=1, n="end c4+", **one),
     ], [])
 
 
@@ -94,10 +102,10 @@ def final():
 
     def actor(name, data, calls):
         return {"namespace": "n", "actor": name, "data": [dict(call=c, step=s, value_hash=v) for c, s, v in data], "calls": calls}
-    return {"builds": ["b1"], "actors": [
+    return {"builds": ["b1"], "lives_with": {"b1": [1]}, "actors": [
         actor("a", [("c1", 1, "v11"), ("c1", 4, "v14"), ("c2", 1, "v21")],
               [row("c1", value_hash="r1"), row("c2", fault="divide by zero"), row("c3", value_hash="r3"), row("c9", fault="damaged")]),
-        actor("b", [], [row("c3.1", value_hash="r31")]),
+        actor("b", [], [row("c3.1", value_hash="r31"), row("c4", fault="cancelled"), row("c4+", value_hash="r4")]),
         actor("x", [("c1", 1, "v11")], [row("c1")]),
         actor("o", [("c8", 1, "v8")], [row("c8", build="b0")])]}
 
@@ -246,7 +254,17 @@ def a17(s, f, k):
     k["moves"][0].update(empty_ns=12, next_ns=13)
 
 
-FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17]
+def a18(s, f, k):
+    """The tables are changed while an old call is open, and the old call goes on."""
+    s[find(s, "J end c4+")]["tables"] = 2
+
+
+def a19(s, f, k):
+    """The successor is made in another commit than the one that ended the old call: a stop between them would lose it."""
+    s[find(s, "J end c4")].pop("successor")
+
+
+FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19]
 
 
 def elapsed_falls(s, f, k):
@@ -306,7 +324,17 @@ def damaged_other_reason(s, f, k):
     calls(f, "a")[3]["fault"] = "timeout"
 
 
-MORE = [(deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
+def damaged_for_another_input(s, f, k):
+    """The row of c9 cannot be read, so a caller with another input hears that. It is an error, and nothing ran."""
+    s += [line("driver", "sent", "a", "c9", attempt=2, input_hash="i99"), line("driver", "heard", "a", "c9", attempt=2, fault="damaged")]
+
+
+def damaged_without_damage(s, f, k):
+    """The same reply for a call whose row is well."""
+    s[find(s, "conflict c1")]["fault"] = "damaged"
+
+
+MORE = [(damaged_for_another_input, []), (damaged_without_damage, ["A6", "A7"]), (deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]

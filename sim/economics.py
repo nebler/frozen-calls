@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """What do machines cost that can be taken away at any time? One table.
 
-  sim/economics.py [--jobs 2] [--quick]
+  sim/economics.py [--seeds 5] [--jobs 2] [--quick] [--keep FILE]
+
+Every row is told with several seeds. A cell is the median of the seeds, and in brackets the smallest and the largest. With --keep each
+finished story is added to FILE, and stories that are there already are not told again, so a long run can be done in pieces.
 
 20 machines with one processor each. Calls keep them busy for 60% of the time: each computes 20 s in all, in 1 to 5 parts of 1 to
 60 s with a save after each. One machine is taken away every so often, with notice or without. The new one is ordered at that moment and
@@ -9,7 +12,9 @@ joins 30 seconds later. The cluster gives up on a silent machine after 46 s, as 
 the short one). With notice, calls may compute until 2 s before the end; then they are cut back to their last save.
 All times are simulated and follow from these assumptions."""
 import argparse
+import json
 import multiprocessing
+import os
 import statistics
 import sys
 
@@ -19,7 +24,7 @@ import run
 
 COMPUTE, MACHINES, LOAD, BOOT = 20 * S, 20, 0.6, 30
 COLUMNS = ("one machine taken every", "that is, each machine lives", "notice", "given up after", "machines paid for", "redone", "later by, median", "later by, 99 of 100",
-           "waiting at half time", "waiting at the end", "keeps up")
+           "waiting at half time", "waiting at the end", "kept up")
 
 
 def parts(rng):
@@ -75,13 +80,24 @@ def story(every, notice, lost_after, length, seed=1):
 
 
 def cell(job):
-    every, notice, lost_after, length = job
     r = story(*job)
     late = r["late"]
-    lives = every * MACHINES
-    grows = r["end"] > r["half"] * 1.5 + 15
-    return [span(every) if every else "never", span(lives) if every else "-", span(notice) if notice else "none", span(lost_after) if not notice else "-", "%.1f" % r["paid"], "%.1f%%" % (100 * r["redone"]),
-            "%.0f s" % (statistics.median(late) / S), "%.0f s" % (late[int(len(late) * 0.99)] / S), str(r["half"]), str(r["end"]), "**no**" if grows else "yes"], r["rules"]
+    return {"job": job, "paid": r["paid"], "redone": 100 * r["redone"], "median": statistics.median(late) / S, "most": late[int(len(late) * 0.99)] / S,
+            "half": r["half"], "end": r["end"], "grows": r["end"] > r["half"] * 1.5 + 15, "rules": r["rules"]}
+
+
+def several(rows, key, form):
+    xs = [r[key] for r in rows]
+    low, mid, high = (form % x for x in (min(xs), statistics.median(xs), max(xs)))
+    return mid if low == high else "%s (%s to %s)" % (mid, low, high)
+
+
+def line(job, rows):
+    every, notice, lost_after, _ = job
+    kept = sum(not r["grows"] for r in rows)
+    return [span(every) if every else "never", span(every * MACHINES) if every else "-", span(notice) if notice else "none", span(lost_after) if not notice else "-",
+            several(rows, "paid", "%.1f"), several(rows, "redone", "%.1f") + "%", several(rows, "median", "%.0f") + " s", several(rows, "most", "%.0f") + " s",
+            several(rows, "half", "%.0f"), several(rows, "end", "%.0f"), "yes" if kept == len(rows) else "**no**" if not kept else "**%d of %d**" % (kept, len(rows))]
 
 
 def span(s):
@@ -92,18 +108,29 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--quick", action="store_true")
+    p.add_argument("--seeds", type=int, default=5)
+    p.add_argument("--keep")
     a = p.parse_args()
     cells = [(0, 0, 46, 600 if a.quick else 1800)]
     for every, length in ((3600, 7200), (300, 3600), (60, 1800), (20, 1200), (10, 1200), (5, 1200), (3, 1200)):
         if a.quick:
             length = min(length, 600)
         cells += [(every, n, 46, length) for n in (120, 30, 5)] + [(every, 0, 46, length), (every, 0, 13, length)]
+    done = {}
+    if a.keep and os.path.exists(a.keep):
+        with open(a.keep) as f:
+            done = {tuple(r["job"]): r for r in map(json.loads, f)}
+    jobs = [c + (seed,) for seed in range(1, a.seeds + 1) for c in cells]
     with multiprocessing.Pool(a.jobs) as pool:
-        rows = pool.map(cell, cells, chunksize=1)
+        for r in pool.imap_unordered(cell, [j for j in jobs if j not in done], chunksize=1):
+            done[tuple(r["job"])] = r
+            if a.keep:
+                with open(a.keep, "a") as f:
+                    f.write(json.dumps(r) + "\n")
     print("| " + " | ".join(COLUMNS) + " |\n|" + "---|" * len(COLUMNS))
-    for row, _ in rows:
-        print("| " + " | ".join(row) + " |")
-    broken = sorted({x for _, rules in rows for x in rules})
+    for c in cells:
+        print("| " + " | ".join(line(c, [done[c + (seed,)] for seed in range(1, a.seeds + 1)])) + " |")
+    broken = sorted({x for j in jobs for x in done[j]["rules"]})
     print("rules broken: %s" % (", ".join(broken) or "none"))
     return 1 if broken else 0
 

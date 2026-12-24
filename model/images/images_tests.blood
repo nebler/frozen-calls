@@ -1,0 +1,231 @@
+/// Which image a new call gets, and when an old image may go. Two machines, two actors, two images.
+///
+/// A machine is not tied to an image: it runs the image that the row names. This is forced by Rivet, which starts an actor only on
+/// the newest version of the server program that is there (`runner`). The default image is one value outside the actors. Machines
+/// learn it with a delay, so a machine may still give the old image to a new call after a deploy.
+/// The old image goes in four steps: retire (it can never be the default again), wait until every machine that may get actors has
+/// learned the new default, list all actors, and close the image in each. Closing is one transaction in the actor's database: no open
+/// call needs the image, and a mark is left that every later accept reads. The second actor may be made at any moment.
+/// A machine that the engine has given up on goes on acting, until a newer life of the actor shuts it out.
+namespace images.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, ListsBeforeAllKnow, ReturnsWithOldDefault, ClosesWithoutMark, AsksOnlyAwakeActors, RollbackToRetired, RetryMovesCall, NewestCannotRunOld,
+}
+/// K: NEW, 0, 1, END.
+priv const NEW: u8 = 9
+priv const END: u8 = 2
+/// `placed`: the engine starts actors here. `seen`: the default that this machine knows.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Machine { priv placed: bool, priv seen: u8, priv runner: u8 }
+/// `h0`, `h1`: the life under which each machine holds the actor, or 0.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Actor { priv exists: bool, priv life: u8, priv h0: u8, priv h1: u8, priv k: u8, priv image: u8, priv closed: bool, priv listed: bool }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Phase { InUse, Retired, Listed, Deleted }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv default: u8, priv old: Phase, priv m0: Machine, priv m1: Machine, priv a: Actor, priv b: Actor,
+    priv losses: u8, priv stops: u8, priv backs: u8, priv moved: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Learn { m: u8 }, Lose { m: u8 }, Return { m: u8 }, Replace { m: u8 }, Open { m: u8, a: u8 }, Accept { m: u8, a: u8 }, Repeat { m: u8, a: u8 },
+    Step { m: u8, a: u8 }, Close { m: u8, a: u8 }, Deploy, Rollback, Retire, List, Delete, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { AAccepted, AOver, BAccepted, BOver }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Change { priv bug: Bug, priv start: State }
+
+priv fn mach(s: State, i: u8) -> Machine { if i == 0 { s.m0 } else { s.m1 } }
+priv fn put(s: State, i: u8, v: Machine) -> State { let n = s; if i == 0 { n.m0 = v } else { n.m1 = v }; n }
+priv fn actor(s: State, i: u8) -> Actor { if i == 0 { s.a } else { s.b } }
+priv fn set(s: State, i: u8, v: Actor) -> State { let n = s; if i == 0 { n.a = v } else { n.b = v }; n }
+priv fn held(x: Actor, m: u8) -> u8 { if m == 0 { x.h0 } else { x.h1 } }
+priv fn hold(x: Actor, m: u8, life: u8) -> Actor { let n = x; if m == 0 { n.h0 = life } else { n.h1 = life }; n }
+priv fn is_open(x: Actor) -> bool { x.k < END }
+priv fn there(s: State, image: u8) -> bool { image == 2 || s.old != Phase.Deleted }
+/// The one duty that Rivet's rule puts on us: a newer server program runs every image that is still kept.
+priv fn runs(c: Change, m: Machine, image: u8) -> bool { !(c.bug is .NewestCannotRunOld) || m.runner == 1 || image == 2 }
+/// Does a machine have this actor, as far as the engine knows?
+priv fn awake(s: State, x: Actor) -> bool { x.life > 0 && ((x.h0 == x.life && s.m0.placed) || (x.h1 == x.life && s.m1.placed)) }
+
+priv fn next(c: Change, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Learn { m } => { let v = mach(s, m); if v.seen == s.default { return .None }; v.seen = s.default; .Some(put(n, m, v)) },
+        .Lose { m } => { let v = mach(s, m); if !v.placed || s.losses == 0 { return .None }; n.losses -= 1; v.placed = false; .Some(put(n, m, v)) },
+        // The engine takes it back. It must ask for the default before it starts an actor.
+        .Return { m } => {
+            let v = mach(s, m)
+            if v.placed { return .None }
+            v.placed = true
+            if !(c.bug is .ReturnsWithOldDefault) { v.seen = s.default }
+            .Some(put(n, m, v))
+        },
+        // A stop, or a new version of the server program: a fresh machine comes in its place.
+        .Replace { m } => {
+            if s.stops == 0 { return .None }
+            n.stops -= 1
+            n.a = hold(s.a, m, 0)
+            n.b = hold(s.b, m, 0)
+            .Some(put(n, m, Machine { placed: true, seen: s.default, runner: 2 }))
+        },
+        // The engine chooses the newest server program that is there. The first start makes the actor.
+        .Open { m, a } => {
+            let v = mach(s, m)
+            let other = mach(s, 1 - m)
+            let x = actor(s, a)
+            if !v.placed || awake(s, x) || (other.placed && other.runner > v.runner) { return .None }
+            x.exists = true
+            x.life += 1
+            .Some(set(n, a, hold(x, m, x.life)))
+        },
+        // One transaction: the life, no row yet, and no mark that closes the image. The row names the image.
+        .Accept { m, a } => {
+            let v = mach(s, m)
+            let x = actor(s, a)
+            if x.k != NEW || x.life == 0 || held(x, m) == 0 { return .None }
+            if held(x, m) != x.life { return .Some(set(n, a, hold(x, m, 0))) }
+            if x.closed && v.seen == 1 { return .None } // it learns the default and tries again
+            x.k = 0
+            x.image = v.seen
+            .Some(set(n, a, x))
+        },
+        // The same number again, after a deploy. It finds the row and changes nothing.
+        .Repeat { m, a } => {
+            let v = mach(s, m)
+            let x = actor(s, a)
+            if !(c.bug is .RetryMovesCall) || !is_open(x) || held(x, m) != x.life || v.seen == x.image { return .None }
+            x.image = v.seen
+            n.moved = true
+            .Some(set(n, a, x))
+        },
+        .Step { m, a } => {
+            let x = actor(s, a)
+            if !is_open(x) || held(x, m) != x.life || !there(s, x.image) || !runs(c, mach(s, m), x.image) { return .None }
+            x.k += 1
+            .Some(set(n, a, x))
+        },
+        .Close { m, a } => {
+            let x = actor(s, a)
+            if s.old == Phase.InUse || x.closed || x.life == 0 || held(x, m) != x.life || (is_open(x) && x.image == 1) { return .None }
+            x.closed = true
+            .Some(set(n, a, x))
+        },
+        .Deploy => { if s.default == 2 { return .None }; n.default = 2; .Some(n) },
+        .Rollback => {
+            if s.default == 1 || s.backs == 0 || (s.old != Phase.InUse && !(c.bug is .RollbackToRetired)) { return .None }
+            n.backs -= 1
+            n.default = 1
+            .Some(n)
+        },
+        .Retire => { if s.default == 1 || s.old != Phase.InUse { return .None }; n.old = .Retired; .Some(n) },
+        // Only now is the list complete: no machine that can be given a new actor still knows the old default.
+        .List => {
+            let know = (!s.m0.placed || s.m0.seen == 2) && (!s.m1.placed || s.m1.seen == 2)
+            if s.old != Phase.Retired || (!know && !(c.bug is .ListsBeforeAllKnow)) { return .None }
+            n.old = .Listed
+            n.a.listed = s.a.exists
+            n.b.listed = s.b.exists
+            .Some(n)
+        },
+        .Delete => {
+            if s.old != Phase.Listed { return .None }
+            for x in [s.a, s.b] {
+                if x.listed && !x.closed && !(c.bug is .AsksOnlyAwakeActors && !awake(s, x)) { return .None }
+            }
+            n.old = .Deleted
+            .Some(n)
+        },
+        .Rest => .Some(s),
+    }
+}
+/// Planted `ClosesWithoutMark`: the transaction only looks, and a later accept does not know that anybody asked.
+priv fn after(c: Change, s: State, act: Act) -> Option<State> {
+    if c.bug is .ClosesWithoutMark && act is .Accept { m, a } {
+        let x = actor(s, a)
+        if x.closed && x.k == NEW && x.life > 0 && held(x, m) == x.life && mach(s, m).seen == 1 {
+            x.k = 0
+            x.image = 1
+            return .Some(set(s, a, x))
+        }
+    }
+    next(c, s, act)
+}
+priv fn all(c: Change, s: State, mut out: Vec<Act>) {
+    for m in 0u8..2u8 {
+        for x in [Act.Learn { m }, .Lose { m }, .Return { m }, .Replace { m }] { if after(c, s, x) is .Some(_) { out.push(x) } }
+        for a in 0u8..2u8 {
+            for x in [Act.Open { m, a }, .Accept { m, a }, .Repeat { m, a }, .Step { m, a }, .Close { m, a }] { if after(c, s, x) is .Some(_) { out.push(x) } }
+        }
+    }
+    for x in [Act.Deploy, .Rollback, .Retire, .List, .Delete] { if after(c, s, x) is .Some(_) { out.push(x) } }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Change {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { after(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        for x in [s.a, s.b] { if is_open(x) && !there(s, x.image) { broken.push(bad("A12", "an open call needs an image that was deleted")) } }
+        if s.moved { broken.push(bad("A12", "an open call changed its image")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Change {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p { .AAccepted => s.a.k != NEW, .AOver => s.a.k == END, .BAccepted => s.b.k != NEW, .BOver => s.b.k == END }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .AAccepted, response: .AOver })
+        props.push(.LeadsTo { trigger: .BAccepted, response: .BOver })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv const NOBODY: Actor = Actor { exists: false, life: 0, h0: 0, h1: 0, k: NEW, image: 0, closed: false, listed: false }
+priv fn story(losses: u8, stops: u8, backs: u8) -> State {
+    let m = Machine { placed: true, seen: 1, runner: 1 }
+    State {
+        default: 1, old: .InUse, m0: m, m1: m, a: Actor { exists: true, life: 1, h0: 1, h1: 0, k: NEW, image: 0, closed: false, listed: false }, b: NOBODY,
+        losses, stops, backs, moved: false,
+    }
+}
+priv fn proved(name: str, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Change, State, Act>(Change { bug: .None, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: machines given up on, and coming back" { proved("lost machines", story(2, 0, 0)) }
+test "proof: a new server program and a rollback" { proved("replaced machines", story(0, 2, 1)) }
+test "proof: some of each" { proved("some of each", story(1, 1, 1)) }
+
+priv fn caught(name: str, bug: Bug, what: str, start: State) needs { std.test.Asserts } {
+    let v = verify.spec<Change, State, Act>(Change { bug, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("A12"), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv const LOST: str = "an open call needs an image that was deleted"
+test "planted: ListsBeforeAllKnow" { caught("ListsBeforeAllKnow", .ListsBeforeAllKnow, LOST, story(0, 0, 0)) }
+test "planted: ReturnsWithOldDefault" { caught("ReturnsWithOldDefault", .ReturnsWithOldDefault, LOST, story(1, 0, 0)) }
+test "planted: ClosesWithoutMark" { caught("ClosesWithoutMark", .ClosesWithoutMark, LOST, story(1, 0, 0)) }
+test "planted: AsksOnlyAwakeActors" { caught("AsksOnlyAwakeActors", .AsksOnlyAwakeActors, LOST, story(1, 1, 0)) }
+test "planted: RollbackToRetired" { caught("RollbackToRetired", .RollbackToRetired, LOST, story(0, 0, 1)) }
+test "planted: RetryMovesCall" { caught("RetryMovesCall", .RetryMovesCall, "an open call changed its image", story(0, 0, 0)) }
+test "planted: NewestCannotRunOld" {
+    let sp = verify.spec<Change, State, Act>(Change { bug: .NewestCannotRunOld, start: story(0, 1, 0) })
+    let space = sp.try_explore(.{ name: "NewestCannotRunOld", deadlock: true })
+    space.verdict.assert_proved()
+    let _ = dbg("NewestCannotRunOld: A1, an accepted call never ends".clone())
+    verify.breaks("NewestCannotRunOld", sp.try_liveness(space.space, .{ name: "NewestCannotRunOld" }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}

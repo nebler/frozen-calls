@@ -12,7 +12,7 @@ import decisions
 
 class Remote:
     def __init__(self, command, sleeps=False):
-        self.SLEEPS = sleeps
+        self.SLEEPS = self.AGAIN = sleeps
         self.process = subprocess.Popen(shlex.split(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.command, self.actors, self.payloads = command, 0, []
 

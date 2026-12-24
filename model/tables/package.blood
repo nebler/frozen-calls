@@ -1,0 +1,2 @@
+/// Model 8: a new build changes the actor's tables while calls of the old build are open; cancel, and "start again on new code".
+Package { name: "tables", caps: [], deps: [Dep { name: "verify" }] }
