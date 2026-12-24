@@ -19,9 +19,10 @@ import history as H  # noqa: E402
 import cluster as C  # noqa: E402
 import decisions  # noqa: E402
 import remote  # noqa: E402
+import rivet  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 3, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 4, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -109,6 +110,7 @@ def finish(w, during, expect=()):
     end = max(90 * S, 30 * S + 2 * max(length(p) for p in w.programs.values()))
     w.run(during)
     w.heal()
+    during += w.limits["watchdog"] + S  # a server that hangs now ends itself only then, and that is the last fault
     w.run(during + end)
     own = [(name, call, r) for name, a in w.storage.actors.items() for call, r in a["rows"].items() if r["of"] == C.where(name)]
     if all(r["state"] in ("ended", "forgotten") or r["build"] not in w.images for _, _, r in own):
@@ -250,7 +252,19 @@ def failing(seed, rules):
     return finish(w, 26 * S, ["pause"])
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing)}
+def engine(seed, rules):
+    """The placement service has the habits seen on Rivet's real engine: slow to give up, starts an actor only when somebody
+    asks or its repeating job is due, needs a new start after every doubtful commit."""
+    w = C.World(seed, rules, servers=6, lost_reply=0.01, lost_message=0.01, vague=True, placement=rivet.Rivet,
+                limits=dict(rivet.TIMES, threshold=7 * S, watchdog=10 * S, patience=8 * S))
+    callers(w, 60, 10, 30 * S)
+    faults(w, 60 * S, 5 * S, True)
+    for t in range(5, 60, 15):
+        w.at(t * S + w.rng.randrange(10 * S), lambda: w.servers and w.hang(w.rng.choice(sorted(w.servers))))
+    return finish(w, 60 * S)
+
+
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -265,6 +279,7 @@ MOMENTS = {
     "deploys": ["deploy", "a call left without its build", "a call continued by another life"],
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
+    "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 

@@ -1,0 +1,17 @@
+{
+ "what": "The engine starts the actors of a lost server by itself.",
+ "scenario": "as_lab",
+ "breaks": "wake-none",
+ "edits": [
+  {
+   "file": "sim/rivet.py",
+   "old": [
+    "        self.slept[actor] = self.w.now"
+   ],
+   "new": [
+    "        self.slept[actor] = self.w.now",
+    "        self.asks.setdefault(actor, [])"
+   ]
+  }
+ ]
+}

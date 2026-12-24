@@ -1,0 +1,18 @@
+{
+ "what": "The storage takes writes from a server that lost the actor.",
+ "scenario": "as_lab",
+ "breaks": "owner-paused",
+ "edits": [
+  {
+   "file": "sim/as_lab.py",
+   "old": [
+    "        if life != self.actor(name)[\"life\"]:",
+    "            return \"fenced\"",
+    "        if write:"
+   ],
+   "new": [
+    "        if write:"
+   ]
+  }
+ ]
+}

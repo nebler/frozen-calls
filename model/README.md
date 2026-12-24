@@ -74,9 +74,10 @@ Ran on 24 December 2026 with Blood 0.0.19:
 
 | Histories | Calls | Allowed | Swaps refused |
 |---|---|---|---|
-| Real `runner/server.c`, stopped at many moments (`history/real`), 214 stories | 462 | 323; **all 462** with `--deviation answers-first` | 5,814 of 5,814 |
+| Real `runner/server.c`, stopped at many moments (`history/real`), 214 stories | 462 | 264; **all 462** with `--deviation answers-first` | 5,814 of 5,814 |
 | Simulator, 9 scenarios with 3 seeds each | 1,478 | 1,478 | 7,338 of 7,338 |
 
 - **One difference between today's server and the model:** the server answers the caller before the end of the call is committed. `answers-first` permits exactly this. When outcomes are recorded first, the option must no longer be needed.
 - Left out, and counted by the program: calls that were cancelled, whose row was damaged, or for which three servers acted at once. The model has no words for them.
+- Histories of Rivet's real engine: `history/real/lab.py` converts them. They were not available yet; it is tested on simulated files in the same format.
 - The replay found rule 9 of the handover, and a mistake in the simulator's own way of damaging a row.

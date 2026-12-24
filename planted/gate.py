@@ -19,13 +19,13 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing")
+SCENARIOS = ("leaving", "drains", "crowded", "returning", "late_start", "between", "deploys", "forks", "failing", "engine")
 
 
 def run_copy(edits, args, script="run.py"):
     folder = tempfile.mkdtemp(prefix="planted-")
     try:
-        for part in ("sim", "history"):
+        for part in ("sim", "history", "lab", "tests/real"):
             shutil.copytree(os.path.join(ROOT, part), os.path.join(folder, part), ignore=shutil.ignore_patterns("__pycache__", "out"))
         for e in edits:
             path, old, new = os.path.join(folder, e["file"]), "\n".join(e["old"]), "\n".join(e["new"])
@@ -48,6 +48,10 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], ["2"], "test_payload.py")
         found = code == 1 and text.endswith("differ")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
+    if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
+        code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
+        found = code == 1 and text.startswith("BAD " + p["breaks"])
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
     code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)

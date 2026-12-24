@@ -21,6 +21,7 @@ planted/gate.py --models                               # every planted mistake m
 | `deploys` | A second build replaces the first. In every other story the old image is deleted by force, and sometimes put back |
 | `forks` | One actor is copied, then the whole namespace. Copies are asked for old and new numbers. Some rows go bad |
 | `failing` | Storage and placement service go away and come back, servers hang but still report, a refused commit is only told as an error, actors set schedules of their own |
+| `engine` | 6 servers, 60 calls, faults for 60 s, on a placement service with the habits of Rivet's real engine, see [LAB.md](LAB.md) |
 
 Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more. Only after that may callers fetch what they missed.
 

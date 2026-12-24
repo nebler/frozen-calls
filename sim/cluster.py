@@ -140,6 +140,7 @@ class Placement:
     def __init__(self, world):
         self.w, self.seen, self.leaving, self.at, self.alarms, self.gen = world, {}, set(), {}, {}, 0
         self.schedules, self.down, self.wait_until = {}, False, 0
+        self.needs_start = False
         world.at(world.limits["beat"], self.tick)
 
     def crash(self, length):
@@ -151,6 +152,9 @@ class Placement:
             self.w.gave_up_on(name)
         self.seen, self.leaving, self.at, self.down = {}, set(), {}, False
         self.wait_until = self.w.now + 2 * self.w.limits["beat"]  # let the servers report first
+
+    def closed(self, name):
+        """The connection of a server broke because its process ended. This stand-in waits for the silence instead."""
 
     def on_schedule(self, actor, when):
         """The actor's own one-time schedule. It has a place of its own beside the alarm."""
@@ -501,7 +505,14 @@ class Server:
     def do_cut_at(self, actor, slot, limit):
         self.after(limit, self.tell, actor, slot["id"], "cut")
 
+    def on_ring(self, actor, token):
+        """The placement service rings for a repeating job. The library answers by setting the next time."""
+        if actor in self.actors:
+            self.w.send(self.name, "placement", "engine_alarm", actor, self.w.now + self.w.limits["every"], token)
+
     def do_reopen(self, actor, slot):
+        if self.w.placement.needs_start:  # the actor's handle is dead for good; only the placement service gives a new one
+            return self.drop(actor)
         for key in list(slot["runs"]):
             self.stop_run(slot, key)
         self.open(actor, slot["gen"], slot["life"])
@@ -550,7 +561,7 @@ class Server:
 
 
 class World:
-    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory"):
+    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement):
         self.rng, self.seed, self.decisions = random.Random(seed), seed, decisions
         self.limits = dict(LIMITS, **(limits or {}))
         self.lost_reply, self.lost_message = lost_reply, lost_message
@@ -558,13 +569,14 @@ class World:
         self.rec = H.Recorder("sim", seed)
         self.programs, self.inputs, self.asks, self.attempts = {}, {}, {}, {}
         self.splits, self.slow = set(), {}
+        self.keeping, self.kept = set(), []  # servers whose cut link keeps the messages, and those messages
         self.servers, self.names = {}, 0
         self.computed_ns = self.useful_ns = 0
         self.nowhere = set()  # actors that no server ever starts
         self.moves, self.drain_times, self.ended_at, self.sent_at = [], {}, {}, {}
         self.build, self.images, self.forced = "b1", {"b1"}, set()
         self.vague, self.payload_kind, self.parents = vague, payloads, {}
-        self.storage, self.placement = Storage(self), Placement(self)
+        self.storage, self.placement = Storage(self), placement(self)
         for _ in range(servers):
             self.add_server()
 
@@ -590,8 +602,26 @@ class World:
         if self.rng.random() >= self.lost_message:
             self.at(self.travel(a, b), self.deliver, a, b, what, args)
 
+    def blocked(self, a, b, again):
+        """Does the cut link swallow this message, or keep it and deliver it when the link is back? Real connections keep."""
+        if not self.cut(a, b):
+            return False
+        if a in self.keeping or b in self.keeping:
+            self.kept.append((a, b, again))
+        return True
+
+    def unsplit(self, pairs):
+        self.splits.difference_update(pairs)
+        self.keeping -= {a for a, _ in pairs}
+        kept, self.kept = self.kept, []
+        for a, b, again in kept:
+            if self.cut(a, b):
+                self.kept.append((a, b, again))
+            else:
+                self.at(0, again)
+
     def deliver(self, a, b, what, args):
-        if self.cut(a, b) or (self.placement.down and "placement" in (a, b)):
+        if self.blocked(a, b, lambda: self.deliver(a, b, what, args)) or (self.placement.down and "placement" in (a, b)):
             return
         if b == "placement":
             getattr(self.placement, "on_" + what)(*args)
@@ -603,14 +633,14 @@ class World:
     def transaction(self, server, act, then, *args):
         """To the storage and back. The act happens when the message arrives, also if its sender is gone by then."""
         def arrive():
-            if self.cut(server.name, "storage") or self.storage.down:
+            if self.blocked(server.name, "storage", arrive) or self.storage.down:
                 return
             result = act()
             if self.rng.random() >= self.lost_reply:
                 self.at(self.travel(server.name, "storage"), back, result)
 
         def back(result):
-            if not self.cut(server.name, "storage") and not self.storage.down:
+            if not self.blocked(server.name, "storage", lambda: back(result)) and not self.storage.down:
                 server.wake(then, (result,) + args)
         self.at(self.travel(server.name, "storage"), arrive)
 
@@ -722,6 +752,7 @@ class World:
         if server:
             self.driver("stop", server=name)
             server.die()
+            self.placement.closed(name)
             for m in self.moves:
                 if m["server"] == name:
                     m.setdefault("stopped_ns", self.now)
@@ -791,12 +822,15 @@ class World:
         self.images.add(build)
         self.forced.discard(build)
 
-    def split(self, name, others, length):
+    def split(self, name, others, length, keep=None):
         if name in self.servers:
             self.driver("split", server=name)
             pairs = {(name, o) for o in others}
             self.splits |= pairs
-            self.at(length, self.splits.difference_update, pairs)
+            if self.rng.random() < 0.5 if keep is None else keep:
+                self.keeping.add(name)
+            if length is not None:
+                self.at(length, self.unsplit, pairs)
 
     def slow_link(self, name, extra, length):
         self.slow[name] = extra
@@ -812,7 +846,7 @@ class World:
                 self.at(notice, self.stop, name)
 
     def heal(self):
-        self.splits.clear()
+        self.unsplit(set(self.splits))
         self.slow.clear()
         self.lost_reply = self.lost_message = 0.0
         self.storage.down = False
