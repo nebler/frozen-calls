@@ -1,0 +1,16 @@
+{
+ "what": "Cleaning deletes the old image as soon as the new build is out.",
+ "breaks": "A1",
+ "scenario": "deploys",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if any(s.build == old for s in self.servers.values()) or not all([self.storage.close_build(a, old) for a in list(self.storage.actors)]):"
+   ],
+   "new": [
+    "        if False:"
+   ]
+  }
+ ]
+}

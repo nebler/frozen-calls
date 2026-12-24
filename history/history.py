@@ -3,13 +3,13 @@ import json
 import os
 
 FIELDS = ("run", "seed", "writer", "seq", "mono_ns", "wall_ns", "server", "namespace", "actor", "life", "build",
-          "call", "attempt", "event", "step", "parent_call", "input_hash", "value_hash", "fault")
+          "call", "attempt", "event", "step", "parent_call", "input_hash", "value_hash", "fault", "due_ns", "elapsed_ns")
 DRIVER = ("sent", "heard", "gave_up")
-FAULTS = ("stop", "pause", "split", "heal", "deploy", "fork")
+FAULTS = ("stop", "pause", "split", "heal", "deploy", "fork", "drain", "damaged")
 SERVER = ("woke", "loaded", "refused_row", "accepting", "accepted", "saving", "saved", "save_unknown", "fenced", "trapped",
-          "ended", "replied", "waiting", "due", "outgoing", "incoming")
+          "ended", "replied", "waiting", "due", "outgoing", "incoming", "forgotten", "emptied")
 # What a commit can be. One journal line for each, in the order in which the commits happened.
-JOURNAL = ("woke", "accepted", "saved", "waiting", "due", "outgoing", "incoming", "ended")
+JOURNAL = ("woke", "accepted", "saved", "waiting", "due", "outgoing", "incoming", "ended", "forgotten")
 EVENTS = {"driver": DRIVER + FAULTS, "server": SERVER, "journal": JOURNAL}
 # A caller may hear these words in `fault` without a recorded outcome: the request was turned away, nothing ran.
 TURNED_AWAY = ("conflict", "refused")

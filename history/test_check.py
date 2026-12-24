@@ -44,15 +44,15 @@ def good():
         [line("driver", "sent", "o", "c8", attempt=1, input_hash="i8")],
         commit("s0", "accepted", "o", "c8", step=0, input_hash="i8", **old),
         commit("s0", "saved", "o", "c8", step=1, value_hash="v8", **old),
-        [line("driver", "stop", server="s0"), line("driver", "deploy", fault="b0 to b1"),
+        [line("s0", "emptied", "o", life=1, n="empty o"), line("driver", "stop", server="s0"), line("driver", "deploy", fault="b0 to b1"),
          line("driver", "gave_up", "o", "c8", attempt=1)],
         woke("s1", "a", 1), woke("s1", "b", 1),
         [line("driver", "sent", "a", "c1", attempt=1, input_hash="i1"), line("driver", "sent", "a", "c9", attempt=1, input_hash="i9")],
         commit("s1", "accepted", "a", "c1", step=0, input_hash="i1", n="accept c1", **one),
         commit("s1", "saved", "a", "c1", step=1, value_hash="v11", n="save c1", **one),
-        commit("s1", "waiting", "a", "c1", step=2, wall_ns=10 * S, n="wait c1", **one),
+        commit("s1", "waiting", "a", "c1", step=2, wall_ns=10 * S, n="wait c1", due_ns=15 * S, elapsed_ns=3 * S, **one),
         commit("s1", "accepted", "a", "c9", step=0, input_hash="i9", **one),
-        [line("driver", "fork", "x", fault="copy of a"), line("driver", "pause", server="s1")],
+        [line("driver", "damaged", "a", "c9"), line("driver", "fork", "x", fault="copy of a"), line("driver", "pause", server="s1")],
         woke("s3", "x", 1),
         woke("s2", "a", 2),
         [line("s2", "refused_row", "a", "c9", n="refused c9", life=2, build="b1", fault="checksum"),
@@ -60,8 +60,8 @@ def good():
          line("driver", "gave_up", "a", "c1", attempt=1), line("driver", "gave_up", "a", "c9", attempt=1),
          line("driver", "heal", server="s1"),
          line("s1", "saving", "a", "c1", life=1, step=3), line("s1", "fenced", "a", "c1", life=1, step=3)],
-        commit("s2", "due", "a", "c1", step=3, wall_ns=15 * S, n="due c1", **two),
-        commit("s2", "saved", "a", "c1", step=4, value_hash="v14", n="save2 c1", **two),
+        commit("s2", "due", "a", "c1", step=3, wall_ns=15 * S, elapsed_ns=8 * S, n="due c1", **two),
+        commit("s2", "saved", "a", "c1", step=4, value_hash="v14", n="save2 c1", elapsed_ns=9 * S, **two),
         [line("driver", "sent", "a", "c1", attempt=2, input_hash="i1"), line("driver", "sent", "a", "c1", attempt=3, input_hash="other")],
         [line("s2", "replied", "a", "c1", attempt=3, fault="conflict", life=2),
          line("driver", "heard", "a", "c1", attempt=3, fault="conflict", n="conflict c1")],
@@ -101,9 +101,9 @@ def final():
         actor("o", [("c8", 1, "v8")], [row("c8", build="b0")])]}
 
 
-UNDISTURBED = {"moves": [{"server": "s0", "namespace": "n", "actor": "o", "told_ns": 1, "limit_ns": 10, "empty_ns": 5, "empty_seq": 5,
-                          "next_ns": 6}], "damaged": [["n", "a", "c9"]], "calls": {
-    "c1": {"steps": {"1": "v11", "4": "v14"}, "waits": {"2": 5 * S}, "outcome": ["r1", None]},
+UNDISTURBED = {"moves": [{"server": "s0", "namespace": "n", "actor": "o", "told_ns": 1, "limit_ns": 10, "empty_ns": 5,
+                          "next_ns": 6}], "calls": {
+    "c1": {"steps": {"1": "v11", "4": "v14"}, "outcome": ["r1", None]},
     "c3": {"steps": {}, "outcome": ["r3", None]}}}
 
 
@@ -137,7 +137,7 @@ def calls(f, actor):
     return next(a for a in f["actors"] if a["actor"] == actor)["calls"]
 
 
-# The faults, one for each rule; A15 to A17 are proposed rules. Each changes the good story in one way and must be found by exactly its own rule.
+# The faults, one for each rule. Each changes the good story in one way and must be found by exactly its own rule.
 def a1(s, f, k):
     """c3 loses its outcome, and its caller hears nothing."""
     i = find(s, "J end c3") - 1
@@ -246,6 +246,29 @@ def a17(s, f, k):
 
 
 FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17]
+
+
+def elapsed_falls(s, f, k):
+    s[find(s, "J save2 c1")]["elapsed_ns"] = 7 * S
+
+
+def forgotten_and_told_gone(s, f, k):
+    """Not a fault: c3's outcome is forgotten, and a late caller hears that."""
+    s += commit("s2", "forgotten", "a", "c3", life=2, build="b1", step=4)
+    s += [line("driver", "sent", "a", "c3", attempt=2, input_hash="i3"), line("driver", "heard", "a", "c3", attempt=2, fault="gone")]
+    calls(f, "a")[2].update(ended=False, value_hash=None)
+
+
+def gone_but_kept(s, f, k):
+    s += [line("driver", "sent", "a", "c3", attempt=2, input_hash="i3"), line("driver", "heard", "a", "c3", attempt=2, fault="gone")]
+
+
+def other_request(s, f, k):
+    """The receiver accepted another input than the sender saved."""
+    next(x for x in s if x["who"] == "journal" and x["event"] == "outgoing")["input_hash"] = "i99"
+
+
+MORE = [(elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]
@@ -264,6 +287,14 @@ class Judge(unittest.TestCase):
                 v = check.judge(*build(s), f, k)
                 self.assertEqual((v.word, v.rules), ("broken", ["A%d" % i]), v.text())
                 self.assertTrue(v.broken[0][1] or i > 14, "the verdict must name the call")
+
+    def test_more_faults(self):
+        for fault, rules in MORE:
+            with self.subTest(fault=fault.__name__):
+                s, f, k = good(), copy.deepcopy(final()), copy.deepcopy(UNDISTURBED)
+                fault(s, f, k)
+                v = check.judge(*build(s), f, k)
+                self.assertEqual((v.word, v.rules), ("broken" if rules else "pass", rules), v.text())
 
     def test_each_rule_is_needed(self):
         """With its rule switched off, each fault gets through. So no fault is found by luck."""

@@ -1,0 +1,19 @@
+{
+ "what": "A call with a small payload is preferred. No rule breaks, but the histories differ.",
+ "breaks": "payload",
+ "scenario": "payload",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                self.start(call)",
+    "            else:"
+   ],
+   "new": [
+    "                self.start(call) if c[\"payload\"].startswith(\"memory\") else self.ready.append(call)",
+    "                self.running = self.running if self.running[1] == self.runs and c[\"payload\"].startswith(\"memory\") else None",
+    "            else:"
+   ]
+  }
+ ]
+}

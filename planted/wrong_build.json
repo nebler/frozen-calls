@@ -1,0 +1,16 @@
+{
+ "what": "A server continues a call with its own build instead of the build that made the call.",
+ "breaks": "A12",
+ "scenario": "deploys",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "{\"build\": image or row[\"build\"], "
+   ],
+   "new": [
+    "{\"build\": self.build, "
+   ]
+  }
+ ]
+}

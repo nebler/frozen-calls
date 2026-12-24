@@ -7,7 +7,7 @@ BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, one 
 model/run.sh table:planted "handover:short notice"            # some parts
 ```
 
-A proof here means: all reachable states of a **small** setting were visited. It says nothing about larger settings or about the code. Each planted mistake must be found, and by the named rule. Rule names are those of [docs/contract.md](../docs/contract.md); A15 to A17 are proposals.
+A proof here means: all reachable states of a **small** setting were visited. It says nothing about larger settings or about the code. Each planted mistake must be found, and by the named rule. Rule names are those of [docs/contract.md](../docs/contract.md).
 
 | Model | Setting | Rules for the code that came out of it |
 |---|---|---|

@@ -1,0 +1,16 @@
+{
+ "what": "The placement service loses its alarms when it restarts.",
+ "breaks": "A1",
+ "scenario": "failing",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        self.seen, self.leaving, self.at, self.down = {}, set(), {}, False"
+   ],
+   "new": [
+    "        self.seen, self.leaving, self.at, self.down, self.alarms = {}, set(), {}, False, {}"
+   ]
+  }
+ ]
+}
