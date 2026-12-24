@@ -1,6 +1,7 @@
 // NOT Apple's hypervisor. Just enough of its interface, played by process.c, to compile and run apple.c on Linux and
 // find mistakes in it before it reaches a Mac. A result here says nothing about Apple's hypervisor itself.
 #pragma once
+#define PRETEND_SYS_REGS_H
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>

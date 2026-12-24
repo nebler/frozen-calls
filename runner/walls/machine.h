@@ -3,7 +3,7 @@
 #define FROZEN_MACHINE_H
 #include <stddef.h>
 #include <stdint.h>
-// Everything a guest program has besides its memory. Saved in this order (FORMAT.md).
+// Everything a guest program has besides its memory. Saved in this order (tools/move/FORMAT.md).
 struct regs {
     uint64_t x[31], sp, pc, flags, thread, fpcr, fpsr, v[64];
 };

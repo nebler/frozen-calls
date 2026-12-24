@@ -143,4 +143,9 @@ static void a_kick(void *m) {
     struct apple *a = m;
     hv_vcpus_exit(&a->cpu, 1);
 }
-const struct machine_ops machine = {"apple", a_open, a_run, a_kick, a_close};
+#ifdef PRETEND_SYS_REGS_H // tests/conformance/pretend-apple: its results must never pass for those of a Mac
+#define KIND "pretend-apple"
+#else
+#define KIND "apple"
+#endif
+const struct machine_ops machine = {KIND, a_open, a_run, a_kick, a_close};

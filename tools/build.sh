@@ -12,5 +12,6 @@ pretend-Linux-aarch64) WALL="runner/walls/apple.c tests/conformance/pretend-appl
 Darwin-arm64) WALL="runner/walls/apple.c -framework Hypervisor"; sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; } ;;
 *) echo "no wall for this system"; exit 1 ;;
 esac
-$CC tools/exchange.c $COMMON $WALL -o "$OUT/exchange"; sign "$OUT/exchange"
+$CC tools/move/provider-wall.c $COMMON $WALL -o "$OUT/provider-wall"; sign "$OUT/provider-wall"
+$CC tools/move/provider-toy.c -o "$OUT/provider-toy"
 echo "built in $OUT"

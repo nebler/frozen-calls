@@ -1,4 +1,4 @@
-// A saved call as bytes: writing and strict reading. See FORMAT.md. Knows nothing about walls or guests in memory.
+// A saved call as bytes: writing and strict reading. See tools/move/FORMAT.md. Knows nothing about walls or guests in memory.
 #ifndef FROZEN_ROW_H
 #define FROZEN_ROW_H
 #include <stddef.h>

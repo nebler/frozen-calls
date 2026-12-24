@@ -61,7 +61,7 @@ size_t wall_state_bytes(const struct wall_call *);
 void wall_drop(struct wall_call **);
 void wall_close(struct wall *);
 
-// A saved call as bytes, see FORMAT.md. Only a call that asks can be saved. `number` comes back at import.
+// A saved call as bytes, see tools/move/FORMAT.md. Only a call that asks can be saved. `number` comes back at import.
 int wall_export(const struct wall *, const struct wall_call *, uint64_t number, uint8_t **bytes, size_t *n); // 0 = done
 // Returns 0, or why the bytes are refused (enum row_verdict in row.h); then nothing changed.
 int wall_import(struct wall *, const uint8_t *bytes, size_t n, struct wall_call **, uint64_t *number);
