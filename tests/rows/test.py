@@ -86,7 +86,7 @@ def damage(r, good):
 
 
 def sets():
-    return sorted(d for d in os.listdir(here) if os.path.isdir(f"{here}/{d}"))
+    return sorted(d for d in os.listdir(here) if d.startswith("f1-"))  # format 4 has test4.py
 
 
 def main(a):

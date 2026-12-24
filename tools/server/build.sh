@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# build.sh [PATCH]...: the server (runner/server.files) with the stand-in for Rivet of tests/everypoint. Patches go into a
+# copy; without any, the files are built as they are. On a Mac this runs in Apple's hypervisor, on Linux for ARM64 in the
+# locked-down process, through the pretend hypervisor of tests/conformance. Needs clang and SQLite's library.
+# Writes $OUT (default build/bin/everypoint).
+# RIVET=librivetkit_ffi.a: with Rivet's real library in place of the stand-in. Default $OUT is then build/bin/server.
+# JOURNAL=1: with tools/pool/journal.c between the server and Rivet, which writes the history of a test.
+# CC="gcc -fsanitize=address" builds with another compiler and its checks.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+RIVET=${RIVET:-}; [ -n "$RIVET" ] && OUT=${OUT:-build/bin/server} || OUT=${OUT:-build/bin/everypoint}; mkdir -p "$(dirname "$OUT")"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cp -R runner "$T/runner"; R=$T/runner
+for p; do patch -s -d "$T" -p1 <"$p"; done
+tools/server/header.sh
+C="${CC:-clang} -O2 -w -Ibuild/include"; J=""; JO=""
+[ -z "${JOURNAL:-}" ] || J="-include tools/pool/journal.h"
+[ -n "$RIVET" ] && CLOCK="" || CLOCK=-Dserver_time=sim_clock
+if [ "$(uname -s)" = Darwin ]; then
+    WALL="-framework Hypervisor"; SQL=-lsqlite3; NEEDS="-framework CoreFoundation -framework Security -framework SystemConfiguration"
+else
+    P=tests/conformance/pretend-apple; C="$C -std=gnu11 -D_GNU_SOURCE"
+    $C -I$P -c $P/pretend.c -o "$T/pretend.o" # apart: the runner's elf.h must not hide the system's
+    C="$C -I$P -include Hypervisor/Hypervisor.h" # also the names of macOS that the clocks use
+    WALL="$T/pretend.o -pthread"; NEEDS="-lm -ldl"
+    SQL=$(ls /usr/lib/*/libsqlite3.so /usr/lib/*/libsqlite3.so.0 2>/dev/null | head -1 || true)
+fi
+C="$C -I$R"
+FILES=$(cat "$R/server.files"); FILES=${FILES//runner\//$R/}
+[ -z "$J" ] || { $C -c tools/pool/journal.c -o "$T/journal.o"; $C -c tools/pool/outcome.c -o "$T/outcome.o"; JO="$T/journal.o $T/outcome.o"; }
+if [ -n "$RIVET" ]; then
+    $C $J $CLOCK $FILES $JO "$RIVET" $WALL $NEEDS -o "$OUT.new"
+else
+    [ -n "$SQL" ] || { echo "SQLite's library is missing"; exit 1; }
+    [ "$(uname -s)" = Darwin ] && I="" || I=-Itools/server/include # the system's own header is better where there is one
+    $C $I -c tests/everypoint/rivet.c -o "$T/rivet.o"
+    $C $J $CLOCK $FILES "$T/rivet.o" $JO $WALL "$SQL" -o "$OUT.new"
+fi
+[ "$(uname -s)" != Darwin ] || codesign -s - --entitlements "$R/ent.plist" -f "$OUT.new" 2>/dev/null
+mv "$OUT.new" "$OUT" # in one step: a test may be starting the old one
+echo "built $OUT${*:+ with $*}"

@@ -57,7 +57,6 @@ Still open:
 - **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.
 - **A wait longer than `FROZEN_MAX_WAIT_MS` (one hour) ends the call** with `wall.wait_too_long`, because `sleep` has no way to tell the actor.
 - **One busy actor's effect on the response time of others is not measured.**
-- **Moves between machines are at an early stage.** On 2026-12-24, 2,000 saved calls of a small counter program moved each way between a Mac (Apple's hypervisor) and a Linux ARM server (an ordinary process, see `runner/walls/`), and all continued with the right result (`tools/move/`). That was at the level of files and test programs. The real server with its database, and Rivet's engine, have not been moved yet.
 - **The Linux process wall in `runner/walls/process.c` is not locked down or reviewed.** It exists to test moves. Don't use it to isolate anything.
 
 Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named otherwise, and `mutants.py` checks that each notices when its fix is taken out:
@@ -76,6 +75,12 @@ Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named 
 | A server that was told to stop ended at once and left calls stranded | It ends when Rivet says that its actors have left. An actor whose calls are all saved and waiting leaves at once; the others have `FROZEN_FINISH_MS` | `a server that leaves strands nothing`, `a call that waits does not hold its actor`, `tests/everypoint/leaving.py` on the real engine |
 | The server could sleep with work to do, until the next request came: endless calls were not stopped, and a call that had computed for 5 ms could be left lying | It looks again after 1 ms at most | `many requests do not hold up others`, `a crowd whose time has come` |
 | `run.py` ended with success when cases had failed | It exits with 1 | `tests/everypoint/test_run.py` |
+
+**Moves between machines so far**, between a Mac (Apple's hypervisor) and a Linux ARM server (an ordinary process), in both directions:
+
+- Saved calls as files: 2,000 each way, all continued with the right result (`tools/move/`).
+- The server's database, stopped at every moment: 166 saved calls each way, none wrong (`tools/server/`).
+- Through Rivet's engine, with one server on each machine: in one run all 50 calls that were open when their server was stopped or paused continued on the other machine (`tools/pool/`). One run, on busy machines, with a short setting for how fast Rivet gives up on a lost server.
 
 ## Run it
 
