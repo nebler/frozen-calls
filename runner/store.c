@@ -4,11 +4,13 @@
 #include "answer.h"
 #include "clock.h"
 #include "row.h"
+#include "settings.h"
 #include "store.h"
 // The frozen computer as one row in its actor's own database.
 static struct buf blob;
 static rk_status save(struct call *k, int answered) {
-    struct row r = {k->c.cpu, answered, (const char *)k->c.c, k->c.n, k->pend.p, answered ? k->pend.n : 0};
+    struct row r = {k->c.cpu,       k->clock, k->clock_at, answered,
+                    (char *)k->c.c, k->c.n,   k->pend.p,   answered ? k->pend.n : 0};
     blob.n = 0;
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
@@ -94,8 +96,12 @@ enum event store_send(struct call *k, enum place p) {
         s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
     else if (p == AT_RECORD)
         s = record(k);
-    else if (p == AT_LOAD)
-        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen"), 0, 0, (u)k, 0);
+    else if (p == AT_LOAD) {
+        rk_sql_value page[2] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->a->last},
+                                {.kind = RK_SQL_INTEGER, .integer = (int64_t)set.page}};
+        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"),
+                           page, 2, (u)k, 0);
+    }
     return s ? EV_BROKEN : e;
 }
 // What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
@@ -120,7 +126,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     struct row r;
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
                       : v[2].kind != RK_SQL_BLOB ? "not_bytes"
-                                                 : row_read(v[2].bytes.ptr, v[2].bytes.len, CPU_LIMIT, &r);
+                                                 : row_read(v[2].bytes.ptr, v[2].bytes.len, MOST_CPU_NS, &r);
     if (why) { // it stays where it is
         count.refused++;
         fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
@@ -131,6 +137,9 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->due = v[1].integer;
     k->saved = 1;
     k->c.cpu = r.cpu;
+    k->clock = r.clock;
+    k->clock_at = r.clock_at;
+    k->clock_up = 0;
     k->c.n = k->c.cap = r.n;
     k->c.c = malloc(r.n * sizeof(struct chg) + 1);
     memcpy(k->c.c, r.change, r.n * sizeof(struct chg));

@@ -8,6 +8,7 @@
 //                  how: refuse (at once, not done), before (later, not done), after (done, but reported as failed)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
+//   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
@@ -18,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "rivetkit.h"
 static sqlite3 *db;
@@ -32,7 +34,11 @@ static void point(void) {
         must_end = 1;
 }
 unsigned long long sim_clock(int which) {
-    return 1800000000000000000ull + clock_ns;
+    static long up = -1, wall;
+    if (up < 0)
+        up = atol(getenv("UPTIME") ?: "0"), wall = atol(getenv("WALL_S") ?: "0");
+    return which == CLOCK_REALTIME ? 1800000000000000000ull + wall * 1000000000 + clock_ns
+                                   : up * 1000000000 + 1000000000 + clock_ns;
 }
 static void must(int ok, const char *m) {
     if (!ok) {

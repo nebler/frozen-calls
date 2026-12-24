@@ -27,7 +27,7 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
                 bad("took a change outside the computer", at, value);
             last = c.i;
         }
-        if (32 + (size_t)r.n * 12 + 8 + r.len != n || r.len > 65472 || r.cpu > LIMIT)
+        if (48 + (size_t)r.n * 12 + 8 + r.len != n || r.len > 65472 || r.cpu > LIMIT)
             bad("took a wrong length", at, value);
         if (step && !wrong) {
             struct comp c = {.state = W_DOOR, .n = r.n, .cap = r.n, .cpu = r.cpu, .c = malloc(r.n * 12 + 1)};
@@ -66,16 +66,16 @@ int main(int argc, char **argv) {
         row[at] = was;
     }
     // Every place there is, in a row with one change of value 0.
-    u one[5] = {*(u *)row, 0, 0, 1};
-    char small[52] = {0};
+    u one[6] = {*(u *)row, 0, 0, 0, 0, 1};
+    char small[68] = {0};
     for (uint32_t place = 0; place < words + 300; place++) {
         struct row r;
         struct chg c = {place, 0, 0};
-        memcpy(small, one, 32), memcpy(small + 32, &c, 12);
+        memcpy(small, one, 48), memcpy(small + 48, &c, 12);
         // Memory after the box; then x0 to x30 and the program counter, two floating-point registers, v0 to v31, and
         // the stack pointer. Not the processor state (34), whose value 0 would leave the guest's own level.
         int want = place < words ? place >= 65536 / 8 : place - words < 100 && place - words != 34;
-        if (!row_read(small, 52, LIMIT, &r) != want)
+        if (!row_read(small, 68, LIMIT, &r) != want)
             bad("wrong about a place", place, want);
         tried++;
     }

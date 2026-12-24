@@ -12,6 +12,8 @@ struct actor {
     u h;
     struct type *t;
     int calls, ended, stopping;
+    long bytes;       // of its frozen calls
+    u last;           // the last saved call that was read while it starts
     struct call *all; // its calls, linked by `sister`
     struct actor *next;
 };
@@ -19,14 +21,17 @@ struct actor {
 struct call {
     struct comp c;
     struct actor *a;
+    u clock, clock_at, clock_up; // its own clock said `clock` at this time of day and this uptime (0: another server)
     u reply, inv, cancel, id, tx, awake;
     u due;  // when its wait ends, on the wall clock
     u wake; // when to take it from the heap: `due`, or the next try after a failure of the storage
     enum place at;
-    int failures, saved, failed;   // failed: `pend` holds an error as its outcome, not an answer
-    int sent, queued, again, dead; // sent: a request is on its way. again: taken from the heap, it sends once more
-    size_t mig, slot;              // slot: its place in the heap, counted from 1
-    long counted;                  // bytes in frozen_bytes
+    int failures, saved, failed; // failed: `pend` holds an error as its outcome, not an answer
+    int sent, queued, again, dead,
+        held; // sent: a request is on its way. again: taken from the heap, it sends once more
+    // held: read from its row, continued when its actor has started
+    size_t mig, slot; // slot: its place in the heap, counted from 1
+    long counted;     // bytes in frozen_bytes
     struct call *next, *sister, **me;
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
@@ -35,4 +40,3 @@ struct counters {
 };
 extern struct counters count;
 extern rk_runtime *rt;
-enum { CPU_LIMIT = 1000000000 }; // ns of computing per call

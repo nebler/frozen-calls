@@ -31,7 +31,13 @@ MUTANTS = [
     ("storage failures shown to the actor", "runner/store.c", "                   ? EV_BROKEN\n", "                   ? EV_WRONG\n", [F, "each request not done"]),
     ("a failure vanishes", "runner/store.c", "    if (!k->failed)\n        return rk_sql_execute", "    if (1)\n        return rk_sql_execute", [F, "after a write"]),
     ("answer before it is recorded", "runner/dispatch.c", "    if (k->saved)\n        submit(k, AT_RECORD);", "    if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n    if (k->saved)\n        submit(k, AT_RECORD);", [F, "nobody hears"]),
-    ("long wait cut", "runner/dispatch.c", "if (ns > MAX_WAIT_MS * 1000000ull) {", "if (ns > MAX_WAIT_MS * 1000000ull) ns = MAX_WAIT_MS * 1000000ull; if (0) {", [F, "hour"]),
+    ("long wait cut", "runner/dispatch.c", "if (ns > set.max_wait_ns) {", "if (ns > set.max_wait_ns) ns = set.max_wait_ns; if (0) {", [F, "hour"]),
+    ("clock of the machine", "runner/dispatch.c", "num(&ans, own_clock(k));", "num(&ans, now());", [F, "clock"]),
+    ("computing time starts again", "runner/store.c", "    k->c.cpu = r.cpu;", "    k->c.cpu = 0;", [F, "computing time"]),
+    ("requests do not give way", "runner/dispatch.c", "if (asked == 64)", "if (0)", [F, "many requests"]),
+    ("only the first page is read", "runner/dispatch.c", "    return q->row_count < set.page;", "    return 1;", [F, "pages"]),
+    ("no limit on calls", "runner/dispatch.c", "if (a->calls > set.actor_calls)", "if (0)", [F, "limits have"]),
+    ("no limit on memory", "runner/dispatch.c", "if (a->bytes > (long)set.actor_bytes)", "if (0)", [F, "limits have"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
 ]
 

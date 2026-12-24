@@ -4,6 +4,8 @@
 #include "wall.h"
 struct row {
     u cpu;              // computing time used so far
+    u clock;            // what the call's own clock said last, 0 if it never asked
+    u clock_at;         // the time of day at that moment
     int answered;       // 1: `answer` is there. 0: the call waits for its time
     const char *change; // `n` changes of 12 bytes each; points into the bytes that were read
     uint32_t n;

@@ -2,6 +2,7 @@
 // computers.
 #include <Hypervisor/Hypervisor.h>
 #include <libkern/OSCacheControl.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -20,10 +21,19 @@
             exit(2);                                                                                                   \
         }                                                                                                              \
     } while (0)
+// How long the processor has really worked for the computers: a busy machine does not count against a call.
+static hv_vcpu_t cpu;
+static u worked(void) {
+    static mach_timebase_info_data_t b;
+    u t = 0;
+    if (!b.denom)
+        mach_timebase_info(&b);
+    hv_vcpu_get_exec_time(cpu, &t);
+    return t * b.numer / b.denom;
+}
 static u now(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
-static hv_vcpu_t cpu;
 static hv_vcpu_exit_t *ex;
 static const hv_sys_reg_t SR[] = {
     HV_SYS_REG_SP_EL1,    HV_SYS_REG_ELR_EL1,        HV_SYS_REG_SPSR_EL1,     HV_SYS_REG_VBAR_EL1,
@@ -213,9 +223,9 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     c->box = 0;
     c->len = 0;
     wr(regs);
-    u t = now();
+    u t = worked();
     int e = run();
-    c->cpu += now() - t;
+    c->cpu += worked() - t;
     c->why = 0;
     if (e == -1) {
         c->state = W_PREEMPTED;

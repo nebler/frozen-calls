@@ -14,6 +14,7 @@ struct actor **find(u h) {
 void frozen(struct call *k, int yes) {
     long n = yes ? (long)(k->c.n * 12 + k->c.len + sizeof *k) : 0;
     count.frozen_bytes += n - k->counted;
+    k->a->bytes += n - k->counted;
     k->counted = n;
     if (count.frozen_bytes > count.peak_bytes)
         count.peak_bytes = count.frozen_bytes;

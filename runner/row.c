@@ -1,7 +1,7 @@
 #include <string.h>
 #include "row.h"
-// image 8 | answered 8 | cpu 8 | n 8 | n changes of 12 | length 8 | answer
-enum { HEAD = 32, CHANGE = sizeof(struct chg) };
+// image and format 8 | answered 8 | cpu 8 | clock 8 | clock_at 8 | n 8 | n changes of 12 | length 8 | answer
+enum { FORMAT = 2, HEAD = 48, CHANGE = sizeof(struct chg) };
 static u get(const char *p) {
     u v;
     memcpy(&v, p, 8);
@@ -11,7 +11,7 @@ size_t row_size(const struct row *r) {
     return HEAD + (size_t)r->n * CHANGE + 8 + r->len;
 }
 void row_write(const struct row *r, char *o) {
-    u head[4] = {wall_image, r->answered, r->cpu, r->n}, len = r->len;
+    u head[6] = {wall_image + FORMAT, r->answered, r->cpu, r->clock, r->clock_at, r->n}, len = r->len;
     memcpy(o, head, HEAD);
     if (r->n)
         memcpy(o + HEAD, r->change, (size_t)r->n * CHANGE);
@@ -24,15 +24,17 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     const char *p = bytes;
     if (size < 8)
         return "too_short";
-    if (get(p) != wall_image)
+    if (get(p) != wall_image + FORMAT)
         return "other_build";
     if (size < HEAD + 8)
         return "too_short";
-    u answered = get(p + 8), cpu = get(p + 16), n = get(p + 24);
+    u answered = get(p + 8), cpu = get(p + 16), clock = get(p + 24), clock_at = get(p + 32), n = get(p + 40);
     if (answered > 1)
         return "stage";
     if (cpu > cpu_limit)
         return "cpu";
+    if ((clock | clock_at) >> 63)
+        return "clock";
     if (n > (size - HEAD - 8) / CHANGE)
         return "changes";
     const char *change = p + HEAD;
@@ -53,6 +55,6 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     // An answer starts with 0 or 1 and fits in the box. A call that waits for its time has none.
     if (answered ? len < 8 || len > WALL_BOX || get(p + at + 8) > 1 : len != 0)
         return "answer";
-    *r = (struct row){cpu, (int)answered, change, (uint32_t)n, p + at + 8, len};
+    *r = (struct row){cpu, clock, clock_at, (int)answered, change, (uint32_t)n, p + at + 8, len};
     return 0;
 }

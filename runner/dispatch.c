@@ -7,6 +7,7 @@
 #include "dispatch.h"
 #include "life.h"
 #include "queue.h"
+#include "settings.h"
 #include "store.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
@@ -61,7 +62,16 @@ static void wait_until(struct call *k, u when, int again) {
     frozen(k, 1);
     later(k);
 }
-enum { MAX_WAIT_MS = 3600000 };
+// A clock for one call that never goes back, wherever the call goes on. Between servers it is as good as their times of
+// day; on one server it follows the clock that nobody sets.
+static u own_clock(struct call *k) {
+    u up = now(), day = wallclock();
+    u passed = k->clock_up ? up - k->clock_up : day > k->clock_at ? day - k->clock_at : 0;
+    k->clock = k->clock ? k->clock + passed : up;
+    k->clock_up = up;
+    k->clock_at = day;
+    return k->clock;
+}
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {
     struct rd r = {k->c.box, 0, k->c.len};
@@ -90,8 +100,8 @@ static enum served serve(struct call *k) {
     }
     case 27: {
         u ns = rn(&r);
-        if (ns > MAX_WAIT_MS * 1000000ull) { // an actor cannot see that a wait failed, so the call may not go on
-            fail(k, S("wall"), S("wait_too_long"), S("a call can wait for at most one hour at a time"));
+        if (ns > set.max_wait_ns) { // an actor cannot see that a wait failed, so the call may not go on
+            fail(k, S("wall"), S("wait_too_long"), S("a single wait is longer than this server allows"));
             return WAITING;
         }
         k->due = wallclock() + ns;
@@ -105,7 +115,7 @@ static enum served serve(struct call *k) {
         num(&ans, wallclock());
         return ANSWERED;
     case 23:
-        num(&ans, now());
+        num(&ans, own_clock(k));
         return ANSWERED;
     case 21:
         num(&ans, 0);
@@ -118,14 +128,14 @@ static enum served serve(struct call *k) {
 static void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     frozen(k, 0);
-    for (;;) {
+    for (int asked = 1;; asked++) {
         u t = now();
         wall_step(&k->c, in, n);
         count.busy_ns += now() - t;
         count.slices++;
-        if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > CPU_LIMIT) {
+        if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > set.cpu_ns) {
             count.crashed++;
-            fail(k, S("user"), S("actor_crashed"), S("the actor computed for more than a second"));
+            fail(k, S("user"), S("actor_crashed"), S("the call used up its computing time"));
             return;
         }
         if (k->c.state == W_PREEMPTED) {
@@ -136,6 +146,13 @@ static void go(struct call *k, const char *in, size_t n) {
         if (k->c.state == W_DOOR) {
             if (serve(k) == WAITING)
                 return;
+            if (asked == 64) { // many small requests are work for the server too: others first
+                k->pend.n = 0;
+                raw(&k->pend, ans.p, ans.n);
+                frozen(k, 1);
+                ready(k);
+                return;
+            }
             in = ans.p;
             n = ans.n;
             continue;
@@ -190,14 +207,28 @@ static void go_on(struct call *k) {
     else
         wait_until(k, k->due, 0);
 }
-// The computers that were frozen when this actor last ran, continued where they were.
-static void continue_all(struct actor *a, const rk_sql_result *q) {
+// One page of saved calls. They are held until all pages are there and the actor has started. Returns 1 at the last.
+static int hold_page(struct actor *a, const rk_sql_result *q) {
     for (size_t i = 0; i < q->row_count; i++) {
+        const rk_sql_value *v = q->cells + i * 3;
+        a->last = v[0].integer;
         struct call *k = newcall(a, 0);
-        if (from_row(k, q->cells + i * 3)) {
+        if (from_row(k, v)) {
             drop(k);
             continue;
         }
+        k->held = 1;
+        frozen(k, 1);
+    }
+    return q->row_count < set.page;
+}
+// The computers that were frozen when this actor last ran, continued where they were.
+static void continue_all(struct actor *a) {
+    for (struct call *k = a->all, *n; k; k = n) {
+        n = k->sister;
+        if (!k->held)
+            continue;
+        k->held = 0;
         rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
         count.resumed++;
         go_on(k);
@@ -235,8 +266,12 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         go_on(k);
         return;
     case DO_START:
+        if (!hold_page(a, ((const rk_op_result *)c->payload)->sql)) {
+            submit(k, AT_LOAD);
+            return;
+        }
         rk_reply_unit(rt, k->reply, 0);
-        continue_all(a, ((const rk_op_result *)c->payload)->sql);
+        continue_all(a);
         drop(k);
         return;
     case DO_END:
@@ -336,7 +371,11 @@ void event(const rk_completion *c) {
         txt(&in, v->name.ptr, v->name.len);
         txt(&in, v->args.ptr, v->args.len);
         num(&in, v->has_scheduled_fire);
-        if (in.n > WALL_BOX)
+        if (a->calls > set.actor_calls)
+            fail(k, S("wall"), S("too_many_calls"), S("this actor has as many calls as this server allows"));
+        else if (a->bytes > (long)set.actor_bytes)
+            fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
+        else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
         else
             go(k, in.p, in.n);
@@ -387,7 +426,9 @@ void run_some(void) {
     if ((k = next_ready())) {
         if (k->dead)
             drop(k);
-        else
+        else if (k->c.state == W_PREEMPTED)
             go(k, 0, 0);
+        else
+            answer(k);
     }
 }

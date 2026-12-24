@@ -86,8 +86,8 @@ def every_damaged_byte_of_a_row(a):
 def a_damaged_row_harms_nobody_else(a):
     # The whole server with one damaged row among good ones: it stays up, and the other calls finish.
     rows = with_saved_calls(a); (victim, good) = rows[0]; saved = open(a.folder + "/db", "rb").read(); rnd = random.Random(1); wrong = []
-    far = struct.pack("<4QIIIQ", *struct.unpack("<Q", good[:8]), 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
-    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 31, 40, 200, len(good) - 1)]
+    far = struct.pack("<6QIIIQ", *struct.unpack("<Q", good[:8]), 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
+    forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 47, 56, 200, len(good) - 1)]
     for _ in range(40):
         k = rnd.randrange(8, len(good)); forms.append((f"byte {k}", good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]))
     for name, form in forms:
@@ -303,6 +303,94 @@ def an_actor_that_ends_here_stops_here(a):
     wrong = []; a.run(CALLS)
     for n in range(1, a.moments() + 1):
         a.clean(); code = a.run(CALLS, END=n); wrong += after_a_fault(a, code, f"end at {n}")
+    # The same while it reads its saved calls and continues them.
+    a.clean(); a.run(CALLS, KILL=60); saved = open(a.folder + "/db", "rb").read()
+    for n in range(1, 40):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); code = a.run(END=n, FROZEN_PAGE=1); wrong += after_a_fault(a, code, f"end at {n} of a start")
+    return wrong
+
+
+@test
+def the_clock_never_runs_backwards(a):
+    # The call moves to a machine that started ten days later, whose time of day is 2 s behind or ahead.
+    wrong = []
+    for up, down in ((864000, 0), (0, 864000)):
+        for skew in (-2, 0, 2):
+            for kill in range(12, 60, 5):
+                a.clean(); code = a.run("clock:200", image="probe", UPTIME=up, KILL=kill)
+                if code == 137: code = a.run(image="probe", UPTIME=down, WALL_S=skew)
+                log = [w for w, in a.rows("SELECT what FROM log")] if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+                if code or any(w != "clock ok" for w in log): wrong.append(f"uptime {up} s then {down} s, {skew} s off, kill {kill}: exit {code}, table {log}")
+    return wrong
+
+
+@test
+def a_wait_of_25_hours_ends_once_and_not_early(a):
+    wrong = []; ms = 90000000
+    for kill in (0, 1):
+        a.clean(); code = a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms, KILL=kill * 26)
+        if kill: # the second server starts 24 h later, then one 25 h later
+            assert code == 137 and a.rows("SELECT 1 FROM _frozen WHERE due > 1800000000000000000 + 89999000000000"), "not saved while it waits"
+            a.run(image="probe", WALL_S=86400, KILL=6); log = a.rows("SELECT what FROM log")
+            if log != [("before",)]: wrong.append(f"after 24 h: {log}")
+            code = a.run(image="probe", WALL_S=90001)
+        log = [w for w, in a.rows("SELECT what FROM log")]
+        if code or log != ["before", "after"]: wrong.append(f"kill {kill}: exit {code}, table {log}")
+    return wrong
+
+
+@test
+def limits_have_names(a):
+    wrong = []
+    def check(what, want, calls, **env):
+        a.clean(); code = a.run(calls, image="probe", **env)
+        if code or sorted(a.heard) != sorted(want): wrong.append(f"{what}: exit {code}, heard {a.heard}")
+    check("calls per actor", ["ok 50", "ok 50", "error 50 wall.too_many_calls"], "wait:50,wait:50,wait:50", FROZEN_ACTOR_CALLS=2)
+    check("memory per actor", ["ok 50", "error 50 wall.too_much_memory"], "wait:50,wait:50", FROZEN_ACTOR_BYTES=100)
+    check("wait", ["error 60 wall.wait_too_long"], "wait:60", FROZEN_MAX_WAIT_MS=50)
+    check("computing", ["error 1 user.actor_crashed"], "loop:1", FROZEN_CPU_MS=30)
+    a.clean(); code = a.run("wait:1", image="probe", FROZEN_CPU_MS="many")
+    if not code: wrong.append("a setting that is not a number was accepted")
+    return wrong
+
+
+@test
+def computing_time_survives_a_restart(a):
+    # Three rounds of computing, each allowed, together too much. The server is killed after the first.
+    a.run("burn:30", image="probe", FROZEN_CPU_MS=100000); per = 0
+    for ms in [int(600 / 1.2 ** i) for i in range(22)]:
+        a.clean(); a.run("burn:30", image="probe", FROZEN_CPU_MS=ms)
+        if a.heard[0].startswith("error") and len(a.rows("SELECT 1 FROM log")) == 2: per = ms; break
+    if not per: return ["no limit found that is reached in the third round"]
+    kill = 1
+    while True:
+        a.clean(); code = a.run("burn:30", image="probe", FROZEN_CPU_MS=per, KILL=kill)
+        if code != 137: return ["never killed after the first round"]
+        if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and a.rows("SELECT 1 FROM log"): break
+        kill += 1
+    a.run(image="probe", FROZEN_CPU_MS=per)
+    return [] if a.recorded() == ["user.actor_crashed"] else [f"limit {per} ms: recorded {a.recorded()}, {len(a.rows('SELECT 1 FROM log'))} rounds"]
+
+
+@test
+def many_requests_do_not_hold_up_others(a):
+    a.run("flood:20000,input:x", image="probe", DURABLE=None)
+    return [] if a.heard == ["ok x", "ok 20000"] else [f"heard {a.heard}"]
+
+
+@test
+def saved_calls_are_read_in_pages(a):
+    wrong = []; names = [f"n{i}" for i in range(7)]
+    for page in (1, 3, 7, 100):
+        a.clean(); kill = 90
+        code = a.run(",".join("order:" + n for n in names), KILL=kill); saved = len(a.rows("SELECT 1 FROM _frozen"))
+        assert code == 137 and saved >= 5, (code, saved)
+        code = a.run(FROZEN_PAGE=page); ends = a.rows("SELECT count(*), count(DISTINCT first) FROM finished")
+        if code or a.rows("SELECT 1 FROM _frozen") or ends[0][0] < saved or ends[0][0] != ends[0][1]: wrong.append(f"pages of {page}: exit {code}, {saved} saved, {ends} finished")
+    for n in range(1, 4): # reading a later page fails once
+        a.clean(); a.run(",".join("order:" + n_ for n_ in names), KILL=90)
+        code = a.run(FROZEN_PAGE=2, FAIL=f"load:{n}:before")
+        if code or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"page {n} fails once: exit {code}")
     return wrong
 
 

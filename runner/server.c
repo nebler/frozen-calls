@@ -8,6 +8,7 @@
 #include "clock.h"
 #include "dispatch.h"
 #include "queue.h"
+#include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
 static void on_stop(int s) {
@@ -24,6 +25,8 @@ static void on_stop(int s) {
     } while (0)
 int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
+    settings_read();
+    wall_slice_ns = set.turn_ns;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
             wall_private_bytes() / 1024, wall_image);

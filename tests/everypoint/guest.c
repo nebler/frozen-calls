@@ -131,6 +131,13 @@ u cell_call(const char *in, u n, char *out, u cap) {
             note_error();
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "burn")) { // three times v million rounds of computing, with a write after each
+        for (int i = 0; i < 3; i++) {
+            for (volatile u x = 0; x < v * 1000000; x++)
+                ;
+            note("burnt", 0);
+        }
+        v = 8;
     } else if (is(act, alen, "flood")) { // the same impossible statement, v times
         for (u i = 0; i < v; i++) {
             o = ask, at = 0;
