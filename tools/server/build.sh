@@ -33,12 +33,13 @@ else
 fi
 [ -z "$J" ] || { $C -c tools/pool/journal.c -o "$T/journal.o"; J=$T/journal.o; }
 if [ -n "$RIVET" ]; then
-    clang "$T/server.o" "$T/wall.o" $J "$RIVET" $WALL $NEEDS -o "$OUT"
+    clang "$T/server.o" "$T/wall.o" $J "$RIVET" $WALL $NEEDS -o "$OUT.new"
 else
     [ -n "$SQL" ] || { echo "SQLite's library is missing"; exit 1; }
     [ "$(uname -s)" = Darwin ] && I="" || I=-Itools/server/include # the system's own header is better where there is one
     $C $I -c tests/everypoint/rivet.c -o "$T/rivet.o"
-    clang "$T/server.o" "$T/wall.o" "$T/rivet.o" $J $WALL "$SQL" -o "$OUT"
+    clang "$T/server.o" "$T/wall.o" "$T/rivet.o" $J $WALL "$SQL" -o "$OUT.new"
 fi
-[ "$(uname -s)" != Darwin ] || codesign -s - --entitlements "$R/ent.plist" -f "$OUT" 2>/dev/null
+[ "$(uname -s)" != Darwin ] || codesign -s - --entitlements "$R/ent.plist" -f "$OUT.new" 2>/dev/null
+mv "$OUT.new" "$OUT" # in one step: a test may be starting the old one
 echo "built $OUT${*:+ with $*}"

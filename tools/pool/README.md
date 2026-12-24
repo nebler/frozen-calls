@@ -6,12 +6,12 @@ The test: servers on two machines register with one Rivet engine for the same po
 
 | Scenario | Both directions | Actor back on the other server |
 |---|---|---|
-| Stopped while calls wait | 12 of 12 calls continued there | 13 to 20 s after the stop |
-| Stopped right after a commit | 12 of 12 | 13 to 14 s |
-| There and back | 20 of 20 | 13 to 20 s |
-| Paused, let go on later | 12 of 12, and each commit the old server then tried failed | 27 s |
+| Stopped while calls wait | 24 of 24 calls continued there | 13 to 20 s after the stop |
+| Stopped right after a commit | 24 of 24 | 13 to 14 s |
+| There and back | 39 of 40; the last one had ended before the stop | 13 to 20 s |
+| Paused, let go on later | 24 of 24, and each commit the old server then tried failed (looked at in the first run) | 27 s |
 
-The history of each run was judged by `history/check.py`; only A5 was broken (below). One run of each after the last change to the test, on a shared machine: this shows that it works and how long it roughly takes, not how often it fails. The engine gives up on a server after 7 s here, 40 s by default. Two controls were red (A1), as they must be: a server that ignores the saved calls, and one with another build of the program, which refused them by name.
+The history of each run was judged by `history/check.py`; only A5 was broken (below). Two runs of each, on a shared machine: this shows that it works and how long it roughly takes, not how often it fails. The engine gives up on a server after 7 s here, 40 s by default. Two controls were red (A1), as they must be: a server that ignores the saved calls, and one with another build of the program, which refused them by name.
 
 The driver counts any error as "the caller does not know". So it does not judge that a paused server tells its callers "failed" while the call ends well on the other server; that is a known fault of today's server.
 

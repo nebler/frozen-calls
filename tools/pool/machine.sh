@@ -11,9 +11,10 @@ export RIVET=${RIVET:-build/rivet/rivetkit-blood/rivet/lib/librivetkit_ffi.a} IM
 P=tools/server/patches
 JOURNAL=1 OUT=build/bin/server-journal tools/server/build.sh $P/first-turn.patch $P/park-registers.patch
 [ -n "${VIA:-}" ] || exec python3 tools/pool/agent.py "$@"
-T=""; trap 'trap - EXIT; pkill -P "$T" 2>/dev/null; kill $T 2>/dev/null || true' EXIT; trap 'exit 1' INT TERM
+T="" A=""; trap 'trap - EXIT; kill $A 2>/dev/null; pkill -P "$T" 2>/dev/null; kill $T 2>/dev/null || true' EXIT; trap 'exit 1' INT TERM
 (while true; do
     ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L 7640:127.0.0.1:7640 -L 7610:127.0.0.1:7610 "$VIA" || true
     sleep 5
 done) & T=$!
-python3 tools/pool/agent.py "$@"
+python3 tools/pool/agent.py "$@" & A=$!
+wait $A
