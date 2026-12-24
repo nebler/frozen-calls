@@ -1,0 +1,508 @@
+// The conformance suite: what every wall must do, checked only through api.h.
+//   suite GUEST          all cases, each in a process of its own (four at a time)
+//   suite GUEST CASE     one case, in this process
+//   suite GUEST keep DIR | kept DIR   saves the rows to be kept, or continues them
+// Around every case stand a call that was frozen before it and continues after it, and a look at the fresh memory: so each
+// case also proves that whatever happened in it stayed inside its call.
+#include "../../../runner/walls/api.h"
+#include "../../../runner/walls/row.h"
+#include "cases.h"
+#include <pthread.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+typedef uint64_t u;
+static const char *guest;
+static struct wall *w;
+static jmp_buf out;
+#define NEED(x) do { if (!(x)) { printf("     line %d: %s\n", __LINE__, #x); longjmp(out, 1); } } while (0)
+static u ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000ull + t.tv_nsec / 1000000;
+}
+static struct wall *opened(struct wall_limits l) {
+    char err[256] = "";
+    struct wall *x = wall_open(guest, l, err);
+    if (!x) printf("     %s\n", err);
+    return x;
+}
+static enum wall_result start(struct wall_call **c, int what, u arg, u turn) {
+    u in[2] = {what, arg};
+    return wall_run(w, c, in, 16, turn);
+}
+static enum wall_result answer(struct wall_call **c, u v, u turn) { return wall_run(w, c, &v, 8, turn); }
+static u value(struct wall_call *c) {
+    size_t n;
+    const void *p = wall_text(c, &n);
+    u v = 0;
+    NEED(p && n == 8);
+    memcpy(&v, p, 8);
+    return v;
+}
+static u whole(int what, u arg) { // a call that asks nothing
+    struct wall_call *c = 0;
+    NEED(start(&c, what, arg, 0) == WALL_DONE);
+    u v = value(c);
+    wall_drop(&c);
+    NEED(!c);
+    return v;
+}
+static struct { u base, data, end, var; } at;
+static void where(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    NEED(start(&c, G_WHERE, 0, 0) == WALL_DONE);
+    const void *p = wall_text(c, &n);
+    NEED(n == sizeof at);
+    memcpy(&at, p, n);
+    wall_drop(&c);
+}
+// The call must end as trapped, for a fault if `why` is 0, and can never go on.
+static void traps(int what, u arg, int why) {
+    struct wall_call *c = 0;
+    enum wall_result r = start(&c, what, arg, 0);
+    size_t n;
+    NEED(r == WALL_TRAPPED);
+    NEED(wall_why(c) == (why ? why : WHY_FAULT));
+    NEED(!wall_text(c, &n) && !n);
+    NEED(answer(&c, 1, 0) == WALL_MISUSE);
+    wall_drop(&c);
+}
+static char pattern(u i, u seed) { return i * 167 + seed + (i >> 8); }
+static u hash(const char *p, u n) {
+    u h = 14695981039346656037ull;
+    for (u i = 0; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ull;
+    return h;
+}
+static u asked(u n) { // what G_ASK returns when each question q is answered with q + 7
+    u r = n;
+    for (u i = 0; i < n; i++) r = r * 31 + i + 7 + i;
+    return r;
+}
+static void go_on(struct wall_call **c, u n) { // answers a frozen G_ASK to its end
+    enum wall_result r = WALL_ASKS;
+    while (r == WALL_ASKS) r = answer(c, value(*c) + 7, 0);
+    NEED(r == WALL_DONE && value(*c) == asked(n));
+    wall_drop(c);
+}
+// ---- Texts
+static void echo(void) { u in[3] = {G_ECHO, 7, 8}; struct wall_call *c = 0; size_t n; NEED(wall_run(w, &c, in, 24, 0) == WALL_DONE); const void *p = wall_text(c, &n); NEED(n == 24 && !memcmp(p, in, 24)); wall_drop(&c); }
+static void empty_input(void) { struct wall_call *c = 0; NEED(wall_run(w, &c, 0, 0, 0) == WALL_DONE); NEED(value(c) == 0); wall_drop(&c); }
+static char big[WALL_BOX + 1];
+static void largest_input(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    for (u i = 0; i < WALL_BOX; i++) big[i] = pattern(i, 3);
+    big[0] = G_ECHO;
+    NEED(wall_run(w, &c, big, WALL_BOX, 0) == WALL_DONE);
+    const void *p = wall_text(c, &n);
+    NEED(n == WALL_BOX && !memcmp(p, big, n));
+    wall_drop(&c);
+}
+static void input_too_large(void) { struct wall_call *c = 0; NEED(wall_run(w, &c, big, WALL_BOX + 1, 0) == WALL_TOO_LARGE && !c); }
+static void largest_question(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    NEED(start(&c, G_BIG_ASK, 0, 0) == WALL_ASKS);
+    const char *p = wall_text(c, &n);
+    NEED(n == WALL_BOX);
+    for (u i = 0; i < n; i++) NEED(p[i] == pattern(i, 5));
+    for (u i = 0; i < WALL_BOX; i++) big[i] = pattern(i, 77);
+    NEED(wall_run(w, &c, big, WALL_BOX, 0) == WALL_DONE && value(c) == hash(big, WALL_BOX));
+    wall_drop(&c);
+}
+static void answer_too_large(void) {
+    struct wall_call *c = 0;
+    NEED(start(&c, G_ASK, 3, 0) == WALL_ASKS);
+    u q = value(c);
+    NEED(wall_run(w, &c, big, WALL_BOX + 1, 0) == WALL_TOO_LARGE && value(c) == q);
+    go_on(&c, 3); // the call can still be answered properly
+}
+static void largest_result(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    NEED(start(&c, G_BIG_RESULT, 0, 0) == WALL_DONE);
+    const char *p = wall_text(c, &n);
+    NEED(n == WALL_BOX);
+    for (u i = 0; i < n; i++) NEED(p[i] == pattern(i, 9));
+    wall_drop(&c);
+}
+static void announces_too_much(void) {
+    u n[] = {WALL_BOX + 1, 1ull << 32, 1ull << 63, ~0ull};
+    for (int i = 0; i < 4; i++) traps(G_LONG_ASK, n[i], WHY_BAD_LENGTH), traps(G_LONG_RESULT, n[i], WHY_BAD_LENGTH);
+}
+// ---- Asking
+static void one_question(void) { struct wall_call *c = 0; NEED(start(&c, G_ASK, 1, 0) == WALL_ASKS); go_on(&c, 1); }
+static void many_questions(void) { struct wall_call *c = 0; NEED(start(&c, G_ASK, 300, 0) == WALL_ASKS); go_on(&c, 300); }
+static void empty_question(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    NEED(start(&c, G_EMPTY_ASK, 0, 0) == WALL_ASKS && wall_text(c, &n) && !n);
+    NEED(wall_run(w, &c, 0, 0, 0) == WALL_DONE && value(c) == 0);
+    wall_drop(&c);
+}
+static void memory_over_a_question(void) { struct wall_call *c = 0; NEED(start(&c, G_WRITE_AND_ASK, 12345, 0) == WALL_ASKS); whole(G_DIRTY, 0); NEED(answer(&c, 0, 0) == WALL_DONE && value(c) == 1); wall_drop(&c); }
+static void all_memory_over_a_question(void) {
+    struct wall_call *c = 0;
+    NEED(start(&c, G_FILL_AND_ASK, 1ull << 60, 0) == WALL_ASKS);
+    u n = value(c);
+    NEED(n * 504 > 180000 && answer(&c, 0, 0) == WALL_DONE && value(c) == n);
+    wall_drop(&c);
+}
+static void registers_over_a_question(void) {
+    struct wall_call *c = 0;
+    NEED(start(&c, G_REGS_ASK, 0, 0) == WALL_ASKS);
+    whole(G_REGS_TURN, 10); // another call with other values in between
+    NEED(answer(&c, 0, 0) == WALL_ASKS && answer(&c, 0, 0) == WALL_DONE && value(c) == 0);
+    wall_drop(&c);
+}
+static void question_deep_in_the_stack(void) { struct wall_call *c = 0; NEED(start(&c, G_DEEP_ASK, 200, 0) == WALL_ASKS && answer(&c, 2, 0) == WALL_DONE && value(c) == 0); wall_drop(&c); }
+static void fifty_calls_mixed(void) {
+    struct wall_call *c[50] = {0};
+    for (u i = 0; i < 50; i++) NEED(start(c + i, G_ASK, i % 5 + 1, 0) == WALL_ASKS);
+    for (u i = 0; i < 50; i++) go_on(c + i * 7 % 50, i * 7 % 50 % 5 + 1);
+}
+static void clock_goes_on(void) { struct wall_call *c = 0; NEED(start(&c, G_CLOCK, 0, 0) == WALL_ASKS && answer(&c, 0, 0) == WALL_DONE && value(c) == 1); wall_drop(&c); }
+static void drop_while_it_asks(void) { for (int i = 0; i < 200; i++) { struct wall_call *c = 0; NEED(start(&c, G_ASK, 2, 0) == WALL_ASKS); wall_drop(&c); wall_drop(&c); NEED(!c); } }
+// ---- Ending badly
+static void reports_a_trap(void) { traps(G_TRAP, 1, 1); traps(G_TRAP, 42, 42); }
+static void ends_itself(void) { traps(G_LEAVE, 0, WHY_EXIT); traps(G_LEAVE, 1, WHY_EXIT); }
+static void unknown_doors(void) { traps(G_DOOR0, 0, WHY_UNKNOWN_DOOR); traps(G_DOOR_READY, 0, WHY_UNKNOWN_DOOR); traps(G_DOOR5, 0, WHY_UNKNOWN_DOOR); traps(G_DOOR_LAST, 0, WHY_UNKNOWN_DOOR); }
+static void reads_wild_memory(void) { where(); u a[] = {0, 8, at.base - 1, at.end, at.end + (1 << 20), 1ull << 40, 1ull << 47, ~0ull - 8, 0xffff000000000000}; for (int i = 0; i < 9; i++) traps(G_READ, a[i], 0); }
+static void writes_wild_memory(void) { where(); u a[] = {0, 8, at.base - 1, at.end, at.end + (1 << 20), 1ull << 40, 1ull << 47, ~0ull - 8, 0xffff000000000000}; for (int i = 0; i < 9; i++) traps(G_WRITE, a[i], 0); }
+static void writes_its_code(void) { where(); traps(G_WRITE, at.base, 0); traps(G_WRITE, at.data - 1, 0); }
+static void jumps_wild(void) { where(); u a[] = {0, at.base + 2, at.end, 1ull << 40}; for (int i = 0; i < 4; i++) traps(G_JUMP, a[i], 0); }
+static void runs_its_data(void) { where(); traps(G_JUMP, at.var, 0); traps(G_JUMP, at.end - 64, 0); }
+static void impossible_instruction(void) { traps(G_BAD_INSN, 0, 0); traps(G_BREAK, 0, 0); traps(G_SECURE_CALL, 0, 0); }
+static void one_system_call(void) { traps(G_SYSCALL, 64, 0); traps(G_SYSCALL, 4, 0); }
+static void endless_recursion(void) { traps(G_RECURSE, 0, 0); }
+static void loses_its_stack(void) { // may trap at once or only turn in circles; it must end alone
+    struct wall_call *c = 0;
+    enum wall_result r = start(&c, G_LOST_STACK, 0, 0);
+    NEED(r == WALL_TRAPPED || r == WALL_OVER_LIMIT);
+    wall_drop(&c);
+}
+static void hundred_faults(void) { for (int i = 0; i < 100; i++) traps(G_READ, 0, 0); }
+// ---- Turns, stopping, limits
+static void loop_ends_with_its_turn(void) {
+    struct wall_call *c = 0;
+    u t = ms(), before = 0;
+    enum wall_result r = start(&c, G_LOOP, 0, 5000000);
+    for (int i = 0; i < 5; i++) {
+        NEED(r == WALL_TURN_OVER && wall_cpu(c) > before);
+        before = wall_cpu(c);
+        r = wall_run(w, &c, 0, 0, 5000000);
+    }
+    NEED(ms() - t < 2000);
+    wall_drop(&c);
+}
+static void registers_over_turns(void) {
+    struct wall_call *c = 0;
+    u want = whole(G_REGS_TURN, 60000000);
+    int turns = 0;
+    enum wall_result r;
+    for (r = start(&c, G_REGS_TURN, 60000000, 2000000); r == WALL_TURN_OVER; r = wall_run(w, &c, 0, 0, 2000000)) {
+        turns++;
+        if (turns < 4) whole(G_REGS_TURN, 11);
+    }
+    NEED(r == WALL_DONE && turns >= 2 && value(c) == want);
+    wall_drop(&c);
+}
+static void turns_and_questions(void) {
+    struct wall_call *c = 0;
+    u n = 30000000;
+    int turns = 0;
+    NEED(start(&c, G_ASK_LOOP, n, 1000000) == WALL_ASKS && value(c) == 1);
+    enum wall_result r = answer(&c, 10, 1000000);
+    for (; r == WALL_TURN_OVER; turns++) r = wall_run(w, &c, 0, 0, 1000000);
+    NEED(r == WALL_ASKS && value(c) == 2 && turns);
+    NEED(answer(&c, 20, 0) == WALL_DONE && value(c) == 30 + n * (n - 1) / 2);
+    wall_drop(&c);
+}
+static void no_text_when_a_turn_is_over(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    NEED(start(&c, G_LOOP, 0, 1000000) == WALL_TURN_OVER && !wall_text(c, &n) && !n);
+    NEED(answer(&c, 1, 1000000) == WALL_MISUSE); // it did not ask
+    NEED(wall_run(w, &c, 0, 0, 1000000) == WALL_TURN_OVER);
+    wall_drop(&c);
+}
+static int waiting;
+static void *stopper(void *x) { (void)x; usleep(30000); wall_stop(w); return 0; }
+static void stopped_from_another_thread(void) {
+    pthread_t t;
+    struct wall_call *c = 0;
+    u a = ms();
+    NEED(!pthread_create(&t, 0, stopper, 0));
+    enum wall_result r = start(&c, G_LOOP, 0, 0);
+    a = ms() - a;
+    pthread_join(t, 0);
+    NEED(r == WALL_TURN_OVER && a >= 20 && a < 1000);
+    wall_drop(&c);
+}
+static void stop_with_nothing_running(void) { for (int i = 0; i < 100; i++) { wall_stop(w); struct wall_call *c = 0; NEED(start(&c, G_ASK, 1, 0) == WALL_ASKS); wall_stop(w); go_on(&c, 1); } }
+static void *stop_storm(void *x) { (void)x; while (__atomic_load_n(&waiting, __ATOMIC_SEQ_CST)) { wall_stop(w); usleep(50); } return 0; }
+static void a_storm_of_stops(void) { // every call still ends right, however often it is stopped
+    pthread_t t;
+    waiting = 1;
+    int turns = 0, bad = 0;
+    NEED(!pthread_create(&t, 0, stop_storm, 0));
+    u begin = ms();
+    for (u i = 0; (i < 300 || (turns < 5 && ms() - begin < 10000)) && !bad; i++) { // until some stops really hit a call
+        struct wall_call *c = 0;
+        u n = i % 4 + 1;
+        enum wall_result r = start(&c, G_ASK, n, 0);
+        while (r == WALL_TURN_OVER || r == WALL_ASKS) {
+            size_t k;
+            u q = 0;
+            const void *p = wall_text(c, &k);
+            if (r == WALL_ASKS) memcpy(&q, p, 8), r = answer(&c, q + 7, 0);
+            else turns++, r = wall_run(w, &c, 0, 0, 0);
+        }
+        size_t k;
+        const void *p = wall_text(c, &k);
+        u v = asked(n);
+        bad = r != WALL_DONE || k != 8 || memcmp(p, &v, 8);
+        wall_drop(&c);
+    }
+    __atomic_store_n(&waiting, 0, __ATOMIC_SEQ_CST);
+    pthread_join(t, 0);
+    NEED(!bad);
+    NEED(turns); // else no stop ever hit and this showed nothing
+}
+static void reopen(struct wall_limits l) { wall_close(w); w = opened(l); NEED(w); }
+static void computing_limit(void) {
+    reopen((struct wall_limits){20000000, 0});
+    struct wall_call *c = 0;
+    u t = ms();
+    NEED(start(&c, G_LOOP, 0, 0) == WALL_OVER_LIMIT && wall_why(c) == WHY_CPU); // even without a turn
+    NEED(wall_cpu(c) >= 20000000 && ms() - t < 2000);
+    NEED(wall_run(w, &c, 0, 0, 0) == WALL_MISUSE);
+    wall_drop(&c);
+    enum wall_result r = start(&c, G_LOOP, 0, 3000000);
+    int turns = 0;
+    for (; r == WALL_TURN_OVER; turns++) { // how many turns fit depends on how busy the machine is; the sum does not
+        NEED(wall_cpu(c) < 20000000);
+        r = wall_run(w, &c, 0, 0, 3000000);
+    }
+    NEED(r == WALL_OVER_LIMIT && wall_why(c) == WHY_CPU && wall_cpu(c) >= 20000000 && turns < 20);
+    wall_drop(&c);
+}
+static void size_limit(void) {
+    reopen((struct wall_limits){0, 20000});
+    struct wall_call *c = 0;
+    NEED(start(&c, G_ASK, 1, 0) == WALL_ASKS && wall_state_bytes(c) <= 20000);
+    go_on(&c, 1);
+    NEED(start(&c, G_BIG_ASK, 0, 0) == WALL_OVER_LIMIT && wall_why(c) == WHY_STATE);
+    wall_drop(&c);
+}
+static void out_of_memory_inside(void) { NEED(whole(G_HEAP, 0) == 1); }
+static void unaligned_reads(void) { NEED(whole(G_UNALIGNED, 0) == 0x0807060504030201); }
+// ---- A fresh start each time
+static void nothing_left_behind(void) {
+    u a = whole(G_SUM, 0);
+    whole(G_DIRTY, 0);
+    NEED(whole(G_SUM, 0) == a);
+    traps(G_DIRTY, 1, 0);
+    NEED(whole(G_SUM, 0) == a);
+    struct wall_call *c = 0;
+    NEED(start(&c, G_WRITE_AND_ASK, 77, 0) == WALL_ASKS && whole(G_SUM, 0) == a);
+    wall_drop(&c);
+    NEED(start(&c, G_LOOP, 0, 1000000) == WALL_TURN_OVER && whole(G_SUM, 0) == a);
+    wall_drop(&c);
+}
+static void same_start_every_time(void) {
+    struct wall_info a, b;
+    wall_info(w, &a);
+    u s = whole(G_SUM, 0);
+    reopen((struct wall_limits){1000000000, 0});
+    wall_info(w, &b);
+    NEED(!memcmp(a.program, b.program, 32) && !memcmp(a.start, b.start, 32) && a.data_bytes == b.data_bytes && whole(G_SUM, 0) == s);
+}
+static void misuse(void) {
+    struct wall_call *c = 0;
+    uint8_t *b = 0;
+    size_t n;
+    NEED(start(&c, G_ECHO, 0, 0) == WALL_DONE && answer(&c, 1, 0) == WALL_MISUSE && wall_export(w, c, 1, &b, &n));
+    wall_drop(&c);
+    NEED(start(&c, G_LOOP, 0, 1000000) == WALL_TURN_OVER && wall_export(w, c, 1, &b, &n)); // not at a question
+    wall_drop(&c);
+    char err[256] = "";
+    NEED(!wall_open("/does/not/exist", (struct wall_limits){0, 0}, err) && *err);
+    *err = 0;
+    NEED(!wall_open("/bin/sh", (struct wall_limits){0, 0}, err) && *err);
+}
+// ---- Saved calls
+static uint8_t *saved(struct wall_call *c, u number, size_t *n) { uint8_t *b = 0; NEED(!wall_export(w, c, number, &b, n)); return b; }
+static void saved_and_continued(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    NEED(start(&c, G_ASK, 3, 0) == WALL_ASKS);
+    uint8_t *b = saved(c, 99, &n);
+    wall_drop(&c);
+    reopen((struct wall_limits){1000000000, 0}); // nothing but the bytes is left
+    for (int i = 0; i < 2; i++) { // a row can be continued as often as one likes
+        u number = 0;
+        NEED(!wall_import(w, b, n, &c, &number) && number == 99);
+        go_on(&c, 3);
+    }
+    free(b);
+}
+static void saved_at_every_question(void) {
+    struct wall_call *c = 0;
+    enum wall_result r = start(&c, G_ASK, 40, 0);
+    while (r == WALL_ASKS) {
+        size_t n, m;
+        u cpu = wall_cpu(c), q = value(c);
+        uint8_t *b = saved(c, 5, &n);
+        wall_drop(&c);
+        NEED(!wall_import(w, b, n, &c, 0) && wall_cpu(c) == cpu && value(c) == q);
+        uint8_t *d = saved(c, 5, &m);
+        NEED(m == n && !memcmp(b, d, n)); // the same call gives the same bytes
+        free(b), free(d);
+        r = answer(&c, q + 7, 0);
+    }
+    NEED(r == WALL_DONE && value(c) == asked(40));
+    wall_drop(&c);
+}
+static void damaged_rows_refused(void) {
+    struct wall_call *c = 0, *x = 0;
+    size_t n;
+    NEED(start(&c, G_ASK, 2, 0) == WALL_ASKS);
+    uint8_t *b = saved(c, 1, &n);
+    for (size_t i = 0; i < n; i++) {
+        b[i] ^= 1 << i % 8;
+        NEED(wall_import(w, b, n, &x, 0) != ROW_OK && !x);
+        b[i] ^= 1 << i % 8;
+        if (i % 7 == 0) NEED(wall_import(w, b, i, &x, 0) != ROW_OK && !x);
+    }
+    // Sealed properly by somebody who changed it.
+    struct row r;
+    uint8_t *d = malloc(n), regs[ROW_REGS];
+    NEED(!row_read(b, n, &r));
+    r.program[0] ^= 1, row_write(&r, d), r.program[0] ^= 1;
+    NEED(wall_import(w, d, n, &x, 0) == ROW_WRONG_PROGRAM);
+    r.start[31] ^= 1, row_write(&r, d), r.start[31] ^= 1;
+    NEED(wall_import(w, d, n, &x, 0) == ROW_WRONG_START);
+    memcpy(regs, r.regs, ROW_REGS);
+    r.regs = regs;
+    row_put(regs + 32 * 8, row_u64(regs + 32 * 8) + 4, 8), row_write(&r, d);
+    NEED(wall_import(w, d, n, &x, 0) == ROW_BAD_REGISTERS); // it would go on somewhere else
+    free(d);
+    go_on(&c, 2); // the call itself is not touched by any of this
+    free(b);
+}
+// ---- Kept rows (tests/rows): calls saved once and continued by every later version
+static const struct { const char *name; int what; u arg, answers, answer; } kept[] = {
+    {"ask-1", G_ASK, 1, 0, 0}, {"ask-3-first", G_ASK, 3, 0, 0}, {"ask-3-last", G_ASK, 3, 2, 0}, {"empty-question", G_EMPTY_ASK, 0, 0, 0},
+    {"registers-first", G_REGS_ASK, 0, 0, 0}, {"registers-second", G_REGS_ASK, 0, 1, 0}, {"deep", G_DEEP_ASK, 40, 0, 2}, {"memory", G_WRITE_AND_ASK, 4711, 0, 0}};
+enum { KEPT = sizeof kept / sizeof *kept };
+static int keep(const char *dir, int make) {
+    char path[4096];
+    if (!(w = opened((struct wall_limits){1000000000, 0}))) return 1;
+    if (setjmp(out)) return 1;
+    for (int i = 0; i < KEPT; i++) {
+        struct wall_call *c = 0;
+        int what = kept[i].what;
+        snprintf(path, sizeof path, "%s/%s.row", dir, kept[i].name);
+        FILE *f = fopen(path, make ? "wbx" : "rb"); // a kept row is never written again
+        if (!f) return perror(path), 1;
+        if (make) {
+            size_t n;
+            enum wall_result r = start(&c, what, kept[i].arg, 0);
+            for (u k = 0; k < kept[i].answers; k++) r = answer(&c, what == G_ASK ? value(c) + 7 : 0, 0);
+            NEED(r == WALL_ASKS);
+            uint8_t *b = saved(c, i, &n);
+            NEED(fwrite(b, 1, n, f) == n);
+            free(b);
+            wall_drop(&c);
+        } else {
+            static uint8_t b[1 << 20];
+            size_t n = fread(b, 1, sizeof b, f);
+            u number;
+            int v = wall_import(w, b, n, &c, &number);
+            if (v) return printf("FAIL %s: %s\n", kept[i].name, row_verdicts[v]), 1;
+            NEED(number == (u)i);
+            if (what == G_ASK) go_on(&c, kept[i].arg);
+            else {
+                enum wall_result r = WALL_ASKS;
+                while (r == WALL_ASKS) r = what == G_EMPTY_ASK ? wall_run(w, &c, 0, 0, 0) : answer(&c, kept[i].answer, 0);
+                NEED(r == WALL_DONE && value(c) == (what == G_WRITE_AND_ASK));
+                wall_drop(&c);
+            }
+            printf("ok   %s\n", kept[i].name);
+        }
+        fclose(f);
+    }
+    wall_close(w);
+    return 0;
+}
+static void unknown(void) { NEED(!"a case of this name"); }
+static const struct { const char *name; void (*run)(void); } all[] = {
+#define C(f) {#f, f}
+    C(echo), C(empty_input), C(largest_input), C(input_too_large), C(largest_question), C(answer_too_large), C(largest_result), C(announces_too_much),
+    C(one_question), C(many_questions), C(empty_question), C(memory_over_a_question), C(all_memory_over_a_question), C(registers_over_a_question), C(question_deep_in_the_stack),
+    C(fifty_calls_mixed), C(clock_goes_on), C(drop_while_it_asks), C(reports_a_trap), C(ends_itself), C(unknown_doors), C(reads_wild_memory),
+    C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
+    C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
+    C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(computing_limit), C(size_limit), C(out_of_memory_inside),
+    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(damaged_rows_refused)};
+enum { N = sizeof all / sizeof *all };
+static int one(const char *name) {
+    void (*f)(void) = unknown;
+    for (int i = 0; i < N; i++) if (!strcmp(all[i].name, name)) f = all[i].run;
+    alarm(30);
+    if (!(w = opened((struct wall_limits){1000000000, 0}))) return 1;
+    if (setjmp(out)) return 1; // the process ends; nothing to clean up
+    struct wall_info a, b;
+    struct wall_call *witness = 0;
+    size_t n;
+    wall_info(w, &a);
+    u fresh = whole(G_SUM, 0);
+    NEED(start(&witness, G_ASK, 4, 0) == WALL_ASKS);
+    uint8_t *row = saved(witness, 1, &n);
+    f();
+    NEED(whole(G_SUM, 0) == fresh);
+    wall_info(w, &b);
+    NEED(!memcmp(a.start, b.start, 32));
+    if (wall_run(w, &witness, 0, 0, 0) == WALL_HOST_ERROR) NEED(!"the wall still works");
+    wall_drop(&witness);
+    NEED(!wall_import(w, row, n, &witness, 0)); // continued twice from the same bytes: once above with a wrong answer, once right
+    go_on(&witness, 4);
+    free(row);
+    wall_close(w);
+    return 0;
+}
+int main(int c, char **v) {
+    setvbuf(stdout, 0, _IOLBF, 1 << 16);
+    if (c < 2) return fprintf(stderr, "usage: suite GUEST [CASE]\n"), 2;
+    guest = v[1];
+    if (c > 3) return keep(v[3], !strcmp(v[2], "keep"));
+    if (c > 2) return one(v[2]);
+    pid_t pid[N];
+    int bad = 0, next = 0, running = 0;
+    while (next < N || running) {
+        if (next < N && running < 4) {
+            fflush(stdout);
+            if (!(pid[next] = fork())) execv(v[0], (char *[]){v[0], v[1], (char *)all[next].name, 0}), _exit(9);
+            next++, running++;
+            continue;
+        }
+        int st;
+        pid_t p = wait(&st);
+        for (int i = 0; i < next; i++)
+            if (pid[i] == p) {
+                running--;
+                bad += st != 0;
+                if (st) printf("FAIL %s%s\n", all[i].name, WIFSIGNALED(st) ? " (the host process died or hung)" : "");
+                else printf("ok   %s\n", all[i].name);
+            }
+    }
+    printf("CONFORMANCE cases=%d failed=%d\n", N, bad);
+    return bad != 0;
+}

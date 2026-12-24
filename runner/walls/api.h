@@ -3,7 +3,10 @@
 //
 // Rules that hold for every wall (tests/conformance checks them):
 //  - A call sees the freshly warmed guest and nothing of any other call.
-//  - Registers: at a request a call keeps all of them. When its turn is over it also keeps all of them.
+//  - Registers: at a request a call keeps what any function must keep (x19 to x30, sp, d8 to d15, fpcr) and the thread
+//    register. When its turn is over, in the middle of anything, it keeps every register and the flags.
+//  - A guest may use what is in its image and nothing else. What walls do differently is no promise: special processor
+//    registers, waiting instructions, and the reason code of a fault.
 //  - A call that traps, loops, or reads or writes wild memory ends alone. The wall, its host and all other calls go on.
 //  - No function exits the process or prints. Errors are returned.
 //  - One wall belongs to the thread that opened it. Only wall_stop may be called from another thread, and not at the

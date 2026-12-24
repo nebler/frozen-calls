@@ -45,7 +45,7 @@ The input of a call follows from its number, so the importing side knows the rig
 A row as in `runner/walls/row.h`: 200 bytes of labels starting with `FRZN`, all registers (101 words: x0 to x30, sp, pc, flags, thread register, FPCR, FPSR, v0 to v31), changed memory as (first word, count, words), the open request, SHA-256. With parked registers the register part goes away; that is payload format 2.
 
 ## Payload kind 2: a Blood frame
-Open. It needs an answer to: what does a frame hold (values, pointers into the heap, addresses of code), and what is a build number that is honest for it.
+Open, see `FRAMES.md`.
 
 ## Test list
 
