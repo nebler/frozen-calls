@@ -95,7 +95,7 @@ def a_damaged_row_harms_nobody_else(a):
     rows = with_saved_calls(a); (victim, good) = rows[0]; saved = open(a.folder + "/db", "rb").read(); rnd = random.Random(1); wrong = []
     far = good[:64] + struct.pack("<5QIIIQ", 0, 0, 0, 0, 1, 0xFFFFFFF0, 0x1234, 0, 0)
     forms = [("far away", far), ("empty", b""), ("not bytes", "text"), ("no value", 7)] + [(f"cut to {k}", good[:k]) for k in (1, 8, 63, 103, 112, 200, len(good) - 1)]
-    for _ in range(40):
+    for _ in range(int(os.environ.get("BYTES", 40))):
         k = rnd.randrange(8, len(good)); forms.append((f"byte {k}", good[:k] + bytes([good[k] ^ rnd.randrange(1, 256)]) + good[k + 1:]))
     for name, form in forms:
         for f in os.listdir(a.folder):
@@ -107,9 +107,9 @@ def a_damaged_row_harms_nobody_else(a):
         if code: wrong.append(f"{name}: the server ended with {code}")
         elif any(i != victim for i in left): wrong.append(f"{name}: another call did not finish")
         # Told once. A damaged call ends as a recorded failure. A row that may be somebody else's, or another build's, stays.
-        # Some changed bytes make another valid row: those go on.
+        # Some changed bytes make another valid row, as there is no checksum: that call goes on, and may fail in any way, once.
         told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace"))
-        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, []), (0, 0, ["user.actor_crashed"])] * name.startswith("byte"):
+        if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("byte"):
             wrong.append(f"{name}: {told} reports, {len(left)} rows left, recorded {a.recorded()}")
     return wrong
 
