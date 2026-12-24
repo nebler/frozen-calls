@@ -106,8 +106,9 @@ int main(int argc, char **argv) {
         rk_completion b[256];
         size_t n = 0;
         uint64_t id = 0;
-        u t = wallclock(), wait = any_ready() ? 0 : 200;
-        u w = next_due() <= t ? 0 : (next_due() - t) / 1000000 + 1;
+        // To Rivet 0 means for ever, so 1 ms is the least, also when there is work to do.
+        u t = wallclock(), wait = any_ready() ? 1 : 200;
+        u w = next_due() <= t ? 1 : (next_due() - t) / 1000000 + 1;
         if (w < wait)
             wait = w;
         if (rk_cq_wait(rt, cq, b, 256, wait, &n, &id, 0)) {
@@ -118,7 +119,11 @@ int main(int argc, char **argv) {
             event(b + i);
         if (n)
             rk_cq_release(rt, cq, id, 0);
-        run_some();
+        // Looking costs up to 1 ms when nothing has happened, so ready calls run for about one turn before the next
+        // look.
+        t = now();
+        for (int i = 0; i == 0 || i < 16 && any_ready() && now() - t < set.turn_ns; i++)
+            run_some();
         t = now();
         if (t - told > 1000000000 && (count.done != last || count.live)) {
             fprintf(stderr,

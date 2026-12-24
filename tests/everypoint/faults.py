@@ -480,6 +480,13 @@ def many_requests_do_not_hold_up_others(a):
 
 
 @test
+def a_crowd_whose_time_has_come(a):
+    # More waits end at the same moment than are taken at once. Nothing else happens then, so the server has to look by itself.
+    n = 150; code = a.run(",".join(["nap:50"] * n), image="probe", DURABLE=None)
+    return [] if code == 0 and a.heard == ["ok 50"] * n else [f"exit {code}, {len(a.heard)} heard, {a.err[-200:]}"]
+
+
+@test
 def saved_calls_are_read_in_pages(a):
     wrong = []; names = [f"n{i}" for i in range(7)]
     for page in (1, 3, 7, 100):

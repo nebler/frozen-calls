@@ -202,7 +202,7 @@ static int sql(const char *q) {
 enum { READY, START, MIGRATE, WAKE, SEND, REST };
 static int phase = -1, answered = 1, asked, open_replies, regions;
 static char *calls;
-static char names[64][64], waits[64];
+static char names[200][64], waits[200];
 static uint8_t args[200000]; // the longest text a test may ask for
 static const char *actor;
 static rk_ev_registry ev_reg;
@@ -357,6 +357,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
         return 0;
     }
+    must(ms, "the server waits for ever"); // that is what 0 means to Rivet
     clock_ns += ms * 1000000;
     must(clock_ns < atol(getenv("HOURS") ?: "1") * 3600000000000, "a call never finished");
     *n = 0;

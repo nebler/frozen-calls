@@ -52,6 +52,8 @@ MUTANTS = [
     ("long wait cut", "runner/dispatch.c", "if (ns > set.max_wait_ns) {", "if (ns > set.max_wait_ns) ns = set.max_wait_ns; if (0) {", [F, "hour"]),
     ("clock of the machine", "runner/dispatch.c", "num(&ans, own_clock(k));", "num(&ans, now());", [F, "clock"]),
     ("computing time starts again", "runner/store.c", "    k->c.cpu = r.cpu;", "    k->c.cpu = 0;", [F, "computing time"]),
+    ("waits for ever with work to do", "runner/server.c", "any_ready() ? 1 : 200", "any_ready() ? 0 : 200", [F, "many requests"]),
+    ("waits for ever when a time has come", "runner/server.c", "next_due() <= t ? 1 :", "next_due() <= t ? 0 :", [F, "a crowd"]),
     ("a busy actor takes every turn", "runner/queue.c", "    if ((a->ready_first = k->next))\n        line_up(a);", "    if ((a->ready_first = k->next)) {\n        a->after = head, head = a;\n        if (!tail) tail = a;\n    }", [F, "go round"]),
     ("requests do not give way", "runner/dispatch.c", "if (asked == 64)", "if (0)", [F, "many requests"]),
     ("only the first page is read", "runner/dispatch.c", "    return q->row_count < set.page;", "    return 1;", [F, "pages"]),
