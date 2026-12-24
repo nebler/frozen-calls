@@ -7,6 +7,7 @@ import asyncio, hashlib, json, os, shutil, signal, socket, subprocess, time, url
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.environ.get("FC_BUILD", ROOT + "/build")
+IMAGE = next((p for p in (ROOT + "/build/images/waiter.elf", BUILD + "/images/waiter.elf") if os.path.exists(p)), "")    # must be linked from this checkout's runner/
 ENGINE = os.environ.get("RIVET_ENGINE", os.path.expanduser("~/.rivetkit/engine/v3/3.1.4/rivet-engine-aarch64-apple-darwin"))
 SERVER = os.path.abspath(os.environ.get("LAB_BIN", ROOT + "/build/lab/server"))
 now = lambda: time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
@@ -25,7 +26,7 @@ class History:
         self.path, self.run, self.seq = f"{folder}/{name}.jsonl", name, 0
         open(self.path, "w").close()
         self.write("run", versions=dict(engine=out([ENGINE, "--version"]), engine_sha=sha(ENGINE), server_sha=sha(SERVER),
-            image_sha=sha(BUILD + "/images/waiter.elf"), kit=out(["git", "-C", BUILD + "/rivet", "rev-parse", "HEAD"]),
+            image_sha=sha(IMAGE), kit=out(["git", "-C", BUILD + "/rivet", "rev-parse", "HEAD"]),
             repo=out(["git", "-C", ROOT, "describe", "--always", "--dirty"]), os=out(["sw_vers", "-productVersion"])))
 
     def write(self, event, /, writer="driver", **more):
@@ -103,7 +104,7 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
         env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=lab.name,
                     LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=self.go, **more)
-        self.p = subprocess.Popen([SERVER, BUILD + "/images/waiter.elf"], env=env, cwd=lab.folder,
+        self.p = subprocess.Popen([SERVER, IMAGE], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
         lab.h.write("started", server=name, pid=self.p.pid, settings=more)
@@ -129,7 +130,8 @@ class Wire:
     """A network between a server and the engine that can be cut. While it is cut nothing passes and nobody is told;
     what was sent meanwhile arrives when it is healed. With `catch` it instead holds back one message, the first WebSocket frame
     from the server to the engine that contains these bytes; everything else passes. `let_go` sends it on, and what the engine
-    then says is noted as `engine_said`."""
+    then says is noted as `engine_said`. With `lose` set to True it drops every message that gives the engine an actor's new alarm;
+    the server is not told, which is what happens when it dies before the message has left."""
     def frames(self, buf):
         """Cuts whole WebSocket frames off the front of `buf`: (bytes, content without its mask)."""
         while len(buf) >= 2:
@@ -153,6 +155,13 @@ class Wire:
                     if b"upgrade: websocket" not in h.lower(): w.write(bytes(buf)); buf.clear(); continue    # an ordinary request
                     w.write(h + b"\r\n\r\n"); buf[:], greeted = rest, True
                 for raw, body in self.frames(buf):
+                    if not up and self.hear:    # looks for a time of day in small messages: the engine's clock, as every server gets it
+                        for i in range(len(body) - 7) if len(body) < 24 else ():
+                            t = int.from_bytes(body[i:i + 8], "little")
+                            if abs(t - time.time() * 1000) < 86400000: self.h.write("engine_time", ms=t, ahead_ms=round(t - time.time() * 1000, 1), size=len(body), at=i); break
+                    # an event of one actor that ends in "there is an alarm" and its time, one to twenty seconds ahead
+                    if up and self.lose and 9 < len(body) < 200 and body[-9] == 1 and 1000 < int.from_bytes(body[-8:], "little") - time.time() * 1000 < 20000:
+                        self.lost += 1; self.h.write("alarm_lost", size=len(body), in_ms=round(int.from_bytes(body[-8:], "little") - time.time() * 1000)); continue
                     if up and self.catch and self.catch in body and not self.caught:
                         self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
                     if not up and self.listen and len(body) > 8:
@@ -169,13 +178,15 @@ class Wire:
         self.listen = 12
         if not w.is_closing(): w.write(raw)
 
-    async def start(self, lab, to, catch=None):
-        self.catch, self.caught, self.listen = catch, None, 0
+    async def start(self, lab, to, catch=None, hear=False, frames=False):
+        self.lose, self.lost = False, 0
+        self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
         async def pump(r, w, up):
             try:
                 while d := await r.read(65536):
+                    self.passed += len(d)
                     if up and not self.open.is_set(): self.held += len(d)
                     await self.open.wait()
                     w.write(d); await w.drain()
@@ -186,7 +197,7 @@ class Wire:
             await self.open.wait()
             try: r2, w2 = await asyncio.open_connection("127.0.0.1", to)
             except OSError: return w.close()
-            p = self.pump_frames if catch else pump
+            p = self.pump_frames if catch or hear or frames else pump
             await asyncio.gather(p(r, w2, True), p(r2, w, False))
         self.s = await asyncio.start_server(conn, "127.0.0.1", 0)
         self.port = self.s.sockets[0].getsockname()[1]
@@ -264,8 +275,9 @@ class Lab:
             await asyncio.sleep(0.25)
         raise RuntimeError(f"cannot read {key}: {b}")
 
-    async def collect(self, keys):
-        """Copies the journals and tables into the notes. This visits the actors, so it comes last."""
+    async def collect(self, keys, job_ms=0):
+        """Copies the journals and tables into the notes. This visits the actors, so it comes last. Starting an actor makes its
+        repeating job again; with `job_ms` this waits until the job, with no saved call left, has removed itself."""
         self.h.write("end")
         async def one(key):
             # One statement, so that all tables are of the same moment: the actor may be working while it is read.
@@ -273,14 +285,16 @@ class Lab:
             q = ("SELECT 'journal', pos, event, call, number, step, life, server, value, due, wall FROM _journal"
                 f" UNION ALL SELECT 'started', id, name{none(8)} FROM started UNION ALL SELECT 'finished', id, name, first{none(7)} FROM finished"
                 f" UNION ALL SELECT 'frozen', id, due{none(8)} FROM _frozen"
+                f" UNION ALL SELECT 'failed', id, code{none(8)} FROM _frozen_failed"
                 f" UNION ALL SELECT 'jobs', trigger_at, event_id, interval_ms{none(7)} FROM _rivet_schedule_events")
-            for _ in range(15):    # this visit itself may be what makes the server look and remove the job
+            end = time.time() + job_ms / 1000 + 4
+            while True:
                 rows = await self.sql(key, q)
                 if not isinstance(rows, list): raise RuntimeError(f"cannot read {key}: {rows}")
-                width = dict(journal=10, started=2, finished=3, frozen=2, jobs=3)
+                width = dict(journal=10, started=2, finished=3, frozen=2, failed=2, jobs=3)
                 t = {n: sorted((r[1:1 + w] for r in rows if r[0] == n), key=lambda r: r[0]) for n, w in width.items()}
-                if t["frozen"] or not t["jobs"]: break
-                await asyncio.sleep(0.2)
+                if t["frozen"] or not t["jobs"] or not job_ms or time.time() > end: break
+                await asyncio.sleep(0.5)
             self.h.write("final", key=key, tables=t)
         await asyncio.gather(*(one(k) for k in keys))
 

@@ -1,5 +1,63 @@
 # What the real engine did
 
+**Two servers were tested.** Sections 1 to 6 are about the first one (`main` f373981 and before), called "today's runner" there. The next section is about its successor, split into files (`integration` 90ba153), with the same scenarios.
+
+## 0. The split server: what changed
+
+24 December 2026, `lab/all.sh`, the same engine, kit and Mac. 67 scenarios; 64 gave the verdict written next to them in `run.py` at once. The other three were mistakes of the lab, were corrected and gave it in a second run. Six more (`first-save`) were added. A2 is broken in every run, because the outcome of a call that succeeded is not kept yet; nothing else is excused any more.
+
+| | First server | Split server |
+|---|---|---|
+| Server killed, nobody visits (`wake-ships`, 7 s loss deadline) | 0 of 4 calls went on | **4 of 4**, the actors were back after 62 s. The server sets a repeating job every 60 s. Without that job (`wake-none`): 0 of 4 |
+| The same with `FROZEN_WAKE_MS` 5, 15 and 30 s | not possible | 4 of 4 each, after 18 to 19 s, 16 to 17 s and 30 to 32 s |
+| The answer and the end of the call (`reply-first`, `reply-stored`) | the answer left first (A5) | the end is stored first. A5 is judged in full in every run, and no run breaks it |
+| Paused before the last commit, back after the takeover (`false-failure`) | said "failed" for a call that went on | says `wall.unknown`, after six failed attempts to read the row in 1.7 s |
+| Told to leave (`leave`, `leave-ships`) | exits after 0.15 s; calls stranded | still exits at once, after 0.03 s. 3 of 40 calls stood still, until the job woke them **after 59 s**. Leaving only when serving has ended (`leave-whole`): 40 of 40, the three long waits after 21 to 23 s |
+| Any fault at any moment (`random0` to `random7`) | 150 calls, 40 went on elsewhere, all ended once | 154 calls, 31 went on elsewhere, all ended once |
+| One order, then silence (`idle-ships`) | never woken | the job goes at its next beat, not with the last call. So **every actor that was used is started once more**, 60 s later, for nothing |
+
+The takeover times, the engine's refusal of an old owner, and what an old owner sees are the same as below.
+
+**Rivet confirms what a new actor writes at its start before it is stored.** In one run the server was killed 0.02 ms after Rivet had confirmed the first write of a new actor, and the write was gone: the next start was a first start again. (Read, `rivetkit-core/src/actor/task.rs` and `state.rs`:) this is on purpose. Until a new actor is ready its commits stay in memory; then they are stored in one commit in the background, and the answers to callers wait for that. Ran: 189 of 407 first writes of new actors were confirmed within 1 ms, none of 426 for actors that existed. What it means:
+
+- No harm for the wake-up job, the tables and the first load: they are lost together, before any call.
+- A saved call was never lost so. In `first-save`, six times, the server is killed at the moment the first save of a new actor is confirmed; each time the call went on. No commit of a call in the full run was confirmed faster than 4 ms, out of 1606.
+- (Inferred from the source) the first save could be confirmed early if its transaction began before the background commit. The caller would not be misled, because its answer waits. Something the call has sent outside after that save would be: a request to another actor should wait for more than the first confirmation, or carry a number that survives a repetition.
+- The lab allows the loss of a start on which nothing was saved, and calls the loss of a confirmed save broken (rule L4 in `lab/judge.py`; planted, it is noticed).
+
+**A confirmed job is not yet an alarm in the engine, and a kill in between strands the call.** Rivet confirms `rk_cron_every` when the job is in the actor's database. The message that tells the engine of the alarm is only queued then (read: `schedule.rs`, "the acknowledgement does not mean the engine received the alarm"). If the server dies before the engine has it, nobody wakes the actor.
+
+| Ran | Calls stranded |
+|---|---|
+| `alarm-lost`: the job was removed, a new order sets it again, exactly that message is lost, kill (two runs) | **8 of 8** in each |
+| `alarm-lost-first`: the same with the first job of a new actor | **8 of 8** |
+| `alarm-arrives`: the same kill, nothing lost (two runs) | none |
+| `alarm-lost-keep`: the job is moved to every 12 s instead of removed, then as in the first row (two runs) | none |
+| `alarm-lost-first-keep`: that remedy, a new actor | **8 of 8**: there is no older alarm to fall back on |
+| `again`: nothing is lost on purpose, killed at a save 5 to 105 ms after the job was confirmed again | first round 6 of 22 actors, second round 0 of 34 |
+
+- The two rounds of `again` differ more than chance allows, and we do not know why (the load of the Mac is a guess). So there is no rate to quote, only that it happens without help. In the second round the unchanged server did as well as the one with the remedy: `again-keep` alone proves nothing, `alarm-lost` does.
+- A confirmed save after the job does not prove that the engine has the alarm. One stranded call had its save confirmed 14 ms before the kill.
+- What to do about it: [lab/wake-up.md](../../lab/wake-up.md), "The gap that is left".
+
+**Stopped again just after the second server wrote `woke`** (`second-stop1` to `3` killed, `second-pause` paused): the calls go on in the next life without a visit.
+
+**A server whose clock is wrong** (`clock-*`; only the server and Rivet's library in it see the wrong time, the engine does not):
+
+| Clock of the server | What happened |
+|---|---|
+| right | a wait of 30 s took 30.0 s; back 14.6 s after the kill |
+| 20 s ahead, and the next server's is right | a wait of 5 s took 25 s |
+| 20 s behind, and the next server's is right | a wait of 60 s took 40 s |
+| 40 s ahead, the job left behind | back after 43.8 s: the alarm carries the server's time and fires on the engine's |
+| 40 s behind, the job left behind | a wait of 30 s took 19.9 s; back after 15.9 s. No storm of messages: 30 to 60 bytes in 4 s |
+
+**A server can learn the engine's time, but not through the C header.** The engine sends its time in milliseconds with every ping, every 3.0 s here, and it was right to about 1 ms (`engine-time`, read off the wire). Rivet's library only echoes it. Without a change to the library there is the `date:` header of `/health`, in whole seconds.
+
+**Five calls that ended twice in an earlier run were a mistake of the lab.** It created its journal table and the trigger on it at the same time, Rivet carried out the trigger first, and it failed; the row of the ended call was then not deleted, and the next life ended it again. All of them had that failed statement; none of 301 calls without it ended twice. Corrected. Since then a second end cannot hide: rule L5 in `lab/judge.py` compares the ends that the servers saw confirmed, and it notices a planted one.
+
+**Another answer that means "perhaps":** Rivet's `ups.consumer_closed`, "the consumer closed without replying; the operation may have executed". It came once, when an order arrived within milliseconds of a kill. Callers must treat it like `request_outcome_unknown`.
+
 24 December 2026. Rivet engine 3.1.4 (the downloaded program), kit commit `cfa0e60`, Blood 0.0.19 images, macOS 26.6.1, one busy Mac. Commands: `lab/all.sh`, and for section 5 `python3 tests/real/run.py 'run-wake*'` with a patched library. **ran** unless it says **read** or **inferred**. The times come from a machine doing other work: they show the size, they are not benchmarks. "7 s" and "40 s" are `node_lost_threshold`; 40 s is the default, `start-engine.sh` sets 7 s.
 
 **All verdicts come from `history/check.py`.** The full run had 63 scenarios. 61 gave the verdict written next to them in `run.py`. Two (`guard-armed`, `guard-removed`) did not count, because the kill missed the moment they are about; with that moment made explicit they passed in a second run. The histories of the full run were judged once more after the expected values were made stricter; no verdict changed. They were judged a third time by the checker of `main` f026e67, which wants the end of each wait in the history: the same verdicts. `stale-remove`, its two variants and `false-failure` were added after that and ran by themselves.
