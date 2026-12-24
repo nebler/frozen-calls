@@ -89,7 +89,7 @@ static int is_kind(const struct op *o, const char *w) {
                     : o->what == BATCH                             ? "end"
                     : !strncmp(o->sql, "INSERT INTO _frozen ", 20) ? (o->tx ? "save" : "wait")
                     : !strncmp(o->sql, "DELETE FROM _frozen", 19)  ? "delete"
-                    : strstr(o->sql, "FROM _frozen WHERE")         ? "again"
+                    : strstr(o->sql, "FROM _frozen WHERE id =")         ? "again"
                     : strstr(o->sql, "FROM _frozen")               ? "load"
                     : strstr(o->sql, "CREATE TABLE")               ? "table"
                                                                    : "statement";

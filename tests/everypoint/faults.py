@@ -21,14 +21,15 @@ class Actor:
     """One actor's database and what its callers heard, over several lives of the server."""
     def __init__(self, folder): self.folder, self.err, self.heard = folder, "", []
 
-    def run(self, calls="", image="waiter", program="everypoint-checked", **env):
-        """One life of the server. `heard` is what its callers were told, `err` what it printed."""
+    def run(self, calls="", image="waiter", program="everypoint-checked", may_miss=False, **env):
+        """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
         if image == "probe": env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
         p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
         self.log = open(log).read().splitlines()
         self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
+        if "FAIL" in env and not may_miss: assert any(l.startswith("fault") for l in self.log), f"the fault {env['FAIL']} never happened"
         return p.returncode
 
     def clean(self):
@@ -243,7 +244,7 @@ def sweep(a, how, **env):
     """Each request to the database fails once, one after the other."""
     wrong, n = [], 0
     while True:
-        n += 1; a.clean(); code = a.run(CALLS, FAIL=f"any:{n}:{how}", **env)
+        n += 1; a.clean(); code = a.run(CALLS, FAIL=f"any:{n}:{how}", may_miss=True, **env)
         if not any(l.startswith("fault") for l in a.log): break
         wrong += after_a_fault(a, code, f"request {n} {how} {env or ''} ({next(l for l in a.log if l.startswith('fault'))[6:30]})")
     return wrong + ([f"only {n - 1} requests"] if n < 30 else [])
@@ -268,7 +269,7 @@ def no_transaction_no_write(a):
     for how in ("refuse", "before"):
         for n in (1, 2, 5):
             for kill in range(8, 110, 6):
-                a.clean(); code = a.run(CALLS, FAIL=f"begin:{n}:{how}", KILL=kill, program="everypoint")
+                a.clean(); code = a.run(CALLS, FAIL=f"begin:{n}:{how}", KILL=kill, may_miss=True, program="everypoint")
                 if code == 137: code = a.run(program="everypoint")
                 wrong += [f"begin {n} {how}, kill {kill}: {p}" for p in (["exit " + str(code)] if code else problems(a.folder))]
     return wrong
@@ -437,7 +438,7 @@ def computing_time_survives_a_restart(a):
 
 @test
 def many_requests_do_not_hold_up_others(a):
-    a.run("flood:20000,input:x", image="probe", DURABLE=None)
+    a.run("flood:20000,input:x", image="probe", DURABLE=None, FROZEN_TURN_US=1000000) # the clock never ends its turn
     return [] if a.heard == ["ok x", "ok 20000"] else [f"heard {a.heard}"]
 
 
