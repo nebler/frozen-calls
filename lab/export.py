@@ -71,7 +71,6 @@ def convert(raw):
         return l
     def end_of(v): return dict(fault=v[1:]) if v.startswith("!") else dict(value_hash=hashed(value(v)))
 
-    waits = {l["call"]: l["input"]["wait_ms"] * 10**6 for l in raw if l["event"] == "sent"}
     # the journals first, because the servers' lines take the life number and the call number from them
     actors, ends, commits, cut = [], {}, {}, set()
     for key, t in finals.items():
@@ -85,7 +84,7 @@ def convert(raw):
             if event == "accepted": f["input_hash"] = hashed(value(val)[0])
             if event == "saved": f["value_hash"] = hashed(val)
             if event == "ended": f.update(end_of(val)); ends[str(row)] = end_of(val)
-            if event == "waiting": f["wall_ns"] = due - waits.get(number, 0)
+            if event == "waiting": f["due_ns"] = due
             commits[server, str(row), step] = f
             add("journal", event, **f)
 
@@ -93,7 +92,10 @@ def convert(raw):
     moves, owner, unanswered, ended, left = {}, {}, {}, set(), None
     keyname = lambda k: json.loads(k)[0][len(run) + 1:] if k else None
     for l in sorted(raw, key=lambda l: l["mono_ns"]) + [dict(end, writer="none")]:
-        if left: left[0].update(empty_ns=left[1]["mono_ns"], empty_seq=seqs.get("server/" + left[0]["server"], 0)); left = None    # with its last line counted
+        if left:    # after the line that was the last one
+            left[0]["empty_ns"] = left[1]["mono_ns"]
+            add("server", "emptied", server=left[0]["server"], namespace="default", actor=left[0]["actor"], life=lives.get(left[1]["life"]), mono_ns=left[1]["mono_ns"], wall_ns=left[1]["wall_ns"])
+            left = None
         if l["mono_ns"] > end["mono_ns"]: break
         e, w = l["event"], l["writer"]
         t = dict(mono_ns=l["mono_ns"], wall_ns=l["wall_ns"])
@@ -108,6 +110,7 @@ def convert(raw):
                 else: add(w, "gave_up", **c, **t)
             elif e == "fault" and l["fault"] == "drain":
                 leaving[l["server"]] = l["mono_ns"]
+                add(w, "drain", server=l["server"], **t)
                 for key in finals:
                     if owner.get(key) == l["server"]: moves[key] = dict(server=l["server"], namespace="default", actor=key, told_ns=l["mono_ns"], limit_ns=int(plan["limit_s"] * 1e9))
             elif e == "exited" or e == "fault" and l["fault"] in ("stop", "pause") and l["server"] in leaving:
@@ -144,7 +147,7 @@ def convert(raw):
                 first = commits.get((l["life"], row, 0))
                 if l["step"] == 1 and first: add(w, "accepted", **f, call=c["call"], step=0, input_hash=first["input_hash"])
                 add(w, e, **f, **c, value_hash=known and known.get("value_hash"))
-            elif e == "waiting": add(w, e, **{**f, "wall_ns": known["wall_ns"] if known else l["wall_ns"]}, **c)
+            elif e == "waiting": add(w, e, **f, **c, due_ns=known and known["due_ns"])
             elif e == "save_unknown": add(w, e, **f, **c)
             elif e == "ended": add(w, e, **f, **c, **ends.get(row, {}))
             elif e == "replied" and l["call"] != "visit":
@@ -167,7 +170,7 @@ def convert(raw):
     calls = {}
     for l in raw:
         if l["event"] == "sent":
-            n, u = f"#{l['call']}#", {"steps": {}, "waits": {"2": waits[l["call"]]}}
+            n, u = f"#{l['call']}#", {"steps": {}}
             u["steps"]["1"] = hashed(n)
             if l["call"] in first:
                 u["steps"]["3"] = hashed(f"{n}|{first[l['call']]}")

@@ -115,7 +115,7 @@ def p_never_ends(h, L, f, u):
 def p_lie(h, L, f, u): s = find(L, "driver", "sent"); L.append(dict(s, event="heard", value_hash="lie")); L[-1].pop("input_hash")
 def p_false_failure(h, L, f, u): s = find(L, "driver", "sent"); L.append(dict(s, event="heard", fault="sql.failed")); L[-1].pop("input_hash")
 def p_forgotten_commit(h, L, f, u): s = find(L, "server", "saved"); L.append(dict(s, step=9))
-def p_short_wait(h, L, f, u): c = find(L, "journal", "waiting")["call"]; u["calls"][c]["waits"]["2"] *= 100
+def p_short_wait(h, L, f, u): find(L, "journal", "waiting")["due_ns"] += 10**12
 def p_two_ends(h, L, f, u): i = L.index(find(L, "journal", "ended")); L.insert(i + 1, dict(L[i], step=L[i]["step"] + 1))
 def p_same_life(h, L, f, u): s = find(L, "server", "woke"); L.append(dict(s, server="Z"))
 def p_missing_lines(h, L, f, u): h["lines"][export.H.source(L[-1])] += 1
