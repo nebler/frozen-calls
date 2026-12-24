@@ -72,7 +72,7 @@ def the_decisions_alone(a):
 
 @test
 def a_host_that_does_not_check_the_size(a):
-    p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf"], capture_output=True, text=True)
+    p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/probe.elf"], capture_output=True, text=True)
     return [f"exit {p.returncode}: {(p.stdout + p.stderr)[-200:]}"] if p.returncode else []
 
 

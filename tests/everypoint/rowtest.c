@@ -1,5 +1,5 @@
 // Every one-byte change and every shortened or lengthened form of a real saved call, read and then run.
-// usage: rowtest IMAGE ROW   (built with the address checker, so any access outside a buffer ends the program)
+// usage: rowtest IMAGE ROW, or rowtest PROBE for the sizes at the wall alone   (built with the address checker, so any access outside a buffer ends the program)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,7 +39,7 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
     }
     free(exact);
 }
-// A host that forgets to check the size loses that call, and nothing else.
+// A host that forgets to check the size loses that call, and nothing else. Nor does it get an answer that cannot be.
 static void too_large(void) {
     static char big[WALL_BOX + 1];
     struct comp c = {0}, d = {0};
@@ -47,6 +47,16 @@ static void too_large(void) {
     if (c.state != W_TOO_LARGE)
         bad("too much input was not refused", 0, c.state);
     wall_drop(&c);
+    u lengths[] = {0, WALL_BOX + 1, ~0ull};
+    for (int i = 0; i < 3; i++) {
+        u ask[2] = {5, lengths[i]};
+        do
+            wall_step(&c, (char *)ask, 16);
+        while (c.state == W_PREEMPTED);
+        if (c.state != W_TOO_LARGE || c.len)
+            bad("an answer of an impossible length looks fine", lengths[i], c.state);
+        wall_drop(&c);
+    }
     u three = 3;
     do
         wall_step(&d, (char *)&three, 8);

@@ -83,6 +83,8 @@ static int is(const char *p, u n, const char *w) {
 u cell_call(const char *in, u n, char *out, u cap) {
     u kind, len;
     memcpy(&kind, in, 8);
+    if (kind == 5) // an answer of a length that cannot be
+        return ((u *)in)[1];
     if (kind != 4) {
         o = out, at = 0;
         num(0), num(1), str("probe"), num(30000), num(300000), num(0), num(1);
