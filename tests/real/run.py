@@ -31,7 +31,7 @@ def wake(how=None, visit=None, watch=32, gap=None):
         await asyncio.sleep(watch)
         l.h.write("watch_over", keys=keys, visited=visit)
         await asyncio.gather(*(l.visit(k) for k in keys))
-        await asyncio.sleep(1)
+        await asyncio.sleep(3.5 if gap else 1)    # after a gap the order's wait of 2.5 s starts again
         await l.collect(keys)
     return go
 

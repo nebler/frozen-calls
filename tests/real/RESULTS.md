@@ -1,6 +1,6 @@
 # What the real engine did
 
-24 December 2026. Rivet engine 3.1.4 (the downloaded program), kit commit `cfa0e60`, Blood 0.0.19 images, macOS 26.6.1, one busy Mac. Command: `lab/all.sh`, 28 scenarios; the judge's verdict was the expected one in all 28. **ran** unless it says **read**. The times come from a machine doing other work: they show the size, they are not benchmarks. "7 s" and "40 s" are `node_lost_threshold`; 40 s is the default, `start-engine.sh` sets 7 s.
+24 December 2026. Rivet engine 3.1.4 (the downloaded program), kit commit `cfa0e60`, Blood 0.0.19 images, macOS 26.6.1, one busy Mac. Command: `lab/all.sh`, 28 scenarios; all 28 verdicts are the expected ones, after two mistakes in the judge's wake-up rule were found in this run's histories and corrected; the histories were judged again, not recorded again. **ran** unless it says **read**. The times come from a machine doing other work: they show the size, they are not benchmarks. "7 s" and "40 s" are `node_lost_threshold`; 40 s is the default, `start-engine.sh` sets 7 s.
 
 ## 1. Does a saved call continue when nobody visits the actor?
 
@@ -18,7 +18,7 @@
 
 - **`rk_actor_ctx_set_alarm` is not safe.** Besides being replaced, it stops healthy actors: when it comes due while the actor is awake, nothing acknowledges it, and after `alarm_ack_timeout_ms` (default 5 minutes, 10 s in the test) the engine stops the actor. The caller hears an error and the call sleeps until a visit. Without an alarm, or with `rk_cron_every`, the same call finishes.
 - **`set_run_wake_at`** (read) is stored in the actor's database and combined with schedules. It is in `rivetkit-core`, Node and WebAssembly can call it, and it is missing from the C header. The header does have the event it causes (`rk_ev_run.has_wake`). It sends its alarm the same way, so the gap after a save would remain.
-- **Smallest thing that works today:** a repeating job, set and confirmed before the first save and deleted when no saved call is left. Its shortest interval is 5 s (read).
+- **Smallest thing that works today:** a repeating job, set and confirmed before the first save and deleted when no saved call is left (the deleting was not tried). Its shortest interval is 5 s (read).
 
 ## 2. Is the old owner shut out when another server takes over?
 
