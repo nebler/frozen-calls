@@ -508,7 +508,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             rk_reply_unit(rt, c->reply, 0);
         return;
     }
-    if (c->kind == RK_EV_ON_SLEEP && a) { // the storage still works until this is answered
+    if (c->kind == RK_EV_ON_SLEEP && a && set.sleep_removes_job) { // the storage works until this is answered
         no_wake_up(a, c->reply);
         return;
     }

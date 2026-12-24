@@ -2,13 +2,14 @@
 """On a real engine: is an actor left alone once its calls have ended, or does something start it again for nothing?
 
 usage: resting.py [SERVER [ACTORS]]     needs an engine on port 6420 (start-engine.sh) and build/bin/SERVER
-One short order per actor, then silence until its wake-up job would have fired. An actor sleeps before that. Exits with
+One short order per actor, then silence until its wake-up job would have fired. An actor sleeps before that, and
+takes the job along (FROZEN_SLEEP_REMOVES_JOB=1; without it every actor is started once more). Exits with
 1 unless every actor was started once, and answers correctly when it is asked again.
 """
 import re, sys, threading, time
 import unvisited as u
 
-WAKE = 45; u.WAIT = 200; u.env["FROZEN_WAKE_MS"] = str(WAKE * 1000); actors = u.actors
+WAKE = 45; u.WAIT = 200; u.env.update(FROZEN_WAKE_MS=str(WAKE * 1000), FROZEN_SLEEP_REMOVES_JOB="1"); actors = u.actors
 log = "build/logs/resting.log"
 
 
