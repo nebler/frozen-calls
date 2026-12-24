@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "history"))
 import history as H  # noqa: E402
+from decisions import apply  # noqa: E402
 
 MS = 1_000_000
 S = 1000 * MS
@@ -23,6 +24,9 @@ LIMITS = {
     "lost_after": 3 * S,           # silent for this long: the placement service gives up on a server
     "cut": 1 * S,                  # a drain lets a call compute for this long
     "patience": 4 * S,             # a caller waits this long
+    "repeat": 700 * MS,            # a request to another actor is sent again after this time
+    "keep": 40 * S,                # an outcome is kept this long
+    "watchdog": 3 * S,             # a server whose working thread hangs this long ends itself
     "skew": 200 * MS,              # wall clocks of servers differ by up to this much, both ways
 }
 
@@ -33,26 +37,51 @@ def digest(*parts):
 
 def undisturbed(call, program):
     """What the call computes when nothing goes wrong. Every value depends on all local values before it."""
-    local, out = digest("start", call), {"steps": {}, "waits": {}}
+    local, out, reply = digest("start", call), {"steps": {}}, None
     for i, op in enumerate(program, 1):
-        local = digest(local, i)
+        if op["kind"] == "incoming":  # the reply arrives; the call computes nothing in this step
+            continue
+        local, reply = digest(local, i, reply), None
         if op["kind"] == "saved":
             out["steps"][str(i)] = digest("value", local)
-        elif op["kind"] == "waiting":
-            out["waits"][str(i)] = op["wait"]
-        else:
+        elif op["kind"] == "outgoing":
+            reply = undisturbed(op["child"], op["program"])["outcome"]
+        elif op["kind"] == "ended":
             out["outcome"] = [None, op["fault"]] if op.get("fault") else [digest("answer", local), None]
     return out
+
+
+def where(key):
+    """An actor's namespace and ID. `a1` lives in namespace `n`; `n2/a1` is the same ID in a forked namespace."""
+    return tuple(key.split("/")) if "/" in key else ("n", key)
+
+
+def pack(local, kind):
+    """The saved computation, as the program sees it: a memory image of some KB, or a small frame made by the compiler. Nobody
+    else may look inside."""
+    return "frame:" + local if kind == "frame" else "memory:" + local + ":" + "0" * 4000
+
+
+def unpack(payload):
+    return payload.split(":")[1]
+
+
+def on_record(c):
+    """The fields that a commit has in the history."""
+    asks = c["kind"] in ("outgoing", "incoming")
+    return {"call": c["child"] if asks else c["call"], "parent_call": c["call"] if asks else c.get("parent"), "step": c["step"],
+            "value_hash": c.get("value"), "fault": c.get("fault"), "input_hash": c.get("input"), "due_ns": c.get("due"),
+            "elapsed_ns": c.get("elapsed")}
 
 
 class Storage:
     """One database per actor. A transaction is applied whole, when its message arrives, and checks who sent it."""
 
     def __init__(self, world):
-        self.w, self.actors = world, {}
+        self.w, self.actors, self.down = world, {}, False
 
     def actor(self, name):
-        return self.actors.setdefault(name, {"life": 0, "gen": 0, "rows": {}, "data": []})
+        return self.actors.setdefault(name, {"life": 0, "gen": 0, "rows": {}, "data": [], "closed": []})
 
     def open(self, name, gen, only_if, server, build, wall):
         a = self.actor(name)
@@ -64,44 +93,76 @@ class Storage:
         self.w.moved(name, a["life"], server)
         return a["life"], copy.deepcopy(a["rows"])
 
-    def commit(self, name, life, c, server, build, wall):
+    def commit(self, name, life, c, server, wall):
         a = self.actor(name)
         if life != a["life"]:
             return "fenced"
         row, kind = a["rows"].get(c["call"]), c["kind"]
-        if kind == "accepted":
-            if row:
+        if kind == "accepted" or not row:  # without a row: a cancel of a number that nobody has seen yet
+            if (kind == "accepted" and row) or c["build"] in a["closed"]:
                 return "fenced"
-            a["rows"][c["call"]] = {"step": 0, "input": c["input"], "state": "open", "due": None, "value": None, "fault": None,
-                                    "local": None, "build": build}
-            self.w.journal(kind, name, life, server, build, wall, call=c["call"], step=0, input_hash=c["input"])
-            return "committed"
-        if not row:  # a cancel of a number that nobody has seen yet
-            row = a["rows"][c["call"]] = {"step": 0, "input": None, "build": build}
-            self.w.journal("accepted", name, life, server, build, wall, call=c["call"], step=0)
-        if c["step"] != row["step"] + 1:
+            row = {"step": 0, "input": c.get("input"), "parent": c.get("parent"), "state": "open", "due": None, "value": None,
+                   "fault": None, "payload": None, "reply": None, "child": None, "of": where(name), "build": c["build"],
+                   "began": wall, "elapsed": 0}
+            a["rows"][c["call"]] = row
+            self.w.journal("accepted", name, life, server, c["build"], wall, call=c["call"], step=0, input_hash=c.get("input"),
+                           parent_call=c.get("parent"), elapsed_ns=0)
+            if kind == "accepted":
+                return "committed"
+        if c["step"] != row["step"] + 1 or row["state"] == "damaged":
             return "fenced"
-        row.update(step=c["step"], state={"saved": "open", "waiting": "waiting", "ended": "ended"}[kind])
-        row.update(local=c.get("local"), due=c.get("due"))
-        if kind == "ended":
-            row.update(value=c.get("value"), fault=c.get("fault"))
+        apply(row, c, c.get("due"))
+        row["elapsed"] = c.get("elapsed", row["elapsed"])
         if kind == "saved":
             a["data"].append({"call": c["call"], "step": c["step"], "value_hash": c["value"]})
-        self.w.journal(kind, name, life, server, build, c.get("now", wall), call=c["call"], step=c["step"],
-                       value_hash=c.get("value"), fault=c.get("fault"))
+        self.w.journal(kind, name, life, server, c["build"], wall, **on_record(c))
         self.w.work_done(name, c, kind)
         return "committed"
+
+    def close_build(self, name, build):
+        """One transaction: no open call needs this build, and none can be accepted for it any more."""
+        a = self.actor(name)
+        if any(r["build"] == build and r["state"] not in ("ended", "forgotten") and r["of"] == where(name) for r in a["rows"].values()):
+            return False
+        if build not in a["closed"]:
+            a["closed"].append(build)
+        return True
+
+    def fork(self, name, copy_name):
+        """The whole database, at one moment. The rows keep the name of the actor that made them."""
+        self.actors[copy_name] = copy.deepcopy(self.actor(name))
 
 
 class Placement:
     """Stands in for Rivet: knows which server has which actor, gives up on silent servers, keeps the alarms.
-    It never fails here. Its messages do."""
+    When it restarts it knows the alarms and its last number, and nothing about servers."""
 
     def __init__(self, world):
         self.w, self.seen, self.leaving, self.at, self.alarms, self.gen = world, {}, set(), {}, {}, 0
+        self.schedules, self.down, self.wait_until = {}, False, 0
         world.at(world.limits["beat"], self.tick)
 
+    def crash(self, length):
+        self.down = True
+        self.w.at(length, self.restart)
+
+    def restart(self):
+        for name in list(self.seen):
+            self.w.gave_up_on(name)
+        self.seen, self.leaving, self.at, self.down = {}, set(), {}, False
+        self.wait_until = self.w.now + 2 * self.w.limits["beat"]  # let the servers report first
+
+    def on_schedule(self, actor, when):
+        """The actor's own one-time schedule. It has a place of its own beside the alarm."""
+        self.schedules[actor] = when
+
     def tick(self):
+        self.w.at(self.w.limits["beat"], self.tick)
+        if self.down or self.w.now < self.wait_until:
+            return
+        for actor in [a for a, t in self.schedules.items() if t <= self.w.now]:
+            del self.schedules[actor]
+            self.ensure(actor)
         for name in [n for n, t in self.seen.items() if self.w.now - t > self.w.limits["lost_after"]]:
             del self.seen[name]
             self.w.gave_up_on(name)
@@ -112,10 +173,9 @@ class Placement:
         for actor, p in self.at.items():
             if not p["started"]:
                 self.w.send("placement", p["server"], "start", actor, p["gen"])
-        self.w.at(self.w.limits["beat"], self.tick)
 
     def ensure(self, actor):
-        if actor in self.at:
+        if actor in self.at or self.w.now < self.wait_until:
             return
         able = sorted(n for n in self.seen if n not in self.leaving)
         if able:
@@ -150,13 +210,18 @@ class Placement:
         if self.alarms.get(actor) == token:
             del self.alarms[actor]
 
-    def on_ask(self, conn, actor, call, input):
+    def on_ask(self, conn, actor, call, input, parent=None):
         p = self.at.get(actor)
         if p and p["started"]:
-            self.w.send("placement", p["server"], "ask", conn, actor, call, input)
+            self.w.send("placement", p["server"], "ask", conn, actor, call, input, parent)
         else:
             self.ensure(actor)
-            self.w.send("placement", "callers", "unknown", conn, call)
+            self.w.answer("placement", "unknown", conn, call)
+
+    def on_thanks(self, actor, call):
+        p = self.at.get(actor)
+        if p and p["started"]:
+            self.w.send("placement", p["server"], "thanks", actor, call)
 
     def on_cancel(self, conn, actor, call):
         p = self.at.get(actor)
@@ -169,7 +234,7 @@ class Server:
 
     def __init__(self, world, name, build):
         self.w, self.name, self.build = world, name, build
-        self.alive, self.leaving, self.paused_until = True, None, 0
+        self.alive, self.leaving, self.paused_until, self.hung_at = True, None, 0, None
         self.skew = world.rng.randint(-world.limits["skew"], world.limits["skew"])
         self.actors, self.releases, self.serial, self.last_wall = {}, {}, 0, 0
         self.beat()
@@ -180,20 +245,39 @@ class Server:
     def after(self, delay, fn, *args):
         self.w.at(delay, self.wake, fn, args)
 
+    def hang(self):
+        """The working thread stops for good. The thread that reports to the placement service goes on."""
+        self.hung_at = self.w.now
+
     def wake(self, fn, args):
-        if self.alive:
+        if self.alive and (self.hung_at is None or fn == self.beat):
             if self.w.now < self.paused_until:
                 self.w.at(self.paused_until - self.w.now, self.wake, fn, args)
             else:
                 fn(*args)
 
     def line(self, event, actor, **f):
-        self.w.rec.add("server", event, server=self.name, mono_ns=self.w.now, wall_ns=self.wall(), namespace="n", actor=actor,
-                       build=self.build, **f)
+        ns, name = where(actor)
+        self.w.rec.add("server", event, server=self.name, mono_ns=self.w.now, wall_ns=self.wall(), namespace=ns, actor=name,
+                       **dict({"build": self.build}, **f))
 
     def beat(self):
         self.w.send(self.name, "placement", "beat", self.name, self.leaving is not None)
+        if self.hung_at is not None and self.w.now - self.hung_at > self.w.limits["watchdog"]:
+            self.w.stop(self.name)
+            self.w.add_server()
+            return
+        if self.hung_at is None:
+            for actor, slot in list(self.actors.items()):
+                for call, build in list(slot["parked"].items()):
+                    if self.image(build):
+                        slot["parked"].pop(call)
+                        self.tell(actor, slot["id"], "image_back", call=call)
         self.after(self.w.limits["beat"], self.beat)
+
+    def image(self, build):
+        """The image a call of this build runs in, if this server can get it. Its own it has in memory."""
+        return build if build == self.build or build in self.w.images else None
 
     # Starting an actor here: one transaction raises the life and reads the rows.
     def on_start(self, actor, gen):
@@ -212,7 +296,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "commits": {}}
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "commits": {}, "parked": {}, "calls": {}, "requests": {}}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -239,17 +323,30 @@ class Server:
         slot["life"], rows = result
         self.line("woke", actor, life=slot["life"])
         for call, row in rows.items():
-            self.line("loaded", actor, life=slot["life"], call=call, step=row["step"], value_hash=row["value"], fault=row["fault"])
-        slot["mind"] = self.w.decisions.Actor(slot["life"], rows, self.w.limits)
+            if row["state"] != "damaged":
+                self.line("loaded", actor, life=slot["life"], call=call, step=row["step"], value_hash=row["value"], fault=row["fault"], build=row["build"])
+            image = self.image(row["build"])
+            slot["calls"][call] = {"build": image or row["build"], "began": row["began"], "elapsed": row["elapsed"]}
+            row["runnable"] = image is not None
+            if not image and row["state"] not in ("ended", "forgotten", "damaged"):
+                slot["parked"][call] = row["build"]
+            for key in ("build", "began", "elapsed"):  # not the decisions' business
+                del row[key]
+        slot["mind"] = self.w.decisions.Actor(slot["life"], where(actor), rows)
         self.w.send(self.name, "placement", "started", self.name, actor, slot["gen"])
         self.tell(actor, id, "opened")
 
     def forget(self, actor):
-        self.w.emptied(self.name, actor)
         slot = self.actors.pop(actor)
+        if self.leaving is not None and slot["mind"]:
+            self.say_empty(actor, slot)
         for key in list(slot["runs"]):
             self.stop_run(slot, key)
         return slot
+
+    def say_empty(self, actor, slot):
+        self.line("emptied", actor, life=slot["life"])
+        self.w.emptied(self.name, actor)
 
     def drop(self, actor):
         self.release(actor, self.forget(actor)["gen"])
@@ -275,13 +372,16 @@ class Server:
 
     # What the decisions ask for.
     def do_commit(self, actor, slot, ticket, c):
-        c = dict(c)
+        c, wall = dict(c), self.wall()
         if c["kind"] == "waiting":  # the end of a wait is a wall time, computed once and saved
-            c["now"] = self.wall()
-            c["due"] = c["now"] + c.pop("wait")
+            c["due"] = wall + c.pop("wait")
+        # Clocks of servers differ, so the elapsed time a call has seen is saved with it and never falls.
+        about = slot["calls"].setdefault(c["call"], {"build": self.build, "began": wall, "elapsed": 0})
+        c["elapsed"] = about["elapsed"] = max(about["elapsed"], wall - about["began"])
+        c["build"] = about["build"]
         slot["commits"][ticket] = c
-        self.line("accepting" if c["kind"] == "accepted" else "saving", actor, life=slot["life"], call=c["call"], step=c["step"])
-        self.w.transaction(self, lambda: self.w.storage.commit(actor, slot["life"], c, self.name, self.build, self.wall()),
+        self.line("accepting" if c["kind"] == "accepted" else "saving", actor, life=slot["life"], call=c["call"], step=c["step"], build=c["build"])
+        self.w.transaction(self, lambda: self.w.storage.commit(actor, slot["life"], c, self.name, self.wall()),
                            self.committed, actor, slot, ticket)
         self.after(self.w.limits["commit"], self.committed, "unknown", actor, slot, ticket)
 
@@ -289,8 +389,10 @@ class Server:
         c = slot["commits"].pop(ticket, None)
         if not c or self.actors.get(actor) is not slot:
             return
+        if result == "fenced" and self.w.vague:
+            result = "unknown"  # Rivet's kit says "internal error" and not whether the commit happened
         event = {"committed": c["kind"], "fenced": "fenced", "unknown": "save_unknown"}[result]
-        self.line(event, actor, life=slot["life"], call=c["call"], step=c["step"], value_hash=c.get("value"), fault=c.get("fault"))
+        self.line(event, actor, life=slot["life"], build=c["build"], **on_record(c))
         self.tell(actor, slot["id"], result, ticket=ticket, **({"due": c.get("due")} if result == "committed" else {}))
 
     def do_run(self, actor, slot, call, run, row):
@@ -302,10 +404,14 @@ class Server:
         if self.actors.get(actor) is not slot or (call, run) not in slot["runs"]:
             return
         self.stop_run(slot, (call, run))
-        local = digest(row["local"] or digest("start", call), row["step"] + 1)
-        out = {"kind": op["kind"], "local": local}
+        local = digest(unpack(row["payload"]) if row["payload"] else digest("start", call), row["step"] + 1, row["reply"])
+        out = {"kind": op["kind"]}
+        if op["kind"] != "ended":
+            out["payload"] = pack(local, self.w.payloads(call, row["step"]))
         if op["kind"] == "waiting":
             out["wait"] = op["wait"]
+        elif op["kind"] == "outgoing":  # a call that runs again may ask for something else
+            out.update(child=op["child"], to=op["to"], input=digest("input", op["child"], self.w.rng.randrange(1000)))
         elif op["kind"] == "saved":
             out["value"] = digest("value", local)
         elif op.get("fault"):
@@ -324,10 +430,45 @@ class Server:
 
     def do_reply(self, actor, slot, conn, call, value, fault):
         self.line("replied", actor, life=slot["life"], call=call, attempt=conn[1], value_hash=value, fault=fault)
-        self.w.send(self.name, "callers", "heard", conn, call, value, fault)
+        self.w.answer(self.name, "heard", conn, call, value, fault)
 
     def do_unknown(self, actor, slot, conn, call):
-        self.w.send(self.name, "callers", "unknown", conn, call)
+        self.w.answer(self.name, "unknown", conn, call)
+
+    def do_refuse_row(self, actor, slot, call):
+        self.line("refused_row", actor, life=slot["life"], call=call, fault="checksum")
+
+    def do_forget_at(self, actor, slot, call):
+        self.after(self.w.limits["keep"], self.forget_call, actor, slot, call)
+
+    def forget_call(self, actor, slot, call):
+        self.tell(actor, slot["id"], "forget", call=call)
+
+    # Requests to other actors: the same saved bytes, until the decisions say that the reply is saved.
+    def do_request(self, actor, slot, call, child, to, input):
+        slot["requests"][child] = True
+        self.say_request(actor, slot, call, child, to, input)
+
+    def say_request(self, actor, slot, call, child, to, input):
+        if self.actors.get(actor) is slot and child in slot["requests"]:
+            self.w.send(self.name, "placement", "ask", ("request", self.name, actor, call), to, child, input, call)
+            self.after(self.w.limits["repeat"], self.say_request, actor, slot, call, child, to, input)
+
+    def on_answered(self, actor, call, child, value, fault):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.tell(actor, slot["id"], "answer", call=call, child=child, value=value, fault=fault)
+
+    def do_request_done(self, actor, slot, child):
+        slot["requests"].pop(child, None)
+
+    def do_thanks(self, actor, slot, child, to):
+        self.w.send(self.name, "placement", "thanks", to, child)
+
+    def on_thanks(self, actor, call):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.tell(actor, slot["id"], "thanks", call=call)
 
     def do_wake_at(self, actor, slot, call, due, step):
         self.after(max(0, due - self.wall()), self.due, actor, slot, call, step)
@@ -371,12 +512,12 @@ class Server:
     def do_empty(self, actor, slot):
         self.drop(actor)
 
-    def on_ask(self, conn, actor, call, input):
+    def on_ask(self, conn, actor, call, input, parent):
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
-            self.tell(actor, slot["id"], "ask", conn=conn, call=call, input=input)
+            self.tell(actor, slot["id"], "ask", conn=conn, call=call, input=input, parent=parent)
         else:
-            self.w.send(self.name, "callers", "unknown", conn, call)
+            self.w.answer(self.name, "unknown", conn, call)
 
     def on_cancel(self, conn, actor, call):
         slot = self.actors.get(actor)
@@ -409,7 +550,7 @@ class Server:
 
 
 class World:
-    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0):
+    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory"):
         self.rng, self.seed, self.decisions = random.Random(seed), seed, decisions
         self.limits = dict(LIMITS, **(limits or {}))
         self.lost_reply, self.lost_message = lost_reply, lost_message
@@ -420,7 +561,8 @@ class World:
         self.servers, self.names = {}, 0
         self.computed_ns = self.useful_ns = 0
         self.moves, self.drain_times, self.ended_at, self.sent_at = [], {}, {}, {}
-        self.build, self.builds = "b1", ["b1"]
+        self.build, self.images, self.forced = "b1", {"b1"}, set()
+        self.vague, self.payload_kind, self.parents = vague, payloads, {}
         self.storage, self.placement = Storage(self), Placement(self)
         for _ in range(servers):
             self.add_server()
@@ -448,7 +590,7 @@ class World:
             self.at(self.travel(a, b), self.deliver, a, b, what, args)
 
     def deliver(self, a, b, what, args):
-        if self.cut(a, b):
+        if self.cut(a, b) or (self.placement.down and "placement" in (a, b)):
             return
         if b == "placement":
             getattr(self.placement, "on_" + what)(*args)
@@ -460,48 +602,60 @@ class World:
     def transaction(self, server, act, then, *args):
         """To the storage and back. The act happens when the message arrives, also if its sender is gone by then."""
         def arrive():
-            if self.cut(server.name, "storage"):
+            if self.cut(server.name, "storage") or self.storage.down:
                 return
             result = act()
             if self.rng.random() >= self.lost_reply:
                 self.at(self.travel(server.name, "storage"), back, result)
 
         def back(result):
-            if not self.cut(server.name, "storage"):
+            if not self.cut(server.name, "storage") and not self.storage.down:
                 server.wake(then, (result,) + args)
         self.at(self.travel(server.name, "storage"), arrive)
 
+    def answer(self, a, what, conn, call, *args):
+        """To whoever asked: a caller outside, or an actor. An actor just asks again when it hears nothing."""
+        if conn[0] != "request":
+            self.send(a, "callers", what, conn, call, *args)
+        elif what == "heard":
+            self.send(a, conn[1], "answered", conn[2], conn[3], call, *args)
+
+    def payloads(self, call, step):
+        if self.payload_kind == "mixed":
+            return "frame" if (int(digest(call), 16) + step) % 2 else "memory"
+        return self.payload_kind
+
     # What happened.
     def journal(self, event, actor, life, server, build, wall, **f):
-        self.rec.add("journal", event, namespace="n", actor=actor, life=life, server=server, build=build, wall_ns=wall, **f)
+        self.rec.add("journal", event, namespace=where(actor)[0], actor=where(actor)[1], life=life, server=server, build=build, wall_ns=wall, **f)
 
     def driver(self, event, **f):
         self.rec.add("driver", event, mono_ns=self.now, **f)
 
     def work_done(self, actor, c, kind):
-        if c.get("fault") != "cancelled":
+        if c.get("fault") != "cancelled" and kind not in ("incoming", "forgotten"):
             self.useful_ns += self.programs[c["call"]][c["step"] - 1]["compute"]
         if kind == "ended":
             self.ended_at.setdefault(c["call"], self.now)
 
     # Moves on purpose, for A15 to A17.
     def told(self, server, actor, cut):
-        self.moves.append({"server": server, "actor": actor, "namespace": "n", "told_ns": self.now,
+        self.moves.append({"server": server, "actor": where(actor)[1], "namespace": where(actor)[0], "told_ns": self.now,
                            "limit_ns": cut + self.limits["commit"] * 2 + 50 * MS})
         if server not in self.placement.seen:
             self.moves[-1]["lost_ns"] = self.now
 
     def move(self, server, actor):
-        return next((m for m in reversed(self.moves) if m["server"] == server and m["actor"] == actor and "empty_ns" not in m), None)
+        return next((m for m in reversed(self.moves) if m["server"] == server and (m["namespace"], m["actor"]) == where(actor) and "empty_ns" not in m), None)
 
     def emptied(self, server, actor):
         m = self.move(server, actor)
         if m:
-            m["empty_ns"], m["empty_seq"] = self.now, self.rec.last.get("server/" + server, 0)
+            m["empty_ns"] = self.now
 
     def moved(self, actor, life, server):
         for m in self.moves:
-            if m["actor"] == actor and m["server"] != server:
+            if (m["namespace"], m["actor"]) == where(actor) and m["server"] != server:
                 m.setdefault("next_ns", self.now)
 
     def gave_up_on(self, server):
@@ -516,13 +670,16 @@ class World:
     def add_call(self, call, actor, program):
         self.programs[call], self.inputs[call] = program, digest("input", call)
         self.attempts[call] = 0
+        for op in program:
+            if op["kind"] == "outgoing":
+                self.add_call(op["child"], op["to"], op["program"])
 
     def ask(self, call, actor, tries=1, input=None, patience=None):
         self.attempts[call] += 1
         conn = (call, self.attempts[call])
         input = input or self.inputs[call]
         self.sent_at.setdefault(call, self.now)
-        self.driver("sent", namespace="n", actor=actor, call=call, attempt=conn[1], input_hash=input)
+        self.driver("sent", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1], input_hash=input)
         self.asks[conn] = (actor, input, tries)
         self.send("callers", "placement", "ask", conn, actor, call, input)
         self.at(patience or self.limits["patience"], self.on_unknown, conn, call)
@@ -530,7 +687,7 @@ class World:
     def cancel(self, call, actor):
         self.attempts[call] += 1
         conn = (call, self.attempts[call])
-        self.driver("sent", namespace="n", actor=actor, call=call, attempt=conn[1])
+        self.driver("sent", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1])
         self.asks[conn] = (actor, None, 1)
         self.send("callers", "placement", "cancel", conn, actor, call)
         self.at(self.limits["patience"], self.on_unknown, conn, call)
@@ -538,13 +695,13 @@ class World:
     def on_heard(self, conn, call, value, fault):
         ask = self.asks.pop(conn, None)
         if ask:
-            self.driver("heard", namespace="n", actor=ask[0], call=call, attempt=conn[1], value_hash=value, fault=fault)
+            self.driver("heard", namespace=where(ask[0])[0], actor=where(ask[0])[1], call=call, attempt=conn[1], value_hash=value, fault=fault)
 
     def on_unknown(self, conn, call):
         ask = self.asks.pop(conn, None)
         if ask:
             actor, input, tries = ask
-            self.driver("gave_up", namespace="n", actor=actor, call=call, attempt=conn[1])
+            self.driver("gave_up", namespace=where(actor)[0], actor=where(actor)[1], call=call, attempt=conn[1])
             if tries > 1:
                 self.at(self.rng.randint(100 * MS, 1500 * MS), self.ask_again, call, actor, tries - 1, input)
 
@@ -573,6 +730,67 @@ class World:
             self.driver("pause", server=name)
             self.servers[name].paused_until = self.now + length
 
+    def hang(self, name):
+        if name in self.servers:
+            self.driver("pause", server=name, fault="its working thread hangs, it still reports")
+            self.servers[name].hang()
+
+    def storage_out(self, length):
+        self.driver("pause", fault="storage")
+        self.storage.down = True
+        self.at(length, setattr, self.storage, "down", False)
+
+    def placement_out(self, length):
+        self.driver("pause", fault="placement")
+        self.placement.crash(length)
+
+    def damage(self, call, actor):
+        """A row goes bad while its server is stopped: the next start must read it."""
+        row = self.storage.actor(actor)["rows"].get(call)
+        if row and row["state"] in ("open", "waiting"):
+            for name, server in list(self.servers.items()):
+                if actor in server.actors:
+                    self.stop(name)
+                    self.add_server()
+            row["state"] = "damaged"
+            self.storage.actor(actor)["life"] += 1  # a commit on its way must not repair it
+            self.driver("damaged", namespace=where(actor)[0], actor=where(actor)[1], call=call)
+
+    def fork(self, actor, copy_name):
+        self.storage.fork(actor, copy_name)
+        self.driver("fork", namespace=where(copy_name)[0], actor=where(copy_name)[1], fault="copy of " + actor)
+
+    def deploy(self, build):
+        """From now on new servers run this build. The old ones leave one by one, then the old image is cleaned away."""
+        old, self.build = self.build, build
+        self.images.add(build)
+        self.driver("deploy", build=build)
+        self.replace_one(old)
+        self.at(2 * S, self.clean, old)
+
+    def replace_one(self, old):
+        names = [n for n, s in sorted(self.servers.items()) if s.build == old and s.leaving is None]
+        if names:
+            self.leave(names[0], 5 * S)
+            self.add_server()
+            self.at(700 * MS, self.replace_one, old)
+
+    def clean(self, old):
+        """The image goes when no server of that build exists any more and every actor has said, in one transaction, that no
+        open call needs it and none will come."""
+        if any(s.build == old for s in self.servers.values()) or not all([self.storage.close_build(a, old) for a in list(self.storage.actors)]):
+            self.at(2 * S, self.clean, old)
+        else:
+            self.images.discard(old)
+
+    def delete_by_force(self, build):
+        self.images.discard(build)
+        self.forced.add(build)
+
+    def restore(self, build):
+        self.images.add(build)
+        self.forced.discard(build)
+
     def split(self, name, others, length):
         if name in self.servers:
             self.driver("split", server=name)
@@ -588,6 +806,7 @@ class World:
         """Told to leave. With `notice`, the machine is gone after that time, ready or not."""
         if name in self.servers:
             server = self.servers[name]
+            self.driver("drain", server=name)
             server.wake(server.on_leave, (cut,))
             if notice is not None:
                 self.at(notice, self.stop, name)
@@ -596,6 +815,7 @@ class World:
         self.splits.clear()
         self.slow.clear()
         self.lost_reply = self.lost_message = 0.0
+        self.storage.down = False
         for s in self.servers.values():
             s.paused_until = min(s.paused_until, self.now)
         self.quiet = True
@@ -606,11 +826,12 @@ class World:
         for conn in list(self.asks):
             self.asks[conn] = self.asks[conn][:2] + (1,)
             self.on_unknown(conn, conn[0])
-        final = {"builds": self.builds, "actors": [
-            {"namespace": "n", "actor": name, "data": a["data"], "calls": [
+        # A build counts as available unless somebody deleted it by force: cleaning must never strand a call.
+        final = {"builds": sorted({"b1", "b2"} - self.forced), "actors": [
+            {"namespace": where(name)[0], "actor": where(name)[1], "data": a["data"], "calls": [
                 {"call": c, "build": r["build"], "ended": r["state"] == "ended", "value_hash": r["value"], "fault": r["fault"]}
                 for c, r in a["rows"].items()]} for name, a in self.storage.actors.items()]}
-        known = {"calls": {c: undisturbed(c, p) for c, p in self.programs.items()}, "damaged": [], "moves": self.moves}
+        known = {"calls": {c: undisturbed(c, p) for c, p in self.programs.items()}, "moves": self.moves}
         head = H.header(self.rec.lines, "sim", self.seed, versions, expect, end_ns)
         head["ended_ns"] = self.now
         return head, self.rec.lines, final, known

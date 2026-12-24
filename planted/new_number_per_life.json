@@ -1,0 +1,29 @@
+{
+ "what": "A server that sends a saved request again gives it a new number.",
+ "breaks": "A10",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        slot[\"requests\"][child] = True",
+    ""
+   ],
+   "new": [
+    "        self.w.programs[\"%s'%d\" % (child, slot[\"life\"])] = self.w.programs[child]",
+    "        child = \"%s'%d\" % (child, slot[\"life\"])",
+    "        slot[\"requests\"][child] = True",
+    ""
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "\"answer\", call=call, child=child,"
+   ],
+   "new": [
+    "\"answer\", call=call, child=child.split(\"'\")[0],"
+   ]
+  }
+ ]
+}

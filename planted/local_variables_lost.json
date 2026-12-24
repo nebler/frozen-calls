@@ -6,10 +6,10 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "local = digest(row[\"local\"] or digest(\"start\", call), row[\"step\"] + 1)"
+    "digest(unpack(row[\"payload\"]) if row[\"payload\"] else digest(\"start\", call), "
    ],
    "new": [
-    "local = digest(digest(\"start\", call), row[\"step\"] + 1)"
+    "digest(digest(\"start\", call), "
    ]
   }
  ]

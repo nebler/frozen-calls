@@ -1,0 +1,19 @@
+{
+ "what": "An actor has one alarm only, so a schedule set by the application replaces the wake-up.",
+ "breaks": "A1",
+ "scenario": "failing",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        self.schedules[actor] = when",
+    ""
+   ],
+   "new": [
+    "        self.schedules[actor] = when",
+    "        self.alarms.pop(actor, None)",
+    ""
+   ]
+  }
+ ]
+}

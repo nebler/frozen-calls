@@ -1,6 +1,6 @@
 # The history format, field by field
 
-[docs/contract.md](../docs/contract.md), section 6, fixes the fields and the events. This page says how the checker reads them. It adds no field and no event.
+[docs/contract.md](../docs/contract.md), section 6, fixes the fields and the events. This page says how the checker reads them. It is the reference for writers of histories.
 
 **A run is a folder** with three files: `history.jsonl`, `final.json` (the databases after the run) and `undisturbed.json` (what the test knows beforehand). `python3 history/check.py FOLDER` judges it: exit code 0 pass, 1 broken, 3 does not count.
 
@@ -19,20 +19,32 @@ Every other line has `run`, `seed`, `writer`, `seq`, `event`, and the fields tha
 | `parent_call` | For a request between actors: the call that asks. `call` is then the number of the request |
 | `value_hash`, `fault` | An answer has `value_hash`. A failure has its reason in `fault`; `cancelled` is one. `conflict` (other input under a used number) and `refused` mean: turned away, nothing ran |
 | `build` | On `accepted` the build that made the call, on later lines the build that ran it |
-| `wall_ns` | On `waiting`: the reading that the end of the wait was computed from. On `due`: the reading that ended it |
+| `input_hash` | The input of a request. On `outgoing` the input that the asker saved, on `accepted` the one the receiver works on |
+| `wall_ns` | The wall clock of the server that wrote the line, or that sent the commit |
+| `due_ns` | On `waiting`: the wall time at which the wait ends. Computed once, saved, never changed |
+| `elapsed_ns` | On commits: the time this call has seen pass since it was accepted. Saved with the call; it never falls, also when a server with a slower clock goes on |
 
-In the journal, `woke`, `accepted`, `saved`, `waiting`, `due`, `outgoing`, `incoming` and `ended` are commits. Only `saved` writes data. If the last write and the outcome share a transaction, the journal has both lines.
+In the journal, `woke`, `accepted`, `saved`, `waiting`, `due`, `outgoing`, `incoming`, `ended` and `forgotten` are commits. Only `saved` writes data. If the last write and the outcome share a transaction, the journal has both lines.
+
+Events beyond the first list of the contract:
+
+| Writer | Event | Meaning |
+|---|---|---|
+| driver | `drain` | This server is told to leave |
+| driver | `damaged` | The test damaged the row of this call |
+| server | `emptied` | Nothing of this actor is left on this server; it writes no more lines for it |
+| server, journal | `forgotten` | The kept outcome was deleted on purpose, the number was kept. Later callers hear the fault `gone` |
 
 A caller that does not know writes `gave_up`, never `heard`. A server that answers from a kept outcome writes `loaded` with it before `replied`.
 
 ## final.json and undisturbed.json
 
 - `final.json`: `builds` (still available), and per actor `namespace`, `actor`, `data` (rows of `call`, `step`, `value_hash`) and `calls` (rows of `call`, `build`, `ended`, `value_hash`, `fault`).
-- `undisturbed.json`: `calls`, by number: `steps` (step to value), `outcome` (value and fault), `waits` (step of `waiting` to nanoseconds). `damaged`: rows the test damaged, as namespace, actor and call. `moves`: see below.
+- `undisturbed.json`: `calls`, by number: `steps` (step to value), `outcome` (value and fault). `moves`: see below.
 
-## Moving on purpose (proposed rules A15 to A17)
+## Moving on purpose (A15 to A17)
 
-The format has no events for "leave" and "empty", so the driver's view stands in `moves`: `server`, `namespace`, `actor`, `told_ns`, `limit_ns`, `empty_ns`, `empty_seq` (the server's last line when it said "empty"), `next_ns` (the next start elsewhere), `stopped_ns`, `lost_ns`, `disturbed` (the test hung or cut off this server, so A17 does not apply). All times are the driver's. Proposed events instead: driver `drain`, server `emptied`.
+A15 reads the server's own lines. A16 and A17 compare times on one clock, so the driver's view stands in `moves`: `server`, `namespace`, `actor`, `told_ns`, `limit_ns`, `empty_ns`, `next_ns` (the next start elsewhere), `stopped_ns`, `lost_ns`, `disturbed` (the test hung or cut off this server, so A17 does not apply). All times are the driver's.
 
 - **A15** After a machine said "empty" for an actor, it writes no line for it.
 - **A16** The next start of the actor comes after "empty", unless the old machine stopped or was given up on.
@@ -41,12 +53,5 @@ The format has no events for "leave" and "empty", so the driver's view stands in
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
-
-## What the format cannot say yet
-
-- When a wait is due. The checker uses `undisturbed.json`, so A11 only works for waits the test knows.
-- The elapsed time a call has seen. **The second half of A11 is not checked.**
-- That an outcome was forgotten on purpose. The checker treats every missing outcome as a break of A2, so a checked run must be shorter than the time outcomes are kept.
-- That a row was damaged on purpose. `undisturbed.json` says it.
 
 `history.h` writes the lines from C. `test_check.py` holds a good story, 17 stories with one fault each, and the check that each rule is the only one that finds its fault.

@@ -1,0 +1,19 @@
+{
+ "what": "The receiver forgets the outcome of a request after a while, without the thanks of the asker.",
+ "breaks": "A10",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                if not row[\"parent\"]:",
+    "                    self.out.append((\"forget_at\", call))",
+    "                self.tell"
+   ],
+   "new": [
+    "                self.out.append((\"forget_at\", call))",
+    "                self.tell"
+   ]
+  }
+ ]
+}

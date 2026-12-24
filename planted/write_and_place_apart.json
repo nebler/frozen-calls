@@ -6,13 +6,15 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "        row.update(step=c[\"step\"], state"
+    "        apply(row, c, c.get(\"due\"))",
+    "        row[\"elapsed\"]"
    ],
    "new": [
     "        if kind == \"saved\" and self.w.rng.random() < 0.05:",
     "            a[\"data\"].append({\"call\": c[\"call\"], \"step\": c[\"step\"], \"value_hash\": c[\"value\"]})",
     "            return \"fenced\"",
-    "        row.update(step=c[\"step\"], state"
+    "        apply(row, c, c.get(\"due\"))",
+    "        row[\"elapsed\"]"
    ]
   }
  ]

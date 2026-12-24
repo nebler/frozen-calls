@@ -1,0 +1,20 @@
+{
+ "what": "A request leaves before it is saved. After a loss the call asks again, for something else.",
+ "breaks": "A10",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        row = self.rows[call]",
+    "        self.change(op[\"kind\"]"
+   ],
+   "new": [
+    "        row = self.rows[call]",
+    "        if op[\"kind\"] == \"outgoing\":",
+    "            self.out.append((\"request\", call, op[\"child\"], op[\"to\"], op[\"input\"]))",
+    "        self.change(op[\"kind\"]"
+   ]
+  }
+ ]
+}
