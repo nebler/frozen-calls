@@ -4,19 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
-#include "rivetkit.h"
+#include "call.h"
+#include "clock.h"
 #include "row.h"
-#include "step.h"
-#ifdef server_time // the kill test brings its own clock
-u server_time(int which);
-#else
-#define server_time clock_gettime_nsec_np
-#endif
-static u now(void) {
-    return server_time(CLOCK_UPTIME_RAW);
-}
 static rk_runtime *rt;
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -24,66 +15,8 @@ static void on_stop(int s) {
     if (stopping++)
         _exit(1);
 }
-struct buf {
-    char *p;
-    size_t n, cap;
-};
-static void room(struct buf *b, size_t n) {
-    if (b->n + n > b->cap) {
-        b->cap = (b->n + n) * 2;
-        b->p = realloc(b->p, b->cap);
-    }
-}
-static void raw(struct buf *b, const void *d, size_t n) {
-    room(b, n);
-    if (n)
-        memcpy(b->p + b->n, d, n);
-    b->n += n;
-}
-static void num(struct buf *b, u v) {
-    raw(b, &v, 8);
-}
-static void txt(struct buf *b, const void *d, size_t n) {
-    num(b, n);
-    raw(b, d, n);
-}
-struct rd {
-    const char *p;
-    size_t at, n;
-};
-static u rn(struct rd *r) {
-    u v = 0;
-    if (r->n - r->at < 8) {
-        r->at = r->n;
-        return 0;
-    }
-    memcpy(&v, r->p + r->at, 8);
-    r->at += 8;
-    return v;
-}
-static rk_str rt_(struct rd *r) {
-    u k = rn(r);
-    if (k > r->n - r->at)
-        k = 0;
-    rk_str s = {r->p + r->at, k};
-    r->at += k;
-    return s;
-}
-struct type {
-    rk_str name;
-    u sleep_ms, action_ms;
-    size_t nmig;
-    rk_str *mig;
-};
 static struct type types[32];
 static int ntypes;
-struct actor {
-    u h;
-    struct type *t;
-    int calls, ended, stopping;
-    struct call *all; // its calls, linked by `sister`
-    struct actor *next;
-};
 static struct actor *tab[1 << 16];
 static struct actor **find(u h) {
     struct actor **a = &tab[(h * 11400714819323198485ull) >> 48];
@@ -91,23 +24,8 @@ static struct actor **find(u h) {
         a = &(*a)->next;
     return a;
 }
-// One event being worked on: an action in its computer, or the migrations of an actor that starts.
 static int durable;
 static u resumed, refused, saves, saved_bytes;
-struct call {
-    struct comp c;
-    struct actor *a;
-    u reply, inv, cancel, id, tx, awake;
-    u due;  // when its wait ends, on the wall clock
-    u wake; // when to take it from the heap: `due`, or the next try after a failure of the storage
-    enum place at;
-    int failures, saved, failed; // failed: `pend` holds an error as its outcome, not an answer
-    int sent, queued, again, dead; // sent: a request is on its way. again: taken from the heap, it sends once more
-    size_t mig, slot; // slot: its place in the heap, counted from 1
-    long counted;     // bytes in frozen_bytes
-    struct call *next, *sister, **me;
-    struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
-};
 static struct call *head, *tail;
 static void ready(struct call *k) {
     k->queued = 1;
@@ -168,12 +86,6 @@ static void frozen(struct call *k, int yes) {
     k->counted = n;
     if (frozen_bytes > peak_bytes)
         peak_bytes = frozen_bytes;
-}
-static rk_str S(const char *s) {
-    return (rk_str){s, strlen(s)};
-}
-static u wallclock(void) {
-    return server_time(CLOCK_REALTIME);
 }
 // The frozen computer as one row in its actor's own database.
 static struct buf blob;
@@ -423,7 +335,7 @@ static enum served serve(struct call *k) {
         return WAITING;
     }
     case 22:
-        num(&ans, server_time(CLOCK_REALTIME));
+        num(&ans, wallclock());
         return ANSWERED;
     case 23:
         num(&ans, now());
