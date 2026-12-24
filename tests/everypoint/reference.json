@@ -11,8 +11,8 @@
    "tour ended wrong": 2,
    "tour stopped halfway": 16
   },
-  "moments": 37,
-  "stories": 37,
+  "moments": 39,
+  "stories": 39,
   "wrong": 20
  },
  "notx STEP=9": {
@@ -29,11 +29,11 @@
  },
  "retry": {
   "kinds": {
-   "a tour step is missing or repeated": 74,
-   "order started twice": 42
+   "a tour step is missing or repeated": 76,
+   "order started twice": 54
   },
-  "moments": 107,
-  "stories": 107,
-  "wrong": 82
+  "moments": 109,
+  "stories": 109,
+  "wrong": 84
  }
 }

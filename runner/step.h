@@ -1,0 +1,44 @@
+// What a call does next, decided without clock, input or output: the same function can run in a simulation.
+#pragma once
+// Where a call is. Every place except COMPUTE and SLEEP waits for the answer to one request to the storage.
+enum place {
+    AT_COMPUTE,   // its computer runs, or waits for its turn
+    AT_DIRECT,    // a statement of an actor whose calls are not saved
+    AT_BEGIN,     // starts the transaction for one step
+    AT_STATEMENT, // the actor's own statement
+    AT_UNDO,      // the statement was wrong: ends the transaction, then the actor is told
+    AT_SAVE,      // the call's new place in the code, in the same transaction
+    AT_COMMIT,
+    AT_SAVE_WAIT, // the call's place, before a wait
+    AT_SLEEP,     // until its time
+    AT_READ_BACK, // nobody knows what the storage did: reads what is saved about this call
+    AT_RECORD,    // the call is over: removes it, and keeps the reason if it failed
+    AT_LOAD,      // the actor starts: reads its saved calls
+};
+enum event {
+    EV_DONE,
+    EV_WRONG,   // the statement itself is wrong; that is the actor's business
+    EV_BROKEN,  // the storage failed, and may or may not have done it
+    EV_NO_ROW,  // read back: nothing is saved about this call
+    EV_BAD_ROW, // read back: what is saved cannot be continued
+};
+enum act {
+    DO_SEND,       // send the request of `place`, after `pause_ms`
+    DO_ANSWER,     // hand the kept answer to the computer and let it run
+    DO_SLEEP,      // wait for the call's time
+    DO_CONTINUE,   // go on from the row that was read
+    DO_START,      // the actor is ready; continue its saved calls
+    DO_END,        // tell the caller the outcome, which is recorded now
+    TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
+    TELL_LOST,     // something was saved, and is gone or damaged
+    GIVE_UP,       // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
+};
+struct next {
+    enum act act;
+    enum place place;
+    int failures; // of the storage, in a row; a step that is saved sets it back
+    int pause_ms;
+};
+enum { MAX_FAILURES = 7 }; // about 3 seconds
+// `saved`: something about this call has been committed before.
+struct next next_step(enum place, enum event, int failures, int saved);

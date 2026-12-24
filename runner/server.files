@@ -1,1 +1,1 @@
-runner/server.c runner/row.c runner/wall.c
+runner/server.c runner/row.c runner/wall.c runner/step.c

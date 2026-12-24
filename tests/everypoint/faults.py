@@ -6,6 +6,7 @@ Each test returns a list of what is wrong. Exits with 1 if any list is not empty
 """
 import os, random, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
+from run import problems
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TESTS = {}
@@ -20,14 +21,25 @@ class Actor:
     """One actor's database and what its callers heard, over several lives of the server."""
     def __init__(self, folder): self.folder, self.err, self.heard = folder, "", []
 
-    def run(self, calls="", image="waiter", **env):
+    def run(self, calls="", image="waiter", program="everypoint-checked", **env):
         """One life of the server. `heard` is what its callers were told, `err` what it printed."""
         if image == "probe": env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
-        p = subprocess.run([ROOT + "/build/bin/everypoint", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
-        self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in open(log).read().splitlines() if not l.startswith("moments")]
+        p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
+        self.log = open(log).read().splitlines()
+        self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
         return p.returncode
+
+    def clean(self):
+        for f in os.listdir(self.folder): os.remove(f"{self.folder}/{f}")
+
+    def moments(self): return int(next(l for l in self.log if l.startswith("moments")).split()[1])
+
+    def recorded(self):
+        """The codes of the failures that were recorded for calls that had written something."""
+        try: return [c for c, in self.rows("SELECT code FROM _frozen_failed")]
+        except sqlite3.OperationalError: return []
 
     def rows(self, sql, *values):
         db = sqlite3.connect(self.folder + "/db")
@@ -38,7 +50,7 @@ class Actor:
 @test
 def a_busy_machine_does_not_stop_the_start(a):
     # Turns so short that nearly every start is interrupted.
-    codes = [a.run(SLICE=1) for _ in range(150)]
+    codes = [a.run(SLICE=1, program="everypoint") for _ in range(150)]
     bad = sum(c != 0 for c in codes)
     return [f"{bad} of {len(codes)} starts failed: {a.err.splitlines()[-1:]}"] if bad else []
 
@@ -93,7 +105,7 @@ def sizes(a, kind, before, **env):
     wrong = []
     for n in (BOX - 1, BOX, BOX + 1, BOX + 5000):
         for durable in (1, 0):
-            for f in os.listdir(a.folder): os.remove(f"{a.folder}/{f}")
+            a.clean()
             size = n - before
             call = {"input": f"input:x*{size}", "ask": f"ask:{size}", "answer": f"answer:{size}", "read": "read:1"}[kind]
             code = a.run(call, image="probe", **({"PAD": size} if kind == "read" else {}), **({} if durable else {"DURABLE": None}))
@@ -132,6 +144,160 @@ def blood_actor_with_a_large_input(a):
             if not text or len(text[0]) != n: wrong.append(f"{n} bytes: ok, but the table holds {len(text[0]) if text else 'nothing'}")
             if b"you asked: t" not in open(a.folder + "/log.0", "rb").read(): wrong.append(f"{n} bytes: a wrong answer")
         elif not why[-1].endswith((".too_large", ".out_of_memory")): wrong.append(f"{n} bytes: heard {a.heard}")
+    return wrong
+
+
+CALLS = "order:a,tour:b,order:c"
+
+
+def trace(a, name):
+    """How often a call of CALLS ended in the database, and whether it left anything at all."""
+    if name == "b": n = a.rows("SELECT count(*) FROM steps")[0][0]; return n == 4, n > 0
+    ids = [i for i, in a.rows("SELECT id FROM started WHERE name = ?", name)]
+    return bool(ids) and a.rows("SELECT count(*) FROM finished WHERE first = ? AND name = ?", ids[0], name)[0][0] == 1, bool(ids)
+
+
+def after_a_fault(a, code, where):
+    """After any fault of the storage: callers were told nothing false, and everything saved is finished after a restart."""
+    if code: return [f"{where}: the server ended with {code}: {a.err[-300:]}"]
+    heard, wrong = a.heard, [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if a.run(): return wrong + [f"{where}: the restart ended with an error: {a.err[-300:]}"]
+    wrong += [f"{where}: {p}" for p in problems(a.folder)]
+    if a.recorded(): wrong.append(f"{where}: a failure was recorded for a call without a bug")
+    for l in heard:
+        how, name, *why = l.split(); done, any_ = trace(a, name)
+        if how == "ok" and not done: wrong.append(f"{where}: {name} was told ok and is not finished")
+        if how == "error" and why == ["wall.not_saved"] and any_: wrong.append(f"{where}: {name} was told nothing is saved, and something is")
+        if how == "error" and why[0] not in ("wall.not_saved", "wall.unknown"): wrong.append(f"{where}: {name} was told {why[0]}")
+    return wrong
+
+
+def sweep(a, how, **env):
+    """Each request to the database fails once, one after the other."""
+    wrong, n = [], 0
+    while True:
+        n += 1; a.clean(); code = a.run(CALLS, FAIL=f"any:{n}:{how}", **env)
+        if not any(l.startswith("fault") for l in a.log): break
+        wrong += after_a_fault(a, code, f"request {n} {how} {env or ''} ({next(l for l in a.log if l.startswith('fault'))[6:30]})")
+    return wrong + ([f"only {n - 1} requests"] if n < 30 else [])
+
+
+@test
+def each_request_refused(a): return sweep(a, "refuse")
+@test
+def each_request_not_done(a): return sweep(a, "before")
+@test
+def each_request_done_but_reported_as_failed(a): return sweep(a, "after")
+@test
+def each_request_not_done_and_database_closed(a): return sweep(a, "before", CLOSED=1)
+@test
+def each_request_answer_lost_and_database_closed(a): return sweep(a, "after", CLOSED=1)
+
+
+@test
+def no_transaction_no_write(a):
+    # A transaction that cannot start, and then a kill: a write that went through without its save happens twice.
+    wrong = []
+    for how in ("refuse", "before"):
+        for n in (1, 2, 5):
+            for kill in range(8, 110, 6):
+                a.clean(); code = a.run(CALLS, FAIL=f"begin:{n}:{how}", KILL=kill, program="everypoint")
+                if code == 137: code = a.run(program="everypoint")
+                wrong += [f"begin {n} {how}, kill {kill}: {p}" for p in (["exit " + str(code)] if code else problems(a.folder))]
+    return wrong
+
+
+@test
+def saved_calls_that_cannot_be_read_are_not_none(a):
+    wrong = []
+    for how in ("refuse", "before"):
+        for times in (1, 3, 20):
+            a.clean(); a.run(CALLS, KILL=60); code = a.run(FAIL=f"load:1:{how}:{times}")
+            wrong += [f"{how}, {times} times: {p}" for p in (["exit " + str(code)] if code else problems(a.folder))]
+    return wrong
+
+
+ENDS = {"trap": "user.actor_crashed", "loop": "user.actor_crashed", "fail": "shop.sold_out", "answer:99999": "wall.too_large", "wait:3600001": "wall.wait_too_long"}
+
+
+@test
+def a_call_that_fails_after_a_write_is_recorded(a):
+    wrong = []
+    for call, code in ENDS.items():
+        call = call if ":" in call else call + ":1"
+        # Undisturbed; and killed right after the write, so that nobody is waiting when it fails.
+        if call.startswith("answer"): continue
+        for kill in (0, 1):
+            a.clean(); end = a.run(call, image="probe", KILL=0); heard = a.heard
+            while kill:
+                a.clean(); end = a.run(call, image="probe", KILL=kill)
+                if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and a.rows("SELECT 1 FROM log"): break
+                kill += 1
+            if kill: assert end == 137; end = a.run(image="probe")
+            got = a.recorded(); log = [w for w, in a.rows("SELECT what FROM log")]
+            where = f"{call}{', killed' if kill else ''}"
+            if end: wrong.append(f"{where}: the server ended with {end}")
+            if not kill and (len(heard) != 1 or heard[0].split()[-1] != code): wrong.append(f"{where}: heard {heard}")
+            if got != [code]: wrong.append(f"{where}: recorded {got}")
+            if log != ["before"]: wrong.append(f"{where}: table {log}")
+            if a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: still saved")
+    # Without a write there is nothing to keep; the caller is told.
+    a.clean(); a.run("early:1", image="probe")
+    if a.heard != ["error 1 user.actor_crashed"]: wrong.append(f"early: heard {a.heard}")
+    return wrong
+
+
+@test
+def nobody_hears_an_answer_before_it_is_recorded(a):
+    wrong = []
+    for how in ("refuse", "before", "after"):
+        a.clean(); code = a.run("order:a", FAIL=f"delete:1:{how}:20")
+        if code or a.heard != ["error a wall.unknown"]: wrong.append(f"{how}: exit {code}, heard {a.heard}")
+    return wrong
+
+
+@test
+def recording_a_failure_can_fail_too(a):
+    wrong = []
+    for how in ("refuse", "before", "after"):
+        for closed in (None, 1):
+            for times in (1, 3, 20):
+                a.clean(); end = a.run("trap:1", image="probe", FAIL=f"end:1:{how}:{times}", CLOSED=closed); heard = a.heard
+                end = end or a.run(image="probe"); got = a.recorded(); where = f"{how}, {times} times, closed {closed}"
+                if end: wrong.append(f"{where}: the server ended with {end} {a.err[-200:]}")
+                if got != ["user.actor_crashed"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: recorded {got}")
+                if heard[0].split()[-1] not in ("user.actor_crashed", "wall.unknown"): wrong.append(f"{where}: heard {heard}")
+    return wrong
+
+
+@test
+def the_actor_sees_its_own_mistakes_only(a):
+    a.run("badsql:1", image="probe"); log = [w for w, in a.rows("SELECT what FROM log")]
+    return [] if a.heard == ["ok 1"] and log == ["before", "told sqlite.remote_execution_failed", "after"] else [f"heard {a.heard}, table {log}"]
+
+
+@test
+def many_impossible_statements(a):
+    return [f"durable {d}: exit {c}, heard {a.heard}" for d in (1, None) if (c := a.run("flood:20000", image="probe", DURABLE=d)) or a.heard != ["ok 20000"]]
+
+
+@test
+def a_wait_of_an_hour_is_whole_and_a_longer_one_is_refused(a):
+    wrong = []
+    for call in ("wait", "waits"):
+        for durable in (1, None):
+            for ms, ok in ((3600000, True), (3600001, False), (90000000, False), (18446744073709, False)):
+                a.clean(); code = a.run(f"{call}:{ms}", image="probe", HOURS=30, DURABLE=durable); log = [w for w, in a.rows("SELECT what FROM log")]
+                if code or a.heard != [f"ok {ms}" if ok else f"error {ms} wall.wait_too_long"] or ("after" in log) != ok: wrong.append(f"{call} {ms} ms, durable {durable}: exit {code}, heard {a.heard}, table {log}")
+    return wrong
+
+
+@test
+def an_actor_that_ends_here_stops_here(a):
+    # The actor ends at every moment while calls run, wait and save, and starts again in the same process.
+    wrong = []; a.run(CALLS)
+    for n in range(1, a.moments() + 1):
+        a.clean(); code = a.run(CALLS, END=n); wrong += after_a_fault(a, code, f"end at {n}")
     return wrong
 
 

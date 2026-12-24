@@ -131,6 +131,13 @@ u cell_call(const char *in, u n, char *out, u cap) {
             note_error();
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "flood")) { // the same impossible statement, v times
+        for (u i = 0; i < v; i++) {
+            o = ask, at = 0;
+            num(26), str("SELECT 1"), num(1000);
+            door();
+        }
+        v = 8;
     } else if (is(act, alen, "wait")) { // v is in milliseconds
         note("before", 0);
         if (wait_(v * 1000000))
