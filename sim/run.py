@@ -2,6 +2,7 @@
 """Random stories of a cluster, judged by history/check.py.
 
   sim/run.py [SCENARIO] [--seeds 40] [--first 1] [--jobs 2] [--keep FOLDER]
+  sim/run.py --decisions "COMMAND"                       another program decides, see INTERFACE.md
   sim/run.py leaving --first 17 --seeds 1 --keep out     repeats one story and keeps its files
 
 Exit code: 0 every story passes and every moment was reached, 1 a story is broken, 3 the batch does not count."""
@@ -17,9 +18,10 @@ import check  # noqa: E402
 import history as H  # noqa: E402
 import cluster as C  # noqa: E402
 import decisions  # noqa: E402
+import remote  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 1, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 2, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -33,6 +35,21 @@ def program(rng, fails=0.1, long=2 * S):
     ops.append({"kind": "ended", "compute": rng.randint(1, 50) * MS})
     if rng.random() < fails:
         ops[-1]["fault"] = "divide by zero"
+    return ops
+
+
+def asking(rng, call, home, actors, depth=2):
+    """A program that asks other actors, two deep. Some requests go back to the actor that asks."""
+    ops = []
+    for op in program(rng, long=400 * MS):
+        if op["kind"] != "ended" and depth and rng.random() < 0.6:
+            child = "%s.%d" % (call, len(ops) + 1)
+            to = home if rng.random() < 0.2 else rng.choice(actors)
+            ops.append({"kind": "outgoing", "compute": op["compute"], "child": child, "to": to,
+                        "program": asking(rng, child, to, actors, depth - 1)})
+            ops.append({"kind": "incoming"})
+        else:
+            ops.append(op)
     return ops
 
 
@@ -78,18 +95,22 @@ def one_fault(w, drains):
         w.slow_link(name, w.rng.randrange(600 * MS), w.rng.randrange(5 * S))
 
 
+def length(ops):
+    """How long a program takes when nothing goes wrong and nobody else wants the turn."""
+    return sum(op.get("compute", 0) + op.get("wait", 0) + length(op.get("program", ())) for op in ops)
+
+
 def finish(w, during, expect=()):
     """Heal everything, let nobody ask, and give accepted calls a set time. Only then may callers fetch what they missed."""
-    end = 90 * S
+    end = max(90 * S, 30 * S + 2 * max(length(p) for p in w.programs.values()))
     w.run(during)
     w.heal()
     w.run(during + end)
-    rows = [r for a in w.storage.actors.values() for r in a["rows"].values()]
-    if all(r["state"] == "ended" for r in rows):
-        for name, a in w.storage.actors.items():
-            for call, r in a["rows"].items():
-                if r["input"]:
-                    w.at(w.rng.randrange(S), w.ask, call, name, 1)
+    own = [(name, call, r) for name, a in w.storage.actors.items() for call, r in a["rows"].items() if r["of"] == C.where(name)]
+    if all(r["state"] in ("ended", "forgotten", "damaged") or r["build"] not in w.images for _, _, r in own):
+        for name, call, r in own:
+            if r["input"] and not r["parent"]:
+                w.at(w.rng.randrange(S), w.ask, call, name, 1)
         w.run(during + end + 10 * S)
     return w.result(VERSIONS, expect, end)
 
@@ -122,7 +143,7 @@ def drains(seed, rules):
 def returning(seed, rules):
     """s1 works off some calls, loses the placement service and is given up on. s2 takes over and accepts new calls, then
     stops after s1 is back. So s1 gets the actors again and must notice the calls it has never heard of."""
-    w = C.World(seed, rules, servers=1)
+    w = C.World(seed, rules, servers=1, limits={"keep": 1000 * S})  # no commit of a forgotten outcome may warn s1 by accident
     calls = 0
     for when, n in ((0, 8), (12, 8)):
         for _ in range(n):
@@ -136,7 +157,90 @@ def returning(seed, rules):
     return finish(w, 22 * S)
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning)}
+def late_start(seed, rules):
+    """s1 hangs just before it is told to start some actors. They go to s2. s1 wakes and finds the old orders while s2 is leaving."""
+    w = C.World(seed, rules, servers=1)
+    for i in range(12):
+        call, actor = "c%d" % i, "a%d" % (i % 6)
+        w.add_call(call, actor, program(w.rng, long=4 * S))
+        w.at(1100 * MS + w.rng.randrange(300 * MS), w.ask, call, actor, 20)
+    w.at(1 * S, w.pause, "s1", 8 * S)
+    w.at(2 * S, w.add_server)
+    w.at(9 * S - w.rng.randrange(900 * MS), w.leave, "s2")
+    return finish(w, 12 * S, ["pause", "a planned move", "A16"])
+
+
+def between(seed, rules):
+    """Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only."""
+    w = C.World(seed, rules, servers=6, lost_reply=0.03, lost_message=0.03, payloads="mixed", limits={"keep": 5 * S})
+    actors = ["a%d" % i for i in range(6)]
+    for i in range(25):
+        call, home, t = "c%d" % i, w.rng.choice(actors), w.rng.randrange(18 * S)
+        w.add_call(call, home, asking(w.rng, call, home, actors))
+        w.at(t, w.ask, call, home, 1 if w.rng.random() < 0.3 else 20)
+        if w.rng.random() < 0.3:
+            w.at(t + w.rng.randrange(25 * S), w.ask, call, home, 1)
+    faults(w, 25 * S, 1 * S, True)
+    return finish(w, 25 * S, ["A10", "a call between actors"])
+
+
+def deploys(seed, rules):
+    """A second build comes. In every other story somebody deletes the first image by force, and sometimes puts it back."""
+    w = C.World(seed, rules, servers=4, lost_reply=0.02, lost_message=0.02, payloads="mixed")
+    callers(w, 50, 8, 12 * S)
+    faults(w, 20 * S, 3 * S, True)
+    w.at(6 * S, w.deploy, "b2")
+    if seed % 2:
+        w.at(6 * S + w.rng.randrange(4 * S), w.delete_by_force, "b1")
+        if w.rng.random() < 0.5:
+            w.at(19 * S, w.restore, "b1")
+    return finish(w, 20 * S, ["deploy"])
+
+
+def forks(seed, rules):
+    """One actor is copied within its namespace, all are copied to a new one. The copies are asked for old and new numbers.
+    Some rows go bad."""
+    w = C.World(seed, rules, servers=4, lost_reply=0.02, lost_message=0.02, payloads="mixed")
+    callers(w, 30, 4, 10 * S)
+    faults(w, 18 * S, 3 * S, True)
+    copies = [("a%d" % i, "n2/a%d" % i) for i in range(4)] + [("a0", "a0-copy")]
+    when = 3 * S + w.rng.randrange(6 * S)
+    for actor, name in copies:
+        w.at(when, w.fork, actor, name)
+        call = "own-" + name.replace("/", "-")
+        w.add_call(call, name, program(w.rng))
+        w.at(when + 1 + w.rng.randrange(4 * S), w.ask, call, name, 20)
+
+    def ask_for_old():
+        for actor, name in copies:
+            for call in sorted(w.storage.actor(name)["rows"])[:3]:
+                w.ask(call, name, 3)
+    w.at(when + 1, ask_for_old)
+
+    def damage_one():
+        rows = [(c, n) for n in ("a0", "a1", "a2", "a3") for c, r in w.storage.actor(n)["rows"].items() if r["state"] in ("open", "waiting")]
+        if rows:
+            w.damage(*w.rng.choice(sorted(rows)))
+    w.at(12 * S, damage_one)
+    return finish(w, 18 * S, ["fork", "A13"])
+
+
+def failing(seed, rules):
+    """The storage and the placement service go away and come back. Servers hang but still report. A refused commit is only
+    told as "internal error". The actors also set schedules of their own."""
+    w = C.World(seed, rules, servers=5, lost_reply=0.02, lost_message=0.02, vague=True, payloads="mixed")
+    callers(w, 60, 8, 20 * S)
+    faults(w, 22 * S, 3 * S, True)
+    for t in range(2, 20, 5):
+        w.at(t * S + w.rng.randrange(3 * S), w.storage_out, w.rng.randrange(3 * S))
+        w.at(t * S + w.rng.randrange(3 * S), w.placement_out, w.rng.randrange(4 * S))
+        w.at(t * S + w.rng.randrange(3 * S), lambda: w.servers and w.hang(w.rng.choice(sorted(w.servers))))
+    for i in range(40):
+        w.at(w.rng.randrange(20 * S), lambda: w.placement.on_schedule("a%d" % w.rng.randrange(8), w.now + w.rng.randrange(5 * S)))
+    return finish(w, 26 * S, ["pause"])
+
+
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -145,6 +249,12 @@ MOMENTS = {
                 "a call finished that nobody heard", "a planned move", "a machine gone before its drain ended", "pause", "split"],
     "crowded": ["a stale commit refused", "a call continued by another life", "a stop between commit and reply"],
     "returning": ["a call continued by another life", "a wait that ended in another life", "split"],
+    "late_start": ["a planned move", "pause"],
+    "between": ["a call between actors", "a reply that reached another life", "an outcome forgotten", "a caller too late for the outcome",
+                "a call continued by another life"],
+    "deploys": ["deploy", "a call left without its build", "a call continued by another life"],
+    "forks": ["fork", "a damaged row refused", "a call continued by another life"],
+    "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 
@@ -152,7 +262,7 @@ MOMENTS = {
 def disturbed_moves(run):
     """A17 speaks of machines that can work: not of those that were hung, cut off or slow while they left."""
     head, lines, final, known = run
-    bad = {x["server"] for x in lines if x["event"] in ("pause", "split")}
+    bad = {x.get("server") for x in lines if x["event"] in ("pause", "split")}
     for m in known["moves"]:
         m["disturbed"] = m["server"] in bad or head["disturbed"]
     del head["disturbed"]
@@ -160,8 +270,13 @@ def disturbed_moves(run):
 
 
 def one(job):
-    scenario, seed, keep = job
-    run = SCENARIOS[scenario](seed, decisions)
+    scenario, seed, keep, command = job
+    rules = remote.Remote(command) if command else decisions
+    try:
+        run = SCENARIOS[scenario](seed, rules)
+    finally:
+        if command:
+            rules.close()
     run[0]["disturbed"] = scenario != "drains"
     run = disturbed_moves(run)
     if keep:
@@ -170,8 +285,8 @@ def one(job):
     return seed, v.word, v.rules, v.text(), v.moments, dict(v.checked), len(run[1])
 
 
-def batch(scenario, first, seeds, jobs=2, keep=None):
-    work = [(scenario, s, keep) for s in range(first, first + seeds)]
+def batch(scenario, first, seeds, jobs=2, keep=None, command=None):
+    work = [(scenario, s, keep, command) for s in range(first, first + seeds)]
     if jobs == 1:
         return [one(job) for job in work]
     with multiprocessing.Pool(jobs) as pool:
@@ -185,11 +300,12 @@ def main():
     p.add_argument("--first", type=int, default=1)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--keep")
+    p.add_argument("--decisions", metavar="COMMAND", help="a program that decides, over a pipe")
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
     a = p.parse_args()
     if a.until:
         for seed in range(a.first, a.first + a.seeds):
-            _, _, rules, text, _, _, _ = one((a.scenario, seed, None))
+            _, _, rules, text, _, _, _ = one((a.scenario, seed, None, a.decisions))
             if a.until in rules:
                 print("%s broken by seed %d (all rules broken there: %s)" % (a.until, seed, " ".join(rules)))
                 return 1
@@ -197,7 +313,7 @@ def main():
         return 0
     code = 0
     for scenario in [a.scenario] if a.scenario else sorted(SCENARIOS):
-        results = batch(scenario, a.first, a.seeds, a.jobs, a.keep)
+        results = batch(scenario, a.first, a.seeds, a.jobs, a.keep, a.decisions)
         words = [r[1] for r in results]
         moments = set().union(*[r[4] for r in results])
         checked = {rule: sum(r[5].get(rule, 0) for r in results) for rule in check.RULES}

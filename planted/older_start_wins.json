@@ -1,0 +1,6 @@
+{
+ "what": "The storage lets a start that was ordered before a newer one take the actor back.",
+ "breaks": "A16",
+ "scenario": "late_start",
+ "edits": [{"file": "sim/cluster.py", "old": [" or gen < a[\"gen\"]:"], "new": [":"]}]
+}

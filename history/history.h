@@ -19,10 +19,12 @@ typedef struct {
 typedef struct {
     const char *event, *namespace_, *actor, *build, *call, *parent_call, *input_hash, *value_hash, *fault;
     int64_t life, step, attempt;
+    int64_t due_ns, elapsed_ns;
     int64_t wall_ns;      // 0: read the clock now
 } HistoryLine;
 static HistoryLine history_line(const char *event) {
-    return (HistoryLine){.event = event, .life = HISTORY_NONE, .step = HISTORY_NONE, .attempt = HISTORY_NONE};
+    return (HistoryLine){.event = event, .life = HISTORY_NONE, .step = HISTORY_NONE, .attempt = HISTORY_NONE,
+                         .due_ns = HISTORY_NONE, .elapsed_ns = HISTORY_NONE};
 }
 
 static size_t history_text(char *out, size_t at, size_t max, const char *name, const char *value) {
@@ -68,6 +70,8 @@ static int history_write(History *h, HistoryLine l) {
     at = history_number(out, at, max, "life", l.life);
     at = history_number(out, at, max, "step", l.step);
     at = history_number(out, at, max, "attempt", l.attempt);
+    at = history_number(out, at, max, "due_ns", l.due_ns);
+    at = history_number(out, at, max, "elapsed_ns", l.elapsed_ns);
     if (at >= max) return -1;
     out[at++] = '}';
     out[at++] = '\n';

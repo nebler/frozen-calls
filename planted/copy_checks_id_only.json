@@ -1,0 +1,16 @@
+{
+ "what": "A copy compares the actor's ID and not its namespace.",
+ "breaks": "A13",
+ "scenario": "forks",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        return row[\"of\"] == self.me"
+   ],
+   "new": [
+    "        return row[\"of\"][1] == self.me[1]"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "what": "Only a saved memory image is taken for a saved call. A frame made by the compiler is left out.",
+ "breaks": "A4",
+ "scenario": "failing",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "    if \"payload\" in c:"
+   ],
+   "new": [
+    "    if \"payload\" in c and c[\"payload\"].startswith(\"memory\"):"
+   ]
+  }
+ ]
+}

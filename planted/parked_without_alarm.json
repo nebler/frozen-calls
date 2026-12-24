@@ -1,0 +1,16 @@
+{
+ "what": "An actor whose calls lack their image counts as idle and gives up its alarm.",
+ "breaks": "A1",
+ "scenario": "deploys",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "all(r[\"state\"] in OVER or "
+   ],
+   "new": [
+    "all(r[\"state\"] in OVER or not r[\"runnable\"] or "
+   ]
+  }
+ ]
+}
