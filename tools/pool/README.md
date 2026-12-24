@@ -2,7 +2,20 @@
 
 The test: servers on two machines register with one Rivet engine for the same pool. A call is saved on one machine, that machine's server is stopped, Rivet starts the actor on the other machine, and the call continues there. Both directions. `history/check.py` judges the history.
 
-**State (2026-12-24):** ran on Rivet's engine 3.1.4 with both servers on one Linux machine, in the locked-down process. Not yet between two machines.
+**State (2026-12-24):** ran on Rivet's engine 3.1.4, first with both servers on one Linux machine, then between a Mac (Apple's hypervisor) and Linux (the process wall), with the same program image.
+
+**Between the Mac and Linux, one run:** every call that was open when its server was stopped or paused went on and ended on the other machine: 50 of 50. Six more had been answered before that.
+
+| Scenario | Linux to Mac: moved, actor back after | Mac to Linux |
+|---|---|---|
+| Stopped while calls wait | 4 of 4 open calls, 19 s | 6 of 6, 13 s |
+| Stopped right after a commit | 6 of 6, 14 s | 6 of 6, 13 s |
+| There and back | 8 of 8, 13 to 20 s | 10 of 10, 13 s |
+| Paused, let go on later | 4 of 4, 28 s | 6 of 6, 27 s |
+
+After the paused server went on, it committed nothing more.
+
+**Both servers on one Linux machine, two runs:**
 
 | Scenario | Both directions | Actor back on the other server |
 |---|---|---|
@@ -11,7 +24,7 @@ The test: servers on two machines register with one Rivet engine for the same po
 | There and back | 39 of 40; the last one had ended before the stop | 13 to 20 s |
 | Paused, let go on later | 24 of 24, and each commit the old server then tried failed (looked at in the first run) | 27 s |
 
-The history of each run was judged by `history/check.py`; only A5 was broken (below). Two runs of each, on a shared machine: this shows that it works and how long it roughly takes, not how often it fails. The engine gives up on a server after 7 s here, 40 s by default. Two controls were red (A1), as they must be: a server that ignores the saved calls, and one with another build of the program, which refused them by name.
+The history of each run was judged by `history/check.py`; only A5 was broken (below). These are few runs on busy machines: they show that it works and how long it roughly takes, not how often it fails. The engine gives up on a server after 7 s here, 40 s by default. Two controls were red (A1), as they must be: a server that ignores the saved calls, and one with another build of the program, which refused them by name.
 
 The driver counts any error as "the caller does not know". So it does not judge that a paused server tells its callers "failed" while the call ends well on the other server; that is a known fault of today's server.
 
