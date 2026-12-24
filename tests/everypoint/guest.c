@@ -158,6 +158,9 @@ u cell_call(const char *in, u n, char *out, u cap) {
             note_error();
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "nap")) { // only waits
+        wait_(v * 1000000);
+        v = 8;
     } else if (is(act, alen, "clock")) { // the time that passed must not run backwards, also after a restart
         for (int i = 0; i < 3; i++) {
             u t = ask_clock(23);
