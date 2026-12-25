@@ -23,9 +23,11 @@ int ends_ahead(struct call *k) {
     size_t n = k->pend.n;
     u wait = 0, t = now();
     int ends = 0;
-    for (int asked = 0; asked < 8; asked++) {
-        wall_step(&c, in, n);
-        count.slices++;
+    for (int asked = 0, turns = 0; asked < 8; asked++) {
+        do { // a busy machine may interrupt it long before it has computed for one turn
+            wall_step(&c, in, n);
+            count.slices++;
+        } while (c.state == W_PREEMPTED && c.cpu - k->c.cpu < set.turn_ns && ++turns < 1000);
         struct rd r = {c.box, 0, c.len};
         if (c.cpu > set.cpu_ns || c.len < 8)
             break;

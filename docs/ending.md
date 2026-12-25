@@ -25,11 +25,19 @@ Then the commit holds the write and the deletion of the row. The answer of the c
 - **A finished call cannot come back**, because its row is gone with the last write. After a stop there is nothing to continue.
 - **Nothing is lost by a stop during the waits.** The copy has shown that nothing follows which anybody but the caller could notice. The caller hears of the stop as before: its server is gone.
 - **A commit in doubt** is settled by reading the row, as before. The row is still there: the commit did not happen, and the call goes on from the row. It is gone: only this commit deletes it, so it did happen, and the kept answer counts.
-- **The first save of a call is not joined.** There is no row yet whose absence would say that the commit happened. A call with a single write therefore keeps its two commits. It could do with one if its caller heard "unknown" when that commit is in doubt. That is a decision, not a detail.
+- **The first save of a call is not joined.** There is no row yet whose absence would say that the commit happened. A call with a single write therefore keeps its two commits (below).
+
+## A known cost: a call with one write has two commits
+
+Its write and the end could be one commit, with nothing saved in between. Decided on 2026-12-25: they stay two.
+
+- **What it would save:** one commit of two, and one request of eight.
+- **The price:** when the storage does not say whether that one commit happened, nothing in the database tells the server, because there was no row before and there is none after. Its caller would hear "unknown". Today it hears for certain that the call is done or that nothing was written.
+- **What could reopen it:** how often a commit on the real engine is in doubt. This has not been measured. A row that stays as a receipt would settle the doubt too, but somebody has to delete it, which is the second commit again.
 
 ## What it costs
 
-Every write runs the call a second time up to its next request, on the copy. An endless loop ends with its turn. `FROZEN_JOIN_END=0` switches it off, for comparing and for tools that expect the deletion alone.
+Every write runs the call a second time up to its next request, on the copy. An endless loop ends after one turn of computing time; being interrupted by a busy machine does not count. `FROZEN_JOIN_END=1` switches it on. It is off until the tools that write journals of real servers know a commit that holds a write and an end.
 
 ## The budget
 
@@ -38,8 +46,8 @@ Every write runs the call a second time up to its next request, on the copy. An 
 | | Commits | Requests |
 |---|---:|---:|
 | Not saved | 3 | 3 |
-| Saved | 3 | 12 |
-| Saved, `FROZEN_JOIN_END=0` | 4 | 13 |
+| Saved, `FROZEN_JOIN_END=1` | 3 | 12 |
+| Saved, as it is without a setting | 4 | 13 |
 
 The 12 are begin, statement, row and commit, three times. Only the commits travel to the engine. Two of the four could go together in some cases:
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Kills the server at every moment it can be interrupted, starts it again, kills it once more, and checks the database.
 
-usage: run.py [--freeze] [normal|notx|nosave|retry|split|split-notx|frames|frames-notx|order|order-frames|order-frames-notx]...
-Exits with 1 if `normal`, `split`, `frames`, `order` or `order-frames` has a wrong story, if a control finds nothing, or if `retry` finds other faults
+usage: run.py [--freeze] [normal|alone|notx|nosave|retry|split|split-notx|frames|frames-notx|order|order-frames|order-frames-notx]...
+Exits with 1 if `normal`, `alone`, `split`, `frames`, `order` or `order-frames` has a wrong story, if a control finds nothing, or if `retry` finds other faults
 than reference.json. When a mode with frames and its twin without them both run, every single story must get the same verdict in both.
 The number of moments is not compared: it changes with every request the server makes.
 STEP=n takes every n-th second kill, WORKERS=n runs n stories at a time.
   normal  saved calls as they are
+  alone   the same, but every end has a commit of its own (FROZEN_JOIN_END=0; so has `retry`, all others join it with the last write: docs/ending.md)
   notx    broken on purpose: a write and its save are not one transaction (the check must notice)
   nosave  without saved calls (the check must notice)
   retry   a caller that got no answer sends the same order again, as callers do
@@ -34,6 +35,7 @@ def calls_of(mode): return SPLIT_CALLS if is_split(mode) else CALLS
 
 def run(folder, kill, mode, calls, seed):
     env = dict(os.environ, SEED=str(seed), DB=folder + "/db", LOG=folder + "/log", KILL=str(kill), CALLS=",".join(calls))
+    env.setdefault("FROZEN_JOIN_END", str(int(mode not in ("alone", "retry"))))
     if mode != "nosave": env["DURABLE"] = "1"
     if mode.endswith("notx"): env["NOTX"] = "1"
     if is_split(mode): env["ACTOR"] = "probe"
@@ -156,7 +158,7 @@ def verdict(mode, got, reference):
         if with_frames(mode) != bool(saved["frame"]): return "no call was saved as a frame" if with_frames(mode) else "a frame was saved though nobody asked for it"
         other = STORIES.get(twin(mode)) if with_frames(mode) else None
         if other and other[0] != found: return f"{sum(other[0].get(j) != p for j, p in found.items())} stories end otherwise than with memories"
-    if mode in ("normal", "split", "frames", "order", "order-frames"): return "stories went wrong" if got["wrong"] else None
+    if mode in ("normal", "alone", "split", "frames", "order", "order-frames"): return "stories went wrong" if got["wrong"] else None
     if not got["wrong"]: return "found nothing, but this mode is broken on purpose" if mode != "retry" else "the known fault is gone: if it is fixed, move retry to the modes that must be clean"
     # Repeating a request is a known fault, not a control. It may not change unnoticed, in either direction.
     known = reference.get("retry") or {}
