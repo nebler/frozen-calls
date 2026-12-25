@@ -410,6 +410,35 @@ One notice is enough for all 48; it was sent 160 to 180 ms after the server's en
 
 Planted damage in seven histories of sections 13 and 14: 112 of 112 noticed (16 each).
 
+## 15. The repeating job, set again
+
+`run.py 'every-*'`, server of commit 5e8fd5b with Rivet's library as it is, engine 3.1.4 with the 7 s threshold, one run. The lab sets a job of its own; the server's job is switched off.
+
+**In the job's table** (`every-table`, 5 actors, all the same):
+
+| Set again with | The next time |
+|---|---|
+| the same period, 3 s later | stays as it was, to the millisecond |
+| a shorter or a longer period, or one that differs by 1 ms | counts from now |
+| 4,999 ms, 1 ms, 0 or less | refused (`schedule.invalid_interval`), and the job stays as it was |
+| 5,000 ms | taken; it beats every 5 s |
+| the same period, after a beat | stays: the old time and one period |
+
+**At the engine.** The server is killed 2 s after the last setting, another one is there, nobody asks. 8 actors each, seconds after the first setting:
+
+| Set to | Due | Started on the other server |
+|---|---|---|
+| 60 s | 60 | 61.1 to 62.7 |
+| 60 s, and 3 s later 25 s | 28 | 29.2 to 30.6 |
+| 25 s, and 3 s later 60 s | 63 | 64.3 to 65.9. The earlier alarm is gone |
+| 30 s, and 10 s later 30 s again | 30 | 31.6 to 33.0 |
+
+Planted: a scenario that expects another period to keep the old time fails, as it should (due 75, started after 76.2 to 78.0).
+
+- **Set again every 2 s for 32 s:** with 10 s each time it beat 3 times in 3 of 3 actors; with 10,000 and 10,001 ms in turn **never**, 3 of 3. Each change starts the wait again.
+- **Two settings without waiting for the first answer: the last one does not always count.** In 1 of 20 actors Rivet answered the second first, and the period of the first stayed. So wait for each answer before the next request.
+- So the next beat can be moved to any time at least 5 s ahead, earlier or later, by setting the period to the time that is left. The new period has to be counted from the earliest row of all, because the old beat is gone. It repeats from then on, until it is set again.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

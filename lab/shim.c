@@ -28,6 +28,8 @@
 //       line "row" says what the server's own table holds
 //   LAB_ALSO=at|named   an actor that broadcasts also asks for a scheduled job `lab_fire` in LAB_ALSO_MS: with rk_schedule_after, or with
 //       rk_cron_every under a name that is the same each time. The server has no such request of its own yet
+//   action lab_every, "EVERY:60000,20000;;": sets the repeating job "beat" (action `lab_fire`) to these periods, one right after the other without
+//       waiting for the answers. Each answer is a line `every_stored`; the caller hears the last one
 //   LAB_FIRE=lose       a scheduled job that Rivet hands over is written down and then neither done nor answered
 //   LAB_ALL=1           LAB_HOLD also stops at calls without a number
 //   LAB_ONLY=name       this server registers only the actors with this name, so it can serve no others
@@ -60,7 +62,7 @@ struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int6
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id, at; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
 enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK, O_ROW, O_PROOF };
-enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE };
+enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY };
 void lab_outcome(uint64_t, char *, size_t);    // lab/peek.c
 static struct actor *actors;
 static struct call *calls;
@@ -685,6 +687,9 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         const rk_op_result *r = c->payload;
         say("job_stored", o->a, 0, "\"id\":\"%.*s\",%s", !c->status && r ? (int)r->bytes.len : 0, r ? (const char *)r->bytes.ptr : "", why(c->status, c->error));
         if (o->reply) answer(rt, o, c->status ? "refused" : "stored", c->status ? 7 : 6);
+    } else if (o->what == W_EVERY) {
+        say("every_stored", o->a, 0, "\"ms\":%lld,%s", (long long)o->id, why(c->status, c->error));
+        if (o->reply) answer(rt, o, c->status ? "refused" : "stored", c->status ? 7 : 6);
     } else if (o->what == W_FIRE) say("fire_done", o->a, 0, "%s", why(c->status, c->error)), answer(rt, o, "fired", 5);
     else if (o->what == W_PUT || o->what == W_GET) big(rt, o, c);
     else if (o->what == W_SQL) rows(rt, o, c);
@@ -781,6 +786,20 @@ static int seen(RT *rt, rk_completion *c) {
                 long long ms = 0;
                 if (!q || sscanf(q, "PLAN:%lld,%19[a-z]", &ms, how) != 2) answer(rt, o, "refused", 7);
                 else job(rt, a, how, ms, o);
+            } else if (starts(v->name, "lab_every")) {
+                char *q = memmem(p, n, "EVERY:", 6);
+                if (!q || !memmem(q, n - (q - p), ";;", 2)) { answer(rt, o, "refused", 7); return 0; }
+                o->what = W_EVERY;
+                for (q += 5; *q != ';';) {
+                    long long ms = strtoll(q + 1, &q, 10);
+                    struct own *t = *q == ',' ? own(W_EVERY, a) : o;    // the last one answers the caller
+                    if (*q != ',' && *q != ';') { answer(rt, o, "refused", 7); return 0; }
+                    ER *e = 0;
+                    t->id = ms;
+                    int s = rk_cron_every(rt, a->h, S("beat"), ms, S("lab_fire"), (rk_bytes){(const void *)"\x80", 1}, true, 0, (uint64_t)t, &e);
+                    say("every_asked", a, 0, "\"ms\":%lld,%s", ms, why(s, e));
+                    if (s && t == o) answer(rt, o, "refused", 7);
+                }
             } else if (starts(v->name, "lab_fire")) {
                 char f[600];
                 esc(f, sizeof f, v->scheduled_fire_json.ptr, v->scheduled_fire_json.len);
