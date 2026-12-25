@@ -1,0 +1,16 @@
+{
+ "what": "An actor goes to sleep until its first wait ends and forgets that a scheduled call is due before.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "min(r[\"due\"] for r in mine)"
+   ],
+   "new": [
+    "min([r[\"due\"] for r in mine if r[\"state\"] == \"waiting\"] or [now + 10**15])"
+   ]
+  }
+ ]
+}

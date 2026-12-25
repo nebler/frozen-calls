@@ -23,7 +23,7 @@ import rivet  # noqa: E402
 import wake  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 7, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 8, "history": 2, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -77,7 +77,7 @@ def cancel_when_due(w, call, actor, tries=100):
     """Somebody cancels a waiting call at about the moment when its wait is over, so that the two meet on one server."""
     row = w.storage.actor(actor)["rows"].get(call)
     server = next((s for s in w.servers.values() if actor in s.actors), None)
-    if row and row["state"] == "waiting" and server:
+    if row and row["state"] in ("waiting", "later") and server:
         w.at(max(0, row["due"] - server.wall() - w.rng.randrange(6 * MS)), w.cancel, call, actor)
     elif tries and not (row and row["state"] == "ended"):
         w.at(20 * MS, cancel_when_due, w, call, actor, tries - 1)
@@ -113,20 +113,21 @@ def one_fault(w, drains):
 
 def length(ops):
     """How long a program takes when nothing goes wrong and nobody else wants the turn."""
-    return sum(op.get("compute", 0) + op.get("wait", 0) + length(op.get("program", ())) for op in ops)
+    return sum(op.get("compute", 0) + op.get("wait", 0) + length(op.get("program", ())) + (length([op["later"]]) if op.get("later") else 0) for op in ops)
 
 
-def finish(w, during, expect=(), tries=1):
+def finish(w, during, expect=(), tries=1, longer=0):
     """Heal everything, let nobody ask, and give accepted calls a set time. Only then may callers fetch what they missed."""
     end = max(90 * S, 30 * S + 2 * max(length(p) for p in w.programs.values()))
     w.run(during)
     w.heal()
     during += w.limits["watchdog"] + S  # a server that hangs now ends itself only then, and that is the last fault
+    during += longer  # so that also what was scheduled at the last moment had its time
     w.run(during + end)
     own = [(name, call, r) for name, a in w.storage.actors.items() for call, r in a["rows"].items() if r["of"] == C.where(name)]
     if all(r["state"] in ("ended", "forgotten") or r["build"] not in w.images for _, _, r in own):
         for name, call, r in own:
-            if r["input"] and not r["parent"]:
+            if r["input"] and not r["parent"] and not call.startswith("due:"):  # a caller cannot use these numbers
                 w.at(w.rng.randrange(S), w.ask, call, name, tries)
         w.run(during + end + 10 * S)
     return w.result(VERSIONS, expect, end)
@@ -312,6 +313,66 @@ def resting(seed, rules):
     faults(w, 60 * S, 4 * S, True)
     w.at(8 * S, stop_at_start, w, 6)
     return finish(w, 60 * S)
+
+
+def talking(rng, call, home):
+    """A program that broadcasts to the clients of its actor, asks services outside, and schedules calls, some of which do the same."""
+    ops = []
+    for op in program(rng, long=300 * MS):
+        kind = rng.random()
+        if op["kind"] == "ended" or kind < 0.2:
+            ops.append(op)
+        elif kind < 0.7:
+            broadcast = kind < 0.45
+            ops += [{"kind": "effect", "compute": op["compute"], "how": "broadcast" if broadcast else "request", "to": home if broadcast else rng.choice(["mail", "sms"])},
+                    {"kind": "effect_done"}]
+        else:
+            number = "due:%s/%d" % (call.replace("due:", ""), len(ops) + 1)
+            ops.append({"kind": "saved", "compute": op["compute"], "later": {"call": number, "wait": rng.randint(100 * MS, 25 * S),
+                        "program": talking(rng, number, home) if rng.random() < 0.3 else program(rng, long=100 * MS)}})
+    return ops
+
+
+def outward(seed, rules):
+    """Calls send things out of the system and schedule other calls. A service `mail` drops a number that it knows, `sms` does not. Each
+    actor has two clients, which come and go; one drops repeats. Servers often stop right after sending and scheduling, some scheduled calls are cancelled just when they are due, and actors sleep."""
+    w = C.World(seed, rules, servers=5, lost_reply=0.04, lost_message=0.04)
+    w.keeps_numbers.update(mail=True, sms=False)
+    actors = ["a%d" % i for i in range(6)]
+    for actor in actors:
+        w.clients[actor] = [actor + "-new", actor + "-old"]
+        w.keeps_numbers.update({actor + "-new": True, actor + "-old": False})
+
+    def come_and_go():
+        w.away ^= {w.rng.choice(sorted(c for cs in w.clients.values() for c in cs))}
+        w.at(w.rng.randrange(S), come_and_go)
+
+    def stop_soon(server):
+        if w.rng.random() < 0.15 and not getattr(w, "quiet", False):
+            w.at(w.rng.randrange(8 * MS), w.stop, server)
+            w.at(w.rng.randrange(2 * S), w.add_server)
+    w.risky = stop_soon
+    w.at(S, come_and_go)
+    for i in range(30):
+        call, actor = "c%d" % i, w.rng.choice(actors)
+        w.add_call(call, actor, talking(w.rng, call, actor))
+        w.at(w.rng.randrange(20 * S), w.ask, call, actor, 1 if w.rng.random() < 0.3 else 20)
+    for call in sorted(c for c in w.programs if c.startswith("due:")):
+        kind = w.rng.random()
+        if kind < 0.15:
+            w.at(w.rng.randrange(30 * S), end_by_hand_if_there, w, call, w.programs_to[call])
+        elif kind < 0.4:
+            w.at(0, cancel_when_due, w, call, w.programs_to[call], 2000)
+    faults(w, 40 * S, 3 * S, True)
+    return finish(w, 40 * S, ["A22"], longer=60 * S)
+
+
+def end_by_hand_if_there(w, call, actor, tries=20):
+    row = w.storage.actor(actor)["rows"].get(call)
+    if row:
+        w.cancel(call, actor)
+    elif tries:
+        w.at(S, end_by_hand_if_there, w, call, actor, tries - 1)
 
 
 def kinds(seed, rules):
@@ -525,7 +586,7 @@ def long_fault(w):
         w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers, forged)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers, forged, outward)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -550,6 +611,8 @@ MOMENTS = {
     "resting": ["an actor slept", "a wait that ended in another life", "a call continued by another life"],
     "clocks": ["pause", "a wait that ended in another life", "a call continued by another life"],
     "kinds": ["a stop during a call", "a call continued by another life", "a wait that ended in another life"],
+    "outward": ["a broadcast sent by two lives", "a request sent by two lives", "a broadcast that nobody saw", "a broadcast seen twice", "a request seen twice",
+                "a scheduled call that ran", "a scheduled call that began in another life", "a scheduled call cancelled", "an actor slept", "a stop during a call"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 

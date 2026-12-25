@@ -18,6 +18,8 @@ typedef struct {
 #define HISTORY_NONE (-1)
 typedef struct {
     const char *event, *namespace_, *actor, *build, *call, *parent_call, *input_hash, *value_hash, *fault;
+    const char *effect, *kind, *to; // outward requests and scheduled calls
+    const char *receiver;           // only for the writer "receiver"
     int64_t life, step, attempt;
     int64_t due_ns, elapsed_ns;
     int64_t wall_ns;      // 0: read the clock now
@@ -67,6 +69,10 @@ static int history_write(History *h, HistoryLine l) {
     at = history_text(out, at, max, "input_hash", l.input_hash);
     at = history_text(out, at, max, "value_hash", l.value_hash);
     at = history_text(out, at, max, "fault", l.fault);
+    at = history_text(out, at, max, "effect", l.effect);
+    at = history_text(out, at, max, "kind", l.kind);
+    at = history_text(out, at, max, "to", l.to);
+    at = history_text(out, at, max, "receiver", l.receiver);
     at = history_number(out, at, max, "life", l.life);
     at = history_number(out, at, max, "step", l.step);
     at = history_number(out, at, max, "attempt", l.attempt);

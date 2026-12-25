@@ -1,0 +1,18 @@
+{
+ "what": "A request counts as done once it was sent, not once its receiver has confirmed it.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if how == \"broadcast\":",
+    "            self.after(MS"
+   ],
+   "new": [
+    "        if True:",
+    "            self.after(MS"
+   ]
+  }
+ ]
+}

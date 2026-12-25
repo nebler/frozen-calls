@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """The one judge of all runs. check.py FOLDER...  Exit code: 0 all pass, 1 one is broken, 3 one does not count.
 
-`judge` takes a history, the final database and the values of an undisturbed run, and applies A1 to A17 of
+`judge` takes a history, the final database and the values of an undisturbed run, and applies A1 to A22 of
 docs/contract.md. A run passes only if every moment it promised to reach was reached."""
 import sys
 from collections import Counter, defaultdict
 
 import history as H
 
-RULES = ["A%d" % i for i in range(1, 22)]
+RULES = ["A%d" % i for i in range(1, 23)]
 
 
 class Verdict:
@@ -38,7 +38,7 @@ class Verdict:
 def show(line):
     return "%s#%s %s" % (H.source(line), line["seq"], " ".join(
         "%s=%s" % (k, line[k]) for k in ("event", "life", "build", "call", "attempt", "step", "parent_call", "input_hash",
-                                         "value_hash", "fault") if line.get(k) is not None))
+                                         "value_hash", "fault", "effect", "kind", "to") if line.get(k) is not None))
 
 
 def outcome(line):
@@ -48,6 +48,11 @@ def outcome(line):
 def owner_of_step(line):
     """A step of `outgoing` and `incoming` belongs to the call that asks, not to the call that is asked for."""
     return line.get("parent_call") if line["event"] in ("outgoing", "incoming") else line.get("call")
+
+
+def one_commit(x, after):
+    """An `effect` or `effect_done` line right before a line of the same call, step and life belongs to that commit."""
+    return x["event"] in ("effect", "effect_done") and after is not None and (x["step"], x["life"]) == (after["step"], after["life"])
 
 
 def judge(head, lines, final, undisturbed):
@@ -100,6 +105,7 @@ class Judge:
         for x in lines:
             if x["writer"] == "server" and x["event"] == "due":
                 self.dues[x["namespace"], x["actor"], x["call"], x["step"]].append(x)
+        self.effects, self.sendings, self.performed = {}, {}, {}  # A22 fills them
         self.stopped = {x["server"] for x in self.driver if x["event"] == "stop"}
 
     def bad(self, rule, call, message, *lines):
@@ -178,7 +184,7 @@ class Judge:
 
     def A4(self):
         for (ns, actor, call), rows in self.calls.items():
-            steps = [x["step"] for x in rows if x["event"] != "accepted"]
+            steps = [x["step"] for x, after in zip(rows, rows[1:] + [None]) if x["event"] != "accepted" and not one_commit(x, after)]
             self.v.checked["A4"] += len(steps)
             if len([x for x in rows if x["event"] == "accepted"]) == 1 and steps != list(range(1, len(steps) + 1)):
                 self.bad("A4", call, "the steps are %s" % steps, *rows)
@@ -496,6 +502,114 @@ class Judge:
                 elif x["event"] == "ended":
                     open_calls.discard(x["call"])
 
+    def A22(self):
+        """Every outward request has one number, saved before it is first sent, and is always sent alike. A scheduled call is a row
+        of the caller's commit: it is accepted once, when it is due."""
+        saved, done, sendings, performed, told = {}, {}, defaultdict(list), defaultdict(list), {}
+        for where, rows in self.journal.items():
+            for x in rows:
+                if x["event"] in ("effect", "effect_done"):
+                    key, there = where + (x["effect"],), saved if x["event"] == "effect" else done
+                    if key in there:
+                        self.bad("A22", x["call"], "two commits have %s for the number %s" % (x["event"], x["effect"]), there[key], x)
+                    there.setdefault(key, x)
+        for rows in self.servers.values():
+            for x in rows:
+                if x["event"] == "sending":
+                    sendings[x["namespace"], x["actor"], x["effect"]].append(x)
+                elif x["event"] in ("effect", "effect_done"):
+                    told.setdefault((x["event"], x["namespace"], x["actor"], x["effect"], x["life"]), x)
+                elif x["event"] == "ended":
+                    told.setdefault(("ended", x["namespace"], x["actor"], x["call"], x["life"]), x)
+        for x in self.lines:
+            if x["writer"] == "receiver":
+                performed[x["namespace"], x["actor"], x["effect"]].append(x)
+        self.effects, self.sendings, self.performed = saved, sendings, performed
+
+        def before(x, end, name):
+            """Was this attempt made before that commit? One life is one server, so its own lines have an order."""
+            line = told.get((end["event"],) + name + (end["life"],))
+            return x["life"] < end["life"] or x["life"] == end["life"] and (line is None or x["seq"] < line["seq"])
+
+        for key in list(sendings) + [k for k in performed if k not in sendings]:
+            if key not in saved or saved[key]["kind"] == "schedule":
+                x = (sendings[key] or performed[key])[0]
+                self.bad("A22", x.get("call"), "%s went out, and no commit has this number for an outward request" % key[2], x)
+        keeps = self.all_final.get("keeps_numbers")
+        for key, x in saved.items():
+            self.v.checked["A22"] += 1
+            call, number, tries, end = x["call"], x["effect"], sendings[key], done.get(key)
+            if x["kind"] == "schedule":
+                self.scheduled(key, x)
+                continue
+            if x["kind"] not in ("broadcast", "request"):
+                self.v.why.append("%s has the unknown kind %s" % (number, x["kind"]))
+            for y in tries:
+                if (y["to"], y["input_hash"], y["call"]) != (x["to"], x["input_hash"], call):
+                    self.bad("A22", call, "%s was sent with another content or receiver than was saved" % number, x, y)
+                knew = told.get(("effect",) + key + (y["life"],))
+                if y["life"] < x["life"] or y["life"] == x["life"] and (knew is None or y["seq"] < knew["seq"]):
+                    self.bad("A22", call, "%s was sent before the server knew that it is saved" % number, x, y)
+                if end and not before(y, end, key) and y["life"] >= end["life"]:
+                    self.bad("A22", call, "%s was sent again after the commit that ends it" % number, end, y)
+            over = next((e for e in self.ends.get(key[:2] + (call,), []) if e.get("fault") not in ("cancelled", "damaged")), None)
+            for last, name in ((end, key), (over, key[:2] + (call,))):
+                if last and not any(before(y, last, name) for y in tries):
+                    self.bad("A22", call, "%s was never sent before %s" % (number, "it was recorded as done" if last is end else "the call ended"), x, last)
+                    break
+                if last and x["kind"] == "request" and not performed[key]:
+                    self.bad("A22", call, "%s is over, and its receiver never did it" % number, x, last)
+                    break
+            times = Counter(y["receiver"] for y in performed[key])
+            for y in performed[key]:
+                if y["input_hash"] != x["input_hash"]:
+                    self.bad("A22", call, "%s did %s with another content than was saved" % (y["receiver"], number), x, y)
+            for receiver, n in times.items():
+                if keeps is None or receiver not in keeps:
+                    self.v.why.append("final.json does not say whether %s keeps numbers" % receiver)
+                elif keeps[receiver] and n > 1:
+                    self.bad("A22", call, "%s keeps numbers and did %s %d times" % (receiver, number, n), *[y for y in performed[key] if y["receiver"] == receiver])
+        for (ns, actor, call), rows in self.calls.items():
+            self.all_saved(call, rows)
+            if call.startswith("due:") and (ns, actor, call) not in saved and "%s/%s" % (ns, actor) not in self.head.get("forks_continue", []):
+                self.bad("A22", call, "a scheduled call began, and no commit scheduled it", rows[0])
+
+    def all_saved(self, call, rows):
+        """A request that was lost before it had a row leaves no line. Only the test knows that its program made one at this step."""
+        want, have, taken = self.undisturbed.get(call, {}).get("effects", {}), defaultdict(set), 0
+        for x in rows if want else ():
+            if x["event"] == "effect":
+                have[x["step"]].add(x["effect"])
+        for x in rows if want else ():
+            taken += x["event"] == "taken_over"
+            if self.other_reply(x) or x.get("fault") in ("cancelled", "damaged"):
+                break
+            lost = set(want.get(str(x["step"] - taken), ())) - have[x["step"]]
+            if lost and x["event"] not in ("effect", "taken_over"):
+                self.bad("A22", call, "step %s was committed without %s, which it asks for" % (x["step"], " ".join(sorted(lost))), x)
+
+    def scheduled(self, key, x):
+        rows, number = self.calls.get(key, []), x["effect"]
+        for a, after in zip(rows, rows[1:] + [{}]):
+            if a["event"] != "accepted":
+                continue
+            if a.get("input_hash") != x["input_hash"]:
+                self.bad("A22", number, "the scheduled call began with another input than was saved", x, a)
+            if (after.get("event"), after.get("fault"), after.get("life")) == ("ended", "cancelled", a["life"]):
+                continue  # cancelled before its time: the row is over without a start
+            self.v.checked["A11"] += 1
+            if a["wall_ns"] < x["due_ns"]:
+                self.bad("A11", number, "a scheduled call began %d ns before its time" % (x["due_ns"] - a["wall_ns"]), x, a)
+        if rows or key in self.damaged or x["build"] not in self.builds:
+            return
+        now = self.head.get("ended_wall_ns")
+        if now is None:
+            self.v.why.append("%s never began, and the first line has no ended_wall_ns to say whether it was due" % number)
+        elif now >= x["due_ns"] + self.head["end_ns"]:
+            self.bad("A22", number, "the scheduled call never began, %d ns after its time" % (now - x["due_ns"]), x)
+        elif now >= x["due_ns"]:
+            self.v.why.append("%s was due and had not begun when the run ended, before the set time" % number)
+
     def reached(self):
         m = self.v.moments
         if not self.calls:
@@ -592,6 +706,22 @@ class Judge:
                     m.add("a call that outlived its image")
             if self.image(rows) not in self.builds and not self.ends[key]:
                 m.add("a call left without its build")
+        for key, x in self.effects.items():
+            tries, seen = self.sendings[key], Counter(y["receiver"] for y in self.performed[key])
+            if len({y["life"] for y in tries}) > 1:
+                m.add("a %s sent by two lives" % x["kind"])
+            if tries and not seen:
+                m.add("a %s that nobody saw" % x["kind"])
+            if any(n > 1 for n in seen.values()):
+                m.add("a %s seen twice" % x["kind"])
+            if x["kind"] == "schedule" and key in self.calls and self.ends[key]:
+                begun = self.calls[key][0]
+                if len(self.calls[key]) == 2 and self.ends[key][0].get("fault") == "cancelled":
+                    m.add("a scheduled call cancelled")
+                else:
+                    m.add("a scheduled call that ran")
+                    if begun["life"] != x["life"]:
+                        m.add("a scheduled call that began in another life")
         for want in self.head.get("expect", []):
             if want in RULES:
                 if not self.v.checked[want]:

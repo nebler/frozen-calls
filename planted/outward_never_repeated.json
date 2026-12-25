@@ -1,0 +1,16 @@
+{
+ "what": "A request is sent once in each life and not repeated. If the message is lost, the call hangs.",
+ "breaks": "A1",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if how == \"request\" or slot[\"sends\"][effect] == \"new\":"
+   ],
+   "new": [
+    "        if slot[\"sends\"][effect] == \"new\":"
+   ]
+  }
+ ]
+}
