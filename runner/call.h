@@ -57,6 +57,7 @@ struct call {
     u effects;         // how many numbered requests it has sent, or is about to send
     int sending;       // its row says that the last of them is to be sent: `pend` holds it
     struct kept *kept; // a call of the table of calls (calls/)
+    int planning;      // it waits for the repeating job, and then plans a call
     int beat;          // no call: it only moves the repeating job to the earliest call that waits for its time
     int job;           // no call: it only sees to the repeating job, for the table of calls
     size_t mig, slot;  // slot: its place in the heap, counted from 1

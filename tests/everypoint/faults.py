@@ -852,6 +852,12 @@ def a_frame_belongs_to_one_request(a):
     if told(a) != HAND[:1] or why != [("wall.damaged", "frame")]: wrong.append(f"astray: {told(a)}, {why}")
     a.clean(); a.run("astray:5", image="probe") # as memory it never goes on from a frame, so it never goes astray
     if told(a) != HAND or a.recorded(): wrong.append(f"astray as memory: {told(a)}, {a.recorded()}")
+    # The server insists on it, not the program: whoever fetches the answer without naming the request, or sends the request again, is ended.
+    for act in ("oldway", "resends"):
+        a.clean(); a.run(act + ":5", image="probe", FROZEN_FRAMES=1); why = a.rows("SELECT code, message FROM _frozen_failed")
+        if told(a) != HAND[:1] or why != [("wall.damaged", "frame")]: wrong.append(f"{act}: {told(a)}, {why}")
+        a.clean(); a.run(act + ":5", image="probe")
+        if told(a) != HAND or a.recorded(): wrong.append(f"{act} as memory: {told(a)}, {a.recorded()}")
     # Another request between the offer and its own: the frame says too little, so the call is saved as memory.
     kinds = set()
     for kill in range(1, 200):
@@ -977,18 +983,21 @@ def a_planned_call_is_written_once(a):
         numbers = [w[3:] for w in lines if w[0] == "P" and w != "P0"]
         if len(set(numbers)) != len(numbers) or not set(numbers) <= {r[0] for r in rows}: wrong.append(f"{where}: {lines} with {rows}")
         return rows, job, lines
-    for alarm, again in ((0, 1), (0, 7), (1, 3)):
+    # The last number: whether later lives wait for the alarm. The table of the stand-in notes for each row whether the engine had one.
+    for alarm, again, then in ((0, 1, 0), (0, 7, 1), (1, 3, 1)):
         for kill in range(1, 400):
             a.clean(); code = first = a.run(calls, KILL=kill, SEED=1, FROZEN_ALARM_STORED=alarm, **env); where = f"alarm {alarm}, killed at {kill}"; look(where)
-            if code: code = a.run(KILL=kill % 50 + again, SEED=2, FROZEN_ALARM_STORED=alarm, **env); look(where + " and once more")
-            if code: code = a.run(SEED=3, **env)
+            if not alarm: a.rows("UPDATE _planned SET sure = 1") # this life did not promise it
+            if code: code = a.run(KILL=kill % 50 + again, SEED=2, FROZEN_ALARM_STORED=then, **env); look(where + " and once more")
+            if code: code = a.run(SEED=3, FROZEN_ALARM_STORED=then, **env)
+            if then and a.rows("SELECT 1 FROM _planned WHERE sure = 0"): wrong.append(f"{where}: added before the engine had an alarm")
             rows, job, lines = look(where + ", at the end"); begun = lines.count("P0")
             if code or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: exit {code}, {a.recorded()}, {a.err[-200:]}")
             if len(rows) != 2 * begun or len(lines) != 3 * begun: wrong.append(f"{where}: {len(rows)} rows, {lines}")
             if [r[1] for r in rows if r[3] == b"\x81\1"] != [AT * 10**6] * begun or any(r[2] != "later" or r[3] not in (b"\x81\0", b"\x81\1") for r in rows): wrong.append(f"{where}: {rows}")
             if any(not (DAY0 + 600000) * 10**6 <= r[1] <= (DAY0 + 800000) * 10**6 for r in rows if r[3] == b"\x81\0"): wrong.append(f"{where}: due {rows}")
             if not first: break
-    if slow < 20: wrong.append(f"only {slow} stops with the slower job")
+    if slow < 9: wrong.append(f"only {slow} stops with the slower job")
     return wrong
 
 

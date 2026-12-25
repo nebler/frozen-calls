@@ -25,9 +25,10 @@ const char *planned_add(struct call *k, const struct planned *p, u user_data) {
                          {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)p->args.ptr, p->args.len}},
                          {.kind = RK_SQL_INTEGER, .integer = left <= 0}};
     left -= left > 0;
-    return rk_sql_tx_execute(
-               rt, k->tx, S("INSERT INTO _planned (number, due, action, args) SELECT ?, ?, ?, ? WHERE ? RETURNING 1"),
-               v, 5, user_data, 0)
+    return rk_sql_tx_execute(rt, k->tx,
+                             S("INSERT INTO _planned (number, due, action, args, sure) SELECT ?, ?, ?, ?, EXISTS "
+                               "(SELECT 1 FROM _engine) WHERE ? RETURNING 1"),
+                             v, 5, user_data, 0)
                ? "storage"
                : 0;
 }

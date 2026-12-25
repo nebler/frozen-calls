@@ -25,6 +25,7 @@ struct comp {
     int frames, offered, resumed; // resumed: it was started from a frame, and has not asked for anything since
     char *frame, *late; // late: the answer to its request, until the fresh computer asks for it
     uint32_t nframe, nlate;
+    u bound; // the last 8 bytes of the frame it was started from: what its request asks for. Only who names it gets `late`
 };
 enum { WALL_FRAME = WALL_BOX - 8 }; // the longest frame: a fresh computer gets it with a number before it
 void wall_boot(const char *elf); // on the thread that will run the computers

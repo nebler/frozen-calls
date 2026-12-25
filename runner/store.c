@@ -182,6 +182,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->c.image = r.image;
     k->clock = r.clock;
     k->effects = r.effects;
+    k->planning = 0;
     k->sending = r.answered == 2;
     k->clock_at = r.clock_at;
     k->clock_up = 0;

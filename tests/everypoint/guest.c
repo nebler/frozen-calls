@@ -156,22 +156,29 @@ static u tale(u v) {
 #endif
 }
 void wall_frame(const void *record, size_t n);
+extern volatile struct {
+    u len, more[7];
+    char box[65472];
+} mail;
 static void offer_now(void) { // past the kernel, which sends a frame only together with a request
-    extern volatile struct {
-        u len, more[7];
-        char box[8];
-    } mail;
     mail.len = 1;
     __asm__ volatile("hvc #4" ::: "memory");
 }
 void wall_frame_for(u op, const void *record, size_t n);
 void wall_again(void);
 void wall_refuse(void);
-u wall_late_answer(void);
+// The answer to a frame's request, asked for as programs did before a frame was bound to its request: nothing is named.
+static u old_way(void) {
+    __asm__ volatile("hvc #5" ::: "memory");
+    memcpy(got, (char *)mail.box, mail.len);
+    return mail.len;
+}
 // A call that is split by hand, without any compiler: all it needs is in `h`. It writes, makes a wrong statement, waits
 // and writes. Going on from a frame it makes the frame's request again and gets the saved answer.
 //   hand     as it should be. It asks for the time between the offer and the request
 //   astray   going on, it first makes another statement
+//   oldway   going on, it fetches the answer without saying to which request
+//   resends  going on, it forgets wall_again and sends its request once more
 //   between  another request comes between the offer and its statement: too much has changed for the frame
 #define HAND 0x444e4148
 static struct hand {
@@ -181,8 +188,14 @@ static u hand(int resumed) {
     static struct hand record; // it has to stay as it is until the request is sent
     ask = malloc(70000), got = malloc(70000);
     for (; h.stage < 4; h.stage++, resumed = 0) {
+        if (resumed && h.how == 3) {
+            old_way();
+            h.total = h.total * 10 + (gotnum(0) ? 7 : h.stage + 1);
+            continue;
+        }
         if (resumed) {
-            wall_again();
+            if (h.how != 4)
+                wall_again();
             if (h.how == 1)
                 sql("INSERT INTO log (what) VALUES ('astray')");
         } else {
@@ -292,7 +305,7 @@ u cell_call(const char *in, u n, char *out, u cap) {
     } else if (is(act, alen, "late")) { // wants the answer to a request that it never made
         note("before", 0);
         for (;;)
-            wall_late_answer();
+            old_way();
     } else if (is(act, alen, "fail")) {
         note("before", 0);
         o = out, at = 0;
@@ -334,8 +347,9 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(0), num(9), out[at++] = '@' + BUILD, num(v);
         return at;
-    } else if (is(act, alen, "hand") || is(act, alen, "astray") || is(act, alen, "between")) {
-        h = (struct hand){HAND, 0, v, *act == 'a' ? 1 : *act == 'b' ? 2 : 0};
+    } else if (is(act, alen, "hand") || is(act, alen, "astray") || is(act, alen, "between") ||
+               is(act, alen, "oldway") || is(act, alen, "resends")) {
+        h = (struct hand){HAND, 0, v, *act == 'a' ? 1 : *act == 'b' ? 2 : *act == 'o' ? 3 : *act == 'r' ? 4 : 0};
         v = hand(0);
         o = out, at = 0;
         num(0), num(9), out[at++] = 'H', num(v);

@@ -23,6 +23,8 @@ static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     k->reply = 0;
 }
 static void submit(struct call *k, enum place p);
+static int can_wake(struct actor *a);
+static void ask_wake_up(struct call *k);
 // The call has its outcome, in `pend`. Whoever waits hears it once it is recorded.
 static void tell_outcome(struct call *k) {
     if (k->failed) {
@@ -190,7 +192,14 @@ static enum served serve(struct call *k) {
     }
     case PLAN:
         if (set.plans && k->id && !k->kept) {
-            submit(k, AT_BEGIN);
+            // A row that waits must have a job that is sure. A new call has one; one that goes on after a start may not
+            // yet.
+            k->planning = !can_wake(k->a);
+            if (k->planning) {
+                frozen(k, 1);
+                ask_wake_up(k);
+            } else
+                submit(k, AT_BEGIN);
             return WAITING;
         }
         deny(S("wall"), S("no_such_door"), S("this server does not offer that yet"));
@@ -482,6 +491,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         if (k->job) {
             drop(k);
             calls_job(a, 1);
+        } else if (k->planning) {
+            k->planning = 0;
+            submit(k, AT_BEGIN);
         } else
             answer(k);
         return;

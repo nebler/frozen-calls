@@ -120,19 +120,19 @@ static long life, fail_n, fail_times, failed_ops, seen;
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
 static int is_kind(const struct op *o, const char *w) {
-    const char *k = o->what == RUN && strstr(o->sql, " _engine")    ? "stored"
-                    : o->what == RUN && strstr(o->sql, " _job")     ? (*o->sql == 'D' ? "unjob" : "job")
-                    : o->what == RUN && strstr(o->sql, " _planned") ? (*o->sql == 'S' ? "earliest" : "plan")
-                    : o->what == BEGIN                              ? "begin"
-                    : o->what == COMMIT                             ? "commit"
-                    : o->what == ROLLBACK                           ? "rollback"
-                    : o->what == BATCH                              ? "end"
-                    : !strncmp(o->sql, "INSERT INTO _frozen ", 20)  ? (o->tx ? "save" : "wait")
-                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)   ? "delete"
-                    : strstr(o->sql, "FROM _frozen WHERE id =")     ? "again"
-                    : strstr(o->sql, "FROM _frozen")                ? "load"
-                    : strstr(o->sql, "CREATE TABLE")                ? "table"
-                                                                    : "statement";
+    const char *k = o->what == RUN && strstr(o->sql, "INTO _engine") ? "stored"
+                    : o->what == RUN && strstr(o->sql, " _job")      ? (*o->sql == 'D' ? "unjob" : "job")
+                    : o->what == RUN && strstr(o->sql, " _planned")  ? (*o->sql == 'S' ? "earliest" : "plan")
+                    : o->what == BEGIN                               ? "begin"
+                    : o->what == COMMIT                              ? "commit"
+                    : o->what == ROLLBACK                            ? "rollback"
+                    : o->what == BATCH                               ? "end"
+                    : !strncmp(o->sql, "INSERT INTO _frozen ", 20)   ? (o->tx ? "save" : "wait")
+                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)    ? "delete"
+                    : strstr(o->sql, "FROM _frozen WHERE id =")      ? "again"
+                    : strstr(o->sql, "FROM _frozen")                 ? "load"
+                    : strstr(o->sql, "CREATE TABLE")                 ? "table"
+                                                                     : "statement";
     return !strcmp(w, "any") ? strcmp(k, "table") != 0 : !strcmp(w, k);
 }
 // Takes a request. Returns the status of a request that is refused at once.
@@ -586,7 +586,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
     sqlite3_exec(db,
                  "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action);"
-                 "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args);"
+                 "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure);"
                  "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
                  "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",
                  0, 0, 0);
