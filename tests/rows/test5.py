@@ -68,7 +68,7 @@ def reader(folder):
         subprocess.run(["gcc", "-O1", "-w", "-D_GNU_SOURCE", "-I" + play, "-c", play + "/pretend.c", "-o", folder + "/pretend.o"], check=True)
     r = root + "/runner"
     subprocess.run(["clang" if len(more) == 2 else "gcc", "-O1", "-g", "-w", "-D_GNU_SOURCE", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I" + r, "-I" + root + "/build/include",
-                    root + "/tools/row/row5.c", r + "/row.c", r + "/wall.c", *more, "-o", folder + "/row5"], check=True)
+                    root + "/tools/row/row5.c", r + "/row.c", r + "/seal.c", r + "/walls/sha256.c", r + "/wall.c", *more, "-o", folder + "/row5"], check=True)
     if len(more) == 2: subprocess.run(["codesign", "-s", "-", "--entitlements", r + "/ent.plist", "-f", folder + "/row5"], check=True)
     return folder + "/row5"
 
