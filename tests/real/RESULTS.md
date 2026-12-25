@@ -523,9 +523,21 @@ Do the starts come faster if two servers are there to take them? Commit 7ec1d01,
 | 400 actors | 7.7, 35.2, 9.7 ms | 10.7, 34.2, 42.8 ms | 16 to 86 ms |
 
 - **A second server does not make it faster.** With 100 actors the starts come at the same pace, and each server gets about half of them (57, 61 and 59 of 100 on the first). So the receiving server does not set the pace.
-- **What does set it was not separated:** the engine, the server that leaves and the machine are shared by both. That needs receiving servers on machines of their own.
+- **What does set it was not separated:** the engine, the server that leaves and the machine are shared by both. A receiving server on a machine of its own is below.
 - **It is not a fixed pause between two starts.** With 400 actors the mean went down to 7.7 ms, and in that run half of the starts came within 0.1 ms of the one before. The runs with 400 differ too much among themselves to compare one server with two.
 - Every call ended once: 1,500 of 1,500 with one server, 1,500 of 1,500 with two.
+
+**One of the two on another machine.** Commit bb43c74, engine 3.1.4, 100 actors, `run.py give-100-to1-0`, `give-100-to2-0`, `give-100-far`, one run each within three minutes. The engine, the server that leaves and the caller stayed on the Mac (load 20 falling to 7). The far server ran on a Linux server and reached the engine through an SSH tunnel; the time of a round trip was not measured.
+
+| Time between one start and the next | Mean | Middle | Started by each |
+|---|---|---|---|
+| One server takes them, on the Mac | 19.9 ms | 11.1 ms | 100 |
+| Two, both on the Mac | 21.4 ms | 9.8 ms | 51 and 49 |
+| Two, one on the Mac and one on Linux | 23.8 ms | 14.7 ms | 36 on the Mac, 64 on Linux |
+
+- **A receiver on a machine of its own does not make it faster either.** So the machine of the receiving server does not set the pace, as far as one run can say.
+- The engine and the server that leaves still shared the Mac. Which of the two sets the pace stays open.
+- Every call ended once: 300 of 300.
 
 ## 19. Planned calls from the save to their run: a first try
 
@@ -670,6 +682,8 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
 
   `safe-watcher-late` lets a call be saved before its actor is registered with the watcher, and kills the server at the first confirmed save. That was a race: in the second run the actors whose calls were saved had been registered 0.1 s earlier, so nothing was stranded. The server was dead before any call ended, so the ending could not matter. The registration now comes 3 s late on purpose, and with that the stranded call is found with both endings (26 December, 4ebd52d, on Linux behind the process wall).
 
+**Again on the final commit 4f596f3** of the branch, which has the scheduled calls of bb43c74 in it and 0 as the default: `lab/ending.sh 4f596f3`, `run.py 'ending-*'`, 25 December, Linux, ARM64, **behind the process wall, a test wall**. **78 of 78 runs pass** (37 as before, 37 shorter, 4 shorter with frames), and both planted faults are found. These calls make no plans: a plan made in the last write is not among them.
+
 ### Is it faster?
 
 `lab/commits.py --only ending --rounds 4 --variants default,inflight-1`: a call of three rounds of "write, wait 1 ms", without a number, on the server without the lab in it. The four combinations took turns within two minutes. A Mac with other work (load 28 at the start), so only the comparison counts.
@@ -786,6 +800,68 @@ Both attempts had the same number and the same content in 12 of 12 runs. In the 
 
 In 10 of 10 runs the three calls ended once, the callers got their three answers and the counter was 3. **Control:** `effects-off`, without the setting, is found: its events have no number.
 
+## 26. Too much computing, damaged rows, elapsed time, the end of the 7 days
+
+Four promises of `docs/contract.md` that only the stand-in had shown (P8, P14, P11, P6). `main` **14eecd7**, engine 3.1.4 with `node_lost_threshold` 7 s, Linux, ARM64, **the process wall (a test wall)**, 25 December. Servers and program: `lab/promises.sh 14eecd7`. After the first faults of the lab were corrected, every run was as expected:
+
+| | `run.py` | Runs that must pass | Planted faults, all found |
+|---|---|---|---|
+| P8 | `cpu-*`, one at a time | 6 of 6 | 2 |
+| P14 | `damaged-*` | 6 of 6 | 2 |
+| P11 | `elapsed-*` | 12 of 12 | 2 |
+| P6 | `week-*` | 6 of 6 | 1 |
+
+### Too much computing (P8)
+
+A call writes a line and then computes without end, three runs with a number and three without. Meanwhile one caller asks the same actor again and again, and another one a second actor of the same server.
+
+- **The call ended after 1.35 to 1.38 s** as the recorded failure `user.actor_crashed`, "the call used up its computing time". Its caller heard that, and its line stayed.
+- **The neighbours answered all the while:** 35 or 36 times each, the middle answer after 7 to 9 ms, the slowest after 19 ms.
+- The server was killed afterwards. The next one had the same record, and gave the same failure for the same number.
+- **Planted:** a limit of 60 s (no end within 12 s), and turns of 1 s in place of the short ones (the neighbours waited up to 2 s).
+- **Where processors are short, neighbours do wait.** With all eight of these runs side by side on one and a half processors, neighbours took up to 3 s. Those runs do not count above.
+
+### Damaged rows (P14)
+
+In each actor two calls wait, one with a number and one without. One of them is changed in the database while its server lives; then the server is killed. In all, 42 damaged calls beside 42 good ones.
+
+| What was done to the saved call | Without `FROZEN_KEY` | With a key |
+|---|---|---|
+| one bit of one byte changed | ends as a recorded failure, 6 of 6 | the same, 6 of 6 |
+| cut in half | the same, 6 of 6 | with a number: the same, 3 of 3. **Without one: refused and named in the log, but it stays open,** 3 of 3 |
+| one bit of its sum or seal changed | the same, 6 of 6 | the same, 6 of 6 |
+| a seal of a key that is not here | – | stays, named in the log, 6 of 6; that is the rule of section 24 |
+
+- **None of the 42 ran on.** The record is `call.damaged` with a number and `wall.damaged` without one.
+- **No harm to others:** all 42 good calls ended once, every actor took a new call, and the server stayed up.
+- **What stays is not lost:** with their own bytes put back, all 9 such calls went on and ended once.
+- **A gap between the text and the code:** `docs/contract.md` says that a damaged call ends as a recorded failure. A sealed row without a number that is cut short does not. What then stands at its end names no key that the server has, so `runner/row.c` takes it for a row of another key. Nothing wrong runs, but nobody ends that call either.
+- **Planted:** a server that believes every sum and seal runs damaged calls on, with and without a key.
+
+### Elapsed time (P11)
+
+Two calls, with and without a number, read their own clock and the time of day around eight waits of 1.5 s. Their server is killed, and later the next one too.
+
+- **It never went back,** with the second server's clock right, 5 s behind and 5 s ahead, three runs each.
+- **A waiting call cannot see the time of day go back:** it goes on only when the new server's clock is past its time. So in `elapsed-back-*` the second server, 45 s ahead, was killed right after a write between two waits. Then the time of day went back by 27 s in 3 of 3 runs, and the call's own clock stood still for that step (0.0 s) and went on from there.
+- So it never goes back, but it can be short by what the clocks differ, as the contract says.
+- **Planted:** a clock that starts again on each server, and one that follows the time of day back.
+
+### The end of the 7 days (P6)
+
+**The clock of the servers was set ahead; no days passed.** A call that succeeded and one that failed, both with a number; then the server is killed, and two more follow, one after the other, with a clock 6 or 8 days ahead. Each is asked for the first number three times and for the second once.
+
+- **6 days ahead,** 3 runs: every time the kept answer, and the kept failure.
+- **8 days ahead,** 3 runs: every time `gone`, 24 of 24. Nothing ran again, and a new number ran.
+- The rows are kept without their answers, so the number stays known.
+- **Planted:** a server that deletes the row after 7 days. The old number ran again, which was found.
+
+### What was wrong with the lab first
+
+- The lab gives every server a key by itself, so the first runs "without a key" had one.
+- The lab's way to read the database cuts long values. Damaged bytes made from such a piece were no test.
+- A caller who hears "unknown" for a call that stays was taken for one who had heard an end.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21, 23, 24 and 25 also on one Linux server). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 26 also on one Linux server). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
