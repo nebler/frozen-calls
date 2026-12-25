@@ -200,13 +200,27 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 `sim/leaving_full.py`, simulator 8. A machine with a hypervisor gets 30 s of notice while many calls saved as memory are open on it, one in each actor. Each is due at some moment of the next ten minutes. A new machine is ordered at once and joins after 30 s. "Full": two others exist, and for about five minutes calls that compute hold all 64 places of each. **Assumed:** an actor's start takes 120 ms (81 to 151 ms were measured on the real engine for a sleeping one), 64 at once on a machine. Not in the table: the processor time and messages for giving back an actor on the real engine, which nobody has measured. So "empty after" is a lower limit, and at 100,000 actors it is the number to measure first.
 
-TABLE
+Each cell: when the last actor was started elsewhere; how late the latest due call was. One seed. Runs with 100,000 calls keep no history, so the checker did not judge them; their calls were counted, and all ended.
+
+| Memory images, if not said otherwise | 1,000 calls | 10,000 | 100,000 |
+|---|---|---|---|
+| Two others have room | 1 s; 1.1 s | 10 s; 4.3 s | 94 s; **89 s** |
+| Two others have room, put to sleep first | when due; 1.1 s | when due; 1.1 s | when due; 1.3 s |
+| The others are full, no new machine | 1 s; 302 s | 10 s; 302 s | 94 s; 306 s |
+| The others are full, a new one comes | 1 s; **302 s** | 10 s; **302 s** | not run |
+| The same, the scheduler knows who is full | 33 s; 27 s | 50 s; 42 s | 219 s; 213 s |
+| The same, and put to sleep first | when due; 26 s | when due; 27 s | when due; **34 s** |
+| It was the only one, a new one comes | 33 s; 27 s | 50 s; 44 s | 219 s; 212 s |
+| The same, put to sleep first | when due; 26 s | when due; 27 s | when due; 34 s |
+| Frames, 16 others without a hypervisor | 1 s; 1.1 s | 2 s; 1.1 s | 12 s; 6.9 s |
+
+**Empty after** 0.1 s in every run without sleeping first, and 2 s with it, whatever the number of calls. A second of each lateness comes from the scheduler here, which looks once a second.
 
 - **Where do they go when the others are full? Into their rows, where they are already.** Nothing is lost and nothing has to be moved: the calls stay saved, the alarm stays, and a call that is not due needs no machine. In no run was a call missing, and up to 10,000 calls the checker judged every run (A21 and A15 to A17 included; A1 is replaced by "never ended").
 - **What the machine itself has to do** does not grow with the calls: at most 64 compute. Each has until its next save, or until it is cut back to its last one. That is at most 64 times 7 KB, less than half a megabyte.
 - **What is read elsewhere** is small: 700 MB of memory images for 100,000 calls, 40 MB of frames at most. At 1 Gbit/s that is 5.6 s and 0.3 s (calculated). The starts take far longer.
 - **Without knowing who is full**, the scheduler sends actors to full machines, also while the new one has free places. There they wait behind the work of these, up to five minutes here. If it knows, nobody waits longer than until the new machine is there and has started them.
-- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back before the machine is emptied. Then nobody starts it before it is due. It costs 2 s of the notice here. With 1,000 calls it changes nothing. With many it keeps the calls that are due from queueing behind actors that have nothing to do yet. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
+- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back before the machine is emptied. Then nobody starts it before it is due. It costs 2 s of the notice here. With 1,000 calls it changes nothing. With 100,000 the latest call is 1.3 s late instead of 89 s, because due calls no longer queue behind actors that have nothing to do yet. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
 - **Frames** go to any machine, so sixteen others share the starts.
 
 What the scheduler has to know (for A21 and for this):
