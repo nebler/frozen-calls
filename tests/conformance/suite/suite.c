@@ -576,7 +576,15 @@ static void the_answer_comes_when_it_is_asked_for(void) {
     NEED(answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // it asked something else first
     NEED(late(&c, 2, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
     NEED(late(&c, 5, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
-    traps(G_LATE, 0, WHY_UNKNOWN_DOOR), traps(G_LATE, 2, WHY_UNKNOWN_DOOR); // a call from its start has no such doors
+    // Why it cannot go on: 1 says that the record is another program's, and only 1.
+    NEED(late(&c, 7, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_OTHER); wall_drop(&c);
+    NEED(late(&c, 8, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
+    enum wall_result r9 = late(&c, 9, &five, 8, 0, 2000000);
+    NEED(r9 == WALL_TURN_OVER);
+    while (r9 == WALL_TURN_OVER) r9 = wall_run(w, &c, 0, 0, 2000000);
+    NEED(r9 == WALL_TRAPPED && wall_why(c) == WHY_FRAME_OTHER); wall_drop(&c);
+    NEED(late(&c, 10, &five, 8, 0, 0) == WALL_ASKS && answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_UNKNOWN_DOOR); wall_drop(&c); // too late to refuse
+    traps(G_LATE, 0, WHY_UNKNOWN_DOOR), traps(G_LATE, 2, WHY_UNKNOWN_DOOR), traps(G_LATE, 7, WHY_UNKNOWN_DOOR); // a call from its start has no such doors
     int turns = 0;
     enum wall_result r = late(&c, 3, &five, 8, 0, 2000000);
     for (; r == WALL_TURN_OVER; turns++) r = wall_run(w, &c, 0, 0, 2000000);
