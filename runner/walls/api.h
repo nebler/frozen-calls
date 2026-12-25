@@ -75,7 +75,7 @@ void wall_close(struct wall *);
 const void *wall_record(const struct wall_call *, size_t *n); // of a call that asks; 0 = it offered none
 // Starts a fresh guest that goes on from a record. `input` is what tells it so, with the record in it; `answer` is the answer
 // to the request of that record. The last 8 bytes of `input` name that request (runner/kernel.c puts them behind every
-// record). The guest gets the answer when it gives the same name, before it asks for anything else. cpu_ns: the computing time the call has used so far.
+// record). The guest gets the answer when it gives the same name in the box's length, before it asks for anything else. cpu_ns: the computing time the call has used so far.
 // *call must be null. Input and answer are each at most WALL_BOX bytes: a record that leaves no room in the input for the rest
 // cannot be continued this way, so do not throw the memory away for it.
 enum wall_result wall_continue(struct wall *, struct wall_call **call, const void *input, size_t n, const void *answer, size_t answer_n, uint64_t cpu_ns, uint64_t turn_ns);

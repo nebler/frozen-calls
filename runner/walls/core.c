@@ -11,7 +11,7 @@
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "saved calls are copied as little-endian words"
 #endif
-enum { BOX_ALL = 65536, STEP = 16, NAME = 8 }; // NAME: bytes at the end of a record that name its request
+enum { BOX_ALL = 65536, STEP = 16 };
 struct box {
     uint64_t len, trap, used, pad[5];
     char text[WALL_BOX];
@@ -45,7 +45,7 @@ struct wall_call {
     size_t record_n;
     char *late; // the answer that a guest which goes on from a record has not taken yet
     size_t late_n;
-    char name[NAME]; // of the request whose answer it is
+    uint64_t name; // of the request whose answer it is: the last 8 bytes of the record
     int from_record; // 1: goes on from a record; 2: and has asked for something since, so it cannot refuse the record any more
 };
 struct wall *wall_open(const char *file, struct wall_limits lim, char err[256]) {
@@ -149,12 +149,12 @@ enum wall_result wall_continue(struct wall *w, struct wall_call **pc, const void
     if (w->broken) return WALL_HOST_ERROR;
     if (*pc) return WALL_MISUSE;
     if (n > WALL_BOX || answer_n > WALL_BOX) return WALL_TOO_LARGE;
-    if (n < NAME) return WALL_MISUSE;
+    if (n < 8) return WALL_MISUSE;
     struct wall_call *c = calloc(1, sizeof *c);
     if (!c || !(c->late = malloc(answer_n + 1))) return free(c), WALL_HOST_ERROR;
     if (answer_n) memcpy(c->late, answer, answer_n);
     c->late_n = answer_n;
-    memcpy(c->name, (const char *)text + n - NAME, NAME);
+    memcpy(&c->name, (const char *)text + n - 8, 8);
     c->from_record = 1;
     c->cpu = cpu;
     enum wall_result r = run(w, &c, text, n, turn_ns);
@@ -206,14 +206,14 @@ static enum wall_result run(struct wall *w, struct wall_call **pc, const void *t
             }
         } else if (e == 5 && c->from_record) {
             // The answer belongs to one request, and the guest has to say which one it thinks that is.
-            bad = took || !c->late || b->len != NAME || memcmp(b->text, c->name, NAME);
+            bad = took || !c->late || b->len != c->name;
             if (bad) break;
             memcpy(b->text, c->late, b->len = c->late_n);
             took = 1;
             continue;
         }
         // It asks for something else first, or ends without the answer: it does not go on from where its record stands.
-        bad = (e == 2 || e == 3) && c->late && !took;
+        bad = (e == 2 || (e == 3 && !b->trap)) && c->late && !took;
         break;
     }
     used += now;

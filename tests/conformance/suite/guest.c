@@ -8,6 +8,7 @@ extern char __rw[], __ram_end[], __stack_low[], __stack_top[], _start[];
 u wall_door(const char *, u);
 void wall_take(char *, u);
 void *malloc(u);
+void wall_frame(const void *, u), wall_again(void);
 void _exit(int);
 int raise(int);
 u regs_turn(u rounds), regs_ask(void);
@@ -60,10 +61,9 @@ static void offer_for(const void *p, u n, u request) {
     for (u i = 0; i < 8; i++) all[n + i] = ((char *)&v)[i];
     offer(all, n + 8);
 }
-static u late(u name, u size) {
+static u late(u name) { // the name goes where the length of a text would be, as runner/kernel.c does it
     u v = 0;
-    for (u i = 0; i < 8; i++) mail.box[i] = ((char *)&name)[i];
-    mail.len = size;
+    mail.len = name;
     __asm__ volatile("hvc #5" ::: "memory");
     for (u i = 0; i < 8 && i < mail.len; i++) ((char *)&v)[i] = mail.box[i];
     return v;
@@ -76,9 +76,23 @@ static u split(struct split *s, u size, u answer) { // `answer`: to the request 
         if (s->i % 3 != 2) offer_for(s, size, s->sum * 31 + s->i); // at every third request it has none to offer
     }
 }
+// The same through runner/kernel.c, which names the requests itself: three questions, each with a record.
+static u by_kernel(u *at, int resumed) { // at: how many answers there were, their sum
+    for (; at[0] < 3; at[0]++, resumed = 0) {
+        resumed ? wall_again() : wall_frame(at, 16);
+        at[1] += ask(at[1] * 31 + at[0]);
+    }
+    return at[1];
+}
 #define DOOR(n) __asm__ volatile("hvc #" #n ::: "memory")
 u cell_call(const char *in, u n, char *out, u cap) {
     u r = 0, arg = n >= 16 ? *(const u *)(in + 8) : 0;
+    if (n == 24 && *(const u *)in == 6) { // go on from a record, as runner/wall.c says it
+        static u at[2];
+        at[0] = arg, at[1] = *(const u *)(in + 16);
+        *(u *)out = by_kernel(at, 1);
+        return 8;
+    }
     switch (n ? *in : 0) {
     case G_ECHO:
         for (u i = 0; i < n; i++) out[i] = in[i];
@@ -116,7 +130,7 @@ u cell_call(const char *in, u n, char *out, u cap) {
         struct split *s = malloc(n -= 8);
         for (u i = 0; i < n; i++) ((char *)s)[i] = in[i];
         if (s->note != 0xfeed) mail.len = 0, ({ DOOR(6); });
-        r = split(s, n, late(name(s->sum * 31 + s->i), 8));
+        r = split(s, n, late(name(s->sum * 31 + s->i)));
         break;
     }
     case G_OFFERS: { // odd uses of the door for records
@@ -135,27 +149,33 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (arg == 7) offer(v, 16), offer(v, ~0ul);
         break;
     }
+    case G_BY_KERNEL: {
+        static u at[2];
+        r = by_kernel(at, 0);
+        break;
+    }
     case G_LATE: { // a guest that was started to go on
         u it = n >= 24 ? *(const u *)(in + 16) : 0; // the name of its request
-        if (arg == 0) r = late(it, 8), r += late(it, 8);
-        if (arg == 1) r = ask(9), r += late(it, 8);
-        if (arg == 11) r = late(it, 8), ask(9), mail.len = 1, ({ DOOR(6); }); // it has gone on already
-        if (arg == 12) r = late(it ^ 1, 8);        // another request
-        if (arg == 13) r = late(it, 0);            // none
-        if (arg == 14) r = late(it, 16);           // not only a name
+        if (arg == 0) r = late(it), r += late(it);
+        if (arg == 1) r = ask(9), r += late(it);
+        if (arg == 11) r = late(it), ask(9), mail.len = 1, ({ DOOR(6); }); // it has gone on already
+        if (arg == 12) r = late(it ^ 1);           // another request
+        if (arg == 13) r = late(0);               // none
+        if (arg == 14) ((u *)mail.box)[0] = it, r = late(8); // the name at the wrong place
         if (arg == 15) r = 7;                      // it ends without the answer
         if (arg == 16) regs_turn(30000000), r = ask(9); // the same as 1, in another turn
-        if (arg == 17) r = late(it ^ 1ul << 63, 8);
-        if (arg == 18) r = late(it, 8), r += ask(9); // as it should be: the answer, then a request
+        if (arg == 17) r = late(it ^ 1ul << 63);
+        if (arg == 19) trap = 42;                  // it fails by itself before it has the answer: that is the reason to tell
+        if (arg == 18) r = late(it), r += ask(9); // as it should be: the answer, then a request
         if (arg == 2) mail.len = 0, ({ DOOR(6); });
         if (arg == 7) mail.len = 1, ({ DOOR(6); }); // the record is another program's
         if (arg == 8) mail.len = 2, ({ DOOR(6); }); // a reason that does not exist
         if (arg == 9) regs_turn(30000000), mail.len = 1, ({ DOOR(6); });
-        if (arg == 3) regs_turn(30000000), r = late(it, 8);
-        if (arg == 4) late(it, 8), r = hash(mail.box, mail.len);
-        if (arg == 6) r = late(it, 8), regs_turn(30000000), r += late(it, 8);
+        if (arg == 3) regs_turn(30000000), r = late(it);
+        if (arg == 4) late(it), r = hash(mail.box, mail.len);
+        if (arg == 6) r = late(it), regs_turn(30000000), r += late(it);
         if (arg == 5) {
-            r = late(it, 8);
+            r = late(it);
             mail.len = 0;
             DOOR(6);
         }
