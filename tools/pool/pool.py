@@ -276,8 +276,10 @@ async def scenario(r, undisturbed):
     if r.name == "calm": b = await r.start(r.y)
     # When X leaves, half of the orders wait longer than it may stay: those have to move. X may finish the others itself.
     wait = {k: r.t.stop * 1000 + 6000 if r.name == "leave" and k in ("a0", "a1") else WAIT for k in keys}
+    # These need calls that still wait when the second server has come, and that can take 9 s.
+    if r.name in ("wait", "pause", "there-and-back"): wait = {k: 15000 for k in keys}
     jobs = [asyncio.create_task(r.call(k, kinds[k], wait=wait[k])) for k in keys]
-    waits = lambda s, again="": all(r.seen("waiting", f"order-{k}{again}", s) for k in orders)
+    waits = lambda s=None, again="": all(r.seen("waiting", f"order-{k}{again}", s) for k in orders)
     if r.name != "calm": expect += ["a call continued by another life"]
     if r.name == "commit":
         await r.until("X stopped itself", lambda: a in r.t.gone, 90); r.write("stop", server=a)
@@ -300,7 +302,8 @@ async def scenario(r, undisturbed):
             # Another round of calls to the same actors: saved on Y, continued by a new server on X.
             await r.quiet(); await r.start(r.x)
             jobs += [asyncio.create_task(r.call(k, "order", "-again")) for k in orders]
-            await r.until("the second calls wait on Y", lambda: waits(b, "-again"), 90)
+            # The engine may start an actor that slept on the new server. Then its call stays there and only the others move.
+            await r.until("the second calls wait", lambda: waits(again="-again"), 90)
             r.do("stop", b)
     await r.quiet()
     if "pause" in r.name: r.do("heal", a); await asyncio.sleep(8)  # what X still tries must change nothing
