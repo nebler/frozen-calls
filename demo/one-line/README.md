@@ -67,3 +67,5 @@ FAR=A TOLD=settings ./proof one-line card.png --from B --to A --against "$contro
 With `FAR`, `--keeper` means `TOLD=on`. The driver chooses the successor. Only the source's parent can report its death, after obtaining the exit code. Losing the connection cannot stand in for that confirmation. A stop with notices enabled needs exactly one successful notice for the source in the history. This mode needs `lab/told.py` on both hosts. It also works locally as `TOLD=on` without `--keeper`. The default `TOLD=settings` uses the same three shorter engine intervals (200, 100 and 100 ms) without sending a notice. `TOLD=off` omits those overrides.
 
 For a single-host transport check use `python3 -m unittest test_far test_line` and `python3 loopback.py card.png` after building. This checks both placements through the real agent on loopback. It cannot measure a network outage or a machine losing power.
+
+The loopback check defaults to `LINE_PORT=27910 FAR_PORT=27919`. The page unit test uses `LINE_PORT + 4` (default 27874). Set both variables explicitly on hosts with a restricted port range.

@@ -13,7 +13,8 @@ BUILD=ROOT/'build/line'
 
 
 def trial(image,far,control=None):
-    env=dict(os.environ,LINE_PORT='27910',FAR_PORT='27919',
+    env=dict(os.environ,LINE_PORT=os.getenv('LINE_PORT','27910'),
+             FAR_PORT=os.getenv('FAR_PORT','27919'),
              LAB_BIN=str(BUILD/'server'),LAB_IMAGE=str(BUILD/'line.elf'))
     env.pop('FAR',None)
     env['TOLD']='on' if far else 'settings'
@@ -24,6 +25,7 @@ def trial(image,far,control=None):
     else:
         args+=['--control']
     with socket.socket() as test:
+        test.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         test.bind(('127.0.0.1',int(env['FAR_PORT'])))
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         agent=None

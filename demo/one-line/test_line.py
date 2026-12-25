@@ -19,12 +19,14 @@ class TestLine(unittest.TestCase):
     def test_page(self):
         import asyncio
         import page
+        import os
+        port=int(os.getenv("LINE_PORT","27870"))+4
         from pathlib import Path
         async def read():
-            server=await page.serve(dict(points=[],phase='A'),27874,Path(__file__).with_name('index.html'))
+            server=await page.serve(dict(points=[],phase='A'),port,Path(__file__).with_name('index.html'))
             async with server:
-                r,w=await asyncio.open_connection('127.0.0.1',27874)
-                w.write(b'GET / HTTP/1.1\r\nHost: 127.0.0.1:27874\r\n\r\n')
+                r,w=await asyncio.open_connection('127.0.0.1',port)
+                w.write(f'GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n'.encode())
                 self.assertIn(b'<title>One line</title>',await r.read())
                 w.close()
                 await w.wait_closed()
