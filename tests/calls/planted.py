@@ -81,8 +81,9 @@ FAULTS = {
     "an input is not measured": ("large", [(C, "if (!fits)", "if (0)")]),
     # rows of a kind that this server does not know
     "a state that is not known counts as open": ("unknown", [(C, 'return "state";', "return 0;")]),
+    "a place that cannot be judged counts as a missing image": ("unknown", [(C, 'strcmp(why, "other_build") ? why : 0', "0")]),
     "a seal of another length counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
-    "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = strcmp(why, "format") ? 0 : "place", built', "built")]),
+    "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
     "a row that is not known is ended": ("unknown", [(C, "    if (e->stays) r.state = OPEN, r.due = 0; // like", "    if (e->stays) r.state = DAMAGED, r.mine = 1; // like")]),
     "who asks for a row that is not known waits": ("unknown", [(C, "    if (e && e->stays) { unknown(w); return; }\n", "")]),
     "a row that is not known is told to one who looks": ("unknown", [(C, "    else if (e.stays) told_stays(&e), unknown(w);\n", '    else if (e.stays) outcome(w, 1, e.out);\n')]),
