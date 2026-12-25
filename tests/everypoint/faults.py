@@ -352,10 +352,10 @@ def nobody_hears_of_an_end_that_is_not_committed(a):
     # The server stops at every moment, also between the commit of the end and the answer. Whoever heard the outcome can
     # rely on it: the end is in the database. And an end that nobody heard is not run again.
     wrong = []
-    for call, image, end in (("order:a", "waiter", "SELECT 1 FROM finished"), ("fail:1", "probe", "SELECT 1 FROM _frozen_failed WHERE code = 'shop.sold_out'")):
+    for call, image, end, joined in (("order:a", "waiter", "SELECT 1 FROM finished", 0), ("order:a", "waiter", "SELECT 1 FROM finished", 1), ("fail:1", "probe", "SELECT 1 FROM _frozen_failed WHERE code = 'shop.sold_out'", 1)):
         kill = between = 0
         while True:
-            kill += 1; a.clean(); code = a.run(call, image=image, KILL=kill, program="everypoint")
+            kill += 1; a.clean(); code = a.run(call, image=image, KILL=kill, program="everypoint", FROZEN_JOIN_END=joined)
             try: open_, ended = len(a.rows("SELECT 1 FROM _frozen")), len(a.rows(end))
             except sqlite3.OperationalError: open_, ended = 1, 0 # stopped before the tables were there
             if a.heard and (open_ or ended != 1): wrong.append(f"{call}, stopped at {kill}: heard {a.heard} with {open_} saved calls and {ended} ends")
@@ -370,8 +370,8 @@ def nobody_hears_of_an_end_that_is_not_committed(a):
 @test
 def nobody_hears_an_answer_before_it_is_recorded(a):
     wrong = []
-    for how in ("refuse", "before", "after"):
-        a.clean(); code = a.run("order:a", FAIL=f"delete:1:{how}:20")
+    for how, joined in ((h, j) for h in ("refuse", "before", "after") for j in (0, 1)):
+        a.clean(); code = a.run("order:a", FAIL=f"delete:1:{how}:20", FROZEN_JOIN_END=joined)
         if code or a.heard != ["error a wall.unknown"]: wrong.append(f"{how}: exit {code}, heard {a.heard}")
     return wrong
 
@@ -462,6 +462,9 @@ def a_joined_end_and_a_failing_storage(a):
         for how in ("before", "after"):
             a.clean(); a.run("rounds:5", image="probe", FAIL=f"commit:{n}:{how}")
             if told(a) != ROUNDS * (n > 1 or how == "after") or (n > 1 or how == "after") != (a.heard == ["ok 5"]): wrong.append(f"commit {n} {how}: heard {a.heard}, wrote {told(a)}")
+    for how in ("before", "after"):  # a call with one write has no row before, so nothing would say whether that commit happened
+        a.clean(); a.run("waits:5", image="probe", FAIL=f"commit:1:{how}"); wrote = told(a)
+        if a.heard != (["ok 5"] if how == "after" else ["error 5 wall.not_saved"]) or wrote != ["after"] * (how == "after"): wrong.append(f"one write, commit {how}: heard {a.heard}, wrote {wrote}")
     return wrong
 
 
@@ -473,7 +476,7 @@ def a_joined_end_keeps_its_time(a):
         a.clean(); a.run("rounds:30", image="probe", FROZEN_JOIN_END=joined); at = next(int(l.split()[1]) for l in a.log if l.startswith("heard_at"))
         if not 90 <= at < 100: wrong.append(f"joined {joined}: three waits of 30 ms, and the answer comes after {at}")
         a.clean(); a.run("timed:30", image="probe", FROZEN_JOIN_END=joined); size = os.path.getsize(a.folder + "/log.0")
-        if size >= 24 - 8: wrong.append(f"joined {joined}: the program saw a wait of 30 ms end early")
+        if size: wrong.append(f"joined {joined}: the program saw a wait of 30 ms end early")
     return wrong
 
 
