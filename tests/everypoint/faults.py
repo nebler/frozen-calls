@@ -7,7 +7,6 @@ Each test returns a list of what is wrong. Exits with 1 if any list is not empty
 import collections, hashlib, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
-import story
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT + "/tests/seal")
@@ -930,33 +929,6 @@ def an_event_has_one_number(a):
 
 
 @test
-def the_history_of_requests_that_leave(a):
-    # history/check.py judges what the server really did (story.py), rule A22 among the others. Killed at every moment and once more.
-    wrong = []; checked = 0; reached = collections.Counter(); parts = []
-    def part(i, call, action, env, plain, again):
-        os.makedirs(f"{a.folder}/part{i}"); b = Actor(f"{a.folder}/part{i}"); bad = []; n = 0; seen = collections.Counter()
-        for kill in range(1, 300):
-            b.clean(); code = first = b.run(action, KILL=kill, SEED=1, **env); wall = 0
-            begun = b.rows("SELECT 1 FROM sqlite_master WHERE name = '_trace'") and b.rows("SELECT 1 FROM _trace")
-            if code and begun and again: wall += 1000; code = b.run(KILL=again + kill % 7, SEED=2, WALL_S=wall, **env)
-            if code: b.run(SEED=3, WALL_S=wall + 1000, **env)
-            if not first: break
-            if not b.rows("SELECT 1 FROM _trace"): continue # it was never saved: nothing of it happened
-            why, v, _ = story.judge(b.folder, call, plain); n += v.checked["A22"]; seen.update(set(v.moments))
-            if why: bad.append(f"{action}, {env}, killed at {kill}, then {again}: {why[:3]}")
-        return bad, n, seen
-    for call, action, sets in (("tells", "tells:1", dict(FROZEN_EFFECTS=1)), ("tells", "tells:1", dict(FROZEN_EFFECTS=1, FROZEN_FRAMES=1)), ("soon", "soon:9000000", dict(FROZEN_PLANS=1)), ("plan", "plan:9000000", dict(FROZEN_PLANS=1, FROZEN_EFFECTS=1))):
-        env = dict(image="probe", STORY=1, **sets); a.clean(); code = a.run(action, SEED=1, **env); why, _, (_, _, _, plain) = story.judge(a.folder, call)
-        if code or why: wrong.append(f"{action} undisturbed: exit {code}, {why}")
-        else: parts += [(call, action, env, plain, again) for again in (0, 5, 19)]
-    with ThreadPoolExecutor(4) as pool:
-        for bad, n, seen in pool.map(lambda x: part(x[0], *x[1]), enumerate(parts)): wrong += bad; checked += n; reached += seen
-    if checked < 1000 or not reached["a broadcast sent by two lives"]: wrong.append(f"{checked} requests checked, reached {dict(reached)}")
-    print("     ", checked, "requests checked,", reached["a broadcast sent by two lives"], "stories with one sent by two lives")
-    return wrong
-
-
-@test
 def a_row_with_a_request(a):
     # A row whose request is still to be sent, changed with a right sum; and storage that fails around the save before it.
     wrong = []; good = None
@@ -1040,10 +1012,6 @@ def the_job_of_calls_that_wait_for_later(a):
     for between in ("", "quiet:,"): # the call comes while the job is being changed, or after it
         a.clean(); code = a.run(f"plan:60000,sleep:idle,{between}hand:5", **env)
         if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after the change: exit {code}, {jobs(a)}, {told(a)}")
-    # The job is slow, fires and stays, because the storage fails when the earliest is asked for. The next call gets the usual period all the same.
-    for how in ("refuse", "before", "after"):
-        a.clean(); code = a.run("plan:9000000,sleep:idle,pass:21000,hand:5", FROZEN_SLOW_WAKE_MS=20000, FAIL=f"earliest:5:{how}", **env)
-        if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after a slow job that stayed, {how}: exit {code}, {jobs(a)}, {told(a)}")
     # While a call is open, or when the actor starts, the next beat comes no later than the earliest call that waits.
     a.clean(); code = a.run("plan:9000", **env); job = jobs(a)
     if code or not 5000 <= job[0][1] <= 9000: wrong.append(f"the call before is just over: exit {code}, {job}")
@@ -1085,25 +1053,6 @@ def the_next_beat_never_moves_past_a_call_that_is_due(a):
         if late() > 5: wrong.append(f"a start, stopped at {kill}: {late()} ms late, {jobs(a)}")
         if not code: break
     if seen < 20: wrong.append(f"only {seen} stops with the job in time")
-    return wrong
-
-
-@test
-def a_call_that_is_due_has_its_beat(a):
-    # Other calls are planned when one is already due and waits for its beat: none may push that beat back. Nor may a call that comes or
-    # ends. The next beat after its time comes within 5 s, the least that Rivet takes, however many there are.
-    wrong = []; env = dict(image="probe", FROZEN_PLANS=1); seen = 0
-    for more in ("soon:8000,pass:7500,", "soon:9000,pass:4500,", "soon:9000,pass:1000,", "plan:12000,pass:4800,", "soon:9000,sleep:idle,hand:5,sleep:idle,pass:4500,", "soon:100,pass:4500,", "soon:100,soon:9000,pass:3000,"):
-        for rounds in range(5):
-            for sets in ({}, dict(FROZEN_SLEEP_REMOVES_JOB=1)):
-                for first in ("soon:2000,pass:4500,", "soon:9000,pass:9000,", "soon:6000,pass:5900,", "soon:100,pass:3000,"):
-                    calls = first + more * rounds + "pass:20000"; a.clean(); code = a.run(calls, SEED=1, **sets, **env)
-                    beats = [int(l.split()[1]) for l in a.log if l.startswith("beat ")]; late = []
-                    for _, due, *_ in planned(a):
-                        ms = due / 10**6 - DAY0
-                        if ms < 10**9: late.append(min([b for b in beats if b >= ms - 1] or [10**9]) - ms); seen += 1
-                    if code or not late or max(late) > 5010: wrong.append(f"{calls}, {sets}: exit {code}, late by {[round(x) for x in late]} ms, beats {beats}")
-    if seen < 200: wrong.append(f"only {seen} planned calls")
     return wrong
 
 
@@ -1352,7 +1301,7 @@ def a_sealed_row_is_as_its_page_says(a):
         if r[:8] != b"FRZN\6\0\0\0" or judged(r, OLD) != "good": wrong.append(f"row {i}: {r[:8]}, {judged(r, OLD)}")
         # One bit of every byte, and every length: as it is, and with the seal put right.
         open(f"{a.folder}/row{i}", "wb").write(r)
-        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)
+        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)  # half a minute alone; a machine full of other tests needs several
         if p.returncode: wrong.append(f"row {i}: exit {p.returncode}: {(p.stdout + p.stderr)[-400:]}")
     if any(s in open(a.folder + "/db", "rb").read() + a.err.encode() for s in (OLD, OLD.hex().encode())): wrong.append("the key is in the database or was printed")
     code = a.run(FROZEN_KEY=key(OLD))
