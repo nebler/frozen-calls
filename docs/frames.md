@@ -63,11 +63,11 @@ The table `_frozen` and its columns stay. The head of 104 bytes stays; it names 
 
 | Saves of the test call | Memory | Frame |
 |---|---:|---:|
-| Two writes in split code, each with an answer of 49 bytes | 1,165 and 1,237 | 225 each |
-| Two waits in split code | 1,200 each | 176 each |
-| Together | 4,802 | 802 |
-| One write in code that is not split, saved as memory in both | 1,237 | 1,081 |
-| The whole call | 6,039 | 1,883 |
+| Two writes in split code, each with an answer of 49 bytes | 1,225 and 1,297 | 233 each |
+| Two waits in split code | 1,260 each | 184 each |
+| Together | 5,042 | 834 |
+| One write in code that is not split, saved as memory in both | 1,285 | 1,141 |
+| The whole call | 6,327 | 1,975 |
 
 A frame row is the head (104), the record (32 + 24), the number of its request (8), the answer, its length and the sum (16). The test actor is small and has no Blood runtime; saved calls of the Blood test actor hold 5,652 to 6,601 bytes, which is another program and no comparison.
 
