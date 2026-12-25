@@ -24,6 +24,7 @@ struct actor {
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
     int plans;                 // a call that waits for its time has been seen here
+    int beats;                 // how many of `calls` are none, but only ask when the job has to fire next
     int alarm_stored;          // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
     int up;                    // it has started: its saved calls are known
     int waiting, room;         // how many saved calls are in `left`, and how many fit

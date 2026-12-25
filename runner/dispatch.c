@@ -405,14 +405,18 @@ static void beat(struct actor *a) {
         return;
     struct call *k = newcall(a, 0);
     k->beat = 1;
+    a->beats++;
     k->at = AT_EARLIEST;
     if (store_send(k, AT_EARLIEST) == EV_DONE)
         k->sent = 1;
-    else
+    else {
+        a->beats--;
         drop(k);
+    }
 }
 static void beat_at(struct call *k, const rk_completion *c) {
     struct actor *a = k->a;
+    a->beats--;
     if (!c->status && plan_earliest_is(k, c) == EV_DONE) {
         a->plans = 1;
         u ms = plan_period(k->due, wallclock(), set.wake_ms);
@@ -613,8 +617,8 @@ static void completed(struct call *k, const rk_completion *c) {
 // `fired`: the job is there even if this server did not make it. A row of the table of calls can need it without a call
 // here.
 static void no_wake_up(struct actor *a, u reply, int fired) {
-    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING || (a->wake_up != THERE && !fired) ||
-        calls_open(a)) {
+    if (a->calls > a->beats || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING ||
+        (a->wake_up != THERE && !fired) || calls_open(a)) {
         if (reply)
             rk_reply_unit(rt, reply, 0);
         return;
