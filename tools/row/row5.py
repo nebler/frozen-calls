@@ -25,7 +25,7 @@ def judge(b, space, actor, build, number, due, words, most_cpu):
     if b[40:48] != build: return "other_build"
     num, when, answered, cpu, clock, clock_at, n = unpack_from("<7Q", b, 48)
     if (num, when) != (number, due): return "number"
-    if answered > 1: return "stage"
+    if answered > 1: return "other_stage"
     if cpu > most_cpu: return "cpu"
     if clock >= 1 << 63 or clock_at >= 1 << 63: return "clock"
     if n * 12 > len(b) - 112: return "changes"
