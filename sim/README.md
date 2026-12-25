@@ -8,6 +8,7 @@ sim/run.py leaving --first 17 --seeds 1 --keep out     # one story, with its fil
 sim/measure.py --seeds 3                               # machines taken away at a steady rate
 sim/test_payload.py && sim/test_remote.py              # the payload does not matter; the interface over a pipe
 sim/leaving_full.py --calls 1000                       # a machine leaves whose calls only some others can continue
+sim/test_plan.py                                       # when the repeating job of an actor has to fire (plan.py)
 sim/wake.py --seeds 16                                 # ways to close the gap in the wake-up
 planted/gate.py --models                               # every planted mistake must be found
 ./check.sh                                             # all of this and the models, in short form; --full for the night
@@ -32,6 +33,7 @@ planted/gate.py --models                               # every planted mistake m
 | `takeovers` | Five images within 20 s. Most say how they take over the saved frames of the last one, some of all before; their function refuses one frame in five and is sometimes slow. Calls ask other actors and wait meanwhile. Tables change, old images are retired or, in every third story, some are deleted by force |
 | `forged` | A stranger forges, changes and repeats the messages between actors, about 30 a second, and takes the numbers of requests. Meanwhile the servers get a new key in three steps. In every other story the first two overtake each other and old servers are started again. Afterwards the stranger has the old key |
 | `outward` | Calls broadcast to clients that come and go, ask services outside, and schedule other calls (A22). One service and half of the clients drop a number that they know. Servers often stop within 8 ms of sending or scheduling; some scheduled calls are cancelled just when they are due |
+| `planned` | The same stories as `outward` on a server like the one in `calls/`: it keeps scheduled calls to itself until they are due and sends from the saved row ([INTERFACE.md](INTERFACE.md), "A server that works from the rows") |
 | `waking` | The placement service hears of a confirmed wake-up up to 0.1 s later. Servers die just after the first save of a call, some together with the watcher's server. Nobody asks twice. The three ways that are proved in `model/wake` take turns |
 
 Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.
@@ -208,7 +210,10 @@ Each cell: when the last actor was started elsewhere; how late the latest due ca
 | Two others have room, put to sleep first | when due; 1.1 s | when due; 1.1 s | when due; 1.3 s |
 | The others are full, no new machine | 1 s; 302 s | 10 s; 302 s | 94 s; 306 s |
 | The others are full, a new one comes | 1 s; **302 s** | 10 s; **302 s** | not run |
-| The same, the scheduler knows who is full | 33 s; 27 s | 50 s; 42 s | 219 s; 213 s |
+| The same, chosen as Rivet does: of two at random, the one with fewer actors | 1 s; **302 s** | RIVET10 | not run |
+| The same, and a full machine gives the actor back for 5 s | 86 s; 59 s | GIVE10 | not run |
+| The same, and put to sleep first | when due; 52 s | GIVES10 | not run |
+| A new one comes, the scheduler knows who is full | 33 s; 27 s | 50 s; 42 s | 219 s; 213 s |
 | The same, and put to sleep first | when due; 26 s | when due; 27 s | when due; **34 s** |
 | It was the only one, a new one comes | 33 s; 27 s | 50 s; 44 s | 219 s; 212 s |
 | The same, put to sleep first | when due; 26 s | when due; 27 s | when due; 34 s |
@@ -222,6 +227,8 @@ Each cell: when the last actor was started elsewhere; how late the latest due ca
 - **Without knowing who is full**, the scheduler sends actors to full machines, also while the new one has free places. There they wait behind the work of these, up to five minutes here. If it knows, nobody waits longer than until the new machine is there and has started them.
 - **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back before the machine is emptied. Then nobody starts it before it is due. It costs 2 s of the notice here. With 1,000 calls it changes nothing. With 100,000 the latest call is 1.3 s late instead of 89 s, because due calls no longer queue behind actors that have nothing to do yet. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
 - **Frames** go to any machine, so sixteen others share the starts.
+
+- **Rivet's own choice does not help here**, because in the first 30 s only full machines are there. If a full machine gives an actor back, it does. What Rivet offers and what is missing: [docs/placing.md](../docs/placing.md).
 
 What the scheduler has to know (for A21 and for this):
 

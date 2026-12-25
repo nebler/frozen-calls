@@ -49,6 +49,7 @@ actions = on(actor, event, fields)
 | `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, or a takeover, and the call must not get the turn (planted `wait_ends_during_its_cancel`). After a takeover or `kept`, ask for the time again (planted `time_lost_during_a_takeover`). So it can come twice for one `step`: a call that computes or has its turn already gets no second one (planted `time_told_twice_runs_twice`) |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
 | `sent` | `call`, `effect` | A broadcast was handed to the engine, or the receiver of a request has confirmed this number. Comes again until `send_done` |
+| `planned` | `call`, `row` | Only from a server that works from the rows, see below: a scheduled call is due. `row` is in the form of the rows of `new`, with the state `open` and without a time, or `damaged` |
 | `thanks` | `call` | The asker has saved our answer |
 | `needed` | `call`, `child`, `to` | The actor `to` still keeps its answer to our request `child`. Say `thanks` only if `call` is **over**. "It does not wait for this" is not enough: another server may have the actor by now, and its row may be further than the memory here (planted `thanks_while_the_asker_is_open`) |
 | `forget` | `call` | The time to keep an outcome is over |
@@ -90,6 +91,34 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a t
 | `reopen` | | Run the start transaction again, but only if this life is still the newest. Then a new object |
 | `gone` | | Another life exists. Stop acting for this actor |
 | `empty` | | Nothing of this actor is left here. Say so to the placement service |
+
+## A server that works from the rows
+
+The table in `calls/` keeps two things from its decisions. Both ways are right, and each has its scenario: `outward` for the one above, `planned` for this one.
+
+- **Scheduled calls.** The commit that makes the row does not come back with `later`. The server knows when the first row is due, reads the rows that are due then, and says `planned` for each. The decisions ask for the alarm if they have none, and treat the row like one of `new`. Nothing is saved for that: no `begun`. **The row waits for later until the call's first save**, and another life reads it again. In the history the call's `accepted` belongs to that first save.
+- **Requests to somebody outside.** The computing asks for a plain `saved`; that the saved place holds a request is the server's business. After that commit comes `run` as usual, and the server **first sends what the row says and waits until it is handed over or confirmed**, then lets the call compute (planted `event_does_not_hold_the_call`). The same after a start, because the row still says it (planted `saved_event_sent_only_by_its_life`). The next save of the call says that it was sent. In the history `effect` and `effect_done` stand right before that commit's own line, with its step.
+
+What the server then has to do itself:
+
+1. **`drop_alarm` and `alarm_at` come from decisions that do not know the waiting rows.** Ask first whether a row waits for later. If one does: do not remove the alarm but set it to that time (planted `open_or_due_before_later`), and never sleep longer than until then (planted `sleeps_past_a_planned_row`).
+2. **Cancel a row that waits** with one statement of its own, which must not end a row that was already read to start it (planted `cancel_ends_a_row_that_begins`). From then on `cancel` goes to the decisions.
+3. **Send a request only after the commit that saves it** (planted `saved_event_sent_before_its_save`).
+
+`sim/pipe_check.py` runs `planned` with the C decisions from the day `calls/pipe.c` knows the event `planned`, and says until then that it is left out.
+
+## The repeating job of an actor
+
+On Rivet the alarm is one repeating job for each actor. [plan.py](plan.py) says when it has to fire, as a function of events like the decisions; `sim/test_plan.py` tells stories with it, and `sim/plan_check.py` compares the runner's own functions (`plan_period`, `plan_beat`, `next_step`) with it. The rules, each with a planted mistake:
+
+1. A start asks for the rows first and sets the job then (`start_sets_the_job_before_it_reads`).
+2. While a call is open the job has its usual period, or a shorter one if a row is due sooner (`usual_period_pushes_the_job_past_a_row`, `slow_job_kept_for_a_new_call`).
+3. Before the job goes or gets its long period: first "does a row wait for later?", then "is any call open or due?". A row counts as waiting until its call has saved something, so it is never in neither answer (`due_row_is_in_neither_answer`; the order itself is proved in `model/later`, planted `AsksForOpenOnesFirst`).
+4. An answer is thrown away if a row was written since the question. That is counted when the commit is sent and again when it is answered (`answer_from_before_a_plan_counts`).
+5. One change of the job at a time. The period is computed when the change is sent (`two_changes_of_the_job_at_once`).
+6. When the first row has begun, ask which one is next (`next_row_unknown_after_the_first`), and ask only for rows that are **not due yet**: one that has begun and has not saved anything would hide the next (`begun_row_hides_the_next`).
+
+**What no rule can take away:** when the job fires, Rivet moves it on by its *present* period. A server that dies before it has set the job again leaves the next beat one whole period later: up to the longest period (`FROZEN_SLOW_WAKE_MS`), for every row of the actor, also one that was not due yet. So the longest period is the price of one stop at a bad moment.
 
 ## The transaction behind `commit`
 
@@ -156,5 +185,5 @@ The decisions are only right if the server around them does this. For points 1 t
 - **A request without a deadline whose receiver lost its image for good** waits until a person cancels one of them. That is decided, not a gap.
 - An answer for another actor whose own actor never starts again stays stored: nothing wakes an actor only to clean up.
 - After `cancel` of an asking call, the other actor is not told and finishes its work.
-- **The C decisions** do not know `sending` and `later` yet. `sim/pipe_check.py` leaves the scenario `outward` out and says so.
+- **The C decisions** leave outward requests and scheduled calls to the server, so `sim/pipe_check.py` runs `planned` with them and not `outward`.
 - The database changes between builds are not covered.
