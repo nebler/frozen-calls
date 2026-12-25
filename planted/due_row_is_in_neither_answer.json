@@ -6,10 +6,10 @@
   {
    "file": "sim/test_plan.py",
    "old": [
-    "(after is None or r[0] > after)), default=None)"
+    "if r[1] == \"later\"), default=None)"
    ],
    "new": [
-    "r[0] > self.now), default=None)"
+    "if r[1] == \"later\" and r[0] > self.now), default=None)"
    ]
   }
  ]

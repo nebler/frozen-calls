@@ -15,8 +15,8 @@ Events:   opened                      a server has this actor. Nothing is known 
                                       waiting until its call has saved something, so also when its time has come
           open(nr, any, now)          the answer to `ask_open`: is any row open, or due
           changed(good, now)          the answer to `set` or `remove`. Not good: nobody knows
-Actions:  ("ask_later", nr, after)    one question to the table of calls. `after`: only rows that are due after this time, or None. While calls
-                                      compute, a row that has begun and has not saved anything would hide the next one
+Actions:  ("ask_later", nr)           one question to the table of calls. The first row counts, due or not, begun or not: as long as it is there
+                                      the job has its shortest period, and that is soon enough for every other row too
           ("ask_open", nr)            the same. Always after `ask_later`: a row goes from "waits" to "open", never back
           ("set", ms)                 the job fires after this time, and then again and again. The time counts from now
           ("remove",)                 no job
@@ -35,8 +35,9 @@ def period(due, now, longest):
 
 def beat(earliest, up, now, usual):
     """While a call is open, and at a start. Another period counts from the moment it is set. So the job may not simply get its usual one:
-    that would push it past a call that is due sooner. `up`: what is due has started here already."""
-    return usual if earliest is None or up and earliest <= now else period(earliest, now, usual)
+    that would push it past a call that is due sooner. While a row is due it is the shortest, also if its call has started here (`up`):
+    the row stays until the call has saved something, and the server may stop before that."""
+    return usual if earliest is None else period(earliest, now, usual)
 
 
 class Job:
@@ -58,16 +59,16 @@ class Job:
         getattr(self, "on_" + event)(**f)
         return self.out
 
-    def ask(self, what, why, now):
+    def ask(self, what, why):
         self.numbers += 1
         self.stamp, self.asked = self.written, (self.numbers, why)
-        self.out.append((what, self.numbers) + ((now if why == "beat" else None,) if what == "ask_later" else ()))
+        self.out.append((what, self.numbers))
 
     def look(self, why, now):
         if self.asked:  # the answer on its way is from before this: ask again when it is there
             self.written, self.asked = self.written + 1, (self.asked[0], "beat" if self.asked[1] == "rest" else self.asked[1])
         else:
-            self.ask("ask_later", why, now)
+            self.ask("ask_later", why)
 
     def change(self, to, now):
         """One at a time: Rivet gives two changes on their way together no order, so the older one could win."""
@@ -92,7 +93,7 @@ class Job:
 
     def on_opened(self):
         """First the rows, then the job. The other way round the job could be pushed past a row that is due sooner."""
-        self.ask("ask_later", "start", None)
+        self.ask("ask_later", "start")
 
     def on_wants(self, now):
         self.computing += 1
@@ -120,21 +121,21 @@ class Job:
 
     def on_rest(self, now):
         if self.up and not self.computing and not self.changing and not self.asked:
-            self.ask("ask_later", "rest", now)
+            self.ask("ask_later", "rest")
 
     def on_later(self, nr, due, now):
         if not self.asked or self.asked[0] != nr:
             return
         why, self.asked = self.asked[1], None
         if self.stamp != self.written:  # a row was written since: this answer may not know it
-            return self.ask("ask_later", "beat" if self.computing and why == "rest" else why, now)
+            return self.ask("ask_later", "beat" if self.computing and why == "rest" else why)
         self.earliest = due
         if why == "start":
             self.change("usual", now)
         elif why == "beat" or self.computing or self.changing:
             self.nearer(now)  # to rest is for the next beat
         elif due is None:
-            self.ask("ask_open", why, now)
+            self.ask("ask_open", why)
         else:
             self.change("slow", now)
 
@@ -142,7 +143,7 @@ class Job:
         if self.asked and self.asked[0] == nr:
             self.asked = None
             if self.stamp != self.written:
-                self.ask("ask_later", "beat", now)
+                self.ask("ask_later", "beat")
             elif not any and not self.computing and not self.changing:
                 self.change("gone", now)
 

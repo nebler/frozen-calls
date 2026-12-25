@@ -945,6 +945,12 @@ def m_later():
             s.run([], SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {})); s.moment_names = {"died while a call was due"}
             took = min((l["wall_ns"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")), default=None)
             return s.wrong + (["a call that was due was stranded"] if took is None else [f"a call that was due started more than 8 s late"] * (took - min(due) > 8 * 10**9))
+        if how in ("page late", "page late, more"):  # nothing is open and the server asks for the earliest row; the answer comes when that row has begun and is on no page any more
+            s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b", "n-c") if plain else (); more = dict(on, **(dict(LATER=1) if "more" in how else {}), **(dict(DURABLE=1) if plain else {}))
+            s.run([s.send(Ask("n-a", "remind", "a", wait_ms=400, after=3, how="fine"), 0, numbered=not plain), s.send(Ask("n-b", "remind", "b", wait_ms=ms, after=3, how="fine"), 0, numbered=not plain)] + ([s.send(Ask("n-c", "remind", "c", wait_ms=900_000, after=3, how="fine"), 0, numbered=not plain)] if "more" in how else []), k, PAGELATE=1, SETTLE=3600, **more); log = open(s.f + "/log").read()
+            if "page late" in log: s.moment_names = {"a call began while the server asked for the earliest"}
+            bad = ["the job went while a call was open"] * ("gone while open" in log) + ["the job got a long period while a call was open"] * ("slow while open" in log); s.run([], SETTLE=3600, **more)
+            return s.wrong + bad + ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
         bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
         def note():
             db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
@@ -987,6 +993,8 @@ def m_later():
         s.moment_names = set(getattr(s, "moment_names", ())) | mine; return bad + s.wrong
     jobs = [("just due", ms, plain, k, gap) for plain in (0, 1) for ms in (400, 9_000, 20_000) for k in (-20, -3, -2, -1, 0, 1, 2, 3, 20) for gap in (0, 1, 5000)]
     jobs += [("due dies", 4_000, plain, k, m) for plain in (0, 1) for k in (-1, 0, 1) for m in range(1, 200, 2)]
+    jobs += [("page late", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 200)]
+    jobs += [("page late, more", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 260, 2)]
     jobs += [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
     for plain in (0, 1):
         for ms in WAITS:
@@ -994,7 +1002,7 @@ def m_later():
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain); n1 = s.moments()
             jobs += [("live", ms, plain, 0)] + [("stop", ms, plain, k) for k in range(1, n1 + 1, 3 if ms in (30_000, 900_000) else 1)]
             if ms in (400, 100_000): jobs += [(h, ms, plain, k) for h in ("lost", "refused") for k in range(1, c + 1)] + [(h, ms, plain, k) for h in ("leave", "sleep") for k in range(1, n1 + 1)] + [("sleep", ms, plain, "idle")] + [("twice", ms, plain, k, j) for k in range(1, n1 + 1, 7) for j in range(1 + k % 5, 60, 5)]
-    return jobs, play, ["planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
+    return jobs, play, ["a call began while the server asked for the earliest", "planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
 
 
 COLUMNS = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"
@@ -1061,6 +1069,7 @@ def m_sealed():
             if held and any(not (l.get("fault") or "").startswith("unknown") for l in s.lines if l["event"] == "heard" and l["wall_ns"] > START + 0 and l["call"] in held and l["server"] == f"s{s.servers}"): bad.append("a caller heard something about a row that this server cannot judge")
             if open_ and not int(s.log["jobs"]): bad.append("a row that this server cannot judge lost its wake-up")
             if any((c, why) not in [(a, w.split(":")[0].split(";")[0]) for a, w in s.refused] for c in held): bad.append("a row that stays is not named in the log")
+            if how == "no key" and any("No FROZEN_KEY is set here" not in w for c, w in s.refused if c in held): bad.append("the log does not say that the key is missing")
             if held: mine.add(how)
             if plain: s.run([], SETTLE=1, FROZEN_UNSEALED=1)
             elif x: s.run([], x); s.run([], SETTLE=1)

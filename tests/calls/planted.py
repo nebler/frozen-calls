@@ -70,7 +70,9 @@ FAULTS = {
     "a call ends because the machine under its computer failed": ("wall", [(R, "            if (k->kept)\n                calls_broken(k);", "            if (0)\n                calls_broken(k);")]),
     "a machine that fails for ever is tried for ever": ("wall", [(C, "if (++e->broken >= MANY_DOUBTS)", "if (++e->broken > 40 ? (e->broken = 1, 0) : 0)")]),
     "failures long ago count too": ("wall", [(C, "e->broken = 0", "(void)0")]),
-    "an actor that sleeps takes the job of its open calls along": ("sleeps", [(R, " || calls_open(a)) {", ") {")]),
+    "the job goes though a call has begun since the question": ("later", [(R, "e != EV_BROKEN && calls_open(k->a)", "0")]),
+    "the job gets a long period though a call has begun since the question": ("later", [(R, "e != EV_BROKEN && calls_open(k->a)", "e == EV_NO_ROW && calls_open(k->a)")]),
+    "an actor that sleeps takes the job of its open calls along": ("sleeps", [(R, " || calls_open(a)) {", ") {"), (R, "e != EV_BROKEN && calls_open(k->a)", "0")]),
     "an actor with nothing open keeps its job when it sleeps": ("sleeps", [(R, "        no_wake_up(a, c->reply, 0);", "        rk_reply_unit(rt, c->reply, 0);")]),
     "an outcome asked for as a value comes as an error": ("fails", [(C, "    if (value) {\n", "    if (0) {\n")]),
     "a value does not say what it is": ("again", [(C, "    else if (w->value) {\n", "    else if (0) {\n")]),
@@ -128,6 +130,7 @@ FAULTS = {
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
     "a row is sealed as something else": ("sealed", [(C, "seal_make(&row_keys, SEAL_CALL,", "seal_make(&row_keys, SEAL_ROW,"), (C, "seal_check(&row_keys, SEAL_CALL,", "seal_check(&row_keys, SEAL_ROW,")]),
+    "the log does not say that the key is missing": ("sealed", [(C, '". No FROZEN_KEY is set here"', '""')]),
     "a wrong seal counts": ("sealed", [(C, "        return v == SEAL_GOOD;", "        return v != SEAL_OTHER_KEY;")]),
     "a row under another key counts as damaged": ("sealed", [(C, 'if (v == SEAL_OTHER_KEY) *stays = "other_key";', "")]),
     "a row without a seal is taken": ("sealed", [(C, "row_keys.n && !row_unsealed) { *stays", "0) { *stays")]),
@@ -162,7 +165,7 @@ NAMED = {
     "judged: a due row is never looked for": ("a start does not look for planned rows", "A22"),
 }
 FAULTS.update({n: FAULTS[of] for n, (of, _) in NAMED.items()})
-FAULTS["judged: a planned call starts before its time"] = ("later", [(C, "    t->reading = 1, t->read = now;\n", "    now += 200000000, t->reading = 1, t->read = now;\n"), (C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first - 200000000, later(&t->timer);")])
+FAULTS["judged: a planned call starts before its time"] = ("later", [(C, "    int64_t now = wallclock();\n    if (t->first > now) {\n", "    int64_t now = wallclock() + 200000000;\n    if (t->first > now) {\n"), (C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first - 200000000, later(&t->timer);")])
 NAMED["judged: a planned call starts before its time"] = (0, "A11")
 
 
@@ -176,7 +179,7 @@ def one(name):
             open(p, "w").write(s.replace(old, new))
         b = subprocess.run(["bash", ROOT + "/calls/build.sh"], env=dict(os.environ, SRC=t, OUT=t + "/server"), capture_output=True, text=True)
         if b.returncode: return name, mode, False, "does not build: " + b.stderr[-300:]
-        env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="1")
+        env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="99" if word else "1", **({"JUDGED": "1"} if word else {}))  # the rule may not be the most frequent reason
         for shard in ("0/40", "0/8", "3/8", "1/2", "0/2"):  # a few stories spread over the mode first, all of them last
             r = subprocess.run([sys.executable, ROOT + "/tests/calls/run.py", mode], env=dict(env, SHARD=shard), capture_output=True, text=True)
             if ": RED" in r.stdout and word in r.stdout: return name, mode, True, next(l for l in r.stdout.splitlines()[1:] if word in l).strip()

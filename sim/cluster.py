@@ -422,6 +422,16 @@ class Placement:
             self.ensure(actor)
 
 
+class Slot(dict):
+    """What a server knows of one actor that it has. The tables are made when they are first asked for: most actors never use most of them."""
+    tables = dict.fromkeys(("runs", "commits", "parked", "needs", "calls", "places", "wants", "requests", "sends", "later", "events", "unsent", "sending", "asked"), dict)
+    tables.update(locked=set, ending=set)
+
+    def __missing__(self, name):
+        table = self[name] = self.tables[name]()
+        return table
+
+
 class Server:
     """One process. Holds the actors placed here and carries out their decisions."""
 
@@ -446,6 +456,16 @@ class Server:
 
     def after(self, delay, fn, *args):
         self.w.at(delay, self.wake, fn, args)
+
+    def while_there(self, delay, fn, actor, slot, *args):
+        """A timer that means nothing once this actor has left the server. It holds the number of the actor's record, not the record:
+        some of these timers are long, and with many actors the records of those that left would fill the memory."""
+        self.after(delay, self.if_there, fn, actor, slot["id"], args)
+
+    def if_there(self, fn, actor, id, args):
+        slot = self.slot(actor, id)
+        if slot:
+            fn(actor, slot, *args)
 
     def hang(self):
         """The working thread stops for good. The thread that reports to the placement service goes on."""
@@ -551,7 +571,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "full": False, "calls": {}, "places": {}, "wants": {}, "locked": set(), "requests": {}, "sends": {}, "later": {}, "read": 0, "ending": set(), "events": {}, "unsent": {}, "sending": {}, "asked": {}, "since": self.w.now}
+        slot = self.actors[actor] = Slot(gen=gen, mind=None, id=self.serial, life=None, token=None, heard=0, full=False, read=0, since=self.w.now)
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall(), self.keys), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -620,7 +640,7 @@ class Server:
         """One timer for the scheduled call that is due first."""
         if slot["later"]:
             slot["timer"] = nr = slot.get("timer", 0) + 1
-            self.after(max(0, min(slot["later"].values()) - self.wall()), self.read_ripe, actor, slot, nr)
+            self.while_there(max(0, min(slot["later"].values()) - self.wall()), self.read_ripe, actor, slot, nr)
 
     def read_ripe(self, actor, slot, nr):
         if self.actors.get(actor) is slot and slot["timer"] == nr:
@@ -758,7 +778,10 @@ class Server:
         self.line("accepting" if c["kind"] in ("accepted", "begun") else "saving", actor, life=slot["life"], call=c["call"], step=c["step"], build=c["build"])
         self.w.transaction(self, lambda: self.w.storage.commit(actor, slot["life"], c, self.name, self.wall()),
                            self.committed, actor, slot, ticket)
-        self.after(self.w.limits["commit"], self.committed, "unknown", actor, slot, ticket)
+        self.while_there(self.w.limits["commit"], self.unanswered, actor, slot, ticket)
+
+    def unanswered(self, actor, slot, ticket):
+        self.committed("unknown", actor, slot, ticket)
 
     def committed(self, result, actor, slot, ticket):
         c = slot["commits"].pop(ticket, None)
@@ -892,7 +915,7 @@ class Server:
         self.line("refused_row", actor, life=slot["life"], call=call, fault="checksum")
 
     def do_forget_at(self, actor, slot, call):
-        self.after(self.w.limits["keep"], self.forget_call, actor, slot, call)
+        self.while_there(self.w.limits["keep"], self.forget_call, actor, slot, call)
 
     def forget_call(self, actor, slot, call):
         self.tell(actor, slot["id"], "forget", call=call)
@@ -1011,7 +1034,7 @@ class Server:
             self.tell(actor, slot["id"], "needed", call=call, child=child, to=to)
 
     def do_wake_at(self, actor, slot, call, due, step):
-        self.after(max(0, due - self.wall()), self.due, actor, slot, call, due, step)
+        self.while_there(max(0, due - self.wall()), self.due, actor, slot, call, due, step)
 
     def due(self, actor, slot, call, due, step):
         if self.actors.get(actor) is slot:
@@ -1039,7 +1062,7 @@ class Server:
     def say_alarm(self, actor, slot, token, due):
         if self.actors.get(actor) is slot and slot["token"] == token and not slot["alarm_ok"]:
             self.w.send(self.name, "placement", "alarm", self.name, actor, token, self.alarm_time(due))
-            self.after(self.w.limits["commit"], self.say_alarm, actor, slot, token, due)
+            self.while_there(self.w.limits["commit"], self.say_alarm, actor, slot, token, due)
 
     def alarm_time(self, due):
         """The placement service has a clock of its own. So it is told how long from now, not a time on this machine's clock."""

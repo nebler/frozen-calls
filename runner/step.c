@@ -51,7 +51,7 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
     case AT_EARLIEST:
         return e == EV_DONE     ? go_to(DO_SEND, AT_SLOWER, 0)
                : e == EV_NO_ROW ? go_to(DO_SEND, AT_NO_WAKE_UP, 0)
-                                : go_to(DO_KEEP, AT_COMPUTE, 0);
+                                : go_to(DO_FORGET, AT_COMPUTE, 0); // nobody knows: the job stays as it is
     case AT_SLOWER: // one statement changes the job, so there is one at every moment, with the old period or the new
                     // one
     case AT_NO_WAKE_UP: // the next call makes a new one either way

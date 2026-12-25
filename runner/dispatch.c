@@ -624,9 +624,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             calls_opening(a, k->reply);
         drop(k);
         return;
-    case DO_KEEP:
-    case DO_FORGET: // removed or slower: the next call sets it to its usual period before it starts
-        a->wake_up = x.act == DO_KEEP ? THERE : REMOVED;
+    case DO_FORGET: // removed, slower or as it was, which may be slower too: the next call sets its usual period before
+                    // it starts
+        a->wake_up = REMOVED;
         if (k->reply)
             rk_reply_unit(rt, k->reply, 0);
         for (struct call *i = a->all, *n; i; i = n) { // calls that came in the meantime
@@ -709,7 +709,9 @@ static void completed_one(struct call *k, const rk_completion *c) {
     }
     if (k->at == AT_EARLIEST && e == EV_DONE) {
         e = plan_earliest_is(k, c);
-        if (e == EV_NO_ROW && calls_open(k->a)) // its time has just come
+        // A planned call whose time has come does not wait for the job. It may have saved something before the page was
+        // read, and then it is not on it: the page is empty, or shows a later one.
+        if (e != EV_BROKEN && calls_open(k->a))
             e = EV_BROKEN;
     }
     if (k->at == AT_READ_BACK && !c->status)

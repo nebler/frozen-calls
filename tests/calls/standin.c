@@ -590,7 +590,7 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str name, rk_byte
     if (at && !memcmp(at, "\xa1\x6a" "frozen_ask\x78\x44" "ask:", 18)) {
         snprintf(number_, sizeof number_, "%.68s", at + 14);
         snprintf(q, sizeof q, "SELECT count(*) FROM _calls WHERE state = 0 AND substr(place, 1, 8) = X'46525A4EE9030000' AND CAST(substr(place, 17, 68) AS TEXT) = '%s'", number_);
-        must(!open_tx && number(q) == 1, "an event that is sent before it is saved");
+        must(getenv("JUDGED") || !open_tx && number(q) == 1, "an event that is sent before it is saved"); // JUDGED: history/check.py has to say it
         snprintf(q, sizeof q, "SELECT call FROM _sim_journal WHERE event = 'effect' AND effect = '%s'", number_);
         sqlite3_stmt *c = ask(q);
         say("server", "sending", ",\"call\":\"%s\",\"life\":%lld,\"effect\":\"%s\",\"to\":\"%.*s\",\"input_hash\":\"%s\"", sqlite3_step(c) == SQLITE_ROW ? esc((const char *)sqlite3_column_text(c, 0)) : "?", newest_life(), number_, (int)name.len, name.ptr, hash(b.ptr, b.len));
@@ -1007,7 +1007,18 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     for (struct op **p = &ops; *p; p = &(*p)->next) {
         struct op *o = *p;
         if (open_tx && o->tx != open_tx) continue;
+        // PAGELATE: Rivet keeps no order between two requests (docs/rivet-assumptions.md). A question for the earliest planned row that was
+        // sent while no call was open is carried out only when that row has started and saved something.
+        static struct op *held;
+        static long long least; // with LATER, when the first of them has: the others wait for much later
+        if (getenv("PAGELATE") && !dead && o->what == RUN && !strncmp(o->sql, "SELECT number, due FROM _calls WHERE state = 4", 46) && awake_actor() && (held == o ? number("SELECT count(*) FROM _calls WHERE state = 4") > least : !calls_open(awake_actor()) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0)) {
+            if (held != o) fprintf(lg, "page late\n"), fflush(lg), least = number(getenv("LATER") ? "SELECT count(*) - 1 FROM _calls WHERE state = 4" : "SELECT 0");
+            held = o;
+            continue;
+        }
         *p = o->next;
+        if (getenv("PAGELATE") && o->what == NOJOB && !o->v[1].integer && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "gone while open\n"), fflush(lg);
+        if (getenv("PAGELATE") && o->what == JOB && o->v[2].integer > 15000 && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "slow while open\n"), fflush(lg);
         memset(&out, 0, sizeof out);
         if (!open_tx && !slept) known(); // what an actor says while it ends may come late
         point();
