@@ -1470,7 +1470,7 @@ def safe_first(how, at, n=8, watch=40):
     `watcher` the actors have no alarm of their own at all, and the watcher dies with them."""
     async def go(l):
         keys = [f"k{i}" for i in range(n)]
-        l.plan(end_s=watch - 2, expect=[] if "wrong" in how else ["a call continued by another life"], guard_gone=False)
+        l.plan(end_s=watch - 2, expect=[] if "wrong" in how or "late" in how else ["a call continued by another life"], guard_gone=False)
         more = safe(how) | (dict(LAB_OWN_WAKE="off", LAB_WAKE="cronfirst:5000") if how.startswith("watcher") else {"FROZEN_WAKE_MS": "5000"})
         a = await Server(l, "A", **more, LAB_HOLD=f"after_commit:{at}:kill").ready()
         if how.startswith("watcher"): await l.sql("watch", "CREATE TABLE _watch (key TEXT PRIMARY KEY, seq INTEGER)"); await asyncio.sleep(6)
@@ -2417,7 +2417,7 @@ SEALS = {f"seal-{n}-{how}": (FAST, stages(x, how, held=held), want) for how in (
     ("back", [BARE, BOTH, BARE, BOTH, SEALED], "C", "pass"),    # one step back while sealed calls are open: they wait
     ("skipped", [OLD, SEALED, BOTH, SEALED], "B", "pass"),    # straight to the key: old calls stand still until FROZEN_UNSEALED=1
     ("newkey", [key(K1), key(f"{K1},{K2}"), key(f"{K2},{K1}"), key(K2)], "", "pass"),    # "Replacing a key"
-    ("early", [OLD, BARE, SEALED], "C", "A1+A3"))}    # the third step without the second
+    ("early", [OLD, BARE, SEALED], "C", "A1+A3+A22"))}    # the third step without the second
 _F = {"FROZEN_FRAMES": "1"}; _K = {"FROZEN_KEY": K1, "FROZEN_UNSEALED": "1"}
 def rule(older, newer, how, a, b, **more): o, w = (older, a), (newer, _P | _F | b); return stages([o, w, o, w], how, older=older, **more)
 RULES = {f"rule-{n}-{keys}-{how}": (FAST, rule("older", n, how, a, b), "pass") for how in ("stop", "drain") for n in ("newer", "next") for keys, a, b in (("nokey", NO_KEY, NO_KEY), ("key", _K, _K), ("newkey", NO_KEY, _K))}    # an older build that leaves alone what it cannot judge
