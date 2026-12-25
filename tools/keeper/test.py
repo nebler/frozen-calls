@@ -31,7 +31,7 @@ async def run(source, script, stop=None, seconds=2.5, tell="1", **how):
     """Runs the keeper on a shell script; `stop`: after so many s it gets SIGTERM. Returns (what it told, lies, its words, its code, starts)."""
     k = types.ModuleType("keeper"); k.__file__ = HERE + "/keeper.py"; exec(compile(source, "keeper", "exec"), k.__dict__)
     words, made = [], []
-    k.say = words.append
+    k.say, k.ENGINE_S = words.append, 0.2
     with tempfile.TemporaryDirectory() as d:
         class E(Pretended):
             file = d + "/started"
