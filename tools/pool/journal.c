@@ -3,7 +3,7 @@
 //   POOL_STOP=n       this process stands still just before it sends its n-th commit, until somebody lets it go on
 //   POOL_KILL=n       kill this process when Rivet confirms its n-th commit, before the server hears of it
 //
-// Two places of a saved call are read here, as runner/row.c writes them: its build at byte 40, answered or not at byte 64.
+// Two places of a saved call are read here, as runner/row.c writes them: its build at byte 40, answered or not at byte 64, frame or memory at byte 6.
 // The journal in the actor's database is written by SQLite triggers on the tables of the server and of the test program.
 // So every line is in the same transaction as the change it reports, and the server's own requests stay as they are.
 #define JOURNAL
@@ -20,9 +20,10 @@ rk_bytes server_outcome(uint64_t); // outcome.c
 #define LIFE "(SELECT MAX(life) FROM _journal), (SELECT server FROM _journal WHERE event = 'woke' ORDER BY pos DESC LIMIT 1)"
 #define WRITE(table, name, more) "CREATE TRIGGER IF NOT EXISTS _j_" table " AFTER INSERT ON " table " BEGIN DELETE FROM _wrote; " \
     "INSERT INTO _wrote VALUES ('" table "|' || NEW.id || '|' || " more ", CASE WHEN " name " LIKE '#%#' THEN trim(" name ", '#') END); END"
-#define PLACE "INSERT INTO _journal (event, row, number, step, life, server, build, value, due, ms) SELECT " \
+#define PLACE "INSERT INTO _journal (event, row, number, step, life, server, build, value, due, ms, kind, bytes) SELECT " \
     "CASE WHEN substr(NEW.computer, 65, 1) = x'01' THEN 'saved' ELSE 'waiting' END, NEW.id, (SELECT number FROM _wrote), " \
-    "(SELECT MAX(step) + 1 FROM _journal WHERE row = NEW.id), " LIFE ", hex(substr(NEW.computer, 41, 8)), (SELECT value FROM _wrote), NEW.due, " NOW "; DELETE FROM _wrote; END"
+    "(SELECT MAX(step) + 1 FROM _journal WHERE row = NEW.id), " LIFE ", hex(substr(NEW.computer, 41, 8)), (SELECT value FROM _wrote), NEW.due, " NOW ", " \
+    "CASE WHEN substr(NEW.computer, 7, 1) = x'01' THEN 'frame' ELSE 'memory' END, length(NEW.computer); DELETE FROM _wrote; END"
 // Calls with a number (calls/) are rows of `_calls`, which count their steps and keep their outcome. They have rows below 0 here.
 #define ROW_ "INSERT INTO _journal (event, row, number, step, life, server, build, value, due, ms) "
 #define TWO(n) "substr(NEW.build, " #n ", 2)"
@@ -30,7 +31,7 @@ rk_bytes server_outcome(uint64_t); // outcome.c
 #define OUTCOME(r) "CASE WHEN " r "state = 1 THEN 'answer ' || hex(" r "answer) ELSE 'fault ' || " r "fault_group || '.' || " r "fault_code END"
 static const char *SETUP[] = {
     "CREATE TABLE IF NOT EXISTS _journal (pos INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT, row INTEGER, number TEXT, step INTEGER, "
-        "life INTEGER, server TEXT, build TEXT, value TEXT, due INTEGER, ms INTEGER)",
+        "life INTEGER, server TEXT, build TEXT, value TEXT, due INTEGER, ms INTEGER, kind TEXT, bytes INTEGER)",
     "CREATE TABLE IF NOT EXISTS _wrote (value TEXT, number TEXT)",
     WRITE("started", "NEW.name", "NEW.name"),
     WRITE("finished", "NEW.name", "NEW.name || '|' || NEW.first"),

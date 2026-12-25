@@ -112,7 +112,9 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     u effects = counted ? answered >> 8 : 0;
     if (counted)
         answered &= 255;
-    if (answered > 1 + counted || counted && !effects)
+    if (answered > 1 + counted) // its sum or seal is right, so whoever wrote it knows more than this build
+        return "other_stage";
+    if (counted && !effects)
         return "stage";
     if (cpu > cpu_limit)
         return "cpu";
@@ -127,8 +129,10 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     u len = get(p + at);
     if (len != size - at - 8)
         return "length";
+    if (answered == 2 && len >= 8 && get(p + at + 8) != BROADCAST)
+        return "other_request";
     // An answer starts with 0 or 1 and fits in the box. A call that waits for its time has none.
-    if (answered == 2 ? len < 8 || len > WALL_BOX + SPARE || get(p + at + 8) != BROADCAST
+    if (answered == 2 ? len < 8 || len > WALL_BOX + SPARE
         : answered    ? len < 8 || len > WALL_BOX || get(p + at + 8) > 1
                       : len != 0)
         return "answer";
