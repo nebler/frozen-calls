@@ -654,7 +654,17 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
 - **All 78 runs pass:** 37 with the ending as before, 37 with the shorter one, and 4 with the shorter one and saved frames.
 - **Two planted faults are found:** a server that takes a call for ended one write too early (its last write is missing, 4 of 4 calls), and one that tells the end and keeps the row (the calls never end, 4 of 4).
 - **The first fault passed at first.** The kill had taken every caller with it, so nobody was left to hear the empty answer. `lab/judge.py` now also looks for the last write of every order that ended. That names no other run among 414 histories.
-- **The other scenarios with the shorter ending:** 190 as expected and 12 not. Whether those 12 have to do with the ending is being tested by running them with both settings. Until then they are open: `safe-watcher*` (8), `alarm-slept`, `guard-early`, `stale-remove-control`, `owner-split`.
+- **The other scenarios with the shorter ending:** 190 as expected and 12 not. **None of the 12 is the ending's doing.** They ran again after the corrections below, on commit 4ebd52d, with both settings within five minutes:
+
+  | | What was wrong the first time | Again: ending as before | Again: shorter |
+  |---|---|---|---|
+  | `safe-watcher1`, `3`, `8`, `safe-watcher-busy0` to `3` | the lab's own requests carried an old token, so no call was ever saved | pass, 7 of 7 | pass, 7 of 7 |
+  | `safe-watcher-late` (planted mistake) | the same | found | **not found**, see below |
+  | `guard-early`, `stale-remove-control` (planted mistakes) | the lab planted them only at an end with a commit of its own | found | found |
+  | `alarm-slept` (either result is allowed) | 15 s were too short on the busy machine; now 40 s | calls stranded | calls stranded |
+  | `owner-split` | a new check of the judge asked for something that this scenario does not do | pass | pass |
+
+  `safe-watcher-late` lets a call be saved before its actor is registered with the watcher, and kills the server at the first confirmed save. That was a race: in the second run the actors whose calls were saved had been registered 0.1 s earlier, so nothing was stranded. The server was dead before any call ended, so the ending could not matter. The registration now comes 3 s late on purpose; not run yet.
 
 ### Is it faster?
 
