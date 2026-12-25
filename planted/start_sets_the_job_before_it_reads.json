@@ -6,7 +6,7 @@
   {
    "file": "sim/plan.py",
    "old": [
-    "        self.ask(\"ask_later\", \"start\", None)",
+    "        self.ask(\"ask_later\", \"start\")",
     ""
    ],
    "new": [

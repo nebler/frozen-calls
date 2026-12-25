@@ -15,7 +15,7 @@ import row5
 # name: the call, the moment to stop at, what its table must say in the end
 STORIES = {"waits": ("wait:60000", "0", ["before", "after"]), "answered": ("swallow:1", "1", ["one", "two", "three"]), "last-answer": ("fail:1", "1", ["before"]),
            "clock": ("clock:70000", "0", ["clock ok"] * 3), "computes": ("burn:3", "1", ["burnt"] * 3), "large-request": ("ask:60000", "1", ["n" + "x" * 59926])}
-VERDICTS = "ok too_short letters format sum other_namespace other_actor other_build number stage cpu clock changes place length answer".split()
+VERDICTS = "ok too_short letters format sum other_namespace other_actor other_build number other_stage cpu clock changes place length answer".split()
 
 
 def serve(folder, image, **env):

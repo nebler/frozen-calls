@@ -83,19 +83,22 @@ static void print_acts(struct decide *d) {
     printf("]\n");
     fflush(stdout);
 }
+static struct entry entry_of(char *o, char *me) { // without `me`: a row of this actor
+    char *child = get(o, "child"), *reply = get(o, "reply"), *r = get(o, "runnable");
+    struct entry v = {get(o, "call"), get(o, "input"), get(o, "parent"), .value = get(o, "value"), .fault = get(o, "fault"), .payload = get(o, "payload"),
+                    .step = num(o, "step"), .due = num(o, "due"), .state = which(get(o, "state"), STATES), .mine = !me || !strcmp(get(o, "of"), me), .runnable = r && *r == 't'};
+    if (child) v.child = get(child, "call"), v.to = get(child, "to"), v.child_input = get(child, "input");
+    if (reply) {
+        char *second = end_of(reply + 1) + 2;
+        v.replied = true, v.reply_value = strncmp(reply + 1, "null", 4) ? cut(reply + 1) : 0, v.reply_fault = strncmp(second, "null", 4) ? cut(second) : 0;
+    }
+    return v;
+}
 static struct decide *new_actor(char *n) {
     struct decide *d = decide_new();
     char *me = get(n, "me"), *rows = get(n, "rows");
     for (char *p = rows + 1; *p == '{';) {
-        char *o = cut(p), *of = get(o, "of"), *child = get(o, "child"), *reply = get(o, "reply"), *r = get(o, "runnable");
-        struct entry v = {get(o, "call"), get(o, "input"), get(o, "parent"), .value = get(o, "value"), .fault = get(o, "fault"), .payload = get(o, "payload"),
-                        .step = num(o, "step"), .due = num(o, "due"), .state = which(get(o, "state"), STATES), .mine = !strcmp(of, me), .runnable = r && *r == 't'};
-        if (child) v.child = get(child, "call"), v.to = get(child, "to"), v.child_input = get(child, "input");
-        if (reply) {
-            char *second = end_of(reply + 1) + 2;
-            v.replied = true, v.reply_value = strncmp(reply + 1, "null", 4) ? cut(reply + 1) : 0, v.reply_fault = strncmp(second, "null", 4) ? cut(second) : 0;
-        }
-        decide_row(d, v);
+        decide_row(d, entry_of(cut(p), me));
         p = end_of(p);
         if (*p == ',') p += 2;
     }
@@ -163,6 +166,7 @@ int main(void) {
         if (n) *d = new_actor(n);
         else if (IS("opened")) on_opened(*d);
         else if (IS("ask")) on_ask(*d, conn, call, get(line, "input"), get(line, "parent"));
+        else if (IS("planned")) on_planned(*d, entry_of(get(line, "row"), 0));
         else if (IS("cancel")) on_cancel(*d, conn, call);
         else if (IS("again")) on_again(*d, conn, call, get(line, "successor"));
         else if (IS("alarm_set")) on_alarm_set(*d);

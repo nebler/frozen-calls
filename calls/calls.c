@@ -423,7 +423,7 @@ int calls_open(struct actor *a) {
     return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
 }
 static void pump(struct actor *);
-static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)\n", e->number, e->stays, (unsigned long long)++n); }
+static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)%s\n", e->number, e->stays, (unsigned long long)++n, row_keys.n || strcmp(e->stays, "other_key") ? "" : ". No FROZEN_KEY is set here"); }
 // ---- planned calls (planned.h)
 // Reads the rows that are due, and the next one after them, if the first is due by now. Otherwise the timer waits for it. A row stays
 // as it is until the call saves something, so a stop before that only means that another life reads it.

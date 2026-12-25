@@ -1,0 +1,16 @@
+{
+ "what": "The server asks only for rows that are not due yet. It forgets the one that is due, and the job gets a longer period while that row is still there.",
+ "breaks": "the row begins late after a stop",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/test_plan.py",
+   "old": [
+    "if r[1] == \"later\"), default=None)"
+   ],
+   "new": [
+    "if r[1] == \"later\" and (not self.computing or r[0] > self.now)), default=None)"
+   ]
+  }
+ ]
+}
