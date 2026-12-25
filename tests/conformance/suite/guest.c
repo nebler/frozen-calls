@@ -2,7 +2,7 @@
 // input chooses what happens. No library, no Blood.
 #include "cases.h"
 typedef unsigned long u;
-enum { BOX = 65536 - 64 };
+enum { BOX = 65536 - 64, TURNS = 200000000 }; // TURNS: far longer than a turn of 2 ms, also when a busy machine lets the clock wait
 extern volatile struct { u len, trap, used, pad[5]; char box[BOX]; } mail;
 extern char __rw[], __ram_end[], __stack_low[], __stack_top[], _start[];
 u wall_door(const char *, u);
@@ -49,6 +49,11 @@ static u clock(void) {
 struct split { u tag, rounds, i, sum, note; char fill[]; };
 static void offer(const void *p, u n) {
     for (u i = 0; i < n && i < BOX; i++) mail.box[i] = ((const char *)p)[i];
+    mail.len = n;
+    __asm__ volatile("hvc #4" ::: "memory");
+}
+// Only says a length, and copies nothing: reading that much from a small array is undefined, and LLVM 23 makes an endless loop of it.
+static void offer_length(u n) {
     mail.len = n;
     __asm__ volatile("hvc #4" ::: "memory");
 }
@@ -136,17 +141,17 @@ u cell_call(const char *in, u n, char *out, u cap) {
     case G_OFFERS: { // odd uses of the door for records
         u v[2] = {arg, 7};
         if (arg == 0) offer(v, 0);
-        if (arg == 1) offer(v, BOX + 1);
+        if (arg == 1) offer_length(BOX + 1);
         if (arg == 2) offer(v, 16), offer(v, 16);
         if (arg == 3) offer(v, 16); // and no request after it
         if (arg == 4) { // a long time between record and request
             offer(v, 16);
-            regs_turn(30000000);
+            regs_turn(TURNS);
             r = ask(4);
         }
         if (arg == 5) offer(v, 16), ask(1), r = ask(2); // the second request has no record
         if (arg == 6) offer(in, BOX), r = ask(3);
-        if (arg == 7) offer(v, 16), offer(v, ~0ul);
+        if (arg == 7) offer(v, 16), offer_length(~0ul);
         break;
     }
     case G_BY_KERNEL: {
@@ -163,17 +168,17 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (arg == 13) r = late(0);               // none
         if (arg == 14) ((u *)mail.box)[0] = it, r = late(8); // the name at the wrong place
         if (arg == 15) r = 7;                      // it ends without the answer
-        if (arg == 16) regs_turn(30000000), r = ask(9); // the same as 1, in another turn
+        if (arg == 16) regs_turn(TURNS), r = ask(9); // the same as 1, in another turn
         if (arg == 17) r = late(it ^ 1ul << 63);
         if (arg == 19) trap = 42;                  // it fails by itself before it has the answer: that is the reason to tell
         if (arg == 18) r = late(it), r += ask(9); // as it should be: the answer, then a request
         if (arg == 2) mail.len = 0, ({ DOOR(6); });
         if (arg == 7) mail.len = 1, ({ DOOR(6); }); // the record is another program's
         if (arg == 8) mail.len = 2, ({ DOOR(6); }); // a reason that does not exist
-        if (arg == 9) regs_turn(30000000), mail.len = 1, ({ DOOR(6); });
-        if (arg == 3) regs_turn(30000000), r = late(it);
+        if (arg == 9) regs_turn(TURNS), mail.len = 1, ({ DOOR(6); });
+        if (arg == 3) regs_turn(TURNS), r = late(it);
         if (arg == 4) late(it), r = hash(mail.box, mail.len);
-        if (arg == 6) r = late(it), regs_turn(30000000), r += late(it);
+        if (arg == 6) r = late(it), regs_turn(TURNS), r += late(it);
         if (arg == 5) {
             r = late(it);
             mail.len = 0;

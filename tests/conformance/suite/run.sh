@@ -29,9 +29,12 @@ $CC $COMMON $S/liar.c "$OUT/real.o" $L -o "$OUT/suite"; sign "$OUT/suite"
 [ $M = $W/process.c ] && DEAF= || DEAF=deaf
 bad=0
 "$OUT/suite" "$OUT/guest.elf" > "$OUT/log" || { echo "FAIL: without a lie"; cat "$OUT/log"; exit 1; }
+# Only the case that breaks the machine from outside sees how its failure is told. Where that case cannot run, nobody can notice these two.
+UNSEEN=" "; ! grep -q "not tested here: this machine cannot be broken from outside" "$OUT/log" || UNSEEN=" host-is-fault host-is-done "
 shift
 [ $# -gt 0 ] || set -- x28 v9 v31-high fpcr flags thread memory leftover no-turns door fault-is-done fault-is-host host-is-fault host-is-done free-computing wrong-unit asks-for-done answer record-lost record-wrong late-lost other-name refusal-is-fault reason-lost reason-is-other $DEAF
 for lie in "$@"; do
+    if [[ $UNSEEN = *" $lie "* ]]; then echo "--   lie $lie: not testable here, this machine cannot be broken from outside"; continue; fi
     if LIE=$lie "$OUT/suite" "$OUT/guest.elf" > "$OUT/log" 2>&1; then echo "FAIL: nobody noticed the lie $lie"; bad=1
     else echo "ok   lie $lie noticed by $(grep -c ^FAIL "$OUT/log"): $(grep ^FAIL "$OUT/log" | head -2 | cut -c6-60 | tr '\n' ',')"; [ -z "${SHOW:-}" ] || cat "$OUT/log"; fi
 done

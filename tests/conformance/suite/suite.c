@@ -202,12 +202,13 @@ static void loop_ends_with_its_turn(void) {
     NEED(ms() - t < 2000);
     wall_drop(&c);
 }
+enum { LONG = 200000000 }; // rounds: far longer than a turn, also when a busy machine lets the clock wait
 static void registers_over_turns(void) {
     struct wall_call *c = 0;
-    u want = whole(G_REGS_TURN, 60000000);
+    u want = whole(G_REGS_TURN, LONG);
     int turns = 0;
     enum wall_result r;
-    for (r = start(&c, G_REGS_TURN, 60000000, 2000000); r == WALL_TURN_OVER; r = wall_run(w, &c, 0, 0, 2000000)) {
+    for (r = start(&c, G_REGS_TURN, LONG, 2000000); r == WALL_TURN_OVER; r = wall_run(w, &c, 0, 0, 2000000)) {
         turns++;
         if (turns < 4) whole(G_REGS_TURN, 11);
     }
@@ -216,7 +217,7 @@ static void registers_over_turns(void) {
 }
 static void turns_and_questions(void) {
     struct wall_call *c = 0;
-    u n = 30000000;
+    u n = LONG;
     int turns = 0;
     NEED(start(&c, G_ASK_LOOP, n, 1000000) == WALL_ASKS && value(c) == 1);
     enum wall_result r = answer(&c, 10, 1000000);
