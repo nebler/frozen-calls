@@ -187,7 +187,8 @@ class Story:
             else: rec.add(w, ev, **(dict(server=srv) if w == "server" else {}), **at, **l)
         for ev, call, step, life, build, ih, vh, fault, ns, due, el in q("SELECT event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns FROM _sim_journal ORDER BY pos"):
             rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=word(fault), wall_ns=ns, due_ns=due, elapsed_ns=el, **at)
-            if ev == "waiting" and due - ns < WAIT: out.append("a wait is shorter than the program asked for")
+            # Another image (IMAGE) can commit something that no trigger of the stand-in knows: that looks like a wait until 0.
+            if ev == "waiting" and (due or not os.environ.get("IMAGE")) and due - ns < WAIT: out.append("a wait is shorter than the program asked for")
         h = short; rows = []
         for num, state, ans, g, c, m, build in q("SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
             rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
