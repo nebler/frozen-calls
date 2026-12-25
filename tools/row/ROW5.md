@@ -32,7 +32,7 @@ Format 4 was the same without the sum, and with the number 4.
 5. `sum`: it is right. From here on the row is looked at without its last 8 bytes.
 6. `other_namespace`, 7. `other_actor`, 8. `other_build`: they are the reader's own.
 9. `number`: call number and time equal the columns.
-10. `stage`: answered is 0 or 1.
+10. `other_stage`: answered is 0 or 1.
 11. `cpu`: computing time is at most 3600 s (`MOST_CPU_S`).
 12. `clock`: neither clock field has its highest bit set.
 13. `changes`: N changes fit into what is left after 112 bytes.
@@ -40,4 +40,4 @@ Format 4 was the same without the sum, and with the number 4.
 15. `length`: A is exactly what is left.
 16. `answer`: answered: 8 to 65,472 bytes, and its first number is 0 or 1. Not answered: A is 0.
 
-After `format`, `other_namespace`, `other_actor` and `other_build` the row stays; any other verdict ends the call as `wall.damaged`.
+After `format`, `other_namespace`, `other_actor`, `other_build` and `other_stage` the row stays; any other verdict ends the call as `wall.damaged`.
