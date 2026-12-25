@@ -113,7 +113,7 @@ If seven commits or starts in a row stay without a clear answer, the actor stops
 
 ## The watcher
 
-`FROZEN_WATCHER=1` with a `FROZEN_KEY` switches it on. **It is off by default.** An earlier version closed the gap on Rivet's real engine, but its proof of the alarm below was wrong. This version ran against the stand-in and in the simulator only.
+`FROZEN_WATCHER=1` with a `FROZEN_KEY` switches it on. **It is off by default.** An earlier version closed the gap on Rivet's real engine, but its proof of the alarm below was wrong. The proof of this version ran there with `main` 80f49eb: 31 runs, never ready without an alarm ([tests/real/RESULTS.md](../tests/real/RESULTS.md), section 10).
 
 One small actor for each pool, `_frozen_watcher`, lives inside the server. It keeps the name of every actor with open calls. The rules are those of `sim/watcher.py`, proved in `model/wake`; `watch.c` holds them for both sides.
 
@@ -264,4 +264,4 @@ So a server that writes another kind of seal may only run where going back stops
 
 The stand-in writes the history of each story, also of events with a number and of planned calls, and `history/check.py` judges it (`history/FORMAT.md`). The faults in `planted.py` whose names begin with "judged" count only if that checker names the broken rule.
 
-The stand-in is not Rivet. Of all this, only the table of calls and an earlier version of the watcher have run on Rivet's real engine ([tests/real/RESULTS.md](../tests/real/RESULTS.md)).
+The stand-in is not Rivet. On Rivet's real engine the table of calls, the watcher, requests between actors and planned calls have run, each with an earlier commit ([tests/real/RESULTS.md](../tests/real/RESULTS.md), sections 0, 7, 10, 11 and 20).
