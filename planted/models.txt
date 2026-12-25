@@ -119,3 +119,5 @@ seal OpenRemoval
 seal RefusalIsAnswer
 seal RepeatRunsAgain
 seal StoresSeal
+wake SaveIsForgotten
+frames ProgramIsEnough

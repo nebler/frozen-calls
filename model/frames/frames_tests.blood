@@ -1,6 +1,9 @@
 /// One actor with call K. Program 1 makes K's first write, asks another actor something (one request) and pauses at that place. The
 /// row holds the frame, the program that made it and the request that is open. Later the reply comes, and the second write ends K.
 ///
+/// The identity of a frame is its program's revision and the hash of its layout description, which the compiler writes. A program is built
+/// for two kinds of machines. `differs`: the two builds of program 1 lay this frame out differently. Then only machine 1 can continue it.
+///
 /// Program 2 is deployed at any moment, and may be taken back. `declared`: its author says how a frame of that place becomes one of
 /// its own. `refuses`: that function finds a frame that it cannot take. `alike`: program 2 has another place with the same number and
 /// the same fields, for example because a new wait was put in front. A comparison of layouts cannot see that.
@@ -11,7 +14,7 @@ namespace frames.tests
 
 @derive(Eq, Copy)
 priv enum Bug {
-    None, NoCheck, LayoutIsEnough, MismatchEndsCall, DeletesOnDeclaration, TwoCommits, LateCommit, LosesRequest, AsksAgain, FromTheStart, RunsOldAfterwards,
+    None, NoCheck, LayoutIsEnough, ProgramIsEnough, MismatchEndsCall, DeletesOnDeclaration, TwoCommits, LateCommit, LosesRequest, AsksAgain, FromTheStart, RunsOldAfterwards,
 }
 /// Paused: waits for the reply. Ready: the reply is in the row. Moved: ended, its successor goes on.
 @derive(Eq, Ord, Hash, Copy)
@@ -25,20 +28,21 @@ priv struct State {
     // The programs that machines can still get, and the one that new calls and takeovers use.
     priv one: bool, priv two: bool, priv default: u8,
     // The server: a frame converted in memory; a commit of an older life that may still arrive; the reply on its way.
-    priv up: bool, priv converted: bool, priv late: bool, priv half: bool, priv reply: bool,
+    priv up: bool, priv on: u8, priv converted: bool, priv late: bool, priv half: bool, priv reply: bool,
     priv stops: u8, priv backs: u8, priv losses: u8,
     priv successors: u8, priv misread: bool, priv late_end: bool,
 }
 @derive(Eq, Ord, Hash, Copy, std.Show)
-priv enum Act { Accept, Reply, LoseReply, SaveReply, Go, GoNew, GoSuccessor, Deploy, Back, Delete, Convert, TakeOver, Second, Late, Refuse, Stop, Start, Rest }
+priv enum Act { Accept, Reply, LoseReply, SaveReply, Go, GoNew, GoSuccessor, Deploy, Back, Delete, Convert, TakeOver, Second, Late, Refuse, Stop, Start, StartOther, GiveBack, Rest }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { Accepted, Over }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Law { Go }
 @derive(Copy)
-priv struct Kind { priv bug: Bug, priv declared: bool, priv refuses: bool, priv alike: bool, priv start: State }
+priv struct Kind { priv bug: Bug, priv declared: bool, priv refuses: bool, priv alike: bool, priv differs: bool, priv start: State }
 
 priv fn open(r: Row) -> bool { r.at is .Paused | .Ready }
+priv fn fits_here(m: Kind, s: State) -> bool { !m.differs || s.on == 1 }
 priv fn more(n: u8) -> u8 { if n >= 2 { 2 } else { n + 1 } }
 /// The one commit of a takeover. The successor gets the open request with its number, and what was written stays written.
 priv fn take(m: Kind, s: State) -> State {
@@ -57,7 +61,7 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
     match act {
         // The first write, the frame and the request in one commit.
         .Accept => {
-            if !s.up || !(s.k.at is .No) || s.default != 1 || !s.one { return .None }
+            if !s.up || s.on != 1 || !(s.k.at is .No) || s.default != 1 || !s.one { return .None }
             n.k = Row { at: .Paused, program: 1, asks: true }
             n.first = 1
             n.made = 1
@@ -77,6 +81,7 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
         // K goes on in the program that its row names, if this program is there. Nothing else fits without a declaration.
         .Go => {
             if !s.up || !(s.k.at is .Ready) || s.converted || !s.one { return .None }
+            if !fits_here(m, s) { if m.bug == Bug.ProgramIsEnough { n.misread = true } else { return .None } }
             n.k.at = .Ended
             n.second = more(s.second)
             .Some(n)
@@ -108,7 +113,7 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
         },
         // The function only reads the frame. It can refuse; then nothing has happened and K stays with its own program.
         .Convert => {
-            if !s.up || !open(s.k) || s.converted || s.default != 2 || !s.two || !m.declared || m.refuses { return .None }
+            if !s.up || !open(s.k) || s.converted || s.default != 2 || !s.two || !m.declared || m.refuses || !fits_here(m, s) { return .None }
             n.converted = true
             .Some(n)
         },
@@ -150,12 +155,15 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
             n.half = false
             .Some(n)
         },
-        .Start => { if s.up { return .None }; n.up = true; .Some(n) },
+        .Start => { if s.up { return .None }; n.up = true; n.on = 1; .Some(n) },
+        .StartOther => { if s.up { return .None }; n.up = true; n.on = 2; .Some(n) },
+        // This machine's build does not know the layout. The call stays as it is, and the actor goes to a machine that can continue it.
+        .GiveBack => { if !s.up || s.on != 2 || !(open(s.k) && !fits_here(m, s) || s.k.at is .No) { return .None }; n.on = 1; n.reply = false; .Some(n) },
         .Rest => .Some(s),
     }
 }
 priv fn all(m: Kind, s: State, mut out: Vec<Act>) {
-    for a in [Act.Accept, .Reply, .LoseReply, .SaveReply, .Go, .GoNew, .GoSuccessor, .Deploy, .Back, .Delete, .Convert, .TakeOver, .Second, .Late, .Refuse, .Stop, .Start] {
+    for a in [Act.Accept, .Reply, .LoseReply, .SaveReply, .Go, .GoNew, .GoSuccessor, .Deploy, .Back, .Delete, .Convert, .TakeOver, .Second, .Late, .Refuse, .Stop, .Start, .StartOther, .GiveBack] {
         if next(m, s, a) is .Some(_) { out.push(a) }
     }
     if out.len() == 0 { out.push(.Rest) }
@@ -189,12 +197,12 @@ impl verify.Temporal<State, Act, Pred, Law> for Kind {
 priv fn story(stops: u8, backs: u8, losses: u8) -> State {
     let none = Row { at: .No, program: 0, asks: false }
     State {
-        k: none, r: none, first: 0, second: 0, made: 0, one: true, two: false, default: 1, up: true, converted: false, late: false, half: false, reply: false,
+        k: none, r: none, first: 0, second: 0, made: 0, one: true, two: false, default: 1, up: true, on: 1, converted: false, late: false, half: false, reply: false,
         stops, backs, losses, successors: 0, misread: false, late_end: false,
     }
 }
-priv fn proved(name: str, declared: bool, refuses: bool, alike: bool, start: State) needs { std.test.Asserts } {
-    let sp = verify.spec<Kind, State, Act>(Kind { bug: .None, declared, refuses, alike, start })
+priv fn proved(name: str, declared: bool, refuses: bool, alike: bool, differs: bool, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug: .None, declared, refuses, alike, differs, start })
     let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
     dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
     space.verdict.assert_proved()
@@ -202,17 +210,18 @@ priv fn proved(name: str, declared: bool, refuses: bool, alike: bool, start: Sta
     if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
     live.assert_proved()
 }
-test "proof: the new program says how to take the frame over" { proved("declared", true, false, true, story(3, 2, 2)) }
-test "proof: it says so, but refuses this frame" { proved("refuses", true, true, true, story(3, 2, 2)) }
-test "proof: it says nothing, and has a place that looks the same" { proved("nothing declared", false, false, true, story(3, 2, 2)) }
+test "proof: the new program says how to take the frame over" { proved("declared", true, false, true, false, story(3, 2, 2)) }
+test "proof: it says so, but refuses this frame" { proved("refuses", true, true, true, false, story(3, 2, 2)) }
+test "proof: it says nothing, and has a place that looks the same" { proved("nothing declared", false, false, true, false, story(3, 2, 2)) }
+test "proof: two machines lay the frame out differently" { proved("two layouts", true, false, true, true, story(3, 2, 2)) }
 
 priv fn caught(name: str, bug: Bug, rule: str, what: str, declared: bool, refuses: bool, alike: bool) needs { std.test.Asserts } {
-    let v = verify.spec<Kind, State, Act>(Kind { bug, declared, refuses, alike, start: story(1, 1, 0) }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    let v = verify.spec<Kind, State, Act>(Kind { bug, declared, refuses, alike, differs: bug == Bug.ProgramIsEnough, start: story(1, 1, 0) }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
     dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
     verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
 }
 priv fn never(name: str, bug: Bug) needs { std.test.Asserts } {
-    let sp = verify.spec<Kind, State, Act>(Kind { bug, declared: true, refuses: false, alike: false, start: story(1, 0, 0) })
+    let sp = verify.spec<Kind, State, Act>(Kind { bug, declared: true, refuses: false, alike: false, differs: false, start: story(1, 0, 0) })
     let space = sp.try_explore(.{ name: name.clone(), deadlock: true })
     space.verdict.assert_proved()
     let _ = dbg("$name: A1, an accepted call never ends".clone())
@@ -221,6 +230,7 @@ priv fn never(name: str, bug: Bug) needs { std.test.Asserts } {
 priv const OTHER: str = "a program continued a frame that means something else to it"
 test "planted: NoCheck" { caught("NoCheck", .NoCheck, "A12", OTHER, false, false, false) }
 test "planted: LayoutIsEnough" { caught("LayoutIsEnough", .LayoutIsEnough, "A12", OTHER, false, false, true) }
+test "planted: ProgramIsEnough" { caught("ProgramIsEnough", .ProgramIsEnough, "A12", OTHER, false, false, false) }
 test "planted: RunsOldAfterwards" { caught("RunsOldAfterwards", .RunsOldAfterwards, "A12", OTHER, true, false, false) }
 test "planted: MismatchEndsCall" { caught("MismatchEndsCall", .MismatchEndsCall, "A12", "a call was ended because the newest program does not know its frame", false, false, false) }
 test "planted: DeletesOnDeclaration" { caught("DeletesOnDeclaration", .DeletesOnDeclaration, "A12", "nothing that is left can continue an open call", true, true, false) }

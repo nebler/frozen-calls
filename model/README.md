@@ -102,7 +102,7 @@ Nothing else depends on whether a saved call is a memory image or a frame made b
 3. Alarm messages carry life and number. The newest counts, not the last to arrive.
 4. The engine must keep an alarm that has rung until the started server has set a new one (planted `GoneAfterRinging`). Whether Rivet does is not known.
 
-**The wake-up is confirmed too early** (`wake`, up to 33,801 states)
+**The wake-up is confirmed too early** (`wake`, up to 35,983 states)
 
 A confirmed job is only in the actor's database. The engine hears of it by a message that dies with the server. The model strands a saved call after four steps: ask, set the job, save, stop. In all other models the alarm is confirmed when the *engine* has it.
 
@@ -124,7 +124,7 @@ Rules for the watcher, each with a planted mistake:
 5. A visit removes nothing. Only the visited actor may say that nothing is open.
 6. With (a) and (c), an actor is no longer new when its own alarm has *started* it, not when its job is confirmed. And the watcher must visit it later than that alarm is due: a visit moves the job on, and the actor would stay new for ever (found in the simulator).
 
-*Taken from Rivet's source, not proved here:* the engine carries out an actor's messages in order, and repeats an alarm until the started actor has set the next one.
+*What this takes from the engine, and what it does not.* Alarms of one actor keep their order, and an alarm that nobody answers is repeated. The Real engine team ran both (42 of 42 and 6 of 6, `lab/wake-up.md`). **A save and an alarm have no order**: a confirmed save says nothing about an alarm that was sent before it, and one call was stranded that way. This page said "an actor's messages in order" and was too broad. The model never let a save vouch for an alarm (`ConfirmedIsEnough` is that very case). But it made each save at once, so it could not show the other direction. Now a save lands at any time, also after later alarms and after the stop, until the next life starts. **All three proofs still hold**, with one more rule: say "nothing is open" only when no save is on its way (planted `SaveIsForgotten`: the alarm is cleared, then the save lands).
 
 **Images across machines** (`store`, up to 57,534 states)
 
@@ -158,13 +158,14 @@ A saved call names its image. Its actor can start on a machine that has never se
 
 *Not modelled:* machines with different processors. A memory image runs only where its processor and the runner's interface fit. A frame can cross, but its program must exist for each kind of machine: upload all of them before the program becomes the default (rule 5).
 
-**Frames: calls saved by the compiler** (`frames`, up to 850 states)
+**Frames: calls saved by the compiler** (`frames`, up to 1,530 states)
 
 A frame is a position and the values that are live there. It is small and holds no addresses. It is tied to its program all the same.
 
 *Who may continue a frame*
 1. **Equal layout is necessary, not enough.** If a wait is put in front of another, position 1 of the new program can have the same fields and be another place. No comparison of numbers, types or offsets sees that (planted `LayoutIsEnough`; without any check: `NoCheck`). So: the **same program** goes on with it. Another program only by a declaration that its author wrote.
-2. Proposed identity in the row: the program's hash, the function, the **name** of the place (not only its number), and a hash over the description of its layout (each field's name, type, offset and size, the total size, the format's version). And a hash of the frame's bytes: in the Scouts' control a changed value went on and gave a wrong result.
+2. **Identity in the row: the program's revision and the hash of its layout description. Both must match; neither is enough alone.** The hash alone: rule 1. The revision alone: two builds of one program, for two kinds of machines, may lay a frame out differently (planted `ProgramIsEnough`). Then the actor goes to a machine that can continue it. The description is the one that the Scouts' compiler and script write: root, byte order, and for each function its places, whom it resumes, and each field's type, ownership, offset, size and alignment, as sorted compact JSON with its last newline, SHA-256. Their six pairs of builds for two systems had equal hashes. So: publish a program with the list of its builds and one description, and make it the default only when every kind of machine has its build.
+   Before the first use also check what a hash of the description cannot show: exact length, legal places along the whole chain, zero in unused bytes, a checksum of the frame's bytes (a changed value went on and gave a wrong result), and that the open request belongs to it. A frame with a pointer or an unknown type is not saved as a frame.
 3. **A frame that does not fit ends nothing.** The call stays, is listed and keeps its program (planted `MismatchEndsCall`).
 
 *A new program takes a frame over*

@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -128,6 +129,23 @@ def run_part(p, logs=LOGS):
 RUNNING = {}  # process: name of its part, when it began
 
 
+MADE = []  # folders that go when the gate ends, whatever ends it
+
+
+def own_folder():
+    """Copies of the simulator and all other temporary files of the parts stand in one folder. A part that is killed cannot remove them."""
+    MADE.append(tempfile.mkdtemp(prefix="gate-"))
+    os.environ["TMPDIR"] = MADE[0]
+
+
+def clean():
+    """Also the models' stores, 30 to 50 MB each: a part removes its own, but not if it was killed."""
+    stores = os.path.join(ROOT, "model", ".blood")
+    left = [] if os.environ.get("KEEP_STORES") or not MADE or not os.path.isdir(stores) else [e.path for e in os.scandir(stores) if e.is_dir()]
+    for folder in MADE + left:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def stop(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -156,6 +174,7 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
                 say("FAILED  %-34s %5.0f s  still ran when the gate was stopped from outside" % (name, time.time() - since))
             missing = [p.name for p in todo if p.name not in results and p.name not in {n for n, _ in RUNNING.values()}]
             say("RED: stopped from outside. Not run: %s" % (", ".join(missing) or "none"))
+            clean()
             os._exit(1)
     for p in todo:
         if p.name not in results:
@@ -189,7 +208,11 @@ def main():
     if a.list:
         return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
     began = time.time()
-    good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
+    own_folder()
+    try:
+        good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
+    finally:
+        clean()
     print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; only with --full: eight slow proofs (seven of the handover, the largest of the images), the model `first`, the second mode of the C decisions, the table of clocks and the large tables of scale.py"))
     sys.exit(0 if good else 1)
 

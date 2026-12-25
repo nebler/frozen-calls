@@ -5,6 +5,8 @@
 /// Candidates: `keep` (the job is never removed, only moved to a long interval), `ack` (nothing is accepted until the engine has the
 /// alarm), `watch` (one watching actor for the pool stores the actor's name before the first save, and visits it until it answers
 /// that nothing is open). With `Newcomers` the watcher is told only of actors that no alarm of their own has ever started.
+/// Alarms of one actor reach the engine in their order. A save and an alarm have no order: a save that is on its way can land after a
+/// later alarm message, and also after the stop of its server, until the actor is started again.
 /// A stop takes a server with all messages it had not sent. The watcher's server can stop too, or be given up on and go on acting.
 namespace wake.tests
 
@@ -13,7 +15,7 @@ priv enum Watch { Nobody, Everybody, Newcomers }
 @derive(Eq, Copy)
 priv enum Bug {
     None, OldAckCounts, WatcherTrustsItsFirstJob, WatcherRepliesBeforeItsCommit, VisitRemovesTheRow, RemovalWithoutNumber,
-    OldReplyCounts, KnownWhenConfirmed, SavesBeforeTheWatcherKnows, SameNumberAgain, ReplyToAnotherLife,
+    OldReplyCounts, KnownWhenConfirmed, SavesBeforeTheWatcherKnows, SameNumberAgain, ReplyToAnotherLife, SaveIsForgotten,
 }
 @derive(Copy)
 priv struct Way { priv keep: bool, priv ack: bool, priv watch: Watch, priv bug: Bug }
@@ -26,11 +28,12 @@ priv const SHORT: u8 = 3
 @derive(Eq, Ord, Hash, Copy)
 priv enum Call { Absent, Open, Done }
 /// `told`: what this life has told the engine last. `q1`, `q2`: messages to the engine that have not left the server.
+/// `saving`: the first save of a call is on its way.
 /// `known` (saved): an alarm of its own has started this actor once, so the engine had one. `nr`: the watcher's number for the row of
 /// this actor, as far as this life knows it. `gone`: the last number that this life has taken back.
 @derive(Eq, Ord, Hash, Copy)
 priv struct Actor {
-    priv up: bool, priv request: bool, priv call: Call, priv told: u8, priv q1: u8, priv q2: u8, priv engine: u8, priv known: bool, priv nr: u8, priv gone: u8,
+    priv up: bool, priv request: bool, priv saving: bool, priv call: Call, priv told: u8, priv q1: u8, priv q2: u8, priv engine: u8, priv known: bool, priv nr: u8, priv gone: u8,
 }
 /// `ready` (saved): its own alarm has started the watcher once. `row` and `last` (saved): the number of the row, 0 without one.
 @derive(Eq, Ord, Hash, Copy)
@@ -40,7 +43,7 @@ priv struct Watcher { priv up: bool, priv stale: bool, priv queued: bool, priv e
 priv struct State { priv a: Actor, priv w: Watcher, priv store: u8, priv reply: u8, priv remove: u8, priv asks: u8, priv stops: u8, priv repeats: u8 }
 @derive(Eq, Ord, Hash, Copy, std.Show)
 priv enum Act {
-    Ask, SetJob, Accept, Run, RestJob, Sleep, Deliver, Alarm, Stop,
+    Ask, SetJob, Accept, Land, Run, RestJob, Sleep, Deliver, Alarm, Stop,
     Register, RegisterAgain, Store, Reply, Unregister, Remove, Visit, StaleVisit,
     WSetJob, WDeliver, WSleep, WAlarm, WAsk, WStop, WLost, End,
 }
@@ -50,14 +53,17 @@ priv enum Pred { Open, Done }
 priv enum Law { Go }
 
 priv fn open(s: State) -> bool { s.a.call is .Open }
-priv fn busy(s: State) -> bool { s.a.request || open(s) }
+priv fn busy(s: State) -> bool { s.a.request || s.a.saving || open(s) }
+/// What the server believes when it is about to say that nothing is open. The planted mistake forgets the save that is on its way.
+priv fn in_use(c: Way, s: State) -> bool { if c.bug is .SaveIsForgotten { s.a.request || open(s) } else { busy(s) } }
 priv fn say(a: Actor, what: u8) -> Option<Actor> {
     let n = a
     if a.q1 == NO { n.q1 = what } else if a.q2 == NO { n.q2 = what } else { return .None }
     n.told = what
     .Some(n)
 }
-priv fn start(a: Actor) -> Actor { let n = a; n.up = true; n.told = NO; n }
+/// A new life shuts out every save of the one before.
+priv fn start(a: Actor) -> Actor { let n = a; n.up = true; n.told = NO; n.saving = false; n }
 /// Everything that was only in memory is gone.
 priv fn down(a: Actor) -> Actor { let n = a; n.up = false; n.request = false; n.told = NO; n.q1 = NO; n.q2 = NO; n.nr = 0; n.gone = 0; n }
 /// `store` 2: the request of a life that is over. It may still be stored, but its reply finds nobody.
@@ -74,7 +80,7 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
     match act {
         // A caller asks. That starts a sleeping actor. After a stop the caller gives up: it was told nothing.
         .Ask => {
-            if s.asks == 0 || busy(s) { return .None }
+            if s.asks == 0 || s.a.request || open(s) || (s.a.up && s.a.saving) { return .None }
             n.asks -= 1
             if !s.a.up { n.a = start(s.a) }
             n.a.request = true
@@ -91,16 +97,17 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
             if c.ack && s.a.q1 != NO && !(c.bug is .OldAckCounts && s.asks == 0 && s.a.q2 == NO) { return .None }
             if wants_watcher(c, s) && s.a.nr == 0 && !(c.bug is .SavesBeforeTheWatcherKnows) { return .None }
             n.a.request = false
-            n.a.call = .Open
+            n.a.saving = true
         },
+        .Land => { if !s.a.saving { return .None }; n.a.saving = false; n.a.call = .Open },
         .Run => { if !s.a.up || !open(s) { return .None }; n.a.call = .Done },
         .RestJob => {
             let rest = if c.keep { LONG } else { CLEAR }
-            if !s.a.up || busy(s) || s.a.told == rest { return .None }
+            if !s.a.up || in_use(c, s) || s.a.told == rest { return .None }
             match say(s.a, rest) { .Some(a) => { n.a = a }, .None => { return .None } }
         },
         .Sleep => {
-            if !s.a.up || busy(s) || s.a.told == NO || s.a.told == SHORT || s.a.q1 != NO || (s.a.nr != 0 && may_leave(c, s)) { return .None }
+            if !s.a.up || in_use(c, s) || s.a.told == NO || s.a.told == SHORT || s.a.q1 != NO || (s.a.nr != 0 && may_leave(c, s)) { return .None }
             return .Some(life_ends(c, n))
         },
         // The engine carries out an actor's messages in their order.
@@ -173,8 +180,8 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
 priv fn is_watcher(a: Act) -> bool { match a { .WSetJob | .WDeliver | .WSleep | .WAlarm | .WAsk | .WStop | .WLost | .Store | .Remove | .Visit | .StaleVisit => true, _ => false } }
 /// May this actor tell the watcher to forget it?
 priv fn may_leave(c: Way, s: State) -> bool { if c.watch is .Newcomers { s.a.known } else { !busy(s) } }
-priv const ALL: [Act; 23] = [
-    Act.Ask, .SetJob, .Accept, .Run, .RestJob, .Sleep, .Deliver, .Alarm, .Stop, .Register, .RegisterAgain, .Store, .Reply, .Unregister, .Remove, .Visit,
+priv const ALL: [Act; 24] = [
+    Act.Ask, .SetJob, .Accept, .Land, .Run, .RestJob, .Sleep, .Deliver, .Alarm, .Stop, .Register, .RegisterAgain, .Store, .Reply, .Unregister, .Remove, .Visit,
     .StaleVisit, .WSetJob, .WDeliver, .WSleep, .WAlarm, .WAsk, .WStop,
 ]
 /// Steps that come without a caller and without a fault.
@@ -183,7 +190,7 @@ priv fn by_itself(a: Act) -> bool { match a { .Ask | .Stop | .WStop | .WLost | .
 impl verify.Model<State, Act> for Way {
     fn init(_c: Self, mut out: Vec<State>) {
         out.push(State {
-            a: Actor { up: false, request: false, call: .Absent, told: NO, q1: NO, q2: NO, engine: NO, known: false, nr: 0, gone: 0 },
+            a: Actor { up: false, request: false, saving: false, call: .Absent, told: NO, q1: NO, q2: NO, engine: NO, known: false, nr: 0, gone: 0 },
             w: Watcher { up: false, stale: false, queued: false, engine: false, ready: false, row: 0, last: 0 },
             store: 0, reply: 0, remove: 0, asks: 2, stops: 2, repeats: 1,
         })
@@ -243,3 +250,4 @@ test "planted: SavesBeforeTheWatcherKnows" { planted(way(false, false, .Everybod
 test "planted: KnownWhenConfirmed" { planted(way(true, false, .Newcomers, .KnownWhenConfirmed), "KnownWhenConfirmed") }
 test "planted: SameNumberAgain" { planted(way(false, false, .Everybody, .SameNumberAgain), "SameNumberAgain") }
 test "planted: ReplyToAnotherLife" { planted(way(false, false, .Everybody, .ReplyToAnotherLife), "ReplyToAnotherLife") }
+test "planted: SaveIsForgotten" { planted(way(false, true, .Nobody, .SaveIsForgotten), "SaveIsForgotten") }

@@ -12,8 +12,12 @@ if [ "${1:-}" = --part ]; then
     # Parts have stores of their own, so that they do not wait for each other.
     m=${2%%:*} kind=${2#*:}
     if [ "$kind" = "$m" ]; then set --; else IFS=+ read -ra kinds <<<"$kind"; set --; for k in "${kinds[@]}"; do set -- "$@" -k "$k"; done; fi
-    exec /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
-        blood --db ".blood/$m-${kind// /_}" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
+    # A store is 30 to 50 MB and saves about 6 s in the next run. It goes when the part ends; KEEP_STORES=1 keeps it.
+    store=".blood/$m-${kind// /_}"
+    [ -n "${KEEP_STORES:-}" ] || trap 'rm -rf -- "$here/$store"' EXIT
+    /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
+        blood --db "$store" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
+    exit
 fi
 # The slow parts come first, so that two of them run side by side.
 list=; [ "${1:-}" != --list ] || { list=1; shift; }
