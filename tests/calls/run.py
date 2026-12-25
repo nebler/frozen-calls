@@ -958,7 +958,7 @@ def m_sealed():
         if how == "planned":  # a call that waits for later, under a key that is not here when its time comes
             on = dict(PLAN="100000"); s.run(again(s, ORDERS), k, **on); before = [r for r in everything(s) if r[3] == 4]; data = counts(s)
             if not before: return s.wrong
-            s.run([], SETTLE=150, FROZEN_KEY=other, **on)
+            s.run([], SETTLE=500, FROZEN_KEY=other, **on)  # the job fires more than once after that time
             if [r for r in everything(s) if r[0] in [b[0] for b in before]] != before or counts(s) != data: bad.append("a planned row that this server cannot judge was changed, or its call ran")
             if not int(s.log["jobs"]): bad.append("a planned row that this server cannot judge lost its wake-up")
             s.run([], SETTLE=1, **on)
@@ -996,7 +996,7 @@ def m_sealed():
     middle = next(k for k in range(n // 4, n) if _open_at(k))
     return ([(h, k) for h in ("other key", "no key", "no seal") for k in range(1, n + 1, 2)] + [("other key", k, j) for k in range(2, n + 1, 16) for j in range(3, 40, 9)] + [("switched on", k, j) for k in range(1, n + 1, 5) for j in range(1 + k % 7, 60, 14)]
             + [("rotated", k, (o, j)) for o in ("in order", "too early") for k in range(1, n + 1, 5) for j in range(1 + k % 7, 60, 14)] + [("moved", k, x) for x in ("number", "actor", "namespace") for k in range(1, n + 1, 9)]
-            + [("resealed", k, x) for x in ("first key", "second key", "as a row") for k in range(1, n + 1, 9)] + [("planned", k) for k in range(1, n + 60, 9)] + [("changed", middle, x) for x in range(12)]), play, ["planned", "other key", "no key", "no seal", "switched on", "rotated", "moved", "resealed", "changed"]
+            + [("resealed", k, x) for x in ("first key", "second key", "as a row") for k in range(1, n + 1, 9)] + [("planned", 0)] + [("planned", k) for k in range(1, n + 60, 9)] + [("changed", middle, x) for x in range(12)]), play, ["planned", "other key", "no key", "no seal", "switched on", "rotated", "moved", "resealed", "changed"]
 
 
 def _open_at(k):
