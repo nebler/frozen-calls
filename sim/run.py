@@ -23,7 +23,7 @@ import rivet  # noqa: E402
 import wake  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 6, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 7, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
