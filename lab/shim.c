@@ -16,11 +16,22 @@
 //       off (the server believes it has one: what Rivet does without it) |
 //       keep (a remedy: instead of removing the job, make it come every 12 s) |
 //       early (wrong on purpose: removed when any call ends) | late (wrong on purpose: made after the first save)
+//   LAB_SAFE=how        no step of a call begins, so nothing is saved, before somebody outside this server will start the actor again:
+//       stored (the engine has the actor's alarm; needs lab/patches/rivet-alarm-stored.patch) |
+//       stored-order | stored-order-wrong (the same, but first twenty alarms at once, an hour ahead and in 5 s in turn; the last
+//       one is in 5 s, or wrong on purpose an hour ahead: does the engine keep the last?) |
+//       watcher (the actor "watch" knows it; it visits every actor that it knows, see `watcher` below) |
+//       watcher-late (wrong on purpose: the call does not wait for that)
+//   LAB_ENGINE_TIME=1   twice a second, write down the engine's time as Rivet's library tells it (lab/patches/rivet-engine-time.patch)
 //   LAB_LEAVE=whole     hide RK_REGISTRY_SHUTDOWN_DONE from the server, so that it leaves only when serving has ended
 //   LAB_CLOCK=ms        the server's time of day is wrong by this much (lab/clock.c)
 //   LAB_PROBE=1         after an actor's first storage error, keep trying to read and write its database
 #define LAB_SHIM
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <sys/socket.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -35,12 +46,13 @@ static rk_str S(const char *s) { return (rk_str){s, strlen(s)}; }
 uint64_t lab_true_ns(clockid_t);    // lab/clock.c: the history has the right time, also when LAB_CLOCK gives the server a wrong one
 static int64_t wall_ms(void) { return lab_true_ns(CLOCK_REALTIME) / 1000000; }
 
-struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, gone; int64_t probe_at; struct actor *next; };
+struct actor { uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; struct actor *next; };
+struct begin { uint64_t ctx, ms, k; rk_str name; struct begin *next; };    // a step that has to wait
 struct call { uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step; struct call *next; };
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
 enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK };
-enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES };
+enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN };
 void lab_outcome(uint64_t, char *, size_t);    // lab/peek.c
 static struct actor *actors;
 static struct call *calls;
@@ -148,6 +160,103 @@ static rk_sql_value I(int64_t i) { return (rk_sql_value){.kind = RK_SQL_INTEGER,
 static int64_t wall_ns(void) { return lab_true_ns(CLOCK_REALTIME); }
 static int starts(rk_str s, const char *p) { return s.len >= strlen(p) && !memcmp(s.ptr, p, strlen(p)); }
 
+// ---- nothing is saved before somebody outside will start the actor again
+extern enum rk_status rk_actor_ctx_wait_alarm_stored(RT *, uint64_t, uint64_t, ER **) __attribute__((weak_import));
+static int safe_by(const char *how) { char *w = getenv("LAB_SAFE"); return w && !strncmp(w, how, strlen(how)); }
+static _Atomic int asking;    // requests of the lab's own threads that a step waits for
+// One action of an actor of this pool, over the engine's gateway, as any caller does it. Returns 1 and the answer's text, or 0.
+static int act(const char *key, const char *action, const char *arg, char *out, size_t cap) {
+    char q[1500], body[900];
+    const char *port = strrchr(getenv("RIVET_ENDPOINT"), ':') + 1;
+    int s = socket(AF_INET, SOCK_STREAM, 0), n = snprintf(body, sizeof body, "{\"args\":[\"%s\"]}", arg);
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(atoi(port)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct timeval limit = {.tv_sec = 5};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    n = snprintf(q, sizeof q, "POST /gateway/waiter/action/%s?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=%s&rvt-pool=%s HTTP/1.1\r\nHost: x\r\n"
+                 "Connection: close\r\nx-rivet-token: default\r\nAuthorization: Bearer default\r\nContent-Type: application/json\r\n"
+                 "Content-Length: %d\r\n\r\n%s", action, key, getenv("RIVET_POOL"), n, body);
+    size_t have = 0;
+    ssize_t r = -1;
+    if (!connect(s, (void *)&to, sizeof to) && write(s, q, n) == n)
+        while (have + 1 < cap && (r = read(s, out + have, cap - 1 - have)) > 0) have += r;
+    out[have] = 0;
+    close(s);
+    return r == 0 && !strncmp(out, "HTTP/1.1 200", 12) && strstr(out, "output") && !strstr(out, "error");
+}
+static void name_of(struct actor *a, char *o) { sscanf(a->key, "[\"%79[^\"]", o); }
+struct errand { struct actor *a; char key[80]; long long seq; };
+static _Atomic int visiting;
+// Tells the watcher about this actor. Only when it has stored that may the actor save a call.
+static void *tell(void *p) {
+    struct errand *e = p;
+    char sql[300], watch[100], out[4000];
+    snprintf(watch, sizeof watch, "%s-watch", getenv("LAB_RUN"));
+    snprintf(sql, sizeof sql, "SQL:INSERT INTO _watch (key, seq) VALUES ('%s', %lld) ON CONFLICT (key) DO UPDATE SET seq = excluded.seq;;", e->key, e->seq);
+    while (!act(watch, "lab_sql", sql, out, sizeof out)) usleep(100000);
+    e->a->known = 1;
+    free(e);
+    return 0;
+}
+// The watcher asks one actor whether it still has open calls. The question starts the actor, and that is all its calls need.
+// "free" comes from the actor's server at a moment when nothing is open, and the next call registers again under a later number.
+static void *visit(void *p) {
+    struct errand *e = p;
+    char sql[300], watch[100], out[4000];
+    snprintf(watch, sizeof watch, "%s-watch", getenv("LAB_RUN"));
+    snprintf(sql, sizeof sql, "SQL:DELETE FROM _watch WHERE key = '%s' AND seq = %lld;;", e->key, e->seq);
+    if (act(e->key, "lab_open", "", out, sizeof out) && strstr(out, "free")) act(watch, "lab_sql", sql, out, sizeof out);
+    visiting--;
+    free(e);
+    return 0;
+}
+static void errand(void *(*f)(void *), struct actor *a, const char *key, long long seq) {
+    struct errand *e = calloc(1, sizeof *e);
+    pthread_t t;
+    e->a = a, e->seq = seq, snprintf(e->key, sizeof e->key, "%s", key);
+    if (pthread_create(&t, 0, f, e)) abort();
+    pthread_detach(t);
+}
+static struct own *own(int what, struct actor *a);
+static void make_safe(RT *rt, struct actor *a) {
+    char key[80];
+    if (a->safe) return;
+    a->safe = 1;    // asked
+    say("safe_ask", a, 0, 0);
+    if (safe_by("stored")) {
+        if (!rk_actor_ctx_wait_alarm_stored) say("lab_failed", a, 0, "\"message\":\"this kit has no rk_actor_ctx_wait_alarm_stored\""), abort();
+        if (safe_by("stored-order")) for (int i = 1; i < (safe_by("stored-order-wrong") ? 20 : 21); i++) rk_actor_ctx_set_alarm(rt, a->h, wall_ms() + (i & 1 ? 3600000 : 5000), 0);
+        rk_actor_ctx_wait_alarm_stored(rt, a->h, (uint64_t)own(W_STORED, a), 0);
+    } else a->known = 0, asking++, name_of(a, key), errand(tell, a, key, lab_true_ns(CLOCK_REALTIME));
+}
+static void is_safe(RT *rt, struct actor *a) {
+    say("safe", a, 0, 0);
+    a->safe = 2;
+    struct begin *b = a->held;
+    for (a->held = 0; b;) {
+        struct begin *n = b->next;
+        rk_sql_begin_transaction(rt, b->ctx, b->ms, b->name, b->k, 0);
+        free(b), b = n;
+    }
+}
+
+// ---- the engine's time
+extern enum rk_status rk_registry_engine_time(RT *, uint64_t, int64_t *, uint64_t *, ER **) __attribute__((weak_import));
+static uint64_t registry;
+enum rk_status lab_serve(RT *rt, uint64_t r, const struct rk_serve_config *c, uint64_t k, ER **e) { return registry = r, rk_registry_serve(rt, r, c, k, e); }
+static void engine_time(RT *rt) {
+    static int64_t next;
+    int64_t t = lab_true_ns(CLOCK_MONOTONIC_RAW), ms = 0;
+    uint64_t age = 0;
+    if (!registry || t < next || !getenv("LAB_ENGINE_TIME")) return;
+    next = t + 500000000;
+    if (!rk_registry_engine_time) say("lab_failed", 0, 0, "\"message\":\"this kit has no rk_registry_engine_time\""), abort();
+    int s = rk_registry_engine_time(rt, registry, &ms, &age, 0);
+    struct timespec own;
+    clock_gettime(CLOCK_REALTIME, &own);    // the server's, which LAB_CLOCK makes wrong
+    if (!s && ms) say("engine_clock", 0, 0, "\"off_ms\":%.2f,\"age_ms\":%.1f,\"own_off_ms\":%.1f", ms + age / 1e6 - lab_true_ns(CLOCK_REALTIME) / 1e6,
+                      age / 1e6, own.tv_sec * 1e3 + own.tv_nsec / 1e6 - lab_true_ns(CLOCK_REALTIME) / 1e6);
+}
+
 // ---- waking
 // Only in a kit with our patch. Without it the address is 0 and the run does not count.
 extern enum rk_status rk_actor_ctx_set_run_wake_at(RT *, uint64_t, bool, int64_t, uint64_t, ER **) __attribute__((weak_import));
@@ -160,6 +269,7 @@ static void arm(RT *rt, struct actor *a, int starting) {
         if (w && sscanf(w, "%19[^:]:%lld", how, &ms) != 2) abort();
     }
     if (!ms || !a || starting != !strcmp(how, "cronfirst")) return;
+    if (safe_by("watcher") && !strstr(a->key, "-watch\"")) return;    // only the watcher has a job then
     ER *e = 0;
     rk_bytes none = {(void *)"\x80", 1};    // an empty CBOR array
     int s = 0, clobber = !strcmp(how, "clobber");
@@ -195,6 +305,7 @@ enum rk_status lab_cron_delete(RT *rt, uint64_t ctx, rk_str name, uint64_t k, ER
     struct actor *a = actor_of(ctx);
     struct call none = {0};
     if (k) call_of(k)->op = O_NONE;
+    if (safe_by("stored")) a->safe = 0;    // the next job is a new alarm
     reach("before_remove", a, &none);
     struct own *o = own(W_REMOVE, a);
     o->k = k;
@@ -289,6 +400,14 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
 enum rk_status lab_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_t k, ER **e) {
     struct call *c = begun(k, ctx);
     c->op = O_BEGIN, *c->value = 0;
+    if (getenv("LAB_SAFE") && c->a->safe != 2 && !strstr(c->a->key, "-watch\"")) {
+        make_safe(rt, c->a);
+        if (!safe_by("watcher-late")) {
+            struct begin *b = calloc(1, sizeof *b);
+            *b = (struct begin){ctx, ms, k, name, c->a->held}, c->a->held = b;
+            return RK_STATUS_OK;
+        }
+    }
     return rk_sql_begin_transaction(rt, ctx, ms, name, k, e);
 }
 enum rk_status lab_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t k, ER **e) {
@@ -312,9 +431,9 @@ enum rk_status lab_commit(RT *rt, uint64_t tx, uint64_t k, ER **e) {
     return rk_sql_tx_execute(rt, tx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'accepted', ?1, ?3, 0, " LIFE
                              ", ?2, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM _journal WHERE call = ?1) RETURNING step"), v, 5, (uint64_t)o, e);
 }
-static struct call told(uint64_t reply, struct actor **a) {
+static struct call told(uint64_t reply, struct actor **a) {    // once for each reply
     struct call c = {0};
-    for (struct inv *i = invs; i; i = i->next) if (i->reply == reply && reply) { strcpy(c.number, i->number); *a = i->a; break; }
+    for (struct inv *i = invs; i; i = i->next) if (i->reply == reply && reply) { strcpy(c.number, i->number); *a = i->a; i->a->open--; i->reply = 0; break; }
     return c;
 }
 enum rk_status lab_reply_bytes(RT *rt, uint64_t r, rk_bytes b, ER **e) {
@@ -433,6 +552,21 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         struct call none = {0};
         reach("removed", o->a, &none);
         c->user_data = o->k, pass = !!o->k;
+    } else if (o->what == W_STORED) {
+        if (c->status) say("lab_failed", o->a, 0, "%s", why(c->status, c->error));
+        else is_safe(rt, o->a);
+    } else if (o->what == W_OPEN) {
+        int open = !q || o->a->open || o->a->held || q->cells[0].integer;
+        if (!open) o->a->safe = 0;    // the next call has to register again
+        say("asked_open", o->a, 0, "\"open\":%d", open);
+        answer(rt, o, open ? "open" : "free", 4);
+    } else if (o->what == W_ROUND) {
+        say("round", o->a, 0, "\"actors\":%zu", q ? q->row_count : 0);
+        for (size_t i = 0; q && i < q->row_count; i++) {
+            char key[80];
+            snprintf(key, sizeof key, "%.*s", (int)q->cells[2 * i].bytes.len, q->cells[2 * i].bytes.ptr);
+            visiting++, errand(visit, 0, key, q->cells[2 * i + 1].integer);
+        }
     } else if (o->what == W_SQL) rows(rt, o, c);
     else if (o->what == W_ARM) {
         say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "%s", why(c->status, c->error));
@@ -509,8 +643,12 @@ static int seen(RT *rt, rk_completion *c) {
             if (starts(v->name, "lab_sql")) {
                 char *q = memmem(p, n, "SQL:", 4), *z = memmem(p, n, ";;", 2);
                 if (!q || !z || rk_sql_execute(rt, a->h, (rk_str){q + 4, z - q - 4}, 0, 0, (uint64_t)o, 0)) answer(rt, o, "null", 4);
+            } else if (starts(v->name, "lab_open")) {
+                o->what = W_OPEN;
+                rk_sql_execute(rt, a->h, S("SELECT COUNT(*) FROM _frozen"), 0, 0, (uint64_t)o, 0);
             } else {
                 say("tick", a, 0, 0);
+                if (safe_by("watcher") && !visiting) rk_sql_execute(rt, a->h, S("SELECT key, seq FROM _watch"), 0, 0, (uint64_t)own(W_ROUND, a), 0);
                 answer(rt, o, "tick", 4);
             }
             return 0;
@@ -525,6 +663,7 @@ static int seen(RT *rt, rk_completion *c) {
         const char *z = t ? memchr(t + 1, '#', p + n - t - 1) : 0;
         hex(i->args, sizeof i->args, p, n);
         strcpy(i->number, "visit");
+        a->open++;
         if (z) snprintf(i->number, sizeof i->number, "%.*s", (int)(z - t - 1), t + 1);
         struct call k = {0};
         strcpy(k.number, i->number);
@@ -535,6 +674,9 @@ static int seen(RT *rt, rk_completion *c) {
 enum rk_status lab_cq_wait(RT *rt, uint64_t q, rk_completion *b, size_t cap, uint64_t ms, size_t *n, uint64_t *id, ER **e) {
     for (struct actor *a = actors; a; a = a->next)
         if (a->probing && wall_ms() >= a->probe_at) probe(rt, a);
+        else if (a->known) a->known = 0, asking--, is_safe(rt, a);
+    engine_time(rt);
+    if (asking && (ms > 2 || !ms)) ms = 2;    // an answer to one of the lab's threads is looked for here
     int s = rk_cq_wait(rt, q, b, cap, ms, n, id, e);
     size_t j = 0;
     for (size_t i = 0; !s && i < *n; i++) if (seen(rt, b + i)) b[j++] = b[i];

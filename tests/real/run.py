@@ -381,6 +381,172 @@ def overlap(how, hold=None, seed=1, n=24, watch=32, around=(-0.02, 0.05)):
     return go
 
 
+def alarm_slept(lose=True, n=8, quiet=45, watch=75):
+    """With the settings that ship: an order, then silence until the actor sleeps (30 s), then a second order whose new alarm, if it
+    needs one, is lost. The server is killed while that order waits. Does the engine still hold the alarm of the first one?"""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=watch - 2, expect=["a stop during a call"], guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        w.within = 65000
+        a = await Server(l, "A", port=w.port).ready()
+        await asyncio.gather(*(l.order(k, f"o-{k}-1", 500) for k in keys))
+        await asyncio.sleep(quiet)
+        for k in keys:
+            if not await l.h.until("actor_ended", 30, key=f'["{l.name}-{k}"]', reason="sleep"): raise RuntimeError("an actor did not sleep")
+        w.lose = lose
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+        await asyncio.sleep(0.5)
+        l.h.write("alarms_lost", count=w.lost)
+        a.fault("stop")
+        await Server(l, "A2").ready()
+        await asyncio.sleep(watch)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def safe_first(how, at, n=8, watch=40):
+    """New actors, whose first alarm the engine may not have, and the server kills itself the moment the `at`-th save is confirmed. With
+    `watcher` the actors have no alarm of their own at all, and the watcher dies with them."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=watch - 2, expect=[] if "wrong" in how else ["a call continued by another life"], guard_gone=False)
+        more = {"LAB_SAFE": how} | (dict(LAB_OWN_WAKE="off", LAB_WAKE="cronfirst:5000") if how.startswith("watcher") else {"FROZEN_WAKE_MS": "5000"})
+        a = await Server(l, "A", **more, LAB_HOLD=f"after_commit:{at}:kill").ready()
+        if how.startswith("watcher"): await l.sql("watch", "CREATE TABLE _watch (key TEXT PRIMARY KEY, seq INTEGER)"); await asyncio.sleep(6)
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 2500)) for k in keys]
+        await asyncio.to_thread(a.p.wait, 20)
+        await Server(l, "A2", **more).ready()
+        await asyncio.sleep(watch)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def passed(seed, wait, n=24, watch=26):
+    """New actors, all at once. The server kills itself at a confirmed save. The alarm of that actor has left the server before the save did, but
+    does the engine have it? With `wait` the step waited until the engine said so."""
+    async def go(l):
+        dice, keys = random.Random(seed), [f"k{i}" for i in range(n)]
+        l.plan(end_s=watch - 2, seed=seed, expect=["a call continued by another life"], guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        more = {"FROZEN_WAKE_MS": "5000"} | ({"LAB_SAFE": "stored"} if wait else {})
+        a = await Server(l, "A", port=w.port, **more, LAB_HOLD=f"after_commit:{dice.randint(1, n)}:kill").ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 2500)) for k in keys]
+        await asyncio.to_thread(a.p.wait, 20)
+        await Server(l, "A2", **more).ready()
+        await asyncio.sleep(watch)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def safe_busy(how, seed, n=8, watch=30):
+    """Orders come and go for 20 s on every actor, so that each registers or sets its job many times, and the server is killed in between."""
+    async def go(l):
+        dice, keys = random.Random(seed), [f"k{i}" for i in range(n)]
+        l.plan(end_s=watch - 2, seed=seed, expect=["a stop during a call"], guard_gone=False)
+        more = {"LAB_SAFE": how} | (dict(LAB_OWN_WAKE="off", LAB_WAKE="cronfirst:5000") if how.startswith("watcher") else {"FROZEN_WAKE_MS": "5000"})
+        a = await Server(l, "A", **more).ready()
+        if how.startswith("watcher"): await l.sql("watch", "CREATE TABLE _watch (key TEXT PRIMARY KEY, seq INTEGER)")
+        async def caller(k):
+            for i in range(12):
+                await asyncio.sleep(dice.uniform(0, 2.5))
+                if a.p.poll() is not None: return
+                await l.order(k, f"o-{k}-{i}", int(dice.uniform(100, 1500)), limit=6)
+        jobs = [asyncio.create_task(caller(k)) for k in keys]
+        await asyncio.sleep(dice.uniform(11, 18))
+        a.fault("stop")
+        await Server(l, "A2", **more).ready()
+        await asyncio.sleep(watch)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def safe_lost(n=8):
+    """The alarm never arrives. Then nothing may be saved, so nothing can be stranded, and the callers hear that."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=0, guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        w.lose = True
+        a = await Server(l, "A", port=w.port, FROZEN_WAKE_MS="5000", LAB_SAFE="stored").ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 2500, limit=25)) for k in keys]
+        await asyncio.sleep(4)
+        if w.lost < n: raise RuntimeError(f"{w.lost} alarms were lost")
+        if any(x["event"] in ("saving", "saved") for x in l.h.lines()): raise RuntimeError("a call was saved without an alarm in the engine")
+        a.fault("stop")
+        await Server(l, "A2", FROZEN_WAKE_MS="5000", LAB_SAFE="stored").ready()
+        await asyncio.gather(*(l.order(k, f"o-{k}-again", 500) for k in keys))    # now the alarms arrive, and the actors work
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def unanswered(answers=True, n=6):
+    """The engine starts an actor at its alarm. The actor is awake, its job beats, and both messages of that beat are lost: the next alarm and
+    the answer to this one. The server is killed. Does the engine repeat the alarm that nobody answered? The control: only the next alarm is
+    lost, so the engine believes that all is done and has nothing left."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=34, expect=["a stop during a call"], guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        a = await Server(l, "A", port=w.port, FROZEN_WAKE_MS="5000").ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 20000)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("no order reached its wait")
+        await asyncio.sleep(1)
+        w.lose, w.lose_answers = True, answers
+        for _ in range(200):
+            if len({x["key"] for x in l.h.lines() if x["event"] == "tick"}) == n: break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.5)
+        if w.lost < n or answers and w.answers < n: raise RuntimeError(f"{w.lost} alarms and {w.answers} answers were lost")
+        a.fault("stop")
+        await Server(l, "A2", FROZEN_WAKE_MS="5000").ready()
+        await asyncio.sleep(36)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def told_time(clock):
+    """The engine's time as the patched library hands it to a server whose own clock is wrong by `clock` ms."""
+    async def go(l):
+        l.plan(end_s=0)
+        await Server(l, "A", LAB_ENGINE_TIME="1", LAB_CLOCK=str(clock)).ready()
+        await l.order("k", "o-1", 9000)
+        t = [x for x in l.h.lines() if x["event"] == "engine_clock"]
+        if len(t) < 10 or max(abs(x["own_off_ms"] - clock) for x in t) > 5: raise RuntimeError(f"{len(t)} readings; the server's clock was not wrong as planned")
+        if max(abs(x["off_ms"]) for x in t) > 50: raise RuntimeError(f"the engine's time was wrong: {[x['off_ms'] for x in t][:8]}")
+        await l.collect(["k"])
+    return go
+
+
+def alarm_use(gaps=(5, 20, 40), n=3, last=125):
+    """No fault. Orders at a steady pace, settings that ship. How many of them find no job and have to set a new one, which is the
+    moment when a kill can strand them? Counted from the history: an order after a `job_removed`, or an actor's first."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        await Server(l, "A").ready()
+        async def steady(k, gap):
+            for i in range(int(last / gap)):
+                await asyncio.gather(l.order(k, f"o-{k}-{i}", 500), asyncio.sleep(gap))
+        keys = [(f"g{g}-{i}", g) for g in gaps for i in range(n)]
+        await asyncio.gather(*(steady(*x) for x in keys))
+        await l.collect([k for k, _ in keys])
+    return go
+
+
 def alarm_lost(how, lose=True, n=8, first=False):
     """The same gap as in `overlap`, without luck. The first orders are done and every job is removed. Then the messages that tell the
     engine of a new alarm are lost on the way, second orders are saved, and the server is killed while they wait. `first`: the actors
@@ -466,6 +632,10 @@ SCENARIOS = {
     # the same without luck: exactly the new alarm is lost
     "alarm-lost": (FAST, alarm_lost("own:5000"), "A1"), "alarm-lost-keep": (FAST, alarm_lost("own-keep:5000"), "pass"),
     "alarm-lost-first": (FAST, alarm_lost("own:5000", first=True), "A1"), "alarm-lost-first-keep": (FAST, alarm_lost("own-keep:5000", first=True), "A1"),
+    **{f"safe-watcher{i}": (FAST, safe_first("watcher", i), "pass") for i in (1, 3, 8)}, "safe-watcher-late": (FAST, safe_first("watcher-late", 1), "A1"),
+    **{f"safe-watcher-busy{i}": (FAST, safe_busy("watcher", i), "pass") for i in range(4)},
+    "beat-unanswered": (FAST, unanswered(), "pass"), "beat-answered": (FAST, unanswered(False), "A1"),
+    "alarm-slept": (FAST, alarm_slept(), "any"), "alarm-slept-arrives": (FAST, alarm_slept(False), "pass"), "alarm-use": (FAST, alarm_use(), "pass"),
     "alarm-arrives": (FAST, alarm_lost("own:5000", lose=False), "pass"),
     "guard-early": (FAST, overlap("own-early:5000"), "A1"), "guard-late": (FAST, wake("own-late:5000", gap="after_commit:9:kill", n=16), "A1"),
     "idle-ships": (FAST, idle(None, 130), "pass"), "idle-guard": (FAST, idle("own:5000"), "pass"), "idle-cron5": (FAST, idle("cron:5000"), "pass"), "idle-cron45": (FAST, idle("cron:45000"), "pass"),
@@ -487,8 +657,13 @@ SCENARIOS = {
 }
 
 
-# Only with a kit that has lab/patches/rivet-run-wake.patch; run them by name.
-PATCHED = {"run-wake": (FAST, wake("run:5000"), "pass"), "run-wake-clear": (FAST, wake("run-clear:5000"), "A1"), "run-wake-clobber": (FAST, wake("run-clobber:5000"), "pass")}
+# Only with a kit that has the patches of lab/patches; run them by name.
+PATCHED = {**{f"stored-order{i}": (FAST, safe_first("stored-order", 8, 24), "pass") for i in range(3)}, "stored-order-wrong": (FAST, safe_first("stored-order-wrong", 8), "A1"),
+    **{f"passed{i}": (FAST, passed(i, bool(i % 2)), "pass" if i % 2 else "any") for i in range(12)},
+    **{f"safe-stored{i}": (FAST, safe_first("stored", i), "pass") for i in (1, 3, 8)}, "safe-stored-lost": (FAST, safe_lost(), "pass"),
+    **{f"safe-stored-busy{i}": (FAST, safe_busy("stored", i), "pass") for i in range(4)},
+    **{f"told-time{i // 1000}": (FAST, told_time(i), "A11" if i > 0 else "pass") for i in (0, 60000, -60000)},    # the server is told the right time and does not use it: its deadlines are a minute off
+    "run-wake": (FAST, wake("run:5000"), "pass"), "run-wake-clear": (FAST, wake("run-clear:5000"), "A1"), "run-wake-clobber": (FAST, wake("run-clobber:5000"), "pass")}
 ALL = SCENARIOS | PATCHED
 
 
