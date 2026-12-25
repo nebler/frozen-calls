@@ -49,6 +49,45 @@ The takeover times, the engine's refusal of an old owner, and what an old owner 
 | `alarm-lost`, `alarm-lost-first` | 8 of 8 each time | 8 of 8 each time |
 | `alarm-slept` | 0 of 8 each time | **8 of 8 each time**: it removes the job when the actor falls asleep |
 
+**`main` 14f7c13, with call numbers and leaving in order** (25 December 2026, three runs each, the same engine and kit; `run.py 'leave*' 'false-failure*' second-pause 'owner-*' 'alarm-*'`):
+
+| Scenarios | What happened |
+|---|---|
+| `leave`, `leave-ships`, `leave-whole`, `leave-killed`, `leave-hung` | 0 of 600 calls stranded; without a second fault the server ends after 0.6 to 1.6 s |
+| `false-failure7`, `10`, `13`, `second-pause`, `owner-*` (a server that stands still or is cut off, and comes back) | all pass: one end for each call, and no caller hears "failed" for a call that went on |
+| `alarm-lost`, `alarm-lost-first`, `alarm-slept` | 8 of 8 each time: the gap is still there |
+
+The planted fault for the first row is the older server: the same `leave` strands 2 to 5 of 40 there (table above).
+
+**The same with call numbers** (f18e57e merged, five runs each). The callers ask again with their number, as `calls/client.mjs` does. `numbered-leave`: 40 calls, all ended, their lines written once, and every caller got the answer. `numbered-pause3`, `7`, `13`, `30`: the server stands still for that many seconds while six calls wait; no caller heard anything but "unknown" before the recorded answer. Numbered calls are not in the lab's journal. They are judged from the server's own table and from what they wrote (`judge_numbered` in `lab/lab.py`), not by `history/check.py`. The planted fault is `numbered-*-off` below for a stranded call; a line written twice has had no planted fault here.
+
+**The server's own watcher** (`FROZEN_WATCHER=1`, f18e57e). That server has no way to another actor yet, so it refuses to start with it. `lab/post.c` is one, over the engine's gateway, for the lab. Calls stranded, in each of five runs (two of them with `lab/patches/watcher-proof.patch`, see below):
+
+| | without the watcher | with it |
+|---|---|---|
+| `numbered-lost-first`: the first alarm of a new actor is lost, kill | 8 of 8 | 0 of 8 |
+| `numbered-lost`: the job was removed, the new alarm is lost, kill | 8 of 8 | 0 of 8 |
+| `numbered-slept`: the actor slept in between | 8 of 8 | 0 of 8 |
+| `numbered-kill8`, `12`, `20`: killed at that confirmed row, nothing lost | not run | 0 of 8 |
+
+The calls ended 31 to 32 s after the kill: the watcher visits after 30 s. The watcher died with the server each time and was started by its own alarm. Its table was empty at the end. A pool's first numbered call waited 9 to 17 s, until the watcher took actors.
+
+**The watcher's proof does not hold** (`proof-lost`). It says: if the first thing a life hears is its own job, the engine has its alarm. But Rivet runs an overdue job at every start, whoever caused the start. Ran: a request starts the watcher, its job is confirmed, the alarm is lost, kill. Six seconds later another request starts it. Its job ran **0 to 5 ms before that request was delivered**, it stored "ready", took an actor, and after the next kill that actor's call was stranded: **7 of 7 runs**. Control `proof-arrives`: the alarms arrive, nothing is stranded. How bad: every start sends the alarm again, so for a call to be lost the alarm must be lost in the first life *and* again in the life that takes the actor. The scenario drops it both times on purpose. It shows that the reasoning is wrong, not how often it hurts.
+
+`lab/patches/watcher-proof.patch` waits 1 s after such a start, and calls it proof only if no request came: 9 of 9 runs, no false proof and nothing stranded. (A tenth did not count: the lab had let an alarm through that was due in less than a second. It no longer does.) What it leaves open (inferred): a request that starts the watcher and whose caller is gone before it is delivered. `rk_actor_ctx_wait_alarm_stored` (`lab/patches/rivet-alarm-stored.patch`) would be a real proof, but needs a change in Rivet.
+
+**Requests from server to actor through the gateway** (`route`):
+
+| Trap | |
+|---|---|
+| Order | none. 100 visits sent at once arrived in another order. Only the numbers in the rows protect the watcher |
+| An actor that sleeps | the gateway starts it and then delivers; 81 to 151 ms |
+| An actor whose server was just killed, no other there | **no answer at all** within 40 s. The sender needs a limit of its own |
+| An actor that does not exist (any more) | 404 `actor.not_found`. The watcher does not look at it: it visits such a row every 10 s, stays awake for it, and never drops it |
+| Who may ask | **anybody whose request the gateway lets through.** The lab stored a made-up actor and removed a row, from outside. A removed row is a stranded call; the actions need a secret, or must be closed to callers |
+| A visit before the first save | harmless as far as run: `numbered-kill*` ends with every call done and no row left |
+| Encoding | `_store` and `_visit` need `x-rivet-encoding: cbor`, body `{"args": [...]}`, answer `{"output": ...}` |
+
 Three ways to close that gap were built and run; two of them do: [lab/wake-up.md](../../lab/wake-up.md).
 
 **Stopped again just after the second server wrote `woke`** (`second-stop1` to `3` killed, `second-pause` paused): the calls go on in the next life without a visit.

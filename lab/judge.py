@@ -48,6 +48,11 @@ def only_here(raw):
     for l in raw:
         if l["event"] == "ended" and l.get("writer") == "server" and l["row"] != "0": ends[l["key"], l["row"]].add(l["life"])
     bad += [("L5", None, f"{k} row {r}: Rivet confirmed its end in {len(v)} lives: {', '.join(sorted(v))}", []) for (k, r), v in ends.items() if len(v) > 1]
+    # after a deploy every call ends in its own build: the text it answers with names the build (lab/variants.sh)
+    for word in [l["words"] for l in raw if l["event"] == "builds"]:
+        said = [(j[3], bytes.fromhex(j[7])) for f in raw if f["event"] == "final" for j in f["tables"]["journal"] if j[1] == "ended" and j[7]]
+        if not said: void.append("no call ended")
+        bad += [("B1", c, f"ended as {t!r}, but its build says {word[c]!r}", []) for c, t in said if word[c].encode() not in t]
     # the repeating job must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:
@@ -61,6 +66,10 @@ def verdict(path):
     raw = export.read(path)
     bad, void = only_here(raw)
     if any(l["event"] == "broken_run" for l in raw): return "does not count", void, {}
+    for l in raw:    # numbered calls are judged by lab.py from the server's own table; check.py has nothing to look at
+        if l["event"] == "numbered":
+            void += [] if l["accepted"] else ["no call was accepted"]
+            return "broken" if l["bad"] else "does not count" if void else "pass", l["bad"] + void, {}
     v = check.judge(*export.convert(raw))
     strict = next((l.get("strict", []) for l in raw if l["event"] == "plan"), [])
     new, known = split(v, strict)

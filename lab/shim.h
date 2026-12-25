@@ -11,6 +11,7 @@ enum rk_status lab_commit(struct rk_runtime *, uint64_t, uint64_t, struct rk_err
 enum rk_status lab_batch(struct rk_runtime *, uint64_t, const struct rk_sql_statement *, size_t, uint64_t, struct rk_error **);
 enum rk_status lab_cron_every(struct rk_runtime *, uint64_t, struct rk_str, int64_t, struct rk_str, struct rk_bytes, bool, int64_t, uint64_t, struct rk_error **);
 enum rk_status lab_cron_delete(struct rk_runtime *, uint64_t, struct rk_str, uint64_t, struct rk_error **);
+enum rk_status lab_register(struct rk_runtime *, uint64_t, struct rk_str, uint64_t, struct rk_error **);
 enum rk_status lab_serve(struct rk_runtime *, uint64_t, const struct rk_serve_config *, uint64_t, struct rk_error **);
 enum rk_status lab_reply_bytes(struct rk_runtime *, uint64_t, struct rk_bytes, struct rk_error **);
 enum rk_status lab_reply_error(struct rk_runtime *, uint64_t, struct rk_str, struct rk_str, struct rk_str, struct rk_str, struct rk_error **);
@@ -23,6 +24,7 @@ enum rk_status lab_reply_error(struct rk_runtime *, uint64_t, struct rk_str, str
 #define rk_cron_every lab_cron_every
 #define rk_cron_delete lab_cron_delete
 #define rk_registry_serve lab_serve
+#define rk_registry_register lab_register
 #define rk_reply_bytes lab_reply_bytes
 #define rk_reply_error lab_reply_error
 #endif
