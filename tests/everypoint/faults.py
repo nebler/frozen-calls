@@ -7,6 +7,7 @@ Each test returns a list of what is wrong. Exits with 1 if any list is not empty
 import collections, hashlib, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
+import story
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT + "/tests/seal")
@@ -929,6 +930,33 @@ def an_event_has_one_number(a):
 
 
 @test
+def the_history_of_requests_that_leave(a):
+    # history/check.py judges what the server really did (story.py), rule A22 among the others. Killed at every moment and once more.
+    wrong = []; checked = 0; reached = collections.Counter(); parts = []
+    def part(i, call, action, env, plain, again):
+        os.makedirs(f"{a.folder}/part{i}"); b = Actor(f"{a.folder}/part{i}"); bad = []; n = 0; seen = collections.Counter()
+        for kill in range(1, 300):
+            b.clean(); code = first = b.run(action, KILL=kill, SEED=1, **env); wall = 0
+            begun = b.rows("SELECT 1 FROM sqlite_master WHERE name = '_trace'") and b.rows("SELECT 1 FROM _trace")
+            if code and begun and again: wall += 1000; code = b.run(KILL=again + kill % 7, SEED=2, WALL_S=wall, **env)
+            if code: b.run(SEED=3, WALL_S=wall + 1000, **env)
+            if not first: break
+            if not b.rows("SELECT 1 FROM _trace"): continue # it was never saved: nothing of it happened
+            why, v, _ = story.judge(b.folder, call, plain); n += v.checked["A22"]; seen.update(set(v.moments))
+            if why: bad.append(f"{action}, {env}, killed at {kill}, then {again}: {why[:3]}")
+        return bad, n, seen
+    for call, action, sets in (("tells", "tells:1", dict(FROZEN_EFFECTS=1)), ("tells", "tells:1", dict(FROZEN_EFFECTS=1, FROZEN_FRAMES=1)), ("soon", "soon:9000000", dict(FROZEN_PLANS=1)), ("plan", "plan:9000000", dict(FROZEN_PLANS=1, FROZEN_EFFECTS=1))):
+        env = dict(image="probe", STORY=1, **sets); a.clean(); code = a.run(action, SEED=1, **env); why, _, (_, _, _, plain) = story.judge(a.folder, call)
+        if code or why: wrong.append(f"{action} undisturbed: exit {code}, {why}")
+        else: parts += [(call, action, env, plain, again) for again in (0, 5, 19)]
+    with ThreadPoolExecutor(4) as pool:
+        for bad, n, seen in pool.map(lambda x: part(x[0], *x[1]), enumerate(parts)): wrong += bad; checked += n; reached += seen
+    if checked < 1000 or not reached["a broadcast sent by two lives"]: wrong.append(f"{checked} requests checked, reached {dict(reached)}")
+    print("     ", checked, "requests checked,", reached["a broadcast sent by two lives"], "stories with one sent by two lives")
+    return wrong
+
+
+@test
 def a_row_with_a_request(a):
     # A row whose request is still to be sent, changed with a right sum; and storage that fails around the save before it.
     wrong = []; good = None
@@ -953,6 +981,188 @@ def a_row_with_a_request(a):
     if sent(a) or not any("wall.unknown" in h for h in a.heard): wrong.append(f"never saved: exit {code}, {a.heard}, sent {len(sent(a))}")
     a.clean(); a.run("badtell:1", image="probe", FROZEN_EFFECTS=1)
     if told(a) != ["before", "told wall.bad_event"] or sent(a): wrong.append(f"no array: {told(a)}, sent {len(sent(a))}")
+    return wrong
+
+
+DAY0 = 1800000000000  # ms: the time of day of the stand-in when it starts
+AT = 1900000000000    # ms: when the second call of `plan` is due
+FAST = [("_frozen", 15000, "_frozen")]
+
+
+def planned(a): return a.rows("SELECT number, due, action, args FROM _planned ORDER BY due")
+
+
+def jobs(a): return a.rows("SELECT name, every_ms, action FROM _job")
+
+
+@test
+def a_planned_call_is_written_once(a):
+    # `plan` writes, plans two calls and writes down the number that it got for each. At every stop, and once more after the restart:
+    # what is planned has a job, a saved call has the job with its usual period, and at the end there are two rows, no more and no less.
+    wrong = []; slow = 0; calls = "plan:600000,sleep:idle,plan:700000,sleep:idle"; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1)
+    def look(where):
+        nonlocal slow
+        has = lambda t: a.rows("SELECT 1 FROM sqlite_master WHERE name = ?", t)
+        rows, job = planned(a), jobs(a); saved = a.rows("SELECT computer FROM _frozen") if has("_frozen") else []; lines = told(a) if has("log") else []
+        if (rows or saved) and len(job) != 1: wrong.append(f"{where}: {len(rows)} planned, {len(saved)} saved, jobs {job}")
+        if saved and job != FAST: wrong.append(f"{where}: a saved call with {job}")
+        slow += bool(rows and job and job != FAST)
+        numbers = [w[3:] for w in lines if w[0] == "P" and w != "P0"]
+        if len(set(numbers)) != len(numbers) or not set(numbers) <= {r[0] for r in rows}: wrong.append(f"{where}: {lines} with {rows}")
+        return rows, job, lines
+    # The last number: whether later lives wait for the alarm. The table of the stand-in notes for each row whether the engine had one.
+    for alarm, again, then in ((0, 1, 0), (0, 7, 1), (1, 3, 1)):
+        for kill in range(1, 400):
+            a.clean(); code = first = a.run(calls, KILL=kill, SEED=1, FROZEN_ALARM_STORED=alarm, **env); where = f"alarm {alarm}, killed at {kill}"; look(where)
+            if not alarm: a.rows("UPDATE _planned SET sure = 1") # this life did not promise it
+            if code: code = a.run(KILL=kill % 50 + again, SEED=2, FROZEN_ALARM_STORED=then, **env); look(where + " and once more")
+            if code: code = a.run(SEED=3, FROZEN_ALARM_STORED=then, **env)
+            if then and a.rows("SELECT 1 FROM _planned WHERE sure = 0"): wrong.append(f"{where}: added before the engine had an alarm")
+            rows, job, lines = look(where + ", at the end"); begun = lines.count("P0")
+            if code or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: exit {code}, {a.recorded()}, {a.err[-200:]}")
+            if len(rows) != 2 * begun or len(lines) != 3 * begun: wrong.append(f"{where}: {len(rows)} rows, {lines}")
+            if [r[1] for r in rows if r[3] == b"\x81\1"] != [AT * 10**6] * begun or any(r[2] != "later" or r[3] not in (b"\x81\0", b"\x81\1") for r in rows): wrong.append(f"{where}: {rows}")
+            if any(not (DAY0 + 600000) * 10**6 <= r[1] <= (DAY0 + 800000) * 10**6 for r in rows if r[3] == b"\x81\0"): wrong.append(f"{where}: due {rows}")
+            if not first: break
+    if slow < 9: wrong.append(f"only {slow} stops with the slower job")
+    return wrong
+
+
+@test
+def the_job_of_calls_that_wait_for_later(a):
+    # Its period ends when the earliest is due, and is never longer than the setting. With nothing left to wait for the job goes.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1) # asleep: once no call is open
+    for v, longest, least, most in ((60000, 600000, 55000, 60000), (2000, 600000, 5000, 5000), (9000000, 600000, 600000, 600000), (9000000, 20000, 20000, 20000)):
+        a.clean(); code = a.run(f"plan:{v},sleep:idle", FROZEN_SLOW_WAKE_MS=longest, **env); job = jobs(a)
+        if code or len(job) != 1 or not least <= job[0][1] <= most: wrong.append(f"due in {v} ms, longest {longest}: exit {code}, {job}")
+    a.rows("DELETE FROM _planned"); a.run("_frozen:x", **env)
+    if jobs(a): wrong.append(f"nothing waits: {jobs(a)}")
+    for between in ("", "quiet:,"): # the call comes while the job is being changed, or after it
+        a.clean(); code = a.run(f"plan:60000,sleep:idle,{between}hand:5", **env)
+        if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after the change: exit {code}, {jobs(a)}, {told(a)}")
+    # The job is slow, fires and stays, because the storage fails when the earliest is asked for. The next call gets the usual period all the same.
+    for how in ("refuse", "before", "after"):
+        a.clean(); code = a.run("plan:9000000,sleep:idle,pass:21000,hand:5", FROZEN_SLOW_WAKE_MS=20000, FAIL=f"earliest:5:{how}", **env)
+        if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after a slow job that stayed, {how}: exit {code}, {jobs(a)}, {told(a)}")
+    # While a call is open, or when the actor starts, the next beat comes no later than the earliest call that waits.
+    a.clean(); code = a.run("plan:9000", **env); job = jobs(a)
+    if code or not 5000 <= job[0][1] <= 9000: wrong.append(f"the call before is just over: exit {code}, {job}")
+    due = lambda ms: a.rows("UPDATE _planned SET due = ? WHERE due < ?", (DAY0 + ms) * 10**6, AT * 10**6)
+    for ms, least, most in ((9000, 8000, 9000), (3000, 5000, 5000), (100000, 15000, 15000)):
+        due(ms); code = a.run(**env); job = jobs(a)
+        if code or not least <= job[0][1] <= most: wrong.append(f"at a start, due in {ms} ms: exit {code}, {job}")
+    due(9000); code = a.run(FAIL="earliest:1:before", **env); job = jobs(a) # asked once more after the start
+    if code or not 8000 <= job[0][1] <= 9000: wrong.append(f"at a start, no answer at first: exit {code}, {job}")
+    # The storage fails while it is asked or the job is changed: a job stays, whatever it is.
+    for what in ("earliest:1", "earliest:2", "earliest:3", "earliest:4", "job:2", "job:3"):
+        for how in ("refuse", "before", "after"):
+            a.clean(); code = a.run("plan:60000,sleep:idle,hand:5", FAIL=f"{what}:{how}", **env)
+            if code or len(jobs(a)) != 1 or jobs(a)[0][1] > 15000 or told(a)[-2:] != HAND: wrong.append(f"{what} {how}: exit {code}, {jobs(a)}, {told(a)}")
+    return wrong
+
+
+@test
+def the_next_beat_never_moves_past_a_call_that_is_due(a):
+    # Another period counts from the moment it is set, so every change could push the job back. Stopped at every moment of a story in
+    # which the job becomes slower, faster and is set at a start: once it fires in time for the call that waits, it stays so.
+    wrong = []; seen = 0; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SEED=1)
+    late = lambda: a.rows("SELECT at - (SELECT min(due) FROM _planned) / 1000000 FROM _job")[0][0] # ms; the time of day rounds
+    has = lambda: a.rows("SELECT 1 FROM sqlite_master WHERE name = '_planned'") and a.rows("SELECT 1 FROM _planned") and jobs(a)
+    for calls in ("plan:9000,sleep:idle,hand:5", "plan:9000,sleep:idle,hand:5,sleep:idle,hand:6"):
+        good = 0
+        for kill in range(1, 300):
+            a.clean(); code = a.run(calls, KILL=kill, **env)
+            if has():
+                if late() <= 5: good = 1; seen += 1
+                elif good: wrong.append(f"{calls}, stopped at {kill}: {late()} ms late, {jobs(a)}")
+            if not code: break
+        if code or not good or late() > 5: wrong.append(f"{calls}: exit {code}, {late()} ms late")
+    # The same at a start: the job of the last life is right, and this one dies at every moment.
+    a.clean(); a.run("plan:9000,sleep:idle", **env); before = open(a.folder + "/db", "rb").read()
+    if late() > 5: wrong.append(f"before the start: {late()} ms late")
+    for kill in range(1, 100):
+        a.clean(); open(a.folder + "/db", "wb").write(before); code = a.run(KILL=kill, **env)
+        if late() > 5: wrong.append(f"a start, stopped at {kill}: {late()} ms late, {jobs(a)}")
+        if not code: break
+    if seen < 20: wrong.append(f"only {seen} stops with the job in time")
+    return wrong
+
+
+@test
+def a_call_that_is_due_has_its_beat(a):
+    # Other calls are planned when one is already due and waits for its beat: none may push that beat back. Nor may a call that comes or
+    # ends. The next beat after its time comes within 5 s, the least that Rivet takes, however many there are.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1); seen = 0
+    for more in ("soon:8000,pass:7500,", "soon:9000,pass:4500,", "soon:9000,pass:1000,", "plan:12000,pass:4800,", "soon:9000,sleep:idle,hand:5,sleep:idle,pass:4500,", "soon:100,pass:4500,", "soon:100,soon:9000,pass:3000,"):
+        for rounds in range(5):
+            for sets in ({}, dict(FROZEN_SLEEP_REMOVES_JOB=1)):
+                for first in ("soon:2000,pass:4500,", "soon:9000,pass:9000,", "soon:6000,pass:5900,", "soon:100,pass:3000,"):
+                    calls = first + more * rounds + "pass:20000"; a.clean(); code = a.run(calls, SEED=1, **sets, **env)
+                    beats = [int(l.split()[1]) for l in a.log if l.startswith("beat ")]; late = []
+                    for _, due, *_ in planned(a):
+                        ms = due / 10**6 - DAY0
+                        if ms < 10**9: late.append(min([b for b in beats if b >= ms - 1] or [10**9]) - ms); seen += 1
+                    if code or not late or max(late) > 5010: wrong.append(f"{calls}, {sets}: exit {code}, late by {[round(x) for x in late]} ms, beats {beats}")
+    if seen < 200: wrong.append(f"only {seen} planned calls")
+    return wrong
+
+
+@test
+def one_change_of_the_job_at_a_time(a):
+    # Two that are on their way together have no order in Rivet, so the older time could win. The stand-in turns them round.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SWAP=1)
+    late = lambda: a.rows("SELECT at - (SELECT min(due) FROM _planned) / 1000000 FROM _job")[0][0]
+    for calls in ("plan:14000,plan:9000", "plan:14000,plan:11000,plan:8000", "plan:13000,sleep:idle,hand:5,hand:6,plan:8000", "plan:9000,plan:14000,sleep:idle,plan:7000",
+                  "soon:14000,soon:9000", "soon:14000,soon:12000,soon:10000,soon:8000", "soon:14000,hand:5,soon:12000,hand:6,soon:9000", "plan:14000,soon:12000,soon:9000", "hand:5,soon:14000,plan:12000,soon:9000",
+                  "soon:14000,second:9000", "soon:14000,soon:12000,second:9000"):
+        for seed in range(1, 9):
+            a.clean(); code = a.run(calls, SEED=seed, **env)
+            if "two changes of the job" in a.log: wrong.append(f"{calls}, seed {seed}: two at a time")
+            if code or late() > 5: wrong.append(f"{calls}, seed {seed}: exit {code}, {late()} ms late, {jobs(a)}")
+    # An answer to "which is the earliest" that was read before a commit and comes after it is not used.
+    for calls in ("plan:14000,plan:9000", "plan:14000,plan:12000,plan:10000,plan:8000"):
+        for seed in range(1, 9):
+            a.clean(); code = a.run(calls, SEED=seed, EARLY=1, **env)
+            if code or late() > 5 or "a change of the job past a planned call" in a.log: wrong.append(f"{calls}, seed {seed}, early answers: exit {code}, {late()} ms late, {[l for l in a.log if 'past' in l]}")
+    # One that fails is tried again, and is never passed over in silence. The first one is the start's; `wait` keeps the server there.
+    for how in ("refuse", "before", "after"):
+        a.clean(); code = a.run("soon:9000,wait:6000", FAIL=f"job:2:{how}", **env)
+        if code or late() > 5 or "the repeating job" not in a.err: wrong.append(f"{how}: exit {code}, {late()} ms late, {a.err[-200:]}")
+        a.clean(); code = a.run("soon:9000,wait:6000", FAIL=f"job:2:{how}:99", **env)
+        if code or len(jobs(a)) != 1 or "stays as it was" not in a.err: wrong.append(f"{how}, for ever: exit {code}, {jobs(a)}, {a.err[-200:]}")
+    return wrong
+
+
+@test
+def only_the_job_wakes_the_actor_by_its_action(a):
+    # The same action from outside is an action that the program does not have. It touches neither the job nor a row.
+    wrong = []; asks = dict(FROZEN_SLEEP_REMOVES_JOB=1)
+    a.clean(); code = a.run("order:a"); kept = jobs(a); code = a.run("_frozen:outside")
+    if code or kept != FAST or jobs(a) != FAST or a.heard == ["ok outside"]: wrong.append(f"exit {code}, {kept}, then {jobs(a)}, heard {a.heard}")
+    a.run("_frozen:x")
+    if jobs(a) or a.heard != ["ok x"]: wrong.append(f"the job itself: {jobs(a)}, heard {a.heard}")
+    return wrong
+
+
+@test
+def a_call_that_cannot_be_planned(a):
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1); full = ["P0", "P1", "P2"]; short = lambda: [w[:2] for w in told(a)]
+    a.run("badplan:1", **env)
+    if told(a) != ["P0", "told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] or planned(a): wrong.append(f"bad requests: {told(a)}, {planned(a)}")
+    a.clean(); a.run("plan:1000", image="probe")
+    if told(a) != ["P0"] + ["told wall.no_such_door"] * 2 or planned(a): wrong.append(f"without the setting: {told(a)}")
+    a.clean(); a.run("plan:1000", PLAN_SAYS="bad_action:1", **env)
+    if told(a)[1] != "told wall.bad_action" or len(planned(a)) != 1: wrong.append(f"the table refuses: {told(a)}, {planned(a)}")
+    for says in ("later:1", "later:3", "storage:2", "gone:1"): # the step starts again
+        a.clean(); code = a.run("plan:1000", PLAN_SAYS=says, **env)
+        if code or short() != full or len(planned(a)) != 2: wrong.append(f"{says}: exit {code}, {told(a)}, {planned(a)}")
+    for says in ("later:9999", "gone:9999"): # nothing half done: the call stays saved, and goes on when it can
+        a.clean(); a.run("plan:1000", PLAN_SAYS=says, **env); left = len(a.rows("SELECT 1 FROM _frozen")), short(), len(planned(a)); a.run(**env)
+        if left != (1, ["P0"], 0) or short() != full or len(planned(a)) != 2 or a.recorded(): wrong.append(f"{says}: {left}, then {told(a)}, {planned(a)}, {a.recorded()}")
+    for what in ("plan:1", "plan:2", "save:2", "commit:2", "commit:3"):
+        for how in ("refuse", "before", "after"):
+            a.clean(); code = a.run("plan:1000", FAIL=f"{what}:{how}", **env)
+            if code or short() != full or len(planned(a)) != 2: wrong.append(f"{what} {how}: exit {code}, {told(a)}, {planned(a)}")
     return wrong
 
 
@@ -1142,7 +1352,7 @@ def a_sealed_row_is_as_its_page_says(a):
         if r[:8] != b"FRZN\6\0\0\0" or judged(r, OLD) != "good": wrong.append(f"row {i}: {r[:8]}, {judged(r, OLD)}")
         # One bit of every byte, and every length: as it is, and with the seal put right.
         open(f"{a.folder}/row{i}", "wb").write(r)
-        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=120)
+        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)  # half a minute alone; a machine full of other tests needs several
         if p.returncode: wrong.append(f"row {i}: exit {p.returncode}: {(p.stdout + p.stderr)[-400:]}")
     if any(s in open(a.folder + "/db", "rb").read() + a.err.encode() for s in (OLD, OLD.hex().encode())): wrong.append("the key is in the database or was printed")
     code = a.run(FROZEN_KEY=key(OLD))

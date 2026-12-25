@@ -2,6 +2,7 @@
 #pragma once
 #include "call.h"
 #include "row.h"
+enum { PLAN = 10 };       // the request that plans a call
 #define WAKE_UP "_frozen" // the name of the repeating job, and of the action that it calls
 // Sends the request of a place. EV_DONE: it is on its way. Anything else: it was not sent.
 enum event store_send(struct call *, enum place);

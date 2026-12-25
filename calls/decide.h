@@ -70,6 +70,7 @@ void on_thanks(struct decide *, str call);
 void on_needed(struct decide *, str call, str child, str to); // `to` asks whether our call still needs the answer to its request `child`
 void on_forget(struct decide *, str call);
 void on_image_back(struct decide *, str call);
+void on_planned(struct decide *, struct entry); // a row whose time has come. It was written long ago, so it starts like one that a start has read
 void on_drain(struct decide *, int64_t limit);
 void on_cut(struct decide *);
 extern str DAMAGED_FAULT, CANCELLED_FAULT, CONFLICT_FAULT, REFUSED_FAULT, GONE_FAULT, BUSY_FAULT, DEADLINE_FAULT; // the words for the table's own faults

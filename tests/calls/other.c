@@ -1,5 +1,5 @@
 // calls/other.c and calls/letter.c by themselves: reads "request HEX", "reply HEX", "row HEX", "key HEX" (an actor's key in JSON; its
-// name is shop), "letter HEX" (the arguments of the action buy, for shop with the key ["a"]) or "answer HEX" (to a letter of zeros) from every line and says what it finds. The bytes lie in a
+// name is shop), "event HEX" (the arguments of the event ev), "sent HEX" (a row with an event), "count HEX" (the number of a call: 8 bytes of a counter, then the call's own number; the owner is 00 to 1f), "letter HEX" (the arguments of the action buy, for shop with the key ["a"]) or "answer HEX" (to a letter of zeros) from every line and says what it finds. The bytes lie in a
 // block of exactly their size, so that the sanitizer sees whoever reads past them. Built by tests/calls/other.py.
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +42,23 @@ int main(void) {
             letter_own(S("shop"), S("[\"a\"]"), named);
             int how = *kind == 'l' ? letter_read((rk_str){(char *)p, n}, S("buy"), &me, named, &l, &body) : letter_answered((rk_str){(char *)p, n}, &l, &me, &body);
             printf("%s %.*s\n", *kind == 'a' ? how ? "good" : "none" : how == GOOD_LETTER ? "good" : how == BAD_LETTER ? "bad" : "none", how == GOOD_LETTER ? (int)body.len : 0, body.ptr);
+        } else if (!strcmp(kind, "event")) {
+            char number[CHILD + 1];
+            memset(number, '5', CHILD);
+            bool good = event_make(&out, S("ev"), (rk_str){(char *)p, n}, number);
+            if (good) for (size_t i = 0; i < out.n; i++) printf("%02x", (uint8_t)out.p[i]);
+            printf(good ? "\n" : "no\n");
+        } else if (!strcmp(kind, "count")) {
+            struct owner o;
+            char number[CHILD + 1], call[99] = {0};
+            int64_t step = 0;
+            for (int i = 0; i < 32; i++) ((uint8_t *)&o)[i] = i;
+            memcpy(&step, p, 8), memcpy(call, p + 8, n - 8), child_number(&o, call, step, number);
+            printf("%s\n", number);
+        } else if (!strcmp(kind, "sent")) {
+            struct event_ v;
+            bool good = event_read(&row, &v);
+            printf(good ? "good %.*s %zu %zu\n" : "bad\n", (int)v.name.len, v.name.ptr, v.args.len, v.place.n);
         } else printf("%s\n", asked_read(&row, &x) ? "good" : "bad");
         free(out.p), free(p);
     }

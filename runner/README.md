@@ -10,6 +10,7 @@
 | `step.c` | what a call does next after each answer or failure of the storage. No clock, input or output |
 | `store.c` | the SQL: saving a call, reading it back, recording how it ended |
 | `effect.c` | the number of a request that leaves the actor, and sending it (`docs/effects.md`) |
+| `plan.c` | a call that is planned for later, and when the repeating job has to fire for it |
 | `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
@@ -35,14 +36,16 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_SLEEP_REMOVES_JOB` | 0 | 1: an actor that goes to sleep with nothing saved removes its wake-up job, so it is not started once more for nothing. Off, because Rivet confirms a new job before its engine has the alarm: a server that dies in between strands the call, and each removal opens that gap once more (`lab/wake-up.md`) |
 | `FROZEN_WATCHER` | 0 | 1: an actor accepts a call with a number only when the watcher of its pool knows it, so that no saved call is left lying ([calls/README.md](../calls/README.md)). Needs `FROZEN_KEY` and libcurl; otherwise it stays off and the server says why |
 | `FROZEN_ASKS` | 0 | 1: a call with a number can ask other actors. Needs the same |
-| `FROZEN_KEY` | none | `NUMBER:HEX`: the secret of the namespace for messages between servers, the same on every server. More keys behind commas are accepted but do not seal |
+| `FROZEN_ASK_MS` | 3600000 | how long a call waits for another actor when its program names no deadline. Then it gets `call.deadline` |
 | `FROZEN_FINISH_MS` | 6000 | when an actor has to leave this server, calls that are busy, or whose wait ends in that time, may go on for so long. A longer time gives more callers their answer, a shorter one empties the server sooner. Then each is handed on after its next save, and its caller hears `wall.unknown` |
 | `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_IMAGES` | none | the folder with the program images of all builds. Every server that can get an actor has to see the same one. Without it a saved call waits for a server of its own build |
-| `FROZEN_EFFECTS` | 0 | 1: an event that a call sends has a number of its own and is saved before it is sent, so an attempt that is repeated after a crash can be recognised (`docs/effects.md`). One more commit for each event, and one more argument at its end. Rows with such a request are continued with either value |
-| `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. Calls with a number of their caller are always saved as memory |
-| `FROZEN_KEY` | none | the secret of this namespace, 64 hex digits, or up to four of them with commas between: every saved call gets a seal that only somebody with the secret can make (`docs/seal.md`). The first one seals, all are accepted. Without it a row has only a sum against accidents, and the server says so when it starts |
+| `FROZEN_EFFECTS` | 0 | 1: an event that a call sends has a number of its own and is saved before it is sent, so an attempt that is repeated after a crash can be recognised (`docs/effects.md`). One more commit for each event, and one more argument at its end. Rows with such a request are continued with either value. For calls with a number of their caller see [calls/README.md](../calls/README.md) |
+| `FROZEN_PLANS` | 0 | 1: a call can plan another one for later (`docs/effects.md`). |
+| `FROZEN_SLOW_WAKE_MS` | 600000 | the longest period of the repeating job while no call is open and planned calls wait for their time |
+| `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. This holds for calls with a number of their caller too |
+| `FROZEN_KEY` | none | the secret of this namespace, 64 hex digits, or up to four of them with commas between: every saved call gets a seal that only somebody with the secret can make (`docs/seal.md`). The first one seals, all are accepted. Without it a row has only a sum against accidents, and the server says so when it starts. It is also the secret for messages between servers, so every server needs the same one |
 | `FROZEN_UNSEALED` | 0 | 1, together with a key: saved calls without a seal are still continued. Only while a key is introduced |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
@@ -65,11 +68,13 @@ A file in the store is `<number>.image`: the letters, where the program lies, th
 
 Not there yet: nothing deletes an image, neither from the folder nor from memory, a new call always starts on the server's own image, and nothing checks that the tables still fit an old program.
 
+**Before the first server seals rows or plans calls** (`FROZEN_KEY`, `FROZEN_PLANS`), every server has to run at least the build with the rule that a row it cannot judge stays as it is. After that, do not go back below that build: an older server ends the sealed calls and the planned calls that it meets as damaged, and that is for good. Going back to a build that has the rule is safe: such calls wait there until a newer server has the actor again.
+
 ## In the actor's database
 
 `_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`other_namespace`, `other_actor`, `other_build`, `other_layout`, `other_key`, `no_seal`), or whose form this build does not know (`format`, `other_stage`, `other_request`), stays as it is: it is not run, not changed and not ended, and it keeps the actor's job. A damaged one, of a form that is known here but whose check fails, ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. The last 8 bytes are a sum over the rest, against mistakes and failing disks. With `FROZEN_KEY` there are 40 bytes of a seal instead, also against somebody who can write to the database. Everything else is checked too. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
 
-Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls, or before the first call with a number is accepted. When the job fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build, format, frame layout or key keeps the job; a row of another actor does not. So an actor that was used is started once more, to remove its job, unless `FROZEN_SLEEP_REMOVES_JOB` is 1. A job that cannot be removed, for example because the actor is already closing, fires once more and is removed then.
+Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls, or before the first call with a number is accepted. When the job fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner, and only the job can call it: a request from outside with that name goes to the program, which does not have it. A row of another build, format, frame layout or key keeps the job; a row of another actor does not. So an actor that was used is started once more, to remove its job, unless `FROZEN_SLEEP_REMOVES_JOB` is 1. A job that cannot be removed, for example because the actor is already closing, fires once more and is removed then.
 
 ## Stopping a server
 

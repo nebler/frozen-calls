@@ -218,6 +218,30 @@ static u hand(int resumed) {
     }
     return h.total;
 }
+// The same with a request to another actor in the middle: a write, `order` of the waiter w1, a write.
+#define ASKS 0x534b5341
+static u asks(int resumed) {
+    static struct hand record;
+    ask = malloc(70000), got = malloc(70000);
+    for (; h.stage < 3; h.stage++, resumed = 0) {
+        if (resumed)
+            wall_again();
+        else {
+            record = h;
+            wall_frame_for(h.stage == 1 ? 28 : 26, &record, sizeof record);
+        }
+        if (h.stage == 1) {
+            static const char order[] = "\xa2\x64text\x61q\x67wait_ms\x18\x96"; // {text: "q", wait_ms: 150}
+            o = ask, at = 0;
+            num(28), str("waiter"), num(1), str("w1"), str(""), num(1), str("order"), txt(order, sizeof order - 1),
+                num(0);
+            door();
+        } else
+            note_number(h.stage ? "K2 " : "K0 ", h.total);
+        h.total = h.total * 10 + (gotnum(0) ? 7 : h.stage == 1 && !gotnum(1) ? 8 : h.stage + 1);
+    }
+    return h.total;
+}
 #ifdef SPLIT
 #include "split.c"
 #else
@@ -231,13 +255,13 @@ u cell_call(const char *in, u n, char *out, u cap) {
     if (kind == 6) { // a fresh computer that has to go on from this frame
         u v;
         memcpy(&v, in + 8, 8);
-        if (v == HAND) {
+        if (v == HAND || v == ASKS) {
             if (n != 8 + sizeof h)
                 wall_refuse();
             memcpy(&h, in + 8, sizeof h);
             if (h.stage > 3)
                 wall_refuse();
-            v = hand(1);
+            v = v == ASKS ? asks(1) : hand(1);
         } else
             v = split(0, in + 8, n - 8);
         o = out, at = 0;
@@ -347,6 +371,12 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(0), num(9), out[at++] = '@' + BUILD, num(v);
         return at;
+    } else if (is(act, alen, "asks")) {
+        h = (struct hand){ASKS};
+        v = asks(0);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = 'S', num(v);
+        return at;
     } else if (is(act, alen, "hand") || is(act, alen, "astray") || is(act, alen, "between") ||
                is(act, alen, "oldway") || is(act, alen, "resends")) {
         h = (struct hand){HAND, 0, v, *act == 'a' ? 1 : *act == 'b' ? 2 : *act == 'o' ? 3 : *act == 'r' ? 4 : 0};
@@ -377,6 +407,29 @@ u cell_call(const char *in, u n, char *out, u cap) {
         note("T1", 0);
         if (tell(4, 65472 - 8 - 13 - 8 - 7) || tell(5, 0))
             note_error();
+        v = 8;
+    } else if (is(act, alen, "plan") || is(act, alen, "badplan") || is(act, alen, "soon") ||
+               is(act, alen, "second")) { // plans two calls, one v ms from now and one at a
+        // time of day. The numbers it is given go into the table. badplan: four requests that cannot be.
+        // soon: only the first. second: the same, one step later
+        static char line[80] = "P1 ";
+        int bad = *act == 'b';
+        note("P0", 0);
+        if (is(act, alen, "second"))
+            note("P0", 0);
+        for (int i = 0; i < (bad ? 4 : *act == 's' ? 1 : 2); i++) {
+            o = ask, at = 0;
+            num(10), str("later"), num(2), o[at++] = bad && !i ? 0x21 : 0x81, o[at++] = i;
+            if (bad)
+                num(i == 1 ? 3 : i == 2 ? 1 : i ? 2 : 0), num(-1ull);
+            else
+                num(i ? 2 : 1), num(i ? 1900000000000 : v);
+            door();
+            if (gotnum(0))
+                note_error();
+            else
+                line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
+        }
         v = 8;
     } else if (is(act, alen, "badtell")) { // these arguments are no array
         note("before", 0);
