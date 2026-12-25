@@ -667,6 +667,197 @@ def replayed():
     return go
 
 
+# ---- promises that only the stand-in had shown: P8, P14, P11, P6 of docs/contract.md. Servers and program: lab/promises.sh
+PROMISES_ = f"{ROOT}/build/lab/servers/promises"
+class Asker:
+    """Callers of the test program `probe`, whose writes are lines of the table `log`."""
+    def __init__(self, l): self.l = l
+    def server(self, name, binary="server", **more): return Server(self.l, name, image=f"{PROMISES_}/probe.elf", binary=f"{PROMISES_}/{binary}", **more).ready()
+    async def __call__(self, key, number, action, value, numbered=True, limit=30):
+        """One request. Every write of the call has the number of the call only in the journal, so each key gets one call of a kind."""
+        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.l.name}-{key}", "rvt-pool": self.l.name})
+        args = [f"{value}#{number}#"] + ([{"frozen_call": number, "frozen_reply": "value"}] if numbered else [])
+        at = time.time()
+        try: said = (await http(self.l.engine.port, "POST", f"/gateway/probe/action/{action}?{q}", {"args": args}, limit))[1]
+        except (asyncio.TimeoutError, OSError) as e: said = type(e).__name__
+        self.l.h.write("answer", key=key, call=number, action=action, ms=round((time.time() - at) * 1000), value=said)
+        return said
+    async def until(self, key, number, action, value, words=("answered", "failed", "gone"), limit=60):
+        """The same number again until there is an outcome."""
+        end = time.time() + limit
+        while True:
+            said = await self(key, number, action, value)
+            word = said["output"].get("frozen_call") if isinstance(said, dict) and isinstance(said.get("output"), dict) else None
+            if word in words or time.time() > end: return word, said
+            await asyncio.sleep(0.5)
+    async def wrote(self, key): return [r[0] for r in await self.l.sql(key, "SELECT what FROM log ORDER BY id", "probe")]
+    async def rows(self, key):
+        """number -> state, step, why it failed"""
+        return {r[0]: r[1:] for r in await self.l.sql(key, "SELECT number, state, step, fault_group || '.' || fault_code FROM _calls", "probe")}
+    async def bytes(self, key, table, which, col):
+        """One value, in pieces: the action `lab_sql` cuts every value after 1,000 letters."""
+        got = ""
+        while True:
+            piece = (await self.l.sql(key, f"SELECT substr(hex({col}), {len(got) + 1}, 800) FROM {table} WHERE {which}", "probe"))[0][0]; got += piece
+            if len(piece) < 800: return bytes.fromhex(got)
+    def log(self, name): return open(f"{self.l.folder}/{self.l.name}.{name}.log", errors="replace").read()
+
+
+def too_long(numbered, **more):
+    """P8. A call writes a line and then computes without end. Meanwhile two others ask again and again: one the same actor, one another actor of this server.
+    The call has to end with a recorded failure and its line has to stay. Then the server is killed, and the next one must know the same."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, took = Asker(l), [], {"k": [], "o": []}
+        a = await ask.server("A", **more)
+        for k in took: await ask(k, f"w-{k}", "input", 1, False)
+        at = time.time(); job = asyncio.create_task(ask("k", "c", "loop", 1, numbered, limit=12))
+        async def neighbour(k):
+            while not job.done():
+                t = time.time(); said = await ask(k, f"i-{k}", "input", 1, False)
+                if not job.done(): took[k].append(round((time.time() - t) * 1000))
+                if not isinstance(said, dict) or "output" not in said: bad.append(f"A8 a neighbour on {k} heard {str(said)[:80]}")
+                await asyncio.sleep(0.03)
+        await asyncio.gather(*(neighbour(k) for k in took)); said = await job; ended = round(time.time() - at, 2)
+        if "actor_crashed" not in str(said): bad.append(f"A8 the caller heard {str(said)[:120]}")
+        for k, t in took.items():
+            if len(t) < 5 or max(t) > 500: bad.append(f"A8 while it computed, the actor {k} answered {len(t)} times, the slowest after {max(t, default=None)} ms")
+        record = lambda: l.sql("k", "SELECT code, message FROM _frozen_failed", "probe")
+        failed = (await ask.rows("k")).get("c") if numbered else await record()
+        if not failed or "actor_crashed" not in str(failed): bad.append(f"A8 no recorded failure: {failed}")
+        if numbered and (await ask.until("k", "c", "loop", 1, limit=5))[0] != "failed": bad.append("A6 the same number again did not get the failure")
+        a.fault("stop"); await ask.server("B", **more)
+        again = await ask.until("k", "c", "loop", 1, limit=30) if numbered else None
+        if numbered and (again[0] != "failed" or "actor_crashed" not in str(again[1])): bad.append(f"A6 the next server says {str(again)[:120]}")
+        after = (await ask.rows("k")).get("c") if numbered else await record()
+        if after != failed: bad.append(f"A8 the record was {failed} and is {after}")
+        if await ask.wrote("k") != ["before"]: bad.append(f"A3 the call wrote {await ask.wrote('k')}")
+        l.h.write("facts", ended_after_s=ended, heard=str(said)[:200], record=failed, neighbour_ms={k: dict(answers=len(t), middle=sorted(t)[len(t) // 2], slowest=max(t)) for k, t in took.items() if t})
+        l.h.write("numbered", accepted=1, stranded=0, bad=bad)
+    return go
+
+
+def damaged(keyed, binary="server"):
+    """P14. In each of several actors two calls wait: one is damaged in the database while its server lives and is then killed, the other is left alone. The next server has to refuse and
+    report the damaged one, never run it on, end the other as if nothing were, and take new calls. A seal of a key that nobody has here is no damage: that call stays, and runs once the
+    seal is back. The same holds for a sealed row of `_frozen` that is cut short: what then stands at its end names no key that the server has, so it cannot tell the two apart. `binary`: what the second server is."""
+    more = dict(FROZEN_KEY=K1 if keyed else "")    # without this the lab gives every server a key
+    ways = ["byte", "short", "seal"] + (["key"] if keyed else []); away = ("key-n", "key-u", "short-u") if keyed else ()    # `away`: refused, and it stays
+    def harm(way, b):
+        i, seal = len(b) // 2, len(b) - (40 if keyed else 8)
+        if way == "byte": i = min(i, seal - 1); return b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
+        if way == "short": return b[:i]
+        if way == "seal": return b[:-1] + bytes([b[-1] ^ 1])
+        return b[:seal] + bytes(x ^ 255 for x in b[seal:seal + 8]) + b[seal + 8:]
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, was, facts = Asker(l), [], {}, {}
+        a = await ask.server("A", **more)
+        keys = [f"{way}-{kind}" for way in ways for kind in "nu"]    # n: the damaged call has a number, u: it has none
+        jobs = [asyncio.create_task(ask(k, "d", "wait", 20000, k[-1] == "n")) for k in keys]
+        table = lambda k: ("_calls", "number = 'd'") if k[-1] == "n" else ("_frozen", "id = (SELECT min(id) FROM _frozen)")
+        for k in keys:    # each call is saved with its wait before the next one comes
+            while not (await l.sql(k, f"SELECT count(*) FROM {table(k)[0]} WHERE due > 0", "probe"))[0][0]: await asyncio.sleep(0.05)
+        jobs += [asyncio.create_task(ask(k, "g", "wait", 20000, k[-1] != "n")) for k in keys]    # the good one is of the other kind, so that both tables have one
+        for k in keys:
+            while not (await l.sql(k, f"SELECT (SELECT count(*) FROM _calls WHERE due > 0) + (SELECT count(*) FROM _frozen)", "probe"))[0][0] >= 2: await asyncio.sleep(0.05)
+        for k in keys:
+            t, which = table(k); way = k[:-2]
+            col = "computer" if k[-1] == "u" else "seal" if way in ("seal", "key") else "place"
+            b = await ask.bytes(k, t, which, col); was[k] = (t, which, col, b)
+            if col == "seal": new = b[:-1] + bytes([b[-1] ^ 1]) if way == "seal" else bytes(x ^ 255 for x in b[:8]) + b[8:]
+            elif col == "place": i = len(b) // 2; new = b[:i] if way == "short" else b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
+            else: new = harm(way, b)
+            await l.sql(k, f"UPDATE {t} SET {col} = X'{new.hex()}' WHERE {which}", "probe")
+            if await ask.bytes(k, t, which, col) != new: bad.append(f"lab: {k} was not damaged")
+        a.fault("stop"); died = time.time(); b = await ask.server("B", binary, **more)
+        await asyncio.gather(*jobs)
+        for k in keys: await l.sql(k, "SELECT 1", "probe")    # somebody asks for each actor
+        await asyncio.sleep(max(0, died + 45 - time.time()))
+        log = ask.log("B")
+        for k in keys:
+            way, n = k[:-2], k[-1] == "n"; wrote = await ask.wrote(k)
+            t, which, col, old = was[k]
+            stays = k in away
+            if (wrote.count("before"), wrote.count("after")) != (2, 1): bad.append(f"A14 {k}: {wrote.count('before')} calls began and {wrote.count('after')} went on; only the good one may")
+            if n: word, said = await ask.until(k, "d", "wait", 20000, limit=3); record = (await ask.rows(k)).get("d")
+            else: word, said, record = None, None, await l.sql(k, "SELECT code, message FROM _frozen_failed", "probe")
+            facts[k] = dict(record=record, heard=word or str(said)[:60])
+            if stays:
+                if n and (word in ("answered", "failed", "gone") or record[0] in (1, 2, 3)) or not n and record: bad.append(f"A14 {k}: a call that this server cannot judge has ended: {record}, {word}")
+            elif "damaged" not in str(record) or n and word != "failed": bad.append(f"A14 {k}: no recorded failure: {record}, the caller hears {word}")
+            if "answered" not in str((await ask.until(k, "x", "wait", 100, limit=20))[0]): bad.append(f"A14 {k}: the actor takes no new call")
+        words = collections.Counter(re.sub(r"[(]number .*|[(]\d+ so far.*", "", x).strip() for x in log.splitlines() if "refused" in x)
+        if b.p.poll() is not None: bad.append("A14 the server has ended")
+        for word, least in [("damaged", len(ways) - keyed)] + ([("other_key", len(away))] if keyed else []):
+            if binary == "server" and sum(c for w, c in words.items() if word in w) < least: bad.append(f"A14 the log does not name each: {dict(words)}")
+        if keyed and binary == "server":    # the seal comes back, and with it the call
+            for k in away:
+                t, which, col, old = was[k]; await l.sql(k, f"UPDATE {t} SET {col} = X'{old.hex()}' WHERE {which}", "probe")
+            b.fault("stop"); await ask.server("C", **more)
+            for k in away:
+                end = time.time() + 40
+                while (await ask.wrote(k)).count("after") < 3 and time.time() < end: await asyncio.sleep(0.5)
+                if (await ask.wrote(k)).count("after") != 3: bad.append(f"A1 {k}: with its own bytes again the call did not go on: {await ask.wrote(k)}")
+        l.h.write("facts", damaged=facts, log=dict(words))
+        l.h.write("numbered", accepted=2 * len(keys), stranded=0, bad=bad)
+    go.limit = 240
+    return go
+
+
+def elapsed(shift_ms=0, binary="server", back=False):
+    """P11. Two calls, with and without a number, read their own clock and the time of day around each of eight waits of 1.5 s. Their server is killed, and later the next one, so they stand
+    still twice. `shift_ms`: the clock of the second server is wrong by so much, that of the third is right. A call
+    that waits goes on only when the clock of the next server is past its time, so it never sees the time of day go back. With `back` the second server is therefore killed right after a write of
+    the call without a number, between two waits: that call goes on at once, on a clock that is behind the one before."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, facts = Asker(l), [], {}
+        a = await ask.server("A"); jobs = [asyncio.create_task(ask(k, "c", "clock", 1500, k == "n", limit=150)) for k in "nu"]
+        count = lambda x: sum(w[:2] == "E " for w in x)
+        async def reached(n):
+            end = time.time() + 100
+            while min([count(await ask.wrote(k)) for k in "nu"]) < n:
+                if time.time() > end: raise RuntimeError(f"the calls did not come to reading {n}")
+                await asyncio.sleep(0.2)
+        await reached(3); a.fault("stop"); b = await ask.server("B", binary, **({"LAB_CLOCK": str(shift_ms)} if shift_ms else {}), **({"LAB_HOLD": "after_commit:5:kill"} if back else {}))
+        if back: await asyncio.to_thread(b.p.wait, 60)
+        else: await reached(6); b.fault("stop")
+        await ask.server("C", binary)
+        await reached(9); await asyncio.gather(*jobs)
+        for k in "nu":
+            w = await ask.wrote(k); own = [int(x[2:]) for x in w if x[:2] == "E "]; day = [int(x[2:]) for x in w if x[:2] == "W "]
+            steps = [round((y - x) / 1e9, 2) for x, y in zip(own, own[1:])]
+            facts[k] = dict(own_steps_s=steps, day_steps_s=[round((y - x) / 1e9, 2) for x, y in zip(day, day[1:])])
+            if len(own) != 9 or len(day) != 8: bad.append(f"A3 {k}: {len(own)} and {len(day)} readings, not 9 and 8")
+            if back and k == "u" and min(facts[k]["day_steps_s"]) >= 0: bad.append("lab: the time of day never went back")
+            if min(steps) < 0: bad.append(f"A11 {k}: its own clock went back: {steps}")
+            if not shift_ms and binary == "server" and max(steps) < 5: bad.append(f"lab: {k} never stood still: {steps}")
+        l.h.write("facts", shift_ms=shift_ms, clocks=facts); l.h.write("numbered", accepted=2, stranded=0, bad=bad)
+    go.limit = 240
+    return go
+
+
+def week(days, binary="server"):
+    """P6. A call with a number has ended. The next server's clock is set so many days ahead (nothing waits for that time). The same number comes again: until 7 days it gets its answer, after them it
+    is refused as gone. Nothing may run again, also after one more start. A new number runs."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, late = Asker(l), [], dict(LAB_CLOCK=str(round(days * 86400000)))
+        a = await ask.server("A")
+        first = await ask.until("k", "c", "wait", 100); await ask("k", "f", "fail", 1)
+        a.fault("stop"); said = {}; want = "gone" if days > 7 else "answered"
+        for name in "BC":
+            s = await ask.server(name, binary, **late); heard = []
+            for i in range(3): heard.append((await ask.until("k", "c", "wait", 100))[0]); await asyncio.sleep(1)
+            said[name] = heard + [(await ask.until("k", "f", "fail", 1))[0], (await ask.until("k", f"new-{name}", "wait", 100))[0]]
+            if name == "B": s.fault("stop")
+        rows, wrote = await ask.rows("k"), await ask.wrote("k")
+        if first[0] != "answered": bad.append(f"lab: at first it heard {first}")
+        for name, h in said.items():
+            if h != [want] * 3 + ["gone" if days > 7 else "failed", "answered"]: bad.append(f"A6 on {name}: {h}")
+        if wrote.count("after") != 3 or wrote.count("before") != 4: bad.append(f"A3 something ran again: {wrote}")    # c, two new ones, and `fail`, which writes only before
+        l.h.write("facts", days=days, said=said, rows=rows, wrote=wrote); l.h.write("numbered", accepted=4, stranded=0, bad=bad)
+    go.limit = 200
+    return go
+
+
 def once_each(asked):
     """What a handler gets through `onceEach` of calls/client.mjs, if these events arrive one after the other: a list of their arguments."""
     js = f"import {{ onceEach }} from {json.dumps(ROOT + '/calls/client.mjs')}; const got = []; const f = onceEach((...a) => got.push(a)); for (const a of JSON.parse(process.argv[1])) f(...a); console.log(JSON.stringify(got))"
@@ -2470,7 +2661,12 @@ ENDING = {f"ending-{on}-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill"
           for p, most in (("before_commit", 12), ("after_commit", 12), ("before_wait", 4), ("waiting", 4), ("before_end", 4), ("before_reply", 4)) for i in range(5 if p == "before_commit" else 1, most + 1)}
 ENDING |= {**{f"ending-{on}": (FAST, ending(None, on), "pass") for on in (0, 1)}, **{f"ending-1-frame-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill", 1, frame="1"), "pass") for p in ("before_end", "after_commit") for i in (1, 4)},
     "ending-planted-early": (FAST, ending(None, 1, "planted-early"), "L6"), "ending-planted-kept": (FAST, ending(None, 1, "planted-kept"), "A1")}
-ALL = ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+PROMISES = {**{f"cpu-{n}-{i}": (FAST, too_long(x), "pass") for i in range(3) for n, x in (("number", True), ("plain", False))},
+    "cpu-planted-endless": (FAST, too_long(True, FROZEN_CPU_MS="60000"), "A8+A6"), "cpu-planted-turn": (FAST, too_long(True, FROZEN_TURN_US="1000000"), "A8"),    # a limit nobody reaches; one turn of 1 s
+    **{f"damaged-{n}-{i}": (FAST, damaged(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, "damaged-planted-key": (FAST, damaged(True, "planted-trust"), "A14"), "damaged-planted-nokey": (FAST, damaged(False, "planted-trust"), "A14"),
+    **{f"elapsed-{n}-{i}": (FAST, elapsed(ms), "pass") for i in range(3) for n, ms in (("same", 0), ("behind", -5000), ("ahead", 5000))}, **{f"elapsed-back-{i}": (FAST, elapsed(45000, back=True), "pass") for i in range(3)}, "elapsed-planted": (FAST, elapsed(0, "planted-clock"), "A11"), "elapsed-planted-back": (FAST, elapsed(45000, "planted-back", True), "A11"),
+    **{f"week-{n}-{i}": (FAST, week(d), "pass") for i in range(3) for n, d in (("6days", 6), ("8days", 8))}, "week-planted": (FAST, week(8, "planted-forget"), "A6+A3")}
+ALL = PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
@@ -2489,8 +2685,9 @@ def report(folder, names):
 
 async def main():
     unknown = [a for a in sys.argv[1:] if not fnmatch.filter(ALL, a)]    # a typing error must not start everything
-    if unknown: sys.exit(f"no scenario is called {' or '.join(unknown)}. Without a name all of SCENARIOS run")
-    names = [n for a in sys.argv[1:] for n in fnmatch.filter(ALL, a)] or list(SCENARIOS)
+    if unknown: sys.exit(f"no scenario is called {' or '.join(unknown)}")
+    names = [n for a in sys.argv[1:] for n in fnmatch.filter(ALL, a)]
+    if not names: sys.exit("name the scenarios, for example 'wake-*'; 'all' would be '*'")
     folder = f"{ROOT}/build/lab/runs/{time.strftime('%m%dT%H%M%S')}"
     engines = []
     for i, s in enumerate((FAST, {}, ACK, LOW, QUICK)):
