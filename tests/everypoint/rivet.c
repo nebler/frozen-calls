@@ -6,8 +6,9 @@
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
 //   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
-//                  what: job unjob any begin statement save wait commit rollback load again end delete
-//                  how: refuse (at once, not done), before (later, not done), after (done, but reported as failed)
+//                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
+//                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
+//                  failed)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
@@ -64,6 +65,20 @@ unsigned long long sim_clock(int which) {
     return which == CLOCK_REALTIME ? 1800000000000000000ull + wall * 1000000000 + clock_ns
                                    : up * 1000000000 + 1000000000 + clock_ns;
 }
+// With SEED the server's call numbers are the same in every run, or two runs would read their saved calls in another
+// order. The order still differs between seeds. Every life of the server needs a seed of its own.
+void arc4random_buf(void *to, size_t n) {
+    static uint64_t x;
+    if (!x && getenv("SEED"))
+        x = strtoull(getenv("SEED"), 0, 10) * 2 + 1;
+    for (uint8_t *p = to; n--; p++)
+        if (x) {
+            x = x * 6364136223846793005 + 1442695040888963407;
+            uint64_t v = (x ^ x >> 29) * 0xbf58476d1ce4e5b9;
+            *p = v >> 56;
+        } else
+            *p = arc4random();
+}
 static void must(int ok, const char *m) {
     if (!ok) {
         fprintf(stderr, "stand-in: %s: %s\n", m, db ? sqlite3_errmsg(db) : "");
@@ -93,10 +108,13 @@ struct op {
     size_t len, n;
     rk_sql_value *v;
     long life;
+    rk_sql_result *early;   // with EARLY: the answer as it was when the question came
     int fail;               // 0, or 'b' (not done) or 'a' (done, reported as failed)
     struct op *more, *next; // more: the other statements of a batch
 };
 static struct op *ops;
+static sqlite3 *other; // sees only what is committed
+static int execute(struct op *o);
 static uint64_t open_tx, last_tx;
 // Which life of the actor a handle belongs to: actors are LIFE + 1, + 2 ..., transactions count from TX(life).
 #define LIFE 1000000
@@ -105,18 +123,25 @@ static long life, fail_n, fail_times, failed_ops, seen;
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
 static int is_kind(const struct op *o, const char *w) {
-    const char *k = o->what == RUN && strstr(o->sql, " _job")      ? (*o->sql == 'D' ? "unjob" : "job")
-                    : o->what == BEGIN                             ? "begin"
-                    : o->what == COMMIT                            ? "commit"
-                    : o->what == ROLLBACK                          ? "rollback"
-                    : o->what == BATCH                             ? "end"
-                    : !strncmp(o->sql, "INSERT INTO _frozen ", 20) ? (o->tx ? "save" : "wait")
-                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)  ? "delete"
-                    : strstr(o->sql, "FROM _frozen WHERE id =")    ? "again"
-                    : strstr(o->sql, "FROM _frozen")               ? "load"
-                    : strstr(o->sql, "CREATE TABLE")               ? "table"
-                                                                   : "statement";
+    const char *k = o->what == RUN && strstr(o->sql, "INTO _engine") ? "stored"
+                    : o->what == RUN && strstr(o->sql, " _job")      ? (*o->sql == 'D' ? "unjob" : "job")
+                    : o->what == RUN && strstr(o->sql, " _planned")  ? (*o->sql == 'S' ? "earliest" : "plan")
+                    : o->what == BEGIN                               ? "begin"
+                    : o->what == COMMIT                              ? "commit"
+                    : o->what == ROLLBACK                            ? "rollback"
+                    : o->what == BATCH                               ? "end"
+                    : !strncmp(o->sql, "INSERT INTO _frozen ", 20)   ? (o->tx ? "save" : "wait")
+                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)    ? "delete"
+                    : strstr(o->sql, "FROM _frozen WHERE id =")      ? "again"
+                    : strstr(o->sql, "FROM _frozen")                 ? "load"
+                    : strstr(o->sql, "CREATE TABLE")                 ? "table"
+                                                                     : "statement";
     return !strcmp(w, "any") ? strcmp(k, "table") != 0 : !strcmp(w, k);
+}
+static rk_sql_result res;
+static rk_op_result out;
+static int is_job(const struct op *o) {
+    return is_kind(o, "job") || is_kind(o, "unjob");
 }
 // Takes a request. Returns the status of a request that is refused at once.
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
@@ -144,21 +169,30 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
             return RK_STATUS_OVERLOADED;
         o->fail = fail_how;
     }
+    // Rivet may read before a commit and answer after it.
+    if (getenv("EARLY") && is_kind(o, "earliest")) {
+        sqlite3 *d = db;
+        db = other, must(!execute(o), "EARLY"), db = d;
+        *(o->early = malloc(sizeof res)) = res;
+    }
     while (*e)
         e = &(*e)->next;
     *e = o;
     return 0;
 }
-static rk_sql_result res;
-static rk_op_result out;
 static long pad;
 // What the actor's own code sends, as opposed to the server's own statements.
 static int of_actor(struct op *o) {
-    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") && !strstr(o->sql, "CREATE TABLE") &&
-           !strstr(o->sql, " _life") && !strstr(o->sql, " _calls");
+    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") &&
+           !strstr(o->sql, "CREATE TABLE") && !strstr(o->sql, " _life") && !strstr(o->sql, " _calls") &&
+           !strstr(o->sql, " _planned");
 }
 static int execute(struct op *o) {
     memset(&res, 0, sizeof res);
+    if (o->early) {
+        res = *o->early, out.kind = RK_OP_SQL_RESULT, out.sql = &res;
+        return 0;
+    }
     sqlite3_stmt *s;
     if (sqlite3_prepare_v2(db, o->sql, o->len, &s, 0)) {
         set_err("sqlite", "remote_execution_failed", sqlite3_errmsg(db));
@@ -343,7 +377,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         strsep(&calls, ",");
         must(!rename(getenv("ARRIVE"), getenv("ARRIVE_AS")), "nothing arrived");
     }
-    if (phase == SEND && answered && !sleep_next) {
+    // `quiet:` holds the calls after it back until the server has asked for nothing more.
+    int quiet = phase == SEND && answered && calls && !strncmp(calls, "quiet:", 6);
+    if (quiet && !ops && !sleeping)
+        strsep(&calls, ","), quiet = 0;
+    if (phase == SEND && answered && !sleep_next && !quiet) {
         char *s = strsep(&calls, ",");
         if (s && *s) {
             // "action:name" with a wait of 150 ms, long enough to be saved
@@ -374,6 +412,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             }
             c->kind = RK_EV_ACTION, c->reply = 100 + asked++, open_replies++, waits[asked - 1] = 1;
             ev_act = (rk_ev_action){.name = {s, strlen(s)}, .args = {args, k}};
+            ev_act.has_scheduled_fire = !strcmp(s, "_frozen") && strcmp(text, "outside");
             c->payload = &ev_act;
             point();
             return 0;
@@ -384,6 +423,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         struct op *o = *p;
         if (open_tx && o->tx != open_tx)
             continue;
+        // Rivet gives two changes of the job no order if the second is sent before the first is answered. With SWAP the
+        // later one is carried out first.
+        for (struct op **q = &o->next; is_job(o) && *q; q = &(*q)->next)
+            if (is_job(*q)) {
+                fprintf(lg, "two changes of the job\n"), fflush(lg);
+                if (getenv("SWAP")) {
+                    p = q, o = *q;
+                    break;
+                }
+            }
         *p = o->next;
         memset(&out, 0, sizeof out);
         point();
@@ -519,18 +568,41 @@ rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement
 // Repeating jobs, as a table. They never fire by themselves here: a test sends the action.
 rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool h,
                         int64_t history, uint64_t u, rk_error **e) {
-    rk_sql_value v[3] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
+    rk_sql_value v[4] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
                          {.kind = RK_SQL_INTEGER, .integer = ms},
-                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}}};
-    const char *q = "INSERT OR REPLACE INTO _job (name, every_ms, action) VALUES (?, ?, ?)";
-    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 3, u);
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}},
+                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)(sim_clock(CLOCK_REALTIME) / 1000000)}};
+    // With EARLY: whether it now fires later than a planned call needs that was committed before this request.
+    sqlite3_stmt *s;
+    if (getenv("EARLY") &&
+        !sqlite3_prepare_v2(other, "SELECT min(due) / 1000000 - ?1 FROM _planned WHERE due > ?1 * 1000000", -1, &s,
+                            0)) {
+        sqlite3_bind_int64(s, 1, v[3].integer);
+        if (sqlite3_step(s) == SQLITE_ROW && sqlite3_column_type(s, 0) != SQLITE_NULL && ms > 5000 &&
+            ms > sqlite3_column_int64(s, 0) + 5)
+            fprintf(lg, "a change of the job past a planned call\n"), fflush(lg);
+        sqlite3_finalize(s);
+    }
+    // `at` is when it fires next. As in Rivet: the same period keeps it, another one counts from now.
+    const char *q = "INSERT INTO _job (name, every_ms, action, at) VALUES (?1, ?2, ?3, ?4 + ?2) ON CONFLICT (name) DO "
+                    "UPDATE SET at = CASE WHEN every_ms = excluded.every_ms THEN at ELSE excluded.at END, every_ms = "
+                    "excluded.every_ms, action = excluded.action";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 4, u);
 }
 rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
     rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}};
     const char *q = "DELETE FROM _job WHERE name = ?";
     return push(RUN, a, 0, (rk_str){q, strlen(q)}, &v, 1, u);
 }
-rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) { return 0; } // only the watcher of calls/ asks for it, and it is not here
+// The engine has the alarms of this actor: an answer like any other, at a moment of its own. The worst case: it did not
+// have the alarm of a new job before (`_engine`), and forgets it as soon as the job is removed.
+rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *r, uint64_t a, uint64_t u, rk_error **e) {
+    const char *q = "INSERT OR REPLACE INTO _engine SELECT 'alarm' FROM _job";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, 0, 0, u);
+}
+rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) {
+    return 0;
+} // only the watcher of calls/ asks for it, and it is not here
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
     fprintf(lg, "stopped\n");
     fflush(lg);
@@ -556,9 +628,14 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     calls = getenv("CALLS") ?: "";
     calls = strdup(calls);
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
-    must(!sqlite3_open(getenv("DB"), &db), "no DB");
+    must(!sqlite3_open(getenv("DB"), &db) && !sqlite3_open(getenv("DB"), &other), "no DB");
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
-    sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action)", 0, 0, 0);
+    sqlite3_exec(db,
+                 "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"
+                 "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure);"
+                 "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
+                 "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",
+                 0, 0, 0);
     return 0;
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {
@@ -635,7 +712,19 @@ rk_bytes rk_buffer_bytes(const rk_buffer *b) {
 void rk_buffer_free(rk_buffer *b) {
     free(b);
 }
+// Every attempt is a line in DB.sent: the name and the arguments in hexadecimal. The server can die before and after
+// it.
 rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b, rk_error **e) {
+    char path[1000];
+    snprintf(path, sizeof path, "%s.sent", getenv("DB"));
+    point();
+    FILE *f = fopen(path, "a");
+    fprintf(f, "%.*s ", (int)n.len, n.ptr);
+    for (size_t i = 0; i < b.len; i++)
+        fprintf(f, "%02x", b.ptr[i]);
+    fprintf(f, "\n");
+    fclose(f);
+    point();
     return 0;
 }
 rk_status rk_cancel_token_release(rk_runtime *r, uint64_t t, rk_error **e) {

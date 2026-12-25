@@ -1,0 +1,43 @@
+// Planned calls as rows of a table of their own, until the table of calls has them. Nobody starts them here: the tests
+// look at the rows and at the job. PLAN_SAYS=word:n: the first n requests to add a row are not sent, and this is why.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "clock.h"
+#include "effect.h"
+#include "planned.h"
+void planned_number(const struct owner *o, const char *call, u own, u counter, char out[PLANNED_NUMBER + 1]) {
+    effect_number(o, own, counter, out);
+    memcpy(out, "due:", 4), out[PLANNED_NUMBER] = 0;
+}
+const char *planned_add(struct call *k, const struct planned *p, u user_data) {
+    static char word[40];
+    static int left = -1;
+    if (left < 0)
+        left = getenv("PLAN_SAYS") && sscanf(getenv("PLAN_SAYS"), "%39[^:]:%d", word, &left) == 2 ? left : 0;
+    if (left > 0 && strcmp(word, "gone")) {
+        left--;
+        return word;
+    }
+    rk_sql_value v[5] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)p->number.ptr, p->number.len}},
+                         {.kind = RK_SQL_INTEGER, .integer = p->due},
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)p->action.ptr, p->action.len}},
+                         {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)p->args.ptr, p->args.len}},
+                         {.kind = RK_SQL_INTEGER, .integer = left <= 0}};
+    left -= left > 0;
+    return rk_sql_tx_execute(rt, k->tx,
+                             S("INSERT INTO _planned (number, due, action, args, sure) SELECT ?, ?, ?, ?, EXISTS "
+                               "(SELECT 1 FROM _engine) WHERE ? RETURNING 1"),
+                             v, 5, user_data, 0)
+               ? "storage"
+               : 0;
+}
+void planned_saved(struct actor *a, int64_t due) {}
+bool planned_page(struct actor *a, int64_t after_due, rk_str after_number, int limit, u user_data) {
+    rk_sql_value v[2] = {{.kind = RK_SQL_INTEGER, .integer = wallclock()}, {.kind = RK_SQL_INTEGER, .integer = limit}};
+    return !rk_sql_execute(rt, a->h, S("SELECT number, due FROM _planned WHERE due > ? ORDER BY due, number LIMIT ?"),
+                           v, 2, user_data, 0);
+}
+bool planned_cancel(struct call *k, rk_str number, u user_data) {
+    return false;
+}

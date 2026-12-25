@@ -26,6 +26,8 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
         return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);
     case AT_SAVE_WAIT: // the same row again is harmless
         return e == EV_DONE ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_SAVE_WAIT, failures);
+    case AT_SAVE_SEND: // nothing has left yet, and the same row again is harmless
+        return e == EV_DONE ? go_to(DO_SEND_OUT, AT_COMPUTE, 0) : after_failure(AT_SAVE_SEND, failures);
     case AT_READ_BACK:
         if (e == EV_DONE)
             return go_to(DO_CONTINUE, AT_COMPUTE, failures);
@@ -40,6 +42,14 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
         return e == EV_DONE ? go_to(DO_SEND, AT_LOAD, failures) : after_failure(AT_WAKE_UP, failures);
     case AT_WAKE_UP_AGAIN: // before the call computes, so before its first save
         return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_WAKE_UP_AGAIN, failures);
+    case AT_ALARM_STORED: // asking again is harmless
+        return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_ALARM_STORED, failures);
+    case AT_EARLIEST:
+        return e == EV_DONE     ? go_to(DO_SEND, AT_SLOWER, 0)
+               : e == EV_NO_ROW ? go_to(DO_SEND, AT_NO_WAKE_UP, 0)
+                                : go_to(DO_KEEP, AT_COMPUTE, 0);
+    case AT_SLOWER: // one statement changes the job, so there is one at every moment, with the old period or the new
+                    // one
     case AT_NO_WAKE_UP: // the next call makes a new one either way
         return go_to(DO_FORGET, AT_COMPUTE, 0);
     default: // AT_DIRECT, and places that wait for nothing

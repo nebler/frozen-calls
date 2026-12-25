@@ -17,6 +17,7 @@ for p; do patch -s -d "$T" -p1 <"$p"; done
 tools/server/header.sh
 C="${CC:-clang} -O2 -w -Ibuild/include"; J=""; JO=""
 [ -z "${JOURNAL:-}" ] || J="-include tools/pool/journal.h"
+if [ -z "$RIVET" ] || { [ -n "${RIVET_H:-}" ] && grep -q rk_actor_ctx_wait_alarm_stored "$RIVET_H"; }; then C="$C -DALARM_STORED"; fi # for FROZEN_ALARM_STORED
 [ ! -d calls ] || C="$C -DNUMBERS" # calls with numbers of their callers
 [ -n "$RIVET" ] && CLOCK="" || CLOCK=-Dserver_time=sim_clock
 if [ "$(uname -s)" = Darwin ]; then
@@ -43,7 +44,8 @@ else
     [ -n "$SQL" ] || { echo "SQLite's library is missing"; exit 1; }
     [ "$(uname -s)" = Darwin ] && I="" || I=-Itools/server/include # the system's own header is better where there is one
     $C $I -c tests/everypoint/rivet.c -o "$T/rivet.o"
-    $C $J $CLOCK $FILES "$T/rivet.o" $JO $WALL "$SQL" -o "$OUT.new"
+    mkdir -p "$T/tests/everypoint"; cp tests/everypoint/planned.[ch] "$T/tests/everypoint/"
+    $C '-DPLANNED="../tests/everypoint/planned.h"' $J $CLOCK $FILES "$T/tests/everypoint/planned.c" "$T/rivet.o" $JO $WALL "$SQL" -o "$OUT.new"
 fi
 [ "$(uname -s)" != Darwin ] || codesign -s - --entitlements "$R/ent.plist" -f "$OUT.new" 2>/dev/null
 mv "$OUT.new" "$OUT" # in one step: a test may be starting the old one

@@ -5,8 +5,10 @@
 #include "answer.h"
 #include "clock.h"
 #include "dispatch.h"
+#include "effect.h"
 #include "images.h"
 #include "life.h"
+#include "plan.h"
 #include "queue.h"
 #include "settings.h"
 #include "store.h"
@@ -21,6 +23,8 @@ static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     k->reply = 0;
 }
 static void submit(struct call *k, enum place p);
+static int can_wake(struct actor *a);
+static void ask_wake_up(struct call *k);
 // The call has its outcome, in `pend`. Whoever waits hears it once it is recorded.
 static void tell_outcome(struct call *k) {
     if (k->failed) {
@@ -55,15 +59,54 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     conclude(k);
 }
 static void step(struct call *k, enum event e, const rk_completion *c);
+static void beat_step(struct call *k, enum event e, const rk_completion *c);
+static int sets_job(enum place p) {
+    return p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_SLOWER || p == AT_NO_WAKE_UP || p == AT_BEAT;
+}
+static void job_unchanged(void) {
+    fprintf(stderr, "one: the repeating job could not be changed, or nobody knows whether it was\n");
+}
 // Sends the request of a place. One that is refused at once is an event like any other.
 static void submit(struct call *k, enum place p) {
+    struct actor *a = k->a;
     k->at = p;
     frozen(k, 1);
+    if (sets_job(p) && a->setting) {
+        k->in_line = 1;
+        return;
+    }
     enum event e = store_send(k, p);
-    if (e == EV_DONE)
+    if (e == EV_DONE) {
         k->sent = 1;
+        if (sets_job(p))
+            a->setting = k;
+        return;
+    }
+    if (sets_job(p))
+        job_unchanged();
+    if (k->beat)
+        beat_step(k, e, 0);
     else
         step(k, e, 0);
+}
+// The next change of the job, when the one before is answered. Its period is computed only now.
+static void next_in_line(struct actor *a) {
+    struct call *k = a->all;
+    while (k && !k->in_line)
+        k = k->sister;
+    if (!k || a->setting)
+        return;
+    k->in_line = 0;
+    if (k->beat && a->wake_up != THERE)
+        beat_step(k, EV_NO_ROW, 0); // no call is open any more: the job is right, or gone
+    else if (k->at == AT_WAKE_UP_AGAIN && can_wake(a)) {
+        k->at = AT_ALARM_STORED; // another call has done it
+        step(k, EV_DONE, 0);
+    } else if (k->at == AT_WAKE_UP_AGAIN && a->wake_up == THERE)
+        submit(k, AT_ALARM_STORED);
+    else
+        submit(k, k->at);
+    next_in_line(a);
 }
 static void wait_until(struct call *k, u when, int again) {
     k->wake = when;
@@ -152,6 +195,14 @@ static enum served serve(struct call *k) {
             deny(S("wall"), S("bad_event"), (rk_str){bad, strlen(bad)});
             return ANSWERED;
         }
+        if (set.effects && k->id && !k->kept) {
+            if (effect_make(k, n, d)) {
+                submit(k, AT_SAVE_SEND);
+                return WAITING;
+            }
+            deny(S("wall"), S("bad_event"), S("the arguments of an event have to be a CBOR array of a known length"));
+            return ANSWERED;
+        }
         rk_status s = rk_actor_ctx_broadcast(rt, ctx, n, (rk_bytes){(const uint8_t *)d.ptr, d.len}, &e);
         if (s)
             deny_with(e);
@@ -174,7 +225,9 @@ static enum served serve(struct call *k) {
         return WAITING;
     }
     case 28: { // another actor (calls/other.h)
-        const char *bad = !k->kept ? "only a call with a number of its caller can ask another actor" : !set.asks ? "this server does not ask other actors (FROZEN_ASKS)" : 0;
+        const char *bad = !k->kept    ? "only a call with a number of its caller can ask another actor"
+                          : !set.asks ? "this server does not ask other actors (FROZEN_ASKS)"
+                                      : 0;
         if (!bad) {
             frozen(k, 1);
             bad = calls_ask(k, (rk_str){r.p + r.at, r.n - r.at});
@@ -184,6 +237,20 @@ static enum served serve(struct call *k) {
         deny(S("wall"), S("not_offered"), S(bad));
         return ANSWERED;
     }
+    case PLAN:
+        if (set.plans && k->id && !k->kept) {
+            // A row that waits must have a job that is sure. A new call has one; one that goes on after a start may not
+            // yet.
+            k->planning = !can_wake(k->a);
+            if (k->planning) {
+                frozen(k, 1);
+                ask_wake_up(k);
+            } else
+                submit(k, AT_BEGIN);
+            return WAITING;
+        }
+        deny(S("wall"), S("no_such_door"), S("this server does not offer that yet"));
+        return ANSWERED;
     case 22:
         num(&ans, wallclock());
         return ANSWERED;
@@ -215,6 +282,7 @@ static void broken(struct call *k) {
 }
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
+    k->c.frames = set.frames && k->id; // a call with a number of its caller is saved by calls/, which knows only memory
     frozen(k, 0);
     rests(k, 0);
     for (int asked = 1;; asked++) {
@@ -254,9 +322,21 @@ void go(struct call *k, const char *in, size_t n) {
             return;
         }
         if (k->c.state == W_CRASHED) {
+            if (k->c.why == WHY_OTHER_FRAME &&
+                k->saved) { // nothing is wrong with the call: the program that knows it is missing
+                count.refused++;
+                fprintf(stderr, "one: refused a saved call: other_layout (number %llu)\n", k->id);
+                leaves(k->a, k->id, 0);
+                tell_error(k, S("wall"), S("unknown"),
+                           S("this server cannot go on with the call: it may still finish"));
+                drop(k);
+                return;
+            }
             count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
                 fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
+            else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)
+                fail(k, S("wall"), S("damaged"), S("frame"));
             else
                 fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
             return;
@@ -299,8 +379,20 @@ static void answer(struct call *k) {
     go(k, b.p, b.n);
     free(b.p);
 }
+// The request is saved, so it may leave. If this server dies before the next save, the call sends it again.
+static void send_out(struct call *k) {
+    k->sending = 1;
+    if (too_late(k)) // not sent yet: that is up to the next server
+        return;
+    effect_send(k);
+    k->sending = 0;
+    k->pend.n = 0;
+    go(k, ans.p, ans.n);
+}
 static void go_on(struct call *k) {
-    if (k->pend.n)
+    if (k->sending)
+        send_out(k);
+    else if (k->pend.n)
         answer(k);
     else
         rest(k);
@@ -352,9 +444,66 @@ static void read_again(struct actor *a) {
     a->last = 0;
     submit(newcall(a, 0), AT_LOAD);
 }
+static void beat_over(struct call *k) {
+    k->a->beats = 0;
+    k->beat = 0;
+    if (k->reply) // a start
+        submit(k, AT_WAKE_UP);
+    else
+        drop(k);
+}
+// While a call is open the job keeps its usual period, and an actor that dies or sleeps now would be started for a call
+// that waits only at the next beat. So the next beat moves to the earliest of them, if that is sooner.
+// With `start` it is the first thing a start asks, and the start goes on after it: setting the job without knowing them
+// could push it past one that is due.
+static void beat(struct actor *a, u start) {
+    if (!start && (a->ended || a->stopping || a->leaving))
+        return;
+    if (a->beats) {
+        a->beat_more = 1;
+        return;
+    }
+    struct call *k = newcall(a, start);
+    k->beat = 1;
+    a->beats = 1;
+    submit(k, AT_EARLIEST);
+}
+static void beat_step(struct call *k, enum event e, const rk_completion *c) {
+    struct actor *a = k->a;
+    int asked = k->at == AT_EARLIEST, old = 0;
+    if (asked && e == EV_DONE) {
+        e = plan_earliest_is(k, c);
+        old = e == EV_BROKEN;
+        if (e == EV_DONE)
+            a->plans = 1;
+    }
+    if (k->reply) { // a start does not wait for it: it asks once more when it is ready
+        a->beat_more |= e == EV_BROKEN;
+        beat_over(k);
+    } else if (a->ended || a->stopping || a->leaving)
+        beat_over(k);
+    else if (old)
+        submit(k, AT_EARLIEST);
+    else if (e == EV_BROKEN && ++k->failures < MAX_FAILURES)
+        wait_until(k, wallclock() + (25ull << k->failures) * 1000000, 1);
+    else if (e == EV_BROKEN) {
+        fprintf(stderr, "one: the repeating job stays as it was: a call that waits for its time may start late\n");
+        beat_over(k);
+    } else if (asked && e == EV_DONE && a->wake_up == THERE && plan_beat(a) < set.wake_ms)
+        submit(k, AT_BEAT);
+    else if (a->beat_more) {
+        a->beat_more = k->failures = 0;
+        submit(k, AT_EARLIEST);
+    } else
+        beat_over(k);
+}
 // The computers that were frozen when this actor last ran, continued where they were.
 void started(struct actor *a) {
     a->up = 1;
+    if (a->beat_more) {
+        a->beat_more = 0;
+        beat(a, 0);
+    }
     for (struct call *k = a->all, *n; k; k = n) {
         n = k->sister;
         if (!k->held)
@@ -369,12 +518,30 @@ void started(struct actor *a) {
         go_on(k);
     }
 }
+// Whether something outside this server will start the actor again if the server dies now. The job is in the actor's
+// database, but its alarm goes to the engine by itself, a little later. At a start nobody can wait for that: the alarm
+// leaves only when the start is answered.
+static int can_wake(struct actor *a) {
+    return a->wake_up == THERE && (a->alarm_stored || !set.alarm_stored);
+}
+// Makes sure of it, for a call that may not start before.
+static void ask_wake_up(struct call *k) {
+    if (k->a->wake_up == THERE)
+        submit(k, AT_ALARM_STORED);
+    else if (k->a->wake_up == REMOVED)
+        submit(k, AT_WAKE_UP_AGAIN);
+    else
+        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+}
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
     struct next x = next_step(k->at, e, k->failures, k->saved);
     struct actor *a = k->a;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT))
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) &&
+        plan_saved(k)) // the second: it is planned, or planned again
+        beat(a, 0);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
         if (!over)
@@ -384,7 +551,15 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     }
     k->failures = x.failures;
     if (e == EV_DONE && (k->at == AT_WAKE_UP || k->at == AT_WAKE_UP_AGAIN))
-        a->wake_up = THERE;
+        a->wake_up = THERE, a->alarm_stored = 0;
+    if (e == EV_DONE && k->at == AT_WAKE_UP_AGAIN && a->plans) // the one known may have started since
+        beat(a, 0);
+    if (e == EV_DONE && k->at == AT_ALARM_STORED)
+        a->alarm_stored = 1;
+    if (e == EV_DONE && k->at == AT_WAKE_UP_AGAIN && !can_wake(a)) { // this call waits a little longer
+        submit(k, AT_ALARM_STORED);
+        return;
+    }
     switch (x.act) {
     case DO_SEND:
         k->at = x.place;
@@ -397,8 +572,14 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         if (k->job) {
             drop(k);
             calls_job(a, 1);
+        } else if (k->planning) {
+            k->planning = 0;
+            submit(k, AT_BEGIN);
         } else
             answer(k);
+        return;
+    case DO_SEND_OUT:
+        send_out(k);
         return;
     case DO_SLEEP:
         rest(k);
@@ -419,8 +600,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             calls_opening(a, k->reply);
         drop(k);
         return;
-    case DO_FORGET:
-        a->wake_up = REMOVED;
+    case DO_KEEP:
+    case DO_FORGET: // removed or slower: the next call sets it to its usual period before it starts
+        a->wake_up = x.act == DO_KEEP ? THERE : REMOVED;
         if (k->reply)
             rk_reply_unit(rt, k->reply, 0);
         for (struct call *i = a->all, *n; i; i = n) { // calls that came in the meantime
@@ -456,7 +638,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         return;
     }
 }
-static void completed(struct call *k, const rk_completion *c) {
+static void completed_one(struct call *k, const rk_completion *c) {
     const rk_op_result *o = c->payload;
     k->sent = 0;
     if (k->dead) {
@@ -481,6 +663,10 @@ static void completed(struct call *k, const rk_completion *c) {
         return;
     }
     enum event e = store_event(c, k->at);
+    if (k->beat) {
+        beat_step(k, e, c);
+        return;
+    }
     if (k->at == AT_BEGIN && !c->status)
         k->tx = o->handle;
     if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_SAVE && e == EV_WRONG) {
@@ -489,23 +675,45 @@ static void completed(struct call *k, const rk_completion *c) {
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
     }
+    if (k->at == AT_STATEMENT && k->plan && e == EV_DONE) {
+        e = plan_answer(k, c);
+        k->pend.n = 0;
+        raw(&k->pend, ans.p, ans.n);
+    }
+    if (k->at == AT_EARLIEST && e == EV_DONE) {
+        e = plan_earliest_is(k, c);
+        if (e == EV_NO_ROW && calls_open(k->a)) // its time has just come
+            e = EV_BROKEN;
+    }
     if (k->at == AT_READ_BACK && !c->status)
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
     step(k, e, c);
+}
+static void completed(struct call *k, const rk_completion *c) {
+    struct actor *a = k->a;
+    if (a->setting != k) {
+        completed_one(k, c);
+        return;
+    }
+    a->setting = 0;
+    if (c->status)
+        job_unchanged();
+    completed_one(k, c); // `a` stays: whoever calls this holds it
+    next_in_line(a);
 }
 // With no call left the repeating job goes, or it would start the actor again for nothing. `reply` is Rivet's question,
 // if it waits for this: 0 for none. A call that comes in the meantime makes a new job before it computes.
 // `fired`: the job is there even if this server did not make it. A row of the table of calls can need it without a call
 // here.
 static void no_wake_up(struct actor *a, u reply, int fired) {
-    if (a->calls || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING || (a->wake_up != THERE && !fired) ||
-        calls_open(a)) {
+    if (a->calls > a->beats || a->waiting || a->stopping || a->ended || a->wake_up == LEAVING ||
+        (a->wake_up != THERE && !fired) || calls_open(a)) {
         if (reply)
             rk_reply_unit(rt, reply, 0);
         return;
     }
     a->wake_up = LEAVING;
-    submit(newcall(a, reply), AT_NO_WAKE_UP);
+    submit(newcall(a, reply), AT_EARLIEST);
 }
 // The repeating job has woken the actor: its saved calls go on by themselves, also one whose image has arrived since.
 static void woken(struct actor *a, const rk_completion *c) {
@@ -521,18 +729,17 @@ static void woken(struct actor *a, const rk_completion *c) {
         read_again(a);
     else
         no_wake_up(a, 0, 1);
+    if (a->plans && a->wake_up == THERE)
+        beat(a, 0);
 }
 void need_job(struct actor *a) {
-    if (a->ended || a->stopping || a->wake_up == THERE) {
-        calls_job(a, a->wake_up == THERE);
+    if (a->ended || a->stopping || can_wake(a)) {
+        calls_job(a, can_wake(a));
         return;
     }
     struct call *k = newcall(a, 0);
     k->job = 1;
-    if (a->wake_up == REMOVED)
-        submit(k, AT_WAKE_UP_AGAIN);
-    else
-        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+    ask_wake_up(k);
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
@@ -572,7 +779,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             watching_action(c, a, v);
             return;
         }
-        if (v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
+        // Only the job itself: from outside the name is an action like any other, which the program does not have.
+        if (v->has_scheduled_fire && v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
             woken(a, c);
             return;
         }
@@ -595,12 +803,9 @@ static void handle(const rk_completion *c, struct actor *a) {
             fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
         else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
-        else if (durable && a->wake_up != THERE) {
+        else if (durable && !can_wake(a)) {
             raw(&k->pend, in.p, in.n);
-            if (a->wake_up == REMOVED)
-                submit(k, AT_WAKE_UP_AGAIN);
-            else
-                k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+            ask_wake_up(k);
         } else
             go(k, in.p, in.n);
         free(in.p);
@@ -616,7 +821,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"), (rk_str){0},
                            0);
         } else if (durable) // ready when its saved calls are known
-            submit(newcall(a, c->reply), AT_WAKE_UP);
+            beat(a, c->reply);
         else
             calls_opening(a, c->reply);
         return;
@@ -658,7 +863,11 @@ static void handle(const rk_completion *c, struct actor *a) {
 }
 void event(const rk_completion *c) {
     u what = c->kind == RK_EV_OP_COMPLETE ? c->user_data : 0;
-    struct actor *a = (what & 3) == 3 ? watching_actor(what) : what & 1 ? calls_actor(what) : what ? ((struct call *)what)->a : c->actor ? *find(c->actor) : 0;
+    struct actor *a = (what & 3) == 3 ? watching_actor(what)
+                      : what & 1      ? calls_actor(what)
+                      : what          ? ((struct call *)what)->a
+                      : c->actor      ? *find(c->actor)
+                                      : 0;
     if (a)
         a->busy++;
     handle(c, a);

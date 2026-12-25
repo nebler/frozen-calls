@@ -2,7 +2,7 @@
 // server keeps it while a row waits (runner/dispatch.c), and the table starts whatever is due.
 #pragma once
 #include "call.h"
-#define PLANNED "due:" // the numbers of planned calls begin with this. No caller can use one
+#define DUE "due:" // the numbers of planned calls begin with this. No caller can use one
 enum { PLANNED_NUMBER = 4 + 64 };
 struct planned {
     rk_str number;

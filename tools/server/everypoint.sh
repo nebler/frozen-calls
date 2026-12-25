@@ -16,6 +16,6 @@ gcc -O1 -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/stept
 gcc -w -g -fsanitize=address,undefined -Irunner -Ibuild/include tests/everypoint/queuetest.c runner/queue.c -o build/bin/queuetest
 G="gcc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined"
 $G -I$P -c $P/pretend.c -o "$T/pretend.o"
-$G -I$P -Irunner -Ibuild/include tests/everypoint/rowtest.c runner/wall.c runner/row.c "$T/pretend.o" -pthread -o build/bin/rowtest
+$G -I$P -Irunner -Ibuild/include tests/everypoint/rowtest.c runner/wall.c runner/row.c runner/seal.c runner/walls/sha256.c "$T/pretend.o" -pthread -o build/bin/rowtest
 for j in $(jobs -p); do wait "$j"; done
 echo "built the tests"

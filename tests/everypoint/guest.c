@@ -60,6 +60,20 @@ static void note_error(void) {
     memcpy(line + 6 + g, got + 24 + g, c), line[6 + g + c] = 0;
     note(line, 0);
 }
+// An event with one argument, and `pad` more bytes in a second one. What it says stands in the first.
+static u tell(u what, u pad) {
+    o = ask, at = 0;
+    num(25), str("event"), num(pad ? 7 + pad : 2);
+    o[at++] = pad ? 0x82 : 0x81, o[at++] = what;
+    if (pad) {
+        o[at++] = 0x7a;
+        for (int i = 24; i >= 0; i -= 8)
+            o[at++] = pad >> i;
+        memset(o + at, 'x', pad), at += pad;
+    }
+    door();
+    return gotnum(0);
+}
 static u wait_(u ns) {
     o = ask, at = 0;
     num(27), num(ns);
@@ -141,9 +155,95 @@ static u tale(u v) {
     return (u)(half * 4) + word[1];
 #endif
 }
+void wall_frame(const void *record, size_t n);
+extern volatile struct {
+    u len, more[7];
+    char box[65472];
+} mail;
+static void offer_now(void) { // past the kernel, which sends a frame only together with a request
+    mail.len = 1;
+    __asm__ volatile("hvc #4" ::: "memory");
+}
+void wall_frame_for(u op, const void *record, size_t n);
+void wall_again(void);
+void wall_refuse(void);
+// The answer to a frame's request, asked for as programs did before a frame was bound to its request: nothing is named.
+static u old_way(void) {
+    __asm__ volatile("hvc #5" ::: "memory");
+    memcpy(got, (char *)mail.box, mail.len);
+    return mail.len;
+}
+// A call that is split by hand, without any compiler: all it needs is in `h`. It writes, makes a wrong statement, waits
+// and writes. Going on from a frame it makes the frame's request again and gets the saved answer.
+//   hand     as it should be. It asks for the time between the offer and the request
+//   astray   going on, it first makes another statement
+//   oldway   going on, it fetches the answer without saying to which request
+//   resends  going on, it forgets wall_again and sends its request once more
+//   between  another request comes between the offer and its statement: too much has changed for the frame
+#define HAND 0x444e4148
+static struct hand {
+    u what, stage, total, how;
+} h;
+static u hand(int resumed) {
+    static struct hand record; // it has to stay as it is until the request is sent
+    ask = malloc(70000), got = malloc(70000);
+    for (; h.stage < 4; h.stage++, resumed = 0) {
+        if (resumed && h.how == 3) {
+            old_way();
+            h.total = h.total * 10 + (gotnum(0) ? 7 : h.stage + 1);
+            continue;
+        }
+        if (resumed) {
+            if (h.how != 4)
+                wall_again();
+            if (h.how == 1)
+                sql("INSERT INTO log (what) VALUES ('astray')");
+        } else {
+            record = h;
+            wall_frame_for(h.stage == 2 ? 27 : 26, &record, sizeof record);
+            if (h.how == 2) {
+                o = ask, at = 0;
+                num(25), str("event"), num(1), o[at++] = 0x80;
+                door();
+            }
+            ask_clock(22);
+        }
+        if (h.stage == 1)
+            sql("INSERT INTO nowhere VALUES (1)");
+        else if (h.stage == 2)
+            wait_(200000000);
+        else
+            note_number(h.stage ? "H3 " : "H0 ", h.total);
+        h.total = h.total * 10 + (gotnum(0) ? 7 : h.stage + 1);
+    }
+    return h.total;
+}
+#ifdef SPLIT
+#include "split.c"
+#else
+static u split(u seed, const char *record, u size) {
+    return 0;
+}
+#endif
 u cell_call(const char *in, u n, char *out, u cap) {
     u kind, len;
     memcpy(&kind, in, 8);
+    if (kind == 6) { // a fresh computer that has to go on from this frame
+        u v;
+        memcpy(&v, in + 8, 8);
+        if (v == HAND) {
+            if (n != 8 + sizeof h)
+                wall_refuse();
+            memcpy(&h, in + 8, sizeof h);
+            if (h.stage > 3)
+                wall_refuse();
+            v = hand(1);
+        } else
+            v = split(0, in + 8, n - 8);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = 'S', num(v);
+        return at;
+    }
     if (kind == 5) // an answer of a length that cannot be
         return ((u *)in)[1];
     if (kind != 4) {
@@ -186,6 +286,26 @@ u cell_call(const char *in, u n, char *out, u cap) {
         note("before", 0);
         for (;;)
             __asm__ volatile("");
+    } else if (is(act, alen, "offers")) { // offers a frame again and again, and never asks for anything
+        note("before", 0);
+        for (;;)
+            offer_now();
+    } else if (is(act, alen, "toolarge")) { // the request never leaves the computer, so its frame may not either
+        note("before", 0);
+        wall_frame("x", 1);
+        o = ask, at = 0;
+        num(26), txt(got, 65473);
+        door();
+        note_error();
+        wait_(200000000);
+        wall_frame("y", 1);
+        wall_frame("", 0);
+        note("end", 0);
+        v = 8;
+    } else if (is(act, alen, "late")) { // wants the answer to a request that it never made
+        note("before", 0);
+        for (;;)
+            old_way();
     } else if (is(act, alen, "fail")) {
         note("before", 0);
         o = out, at = 0;
@@ -227,13 +347,68 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(0), num(9), out[at++] = '@' + BUILD, num(v);
         return at;
-    } else if (is(act, alen, "told")) { // all lines of the table, as one CBOR text
-        sql("SELECT coalesce(group_concat(what), '') AS w FROM (SELECT what FROM log ORDER BY id)");
+    } else if (is(act, alen, "hand") || is(act, alen, "astray") || is(act, alen, "between") ||
+               is(act, alen, "oldway") || is(act, alen, "resends")) {
+        h = (struct hand){HAND, 0, v, *act == 'a' ? 1 : *act == 'b' ? 2 : *act == 'o' ? 3 : *act == 'r' ? 4 : 0};
+        v = hand(0);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = 'H', num(v);
+        return at;
+    } else if (is(act, alen, "split")) {
+        v = split(v, 0, 0);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = 'S', num(v);
+        return at;
+    } else if (is(act, alen, "told") || is(act, alen, "kinds")) { // as one CBOR text: all lines of the table, or
+        sql(*act == 't'                                           // format and size of each saved call
+                ? "SELECT coalesce(group_concat(what), '') AS w FROM (SELECT what FROM log ORDER BY id)"
+                : "SELECT coalesce(group_concat(hex(substr(computer, 5, 4)) || ' ' || length(computer)), '') AS w FROM "
+                  "_frozen");
         memcpy(&v, got + 41, 8);
         o = out, at = 0;
         num(0), num(v + 3), out[at++] = 0x79, out[at++] = v >> 8, out[at++] = v;
         memcpy(o + at, got + 49, v), at += v;
         return at;
+    } else if (is(act, alen, "tells")) { // three events, with a write and a wait around them, and then the largest one
+        note("T0", 0);
+        tell(1, 0);
+        wait_(200000000);
+        tell(2, 0), tell(3, 0);
+        note("T1", 0);
+        if (tell(4, 65472 - 8 - 13 - 8 - 7) || tell(5, 0))
+            note_error();
+        v = 8;
+    } else if (is(act, alen, "plan") || is(act, alen, "badplan") || is(act, alen, "soon") ||
+               is(act, alen, "second")) { // plans two calls, one v ms from now and one at a
+        // time of day. The numbers it is given go into the table. badplan: four requests that cannot be.
+        // soon: only the first. second: the same, one step later
+        static char line[80] = "P1 ";
+        int bad = *act == 'b';
+        note("P0", 0);
+        if (is(act, alen, "second"))
+            note("P0", 0);
+        for (int i = 0; i < (bad ? 4 : *act == 's' ? 1 : 2); i++) {
+            o = ask, at = 0;
+            num(10), str("later"), num(2), o[at++] = bad && !i ? 0x21 : 0x81, o[at++] = i;
+            if (bad)
+                num(i == 1 ? 3 : i == 2 ? 1 : i ? 2 : 0), num(-1ull);
+            else
+                num(i ? 2 : 1), num(i ? 1900000000000 : v);
+            door();
+            if (gotnum(0))
+                note_error();
+            else
+                line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
+        }
+        v = 8;
+    } else if (is(act, alen, "badtell")) { // these arguments are no array
+        note("before", 0);
+        o = ask, at = 0;
+        num(25), str("event"), num(1), o[at++] = 1;
+        door();
+        if (gotnum(0))
+            note_error();
+        v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

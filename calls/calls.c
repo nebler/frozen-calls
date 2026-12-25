@@ -437,13 +437,13 @@ void planned_number(const struct owner *o, const char *call, u own, u counter, c
     raw(&b, o, sizeof *o), txt(&b, call, call ? strlen(call) : 0);
     if (!call || !*call) num(&b, own);
     num(&b, counter), sha256(b.p, b.n, h), free(b.p);
-    memcpy(out, PLANNED, 4), hex(h, out + 4), out[PLANNED_NUMBER] = 0;
+    memcpy(out, DUE, 4), hex(h, out + 4), out[PLANNED_NUMBER] = 0;
 }
 const char *planned_add(struct call *k, const struct planned *p, u user_data) {
     struct actor *a = k->a;
     struct table *t = a->table;
     const uint8_t *args = (const uint8_t *)p->args.ptr;
-    if (p->number.len != PLANNED_NUMBER || memcmp(p->number.ptr, PLANNED, 4)) return "bad_number";
+    if (p->number.len != PLANNED_NUMBER || memcmp(p->number.ptr, DUE, 4)) return "bad_number";
     if (!p->action.len || p->action.len > 200 || *p->action.ptr == '_' || !p->args.len || args[0] >> 5 != 4 || cbor_skip(args, p->args.len, 0) != p->args.len) return "bad_action";
     struct line n = {0};
     struct buf h = {0};
@@ -957,7 +957,7 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
     }
     rk_str word = {0}, from = {0}, call = {0};
     int value = sealed || count >= 2 && option(arg[1], len[1], "frozen_reply", &word) && cbor_is(word, "value");
-    int between = number.len >= 4 && !memcmp(number.ptr, ASKED, 4), later = number.len >= 4 && !memcmp(number.ptr, PLANNED, 4); // the number of a request between actors. A caller could else take it before it comes
+    int between = number.len >= 4 && !memcmp(number.ptr, ASKED, 4), later = number.len >= 4 && !memcmp(number.ptr, DUE, 4); // the number of a request between actors. A caller could else take it before it comes
     if (sealed && kind == SEND) option(arg[1], len[1], "frozen_from", &from), option(arg[1], len[1], "frozen_for", &call);
     if (sealed && kind == NEEDED && count == 3) call = number, cbor_text_at(arg[1], len[1], &number), cbor_text_at(arg[2], len[2], &from), between = 1;
     rk_str child = kind == NEEDED ? call : number;

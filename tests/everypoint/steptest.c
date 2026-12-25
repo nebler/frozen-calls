@@ -11,7 +11,8 @@ int main(void) {
         for (int e = EV_DONE; e <= EV_BAD_ROW; e++)
             for (int f = 0; f <= MAX_FAILURES; f++)
                 for (int saved = 0; saved < 2; saved++) {
-                    if (p == AT_SLEEP || e >= EV_NO_ROW && p != AT_READ_BACK) // nothing is on its way there
+                    if (p == AT_SLEEP || e >= EV_NO_ROW && p != AT_READ_BACK &&
+                                             !(p == AT_EARLIEST && e == EV_NO_ROW)) // nothing is on its way there
                         continue;
                     struct next n = next_step(p, e, f, saved);
                     int send = n.act == DO_SEND;
@@ -21,23 +22,29 @@ int main(void) {
                     MUST(!(send && n.place == AT_COMMIT) || p == AT_SAVE && e == EV_DONE, "a commit without the save");
                     MUST(!(send && n.place == AT_SAVE) || p == AT_STATEMENT && e == EV_DONE,
                          "a save without the statement");
-                    MUST(n.act != DO_ANSWER ||
-                             e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO || p == AT_WAKE_UP_AGAIN),
+                    MUST(n.act != DO_ANSWER || e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO ||
+                                                                p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED),
                          "the actor hears of a step that is not settled");
+                    MUST(n.act != DO_SEND_OUT || p == AT_SAVE_SEND && e == EV_DONE,
+                         "a request leaves that is not saved");
                     MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE, "an outcome that is not recorded");
                     MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
                     MUST(n.act != TELL_NOTHING_SAVED || p == AT_READ_BACK && e == EV_NO_ROW && !saved,
                          "told that nothing is saved");
-                    MUST((n.act == DO_FORGET) == (p == AT_NO_WAKE_UP), "the wake-up is not settled");
+                    MUST((n.act == DO_FORGET) == (p == AT_NO_WAKE_UP || p == AT_SLOWER), "the wake-up is not settled");
                     MUST(!(send && n.place == AT_LOAD) || p == AT_LOAD || p == AT_WAKE_UP && e == EV_DONE,
                          "saved calls without a wake-up");
-                    if (p == AT_NO_WAKE_UP) // may fail: a job too many only wakes an actor for nothing
+                    MUST(!(send && n.place == AT_NO_WAKE_UP) || p == AT_EARLIEST && e == EV_NO_ROW,
+                         "the job goes while a call may wait");
+                    if (p == AT_NO_WAKE_UP || p == AT_EARLIEST ||
+                        p == AT_SLOWER) // may fail: a job too many only wakes an actor for nothing
                         continue;
                     MUST(e != EV_BROKEN || n.act == GIVE_UP || send && n.pause_ms > 0 && n.failures == f + 1,
                          "a failure that is not counted");
                     MUST(e != EV_BROKEN || f + 1 < MAX_FAILURES || n.act == GIVE_UP, "it never gives up");
-                    MUST(n.failures >= f || e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT ||
-                                                             p == AT_WAKE_UP_AGAIN || p == AT_RECORD || p == AT_LOAD),
+                    MUST(n.failures >= f || e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT || p == AT_SAVE_SEND ||
+                                                             p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED ||
+                                                             p == AT_RECORD || p == AT_LOAD),
                          "failures forgotten without progress");
                 }
     printf("%d steps, %d wrong\n", tried, wrong);

@@ -106,7 +106,7 @@ FAULTS = {
     "a call that has started is cancelled as planned": ("planned", [(C, "state = 4 AND due > ? AND (SELECT life", "state = 4 AND due > min(0, ?) AND (SELECT life")]),
     "an old server cancels a planned row": ("planned", [(C, "AND due > ? AND (SELECT life FROM _life) = ? RETURNING number", "AND due > ? AND 0 < ? RETURNING number")]),
     "a row that is planned twice is changed": ("planned", [(C, 'ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING number"), v, C_ALL, user', 'ON CONFLICT (number) DO UPDATE SET due = excluded.due, seal = excluded.seal RETURNING number"), v, C_ALL, user')]),
-    "a planned row may have any number": ("planned", [(C, 'if (p->number.len != PLANNED_NUMBER || memcmp(p->number.ptr, PLANNED, 4)) return "bad_number";', "")]),
+    "a planned row may have any number": ("planned", [(C, 'if (p->number.len != PLANNED_NUMBER || memcmp(p->number.ptr, DUE, 4)) return "bad_number";', "")]),
     "a planned call may have any action": ("planned", [(C, "!p->action.len || p->action.len > 200 || *p->action.ptr == '_' || ", "")]),
     "a planned call may have any arguments": ("planned", [(C, " || cbor_skip(args, p->args.len, 0) != p->args.len) return \"bad_action\"", ") return \"bad_action\"")]),
     "a caller may use the number of a planned call": ("planned", [(C, "if (!good_number(number) || later || (between", "if (!good_number(number) || (between")]),
