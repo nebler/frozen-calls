@@ -21,7 +21,7 @@ struct change {
     bool dated;
 };
 enum what { A_COMMIT, A_RUN, A_KILL, A_REPLY, A_UNKNOWN, A_WAKE_AT, A_FORGET_AT, A_REQUEST, A_REQUEST_DONE, A_THANKS, A_REFUSE_ROW,
-            A_SET_ALARM, A_DROP_ALARM, A_CUT_AT, A_REOPEN, A_GONE, A_EMPTY, A_ALARM_AT, A_ASLEEP };
+            A_SET_ALARM, A_DROP_ALARM, A_CUT_AT, A_REOPEN, A_GONE, A_EMPTY, A_ALARM_AT, A_ASLEEP, A_ASK_NEEDED };
 struct todo {
     enum what what;
     int64_t n;       // the ticket, run, due time or limit
@@ -67,6 +67,7 @@ void on_rest(struct decide *, int64_t now);           // optional: nothing has h
 void on_left(struct decide *, str conn, str call);    // optional: this caller has gone
 void on_answer(struct decide *, str call, str child, str value, str fault);
 void on_thanks(struct decide *, str call);
+void on_needed(struct decide *, str call, str child, str to); // `to` asks whether our call still needs the answer to its request `child`
 void on_forget(struct decide *, str call);
 void on_image_back(struct decide *, str call);
 void on_drain(struct decide *, int64_t limit);

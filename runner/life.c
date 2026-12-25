@@ -39,6 +39,7 @@ void actor_gone(struct actor *a) {
         free(a->left);
         free(a->was);
         free(a->table);
+        free(a->watching);
         free(a);
     }
 }

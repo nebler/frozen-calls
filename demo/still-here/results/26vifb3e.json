@@ -1,0 +1,69 @@
+{
+  "run": "run-26vifb3e",
+  "versions": {
+    "blood": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)",
+    "python": "3.15.0",
+    "commit": "6ff8fdf43294d8e762e131b9400d50c5c45bba58",
+    "kit": "cfa0e60b71921307729c703831f0da8b7ac1b2f0",
+    "engine": "Rivet 3.1.4",
+    "engine_sha": "3133b5a8bf493ff2",
+    "image_sha": "2f14c8e4d3434cc9",
+    "server_sha": "468dd9e58eb8c7da",
+    "repo": "6ff8fdf"
+  },
+  "machine": {
+    "chip": "Apple M4 Pro",
+    "os": "26.6.1",
+    "arch": "arm64",
+    "memory": "25769803776"
+  },
+  "counts": {
+    "clicked": 1536,
+    "waiting": 3072,
+    "woken": 48,
+    "noise_unchanged": true,
+    "finished": 0,
+    "sent": 3072,
+    "heard": 3072,
+    "caller_errors": 3072,
+    "loaded": 0,
+    "accepted": 3072,
+    "failed": 0,
+    "right": 0,
+    "wrong": 0,
+    "lost": 3072,
+    "still_waiting": 0
+  },
+  "photo_sha256": "0f1abdfdfef4c2b52b88769c870fdbdb678ff42677398ef792281d023662bbad",
+  "settings": {
+    "rows": 48,
+    "width": 64,
+    "wait_ms": 33000,
+    "wake_ms": 5000,
+    "engine": {
+      "node_lost_threshold": 7000,
+      "actor_stop_threshold": 7000
+    },
+    "saving": "off",
+    "control": false,
+    "auto": true
+  },
+  "started": 1798179700.31796,
+  "status": "noise",
+  "timing": "busy Mac, not publishable",
+  "seconds": 36.237,
+  "history": "broken",
+  "known": {},
+  "checked": {
+    "A1": 3072,
+    "A2": 3072,
+    "A3": 3072,
+    "A4": 6144,
+    "A9": 9312,
+    "A12": 3072
+  },
+  "violations": {
+    "A1": 3072
+  },
+  "missing": []
+}

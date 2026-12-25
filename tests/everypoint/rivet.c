@@ -544,6 +544,7 @@ rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_
     const char *q = "DELETE FROM _job WHERE name = ?";
     return push(RUN, a, 0, (rk_str){q, strlen(q)}, &v, 1, u);
 }
+rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) { return 0; } // only the watcher of calls/ asks for it, and it is not here
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
     fprintf(lg, "stopped\n");
     fflush(lg);

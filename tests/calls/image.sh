@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# image.sh: builds build/images/calls.elf, the program of tests/calls: the waiter, and an actor whose calls fail (tests/calls/actor).
+# image.sh: builds build/images/calls.elf, the program of tests/calls: the waiter, an actor whose calls fail and one that asks others (tests/calls/actor).
 # KIT=folder is Rivet's Blood kit at the commit of setup.sh (default build/rivet/rivetkit-blood). It is copied, not changed.
 set -euo pipefail
 cd "$(dirname "$0")/../.."; ROOT=$PWD
@@ -8,7 +8,7 @@ KIT=${KIT:-build/rivet/rivetkit-blood}; W=$ROOT/build/calls-kit; mkdir -p "$W" b
 [ -e "$KIT/workspace.blood" ] || { echo "no kit at $KIT: run ./setup.sh, or set KIT"; exit 1; }
 rsync -a --delete --exclude .blood --exclude /wall --exclude /rivet/lib "$KIT/" "$W/"
 patch -s -d "$W" -p1 <patches/inside-kit.patch
-mkdir -p "$W/wall"; rsync -a --delete packages/inside packages/waiter tests/calls/actor/careless tests/calls/actor/calls-inside "$W/wall/"
+mkdir -p "$W/wall"; rsync -a --delete packages/inside packages/waiter tests/calls/actor/careless tests/calls/actor/buyer tests/calls/actor/calls-inside "$W/wall/"
 (cd "$W" && blood build calls-inside --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/calls.a")
 tools/server/image.sh build/obj/calls.a build/images/calls.elf
 OPT=-O1 tools/server/image.sh build/obj/calls.a build/images/calls-other.elf # another build of the same program
