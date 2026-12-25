@@ -1,6 +1,6 @@
 # A saved call that is a frame
 
-25 December 2026. Built for the test actor, off by default. One method of an actor written in Blood has a frame while it waits, through an adapter made by hand for that method and a private compiler. The released compiler cannot do it. Labels: **ran**, **read**, **inferred**.
+25 December 2026. Built for the test actor, off by default. One method of an actor written in Blood has a frame while it waits, through an adapter made by hand for that method. The released compiler cannot do it. Labels: **ran**, **read**, **inferred**.
 
 Today a saved call is the memory that the call changed: 5 to 7 KB for the test actors, and only good on the same image. A compiler can split a function at a wait. The function then saves its live values itself: 24 bytes for a loop with a running total (**ran**, outside this server). A released Blood cannot do this yet. This page adds that as a second kind of saved call. The memory kind stays, stays the default, and stays the fallback for code that the compiler cannot split.
 
