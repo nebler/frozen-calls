@@ -3,6 +3,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
+from contextlib import suppress
 from pathlib import Path
 import random
 import subprocess
@@ -66,9 +68,14 @@ async def draw(l, shades):
 
 
 async def follow(log, state, server, event, colour):
+    pending = ''
     while True:
         for line in log:
-            row = json.loads(line)
+            pending += line
+            if not pending.endswith('\n'):
+                continue
+            row = json.loads(pending)
+            pending = ''
             if row.get('server') != server.name:
                 continue
             if row['event'] == 'ink':
@@ -80,11 +87,60 @@ async def follow(log, state, server, event, colour):
         await asyncio.sleep(.03)
 
 
-async def scenario(l, state, result, shades, expected):
+def placement(keeper):
+    name = os.getenv('FAR')
+    port = int(os.getenv('LINE_PORT', '27870'))
+    remote = int(os.getenv('FAR_PORT', '7610'))
+    if name not in (None, 'A', 'B') or not 1 <= port <= 65531:
+        raise ValueError('use FAR=A or FAR=B and LINE_PORT in 1..65531')
+    if name and (not 1 <= remote <= 65535 or port <= remote <= port+4):
+        raise ValueError('FAR_PORT must be a separate TCP port')
+    if keeper and os.getenv('TOLD') in ('off','settings'):
+        raise ValueError('--keeper conflicts with TOLD=off or settings')
+    return name, port, remote
+
+
+def require_notice(lines, src):
+    said = [r['said'] for r in lines if r['event']=='keeper' and r['server']==src]
+    if len(said)!=1 or not said[0].startswith('told the engine'):
+        raise ValueError(f'expected one death notice for {src}, got {said}')
+    return said[0]
+
+
+class Routed(restart.Restart):
+    """The driver chooses the successor. Only the source's parent reports its exit."""
+    def __init__(self, l, opts, away):
+        super().__init__(l, False, opts['from'], opts['to'])
+        self.away, self.remote = away, opts['far']
+        self.notice = opts['told']=='on' and opts['cut'] is not None
+
+    def server(self, name, **hold):
+        config = self.cfg | hold
+        notify = self.notice and name==self.src
+        if name==self.remote:
+            if notify:
+                config['told'] = True
+            return self.away.server(self.l, name, **config)
+        if notify:
+            import told
+            return told.near(self.l, name, **config)
+        return lab.Server(self.l, name, **config)
+
+    async def start(self, **hold):
+        self.first = await self.server(self.src, **hold).ready()
+        return self.first
+
+    async def replacement(self):
+        self.second = await self.server(self.dst).ready()
+        return self.second
+
+
+async def scenario(l, state, result, shades, expected, away):
     opt = result['settings']
     cut, src, dst = opt['cut'], opt['from'], opt['to']
     off = opt['saving'] == 'off'
-    pair = restart.Restart(l, opt['keeper'], src, dst)
+    routed = away is not None or opt['told']=='on'
+    pair = Routed(l, opt, away) if routed else restart.Restart(l, opt['keeper'], src, dst)
     hold = dict(LAB_HOLD=f'after_commit:{cut}:stuck') if cut else {}
     first = await pair.start(**hold)
     if off:
@@ -116,8 +172,12 @@ async def scenario(l, state, result, shades, expected):
         owners = {first.name:src}
         if cut:
             owners[server.name] = dst
+            if opt['told']=='on':
+                result['notice'] = require_notice(l.h.lines(), first.name)
             if not off:
                 result['restart'] = pair.measure('ink')
+                if routed:
+                    result['restart']['keeper'] = pair.notice
         for row in rows:
             row[-1] = owners[row[-1]]
         validate(rows, expected[:cut] if off else expected,
@@ -138,6 +198,12 @@ async def scenario(l, state, result, shades, expected):
 
 
 async def run(opt):
+    remote, port, far_port = placement(opt.keeper)
+    mode = os.getenv('TOLD', 'on' if remote and opt.keeper else 'settings')
+    if mode not in ('off', 'settings', 'on'):
+        raise ValueError('use TOLD=on, settings or off')
+    if mode=='on' and not (ROOT/'lab/told.py').exists():
+        raise ValueError('TOLD=on needs the lab with told.py on both machines')
     pixels = subprocess.check_output([BUILD/'image', opt.image])
     if len(pixels) != 3072:
         raise ValueError('need 64 by 48 samples')
@@ -150,15 +216,20 @@ async def run(opt):
     cut = None if opt.control else random.Random(seed).randrange(2,len(expected)-1)
     folder = Path(tempfile.mkdtemp(dir=BUILD, prefix='run-'))
     print(folder)
-    engine = lab.Engine(str(folder),27870,node_lost_threshold=7000,actor_stop_threshold=7000,**restart.QUICK)
+    engine = lab.Engine(str(folder),port,node_lost_threshold=7000,actor_stop_threshold=7000,**({} if mode=='off' else restart.QUICK))
     state = dict(points=[], phase=opt.src)
     result = dict(run=folder.name, started=time.time(), status='incomplete', seed=seed,
-                  timing='busy Mac, not publishable',
+                  timing='shared machine, not publishable',
                   photo_sha256=hashlib.sha256(opt.image.read_bytes()).hexdigest(),
-                  settings={'keeper':opt.keeper,'style':opt.style,'from':opt.src,'to':opt.dst,'cut':cut,'saving':opt.saving,
+                  settings={'keeper':opt.keeper or mode=='on','told':mode,'far':remote,'style':opt.style,'from':opt.src,'to':opt.dst,'cut':cut,'saving':opt.saving,
                             'engine':engine.pegboard,'pause_ns':1000000,'wake_ms':5000})
-    web = None
+    web = away = None
     try:
+        if remote:
+            import far
+            away = far.Far(far_port)
+            await away.machine(120)
+            result['far'] = dict(away.hello, runs=remote, clock_known_to_ns=away.known_ns)
         await engine.start()
         l = lab.Lab(str(folder),'line',engine)
         try:
@@ -172,13 +243,18 @@ async def run(opt):
                 result['control_run'] = other['run']
             l.plan(seed=seed)
             if not opt.auto:
-                web = await page.serve(state,27874,HERE/'index.html')
-            await asyncio.wait_for(scenario(l,state,result,shades,expected),900)
+                web = await page.serve(state,port+4,HERE/'index.html')
+            await asyncio.wait_for(scenario(l,state,result,shades,expected,away),900)
+            if away:
+                result['far']['clock_known_to_ns'] = away.known_ns
             if web:
                 await asyncio.sleep(10)
         finally:
             l.close()
     finally:
+        if away:
+            with suppress(OSError):
+                away.close()
         if web:
             web.close()
         if hasattr(engine,'p'):

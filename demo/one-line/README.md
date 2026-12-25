@@ -42,3 +42,28 @@ An [extra Chrome run](browser.json) used `--seed 88 --against "$control"` withou
 The page draws only stored points and computes stroke width from the horizontal and vertical differences between consecutive points alone. The edge turn stays thin. With the default `--style hatch`, each sample drives two steps, one up and one down, for 128 columns and 6,144 points. Both still draw one continuous path. The page has no access to the sampled shades.
 
 Rebuild before changing from the old 64-column image. Run a control with the same style, then `node browser.mjs picture.png "$control" hatch` or use `--style pen` for the control and replace `hatch` with `pen`. Before the default changed, the [two controls and Chrome restarts](styles/) used the generated card. Both paths matched point for point. The pen makes heavier marks with half as many writes. Run `node test_paint.mjs` to check stroke contrast.
+
+## Choosing a server
+
+By default both processes run locally. Use `--keeper` for the local supervisor to start the replacement and notify the engine. The [paired runs](../TIMINGS.md) measure the pause until the first new point.
+
+For two machines, use the same checkout including the lab agent on both. Build each native server on its own host. Give both the **same** Blood ELF and its adjacent `.map` file. Override `LAB_IMAGE` and `LAB_BIN` with absolute paths if needed. The agent checks the ELF digest. The driver runs the engine and reads the picture. On ARM64 Linux, set `RIVET` to the kit's static library, `RIVET_H` to its header and `RIVET_ENGINE` to the engine executable. The Linux reader accepts a 64 by 48, 8-bit grayscale PNG without interlacing or transparency, such as the output of `../still-here/sample.py`. Linux uses the test wall in a process without isolation. Use trusted code and inputs only.
+
+On the agent host forward its loopback ports 27870 and 7610 to the same loopback ports on the driver over SSH. Keep the agent private. From the repository root on the agent run
+
+```sh
+LAB_BIN="$PWD/build/line/server" LAB_IMAGE="$PWD/build/line/line.elf" python3 lab/far.py worker
+```
+
+On the driver make a fresh uninterrupted control locally. Then run from this directory with the same card and style.
+
+```sh
+FAR=A TOLD=on ./proof one-line card.png --from A --to B --against "$control"
+FAR=A TOLD=settings ./proof one-line card.png --from B --to A --against "$control"
+```
+
+`FAR` selects A or B irrespective of direction. `LINE_PORT` sets the engine port (27870), with the page four ports higher. `FAR_PORT` sets the agent port (7610). Adjust the tunnel accordingly. The result records the agent identity and half the shortest ping round trip in nanoseconds as the clock uncertainty estimate.
+
+With `FAR`, `--keeper` means `TOLD=on`. The driver chooses the successor. Only the source's parent can report its death, after obtaining the exit code. Losing the connection cannot stand in for that confirmation. A stop with notices enabled needs exactly one successful notice for the source in the history. This mode needs `lab/told.py` on both hosts. It also works locally as `TOLD=on` without `--keeper`. The default `TOLD=settings` uses the same three shorter engine intervals (200, 100 and 100 ms) without sending a notice. `TOLD=off` omits those overrides.
+
+For a single-host transport check use `python3 -m unittest test_far test_line` and `python3 loopback.py card.png` after building. This checks both placements through the real agent on loopback. It cannot measure a network outage or a machine losing power.
