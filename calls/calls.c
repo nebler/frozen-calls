@@ -368,7 +368,7 @@ static void answered(void *me, int ok, const uint8_t *p, size_t n) { // the row'
     struct actor *a = q->a;
     free(q);
     if (!a) return;
-    int64_t nr = ok ? cbor_number(p, n) : -1;
+    int64_t nr = ok > 0 ? cbor_number(p, n) : -1;
     a->busy++, a->table->asking = 0;
     if (nr > 0) seen_do(a, watched_stored(&a->table->seen, nr, nothing_open(a->table)));
     // Still not stored: also after an answer that a visit has overtaken. It carries no newer number then, and does not count.
@@ -421,7 +421,7 @@ static void heard(void *me, int ok, const uint8_t *p, size_t n) {
     struct actor *a = s->a;
     struct kept *e = s->e;
     struct buf b = {0};
-    int how = ok ? reply_read(p, n, &b) : 0;
+    int how = ok > 0 ? reply_read(p, n, &b) : 0;
     a->busy++;
     if (how) {
         struct asked x;

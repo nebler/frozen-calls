@@ -27,6 +27,7 @@
 //   ODD=n:how     the n-th letter is: lost (nobody gets it) | mute (it arrives, the reply is lost) | error (an error comes back) | broken (half a reply)
 //                 KIND letter in SCRIPT: ACTION with ARGS as they are; the reply goes to HEARD=file: CALL REPLY(hex), or "-" for an error
 //   FOR=ms        the server ends after this time
+//   ABSENT=id     there is no actor with this ID: whoever sends to it hears that
 //   VISIT=n       the watcher visits at moment n, whatever time it is
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
@@ -584,7 +585,10 @@ void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, si
         int64_t nr = 0;
         must(n > 10 && *p == 0x82 && p[1] == 0x1b && !strcmp(action, "_visit"), "a visit without a number");
         for (int i = 2; i < 10; i++) nr = nr << 8 | p[i];
-        fprintf(lg, "visits %.*s %lld at %llu\n", (int)whom.len, whom.ptr, (long long)nr, sim_clock(0) / 1000000), fflush(lg), free(l);
+        fprintf(lg, "visits %.*s %lld at %llu\n", (int)whom.len, whom.ptr, (long long)nr, sim_clock(0) / 1000000), fflush(lg);
+        l->to = to, l->then = then, l->me = me, l->at = clock_ns + 1e7, l->stage = same_text(whom, getenv("ABSENT") ?: "") ? 5 : 3;
+        while (*e) e = &(*e)->next;
+        *e = l;
         return;
     }
     must(to == TO_WATCHER && *p++ == 0x83, "a request to the watcher that is not three things");
@@ -607,7 +611,7 @@ void post_run(void) { // a request arrives, and its answer comes back a little l
         char q[300];
         if (l->stage > 2) { // a letter
             *e = l->next, point();
-            if (l->then) l->then(l->me, l->stage == 4, l->reply, l->len);
+            if (l->then) l->then(l->me, l->stage == 5 ? -1 : l->stage == 4, l->reply, l->len);
             free(l->reply), free(l), point();
             e = &letters;
             continue;
@@ -730,7 +734,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         } else going = 2, c->kind = RK_EV_ACTOR_ENDED;
         return 0;
     }
-    if (!limit) limit = clock_ns + 600000000000ll;
+    if (!limit) limit = clock_ns + 600000000000ll + atoll(getenv("FOR") ?: "0") * 1000000;
     memset(c, 0, sizeof *c);
     *n = 1, c->actor = LIFE + 1;
     if (phase == READY) {

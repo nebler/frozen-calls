@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The watcher of a pool (calls/watching.c) as an actor of the real server, against the stand-in for Rivet.
 
-usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged]
+usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged] [absent]
   first    a new pool: the server is stopped, or Rivet takes the watcher away, at every moment until it takes actors. Requests keep coming,
            and the engine may never have heard of its job, which is overdue at the next start and runs before the request that caused it.
            It says "stored" only when its own alarm would start it again
@@ -10,6 +10,7 @@ usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged]
   doubt    the reply to every commit is lost, or the commit is refused
   leaves   the server is told to go at every moment
   forged   somebody without the key sends: no row comes and none goes
+  absent   an actor of a row does not exist: its row stays, and it is visited more and more rarely, at last once an hour
   fenced   another server starts a new life of it at every moment: this one writes nothing more and says stored to nobody
 The stand-in itself breaks off if "stored" is said without a row, or before the engine has the alarm.   JOBS=n (4), SERVER=file, STEP=n: every n-th story"""
 import os, re, sqlite3, subprocess, sys, tempfile, time
@@ -104,6 +105,15 @@ def play(job):
             if rows() != before or p.told(): p.bad.append(f"a forged {x} was taken")
             if not re.search(f"answer {x} . error", p.log): p.bad.append(f"a forged {x} was not refused")
             return job, p.bad
+        if kind == "absent":
+            p.run([(0, "_store", "a", 30000), (0, "_store", "b", 30000)], FOR=300); p.run([], FOR=4 * 3600000, ABSENT="a"); at = {w: [int(t) for v, t in re.findall(r"visits (\S+) \d+ at (\d+)", p.log) if v == w] for w in "ab"}; gap = {w: [y - z for z, y in zip(t, t[1:])] for w, t in at.items()}
+            want = [min(10 * 2 ** (i + 1), 3600) for i in range(len(gap["a"]))]
+            if len(gap["a"]) < 9 or any(not w * 1000 <= g <= w * 1000 + 1500 for g, w in zip(gap["a"], want)): p.bad.append(f"visits to nobody do not become rarer: {gap['a']}")
+            if len(gap["b"]) < 1300 or max(gap["b"]) > 12000: p.bad.append("the others wait because of it")
+            if len(sqlite3.connect(f + "/db").execute("SELECT 1 FROM _watch").fetchall()) != 2: p.bad.append("a row went without the word of its actor")
+            p.run([], FOR=300)
+            if "visits a" not in p.log: p.bad.append("a new life does not visit it at once")
+            return job, p.bad
         if kind == "doubt": env["LOSE"] = f"{k}:{x}"
         if kind == "leaves": env = dict(LEAVE=k, FOR=30000)  # longer than Rivet waits before it cuts
         if kind == "fenced":  # what is in the tables when the other life begins is what must be there at the end
@@ -129,11 +139,11 @@ def main(name):
     global x_commits
     t = time.time(); m = counts("m"); x_commits = counts("c")
     jobs = {"first": [("first", k, x) for k in range(1, 60) for x in (300, 4900, "300")], "work": [("work", k, 0) for k in range(0, m + 1)],
-            "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)]}.get(name, [("forged", 0, "_store"), ("forged", 0, "_remove")])[::int(os.environ.get("STEP", 1)) if name != "forged" else 1]
+            "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)], "absent": [("absent", 0, 0)]}.get(name, [("forged", 0, "_store"), ("forged", 0, "_remove")])[::int(os.environ.get("STEP", 1)) if name not in ("forged", "absent") else 1]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool: got = list(pool.map(play, jobs))
     bad = [g for g in got if g[1]]; print(f"{name}: {'RED' if bad else 'green'}, {len(got)} stories, {len(bad)} went wrong in {time.time() - t:.0f} s")
     for j, b in bad[:3]: print("   ", *j, "->", "; ".join(b)[:300])
     return bool(bad)
 
 
-if __name__ == "__main__": sys.exit(max([main(n) for n in sys.argv[1:] or ("first", "work", "doubt", "leaves", "fenced", "forged")]))
+if __name__ == "__main__": sys.exit(max([main(n) for n in sys.argv[1:] or ("first", "work", "doubt", "leaves", "fenced", "forged", "absent")]))

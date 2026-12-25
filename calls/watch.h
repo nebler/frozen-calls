@@ -12,6 +12,7 @@ typedef const char *str;
 struct post { // a row of the watcher
     char *whom;
     int64_t nr, due, asked;        // nr: 0 in a commit removes the row. asked: not visited again before this time
+    int absent;                    // so many visits in a row found no such actor
     struct post *next, *prev, *same; // in the order they came; with the same hash
 };
 struct posts { struct post *first, *last, **by; size_t n, room; };
@@ -44,6 +45,7 @@ void watch_committed(struct watcher *);
 void watch_fenced(struct watcher *);
 void watch_unknown(struct watcher *);
 void watch_tick(struct watcher *, int64_t now, int64_t again);
+void watch_visited(struct watcher *, str whom, int64_t nr, bool there, int64_t now, int64_t again); // `there`: false if the engine knows no such actor
 void watch_drain(struct watcher *);
 
 // One life of an actor with calls. Zero at its start, with ok = true.

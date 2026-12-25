@@ -111,6 +111,12 @@ static void keep(struct actor *a) { // every statement holds only in the newest 
     if (rk_sql_execute_batch(rt, a->h, s, n + 1, me, 0)) not_sent(me);
     free(s), free(v);
 }
+struct visit { int64_t nr; char whom[]; };
+static void visited(void *me, int ok, const uint8_t *p, size_t n) {
+    struct visit *v = me;
+    if (here && here->watching && here->watching->w) watch_visited(here->watching->w, v->whom, v->nr, ok >= 0, now_ms(), AGAIN_MS);
+    free(v);
+}
 static void pump(struct actor *a) {
     struct watching *w = a->watching;
     int end = 0;
@@ -123,9 +129,11 @@ static void pump(struct actor *a) {
         case W_VISIT: {
             struct buf b = {0};
             struct buf s = {0};
+            struct visit *v = malloc(sizeof *v + strlen(x->whom) + 1);
+            v->nr = x->nr, strcpy(v->whom, x->whom);
             seal_words(&s, "visit", &a->owner, S(x->whom), x->nr);
             raw(&b, "\x82", 1), cbor_count(&b, x->nr), cbor_text(&b, s.p, s.n), free(s.p);
-            post(TO_ACTOR, (rk_str){x->whom, strlen(x->whom)}, "_visit", (uint8_t *)b.p, b.n, 0, 0, 0), free(b.p);
+            post(TO_ACTOR, (rk_str){x->whom, strlen(x->whom)}, "_visit", (uint8_t *)b.p, b.n, 0, visited, v), free(b.p);
             break;
         }
         case W_GONE: case W_REOPEN: case W_EMPTY: end = 1 + x->what; break;

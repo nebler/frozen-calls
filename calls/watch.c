@@ -21,7 +21,7 @@ static void post_put(struct posts *p, str whom, int64_t nr, int64_t due) { // a 
         *(p->last ? &p->last->next : &p->first) = r, p->last = r, p->n++;
         post_hang(p, r);
     }
-    r->nr = nr, r->due = due, r->asked = 0;
+    r->nr = nr, r->due = due, r->asked = 0, r->absent = 0;
 }
 static void post_drop(struct posts *p, struct post *r) {
     struct post **b = &p->by[hash(r->whom) & (p->room - 1)];
@@ -107,6 +107,12 @@ void watch_unknown(struct watcher *w) { act(w, W_REOPEN, 0, 0, 0); }
 void watch_tick(struct watcher *w, int64_t now, int64_t again) {
     for (struct post *r = w->rows.first; r; r = r->next)
         if (r->due <= now && r->asked <= now) r->asked = now + again, act(w, W_VISIT, 0, r->whom, r->nr); // rule 3: the row stays
+}
+void watch_visited(struct watcher *w, str whom, int64_t nr, bool there, int64_t now, int64_t again) { // the row stays: only its actor may say that nothing is open
+    struct post *r = post_find(&w->rows, whom);
+    if (!r || r->nr != nr) return;
+    r->absent = there ? 0 : r->absent < 20 ? r->absent + 1 : 20;
+    if (!there) r->asked = again << r->absent < 3600000 ? now + (again << r->absent) : now + 3600000; // twice as long each time, at most an hour
 }
 void watch_drain(struct watcher *w) { act(w, W_EMPTY, 0, 0, 0); } // whoever got no answer asks again
 

@@ -132,8 +132,8 @@ static void finish(struct letter **at, int ok) { // takes it out of the list bef
     *at = l->next;
     if (l->easy) curl.multi_remove(multi, l->easy), curl.easy_cleanup(l->easy);
     const uint8_t *p = (const uint8_t *)l->answer.p;
-    ok = ok && cbor_skip(p, l->answer.n, 0) == l->answer.n && cbor_field(p, l->answer.n, "output", &out);
-    if (l->then) l->then(l->me, ok, (const uint8_t *)out.ptr, ok ? out.len : 0);
+    ok = ok != 1 ? ok : cbor_skip(p, l->answer.n, 0) == l->answer.n && cbor_field(p, l->answer.n, "output", &out);
+    if (l->then) l->then(l->me, ok, (const uint8_t *)out.ptr, ok > 0 ? out.len : 0);
     free(l->url.p), free(l->body.p), free(l->answer.p), free(l);
 }
 WEAK void post_drop(void *me) {
@@ -161,7 +161,7 @@ WEAK void post_run(void) {
         curl.easy_getinfo(m->easy, I_PRIVATE, &l), curl.easy_getinfo(m->easy, I_RESPONSE_CODE, &status);
         if (bad && !told++) fprintf(stderr, "one: a request to another actor failed and is sent again: %s\n", curl.easy_strerror(bad)); // its words for the kind of error, without the address
         while (*e != l) e = &(*e)->next;
-        finish(e, !bad && status == 200);
+        finish(e, bad ? 0 : status == 404 ? -1 : status == 200);
     }
 }
 WEAK uint64_t post_wait(void) {

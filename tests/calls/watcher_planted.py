@@ -24,6 +24,8 @@ FAULTS = {
     "a start in doubt ends it": ("doubt", W, "    shut(a), opening(a, 1);", "    stop(a, \"doubt\");"),
     "a row is written although another life is newer": ("fenced", W, "SELECT ?, ?, ? WHERE (SELECT life FROM _watch_self) = ? ON CONFLICT", "SELECT ?, ?, ? WHERE ? > 0 ON CONFLICT"),
     "a row is removed although another life is newer": ("fenced", W, "WHERE whom = ? AND (SELECT life FROM _watch_self) = ?", "WHERE whom = ? AND ? > 0"),
+    "a visit to nobody is repeated like any other": ("absent", W, "ok >= 0, now_ms()", "1, now_ms()"),
+    "a visit to nobody holds up the others": ("absent", "calls/watch.c", "if (!there) r->asked =", "if (!there) for (struct post *q = w->rows.first; q; q = q->next) q->asked ="),
     "an old life says stored": ("fenced", W, "else if (!q->row_count) watch_fenced(w->w);", ""),
 }
 

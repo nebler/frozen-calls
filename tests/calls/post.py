@@ -23,6 +23,7 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["content-length"])); self.server.seen.append((self.path, dict(self.headers), body))
         act = urllib.parse.urlparse(self.path).path.rsplit("/", 1)[1]; status, out = 200, b"\xa1\x66output\x82\x01\x02"
         if act == "wrong": status = 500
+        if act == "nobody": status = 404
         if act == "half": out = out[:-1]
         if act == "none": out = b"\xa1\x65other\x01"
         if act == "huge": out = b"\xa1\x66output\x5a\x00\x20\x00\x00" + b"x" * (1 << 21)
@@ -51,8 +52,8 @@ def tests(program):
     want("the bodies", {x[2] for x in seen}, {b"\xa1\x7a\0\0\0\x04args\x81\x01"})
     want("the token", {x[1].get("x-rivet-token") for x in seen}, {TOKEN}); want("the encoding", {x[1].get("x-rivet-encoding") for x in seen}, {"cbor"}); want("the answers", all(l.endswith("ok 820102") for l in p.stdout.splitlines()), True)
     want("how many answers", len(p.stdout.splitlines()), 5)
-    said, seen, p = ask(program, [f"s/k?{a}" for a in ("wrong", "half", "none", "huge", "big", "away", "move", "fine")])
-    want("what counts as an answer", {k.split("?")[1]: v.split(" ")[0] for k, v in said.items()}, dict(wrong="no", half="no", none="no", huge="no", big="ok", away="no", move="no", fine="ok"))
+    said, seen, p = ask(program, [f"s/k?{a}" for a in ("wrong", "nobody", "half", "none", "huge", "big", "away", "move", "fine")])
+    want("what counts as an answer", {k.split("?")[1]: v.split(" ")[0] for k, v in said.items()}, dict(wrong="no", nobody="nobody", half="no", none="no", huge="no", big="ok", away="no", move="no", fine="ok"))
     want("a redirect", [x for x in seen if "thief" in x[0]], []); want("a big answer", said.get("s/k?big"), "ok 65283 bytes")
     if TOKEN in p.stderr or "127.0.0.1" in p.stderr or not p.stderr: bad.append("messages: " + p.stderr[:200])
     said, seen, p = ask(program, ["drop:s/k?hang", "s/k?fine"]); want("a request that nobody waits for", (said, p.returncode), ({"s/k?fine": "ok 820102"}, 0))
@@ -65,7 +66,7 @@ def tests(program):
 
 
 PLANTED = {
-    "any status counts": ("!bad && status == 200", "!bad"), "a broken answer counts": ("ok = ok && cbor_skip(p, l->answer.n, 0) == l->answer.n && cbor_field(p, l->answer.n, \"output\", &out)", "ok = ok && (out = (rk_str){p, l->answer.n}, 1)"),
+    "any status counts": ("status == 404 ? -1 : status == 200", "1"), "that there is no such actor is not said": ("status == 404 ? -1 : ", ""), "silence says that there is no such actor": ("bad ? 0 : status", "bad ? -1 : status"), "a broken answer counts": ("ok = ok != 1 ? ok : cbor_skip(p, l->answer.n, 0) == l->answer.n && cbor_field(p, l->answer.n, \"output\", &out)", "ok = ok != 1 ? ok : (out = (rk_str){p, l->answer.n}, 1)"),
     "no limit for an answer": ("if (l->answer.n + n > MOST_ANSWER) return 0;", ""), "the comma in a key is not marked": (" || s.ptr[i] == ','", ""), "an empty part of a key vanishes": ('if (!s.len) put(b, "\\\\0");', ""),
     "an address is not escaped": ('else snprintf(x, 4, "%%%02X", (uint8_t)p[i]), raw(b, x, 3);', "else raw(b, p + i, 1);"), "the message names the address": ('curl.easy_strerror(bad))', 'l->url.p)'),
     "the token is not sent": ("if (*token) {", "if (0) {"), "a line break in the token passes": ('if (strpbrk(token, "\\r\\n"))', "if (0)"), "an actor that must exist is made": ("create = rn(&r) != 0;", "create = 1;"), "a dropped request is still heard": ("(*e)->then = 0, finish(e, 0)", "finish(e, 0)")}

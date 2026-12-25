@@ -12,7 +12,7 @@ u wall_image;
 u now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
 static int left;
 static void then(void *me, int ok, const uint8_t *p, size_t n) {
-    printf("%s %s ", (char *)me, ok ? "ok" : "no");
+    printf("%s %s ", (char *)me, ok > 0 ? "ok" : ok ? "nobody" : "no");
     if (n > 100) printf("%zu bytes", n); else for (size_t i = 0; i < n; i++) printf("%02x", p[i]);
     printf("\n"), left--;
 }
