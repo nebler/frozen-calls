@@ -4,9 +4,10 @@
 // in:  0 seed                      start
 //      1 answer request frame      continue the frame, whose open request gets this answer
 //      2 seed                      (GUEST) run to the end and ask through the wall's door: a memory row, for comparison
-//      3                           the build number, as text
-// out: 0 result                    it ended
-//      1 request frames frame      it waits. `frames` is how many functions were saved; a caller accepts only 1
+//      3                           the numbers of the layout and of the code, as text
+//      4 seed                      run to the end at once, for comparison. The answer to request r is r + 1
+// out: 0 result requests           it ended; how often it asked in this step
+//      1 request frames bytes      it waits. `frames` is how many functions were saved, the outermost first
 // All numbers have 8 bytes. Nothing here checks a frame: that is done before, by provider-frame.c.
 #include "frame-table.h"
 #include <stddef.h>
@@ -25,8 +26,8 @@ _Thread_local _Alignas(16) unsigned char __blood_rt_tls[512];
 enum { ROOM = 4096 };
 static _Alignas(16) unsigned char room[ROOM];
 static u low, frames;
-static u request, answer;
-static int through_door;
+static u request, answer, asks;
+static int through_door, at_once;
 
 // A saved function asks for the bytes of its frame, innermost function first. Frames grow downwards.
 int64_t blood_rt_cont_scratch_reserve(int64_t place, int64_t bytes, int64_t align, int64_t position) {
@@ -44,6 +45,7 @@ void wall_take(char *, u);
 int blood_cdylib_last_trap(void) { return 0; }
 #endif
 u host_wait(u asked) {
+    if (at_once) return asks++, asked + 1;
 #ifdef GUEST
     if (through_door) {
         u a = 0;
@@ -65,11 +67,11 @@ u cell_call(const char *in, u n, char *out, u cap) {
     u head[3] = {0}, r;
     if (n < 8 || cap < 24 + ROOM) return 0;
     memcpy(head, in, n < 24 ? n : 24);
-    if (head[0] == 3) return memcpy(out, FRAME_BUILD, 64), 64;
+    if (head[0] == 3) return memcpy(out, FRAME_LAYOUT FRAME_CODE, 128), 128;
     memset(__blood_rt_tls, 0, sizeof __blood_rt_tls);
     low = (u)room + ROOM, frames = 0;
-    through_door = head[0] == 2;
-    FLAGS = through_door ? 0 : (u)1 << 32;
+    through_door = head[0] == 2, at_once = head[0] == 4, asks = 0;
+    FLAGS = through_door || at_once ? 0 : (u)1 << 32;
     if (head[0] == 1) {
         if (n <= 24 || n - 24 > ROOM) return 0;
         answer = head[1];
@@ -79,7 +81,7 @@ u cell_call(const char *in, u n, char *out, u cap) {
     }
     r = start_sum(head[0] == 1 ? 0 : head[1]);
     head[0] = STATE == (u)-2;
-    if (!head[0]) return head[1] = r, memcpy(out, head, 16), 16;
+    if (!head[0]) return head[1] = r, head[2] = asks, memcpy(out, head, 24), 24;
     head[1] = request, head[2] = frames;
     n = (u)room + ROOM - low;
     memcpy(out, head, 24), memcpy(out + 24, (void *)low, n);

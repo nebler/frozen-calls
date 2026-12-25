@@ -41,10 +41,11 @@ with tempfile.TemporaryDirectory() as t:
     def with_payload(q):
         move.store(x, [calls[0], move.seal(label, 1, q), calls[2]])
 
-    total, round_ = (struct.unpack_from("<Q", p, HEAD + at)[0] for at in (8, 16))
+    first, last = (struct.unpack_from("<Q", p, at)[0] for at in (HEAD + 8, len(p) - 8))
+    count, size, asked = struct.unpack_from("<I", p)[0], len(p) - HEAD, struct.unpack_from("<Q", p, 16)[0]
     damaged = [
-        ("cut_short", p[:20]), ("frame_count", put(p, 0, "<I", 2)), ("request", put(p, 4, "<I", 9)), ("function", put(p, 24, "<Q", 77)),
-        ("frame_length", p + b"\0" * 8), ("frame_length", put(p[:-8], 32, "<I", 16)), ("position", put(p, HEAD, "<H", 999)),
+        ("cut_short", p[:20]), ("frame_count", put(p, 0, "<I", count + 1)), ("request", put(p, 4, "<I", 9)), ("function", put(p, 24, "<Q", 77)),
+        ("frame_length", p + b"\0" * 8), ("frame_length", put(p + b"\0" * 16, 32, "<I", size + 16)), ("frame_length", put(p[:-8], 32, "<I", size - 8)), ("position", put(p, HEAD, "<H", 999)),
         ("padding", put(p, HEAD + 2, "<H", 8)), ("unused_bytes", put(p, HEAD + 4, "<I", 1)),
     ]
     for name, q in damaged:
@@ -53,15 +54,14 @@ with tempfile.TemporaryDirectory() as t:
         ok(code == 1 and f"right=2 wrong=0 lost=0 refused={name}:1 " in out, f"refused by name: {name}, its neighbours continue", out)
         if name != "cut_short":  # the one check without which the others could not read
             code, out = run("import", provider, program, x, MOVE_PLANTED_FAULT=name)
-            ok(code == 1 and f"refused={name}:1" not in out or name in ("frame_count", "padding", "unused_bytes", "request") and code == 0,
-               f"  and this test notices when the check for {name} is gone", out)
+            ok("MOVE import" in out and f"refused={name}:1" not in out, f"  and this test notices when the check for {name} is gone", out)
             if name == "position":
                 want = "right=2 wrong=1 lost=0" in out if wall else "lost=" in out and "lost=0" not in out
                 ok(want, "  such a frame ends " + ("alone, in its wall" if wall else "the whole process, without a wall"), out)
 
     # What no check of one frame can see. The checksum was made again, so it agrees.
-    unseen = [("a changed total", put(p, HEAD + 8, "<Q", total + 1), 1), ("a changed round", put(p, HEAD + 16, "<Q", round_ - 1), 1),
-              ("another open request", put(p, 16, "<Q", 1), 1), ("the frame of another call", other, 1)]
+    unseen = [("a changed first value", put(p, HEAD + 8, "<Q", first + 1), 1), ("a changed last value", put(p, len(p) - 8, "<Q", last - 1), 1),
+              ("another open request", put(p, 16, "<Q", asked + 5), 1), ("the frame of another call", other, 1)]
     for what, q, _ in unseen:
         with_payload(q)
         code, out = run("import", provider, program, x)

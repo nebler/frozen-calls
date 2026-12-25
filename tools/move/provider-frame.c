@@ -1,7 +1,8 @@
 // Provider for paused Blood functions, payload kind 2. Built by frame.py; the payload and its checks are in FRAMES.md.
-// Call number i runs the generated `sum` with the seed 7 * i + 5. It asks four times; the answer to request r is r + 1, so
-// it ends with seed + 24. Call i is saved at its wait number 1 + i % 4 and pauses again at every wait after that.
-// Without WALL a step runs in this process. With WALL, PROGRAM is a guest and every step runs in a fresh wall.
+// Call number i runs the generated function with the seed 7 * i + 5. The answer to its request r is r + 1. What it must
+// return, and how often it asks, comes from the same code when it runs without a pause. Call i is saved at one of its waits
+// and pauses again at every wait after that. Without WALL a step runs in this process. With WALL, PROGRAM is a guest and
+// every step runs in a fresh wall.
 #include "frame-table.h"
 #include <dirent.h>
 #include <inttypes.h>
@@ -36,40 +37,49 @@ extern uint64_t cell_call(const char *, uint64_t, char *, uint64_t);
 static long step(const uint8_t *in, size_t n, uint8_t *out) { return cell_call((const char *)in, n, (char *)out, MOST); }
 #endif
 
-// The checks of a payload before its frame is continued. For tests, MOVE_PLANTED_FAULT leaves out the one it names.
+// The checks of a payload before its frames are continued. For tests, MOVE_PLANTED_FAULT leaves out the one it names.
 static const char *planted = "";
 #define REFUSE(name, bad) if ((bad) && strcmp(planted, name)) return name
 static const char *check(const uint8_t *p, size_t n) {
     if (n < HEAD) return "cut_short";
-    REFUSE("frame_count", get(p, 4) != 1);
     REFUSE("request", get(p + 4, 4) != 8 || !get(p + 8, 8));
-    const struct place *f = 0, *at = 0;
-    uint16_t position = n >= HEAD + 2 ? get(p + HEAD, 2) : 0;
-    for (size_t i = 0; i < sizeof places / sizeof *places; i++) {
-        if (places[i].function != get(p + 24, 8)) continue;
-        f = &places[i];
-        if (f->position == position) at = f;
+    REFUSE("function", get(p + 24, 8) != FRAME_ROOT);
+    REFUSE("frame_length", get(p + 32, 4) != n - HEAD || n - HEAD > 4096);
+    // From the outermost function to the one that waits: each position says which function comes next.
+    uint64_t f = FRAME_ROOT, frames = 0;
+    size_t at = HEAD;
+    for (; f; frames++) {
+        const struct place *s = 0;
+        REFUSE("frame_length", n - at < 4);
+        for (size_t i = 0; i < sizeof places / sizeof *places; i++)
+            if (places[i].function == f && places[i].position == get(p + at, 2)) s = &places[i];
+        REFUSE("position", !s);
+        if (!s) return 0;
+        size_t gap = get(p + at + 2, 2);
+        REFUSE("padding", (n - at) % s->align || gap >= s->align); // the end is aligned, and no gap is larger than needed
+        REFUSE("frame_length", n - at < s->bytes + gap);
+        for (size_t i = 0; i < s->bytes + gap && at + i < n; i++) REFUSE("unused_bytes", (i >= s->bytes || !s->used[i]) && p[at + i]);
+        at += s->bytes + gap, f = s->inner;
     }
-    REFUSE("function", !f);
-    REFUSE("frame_length", get(p + 32, 4) != n - HEAD || n - HEAD < 4 || n - HEAD > 4096);
-    REFUSE("position", !at);
-    if (!at) return 0;
-    REFUSE("frame_length", at->bytes != n - HEAD);
-    REFUSE("padding", get(p + HEAD + 2, 2)); // the only frame lies at the aligned end of its room: no gap
-    for (size_t i = 0; i < at->bytes && i < n - HEAD; i++) REFUSE("unused_bytes", !at->used[i] && p[HEAD + i]);
+    REFUSE("frame_length", at != n);
+    REFUSE("frame_count", get(p, 4) != frames);
     return 0;
 }
 
 // The payload of a call that waits, from a step's output. 0 = it cannot be saved.
 static size_t pack(const uint8_t *out, long n, uint64_t wait, uint8_t *p) {
-    if (n < 28 || get(out, 8) != 1 || get(out + 16, 8) != 1) return 0;
-    const struct place *f = 0;
-    for (size_t i = 0; i < sizeof places / sizeof *places; i++)
-        if (places[i].position == get(out + 24, 2)) f = &places[i];
-    if (!f) return 0;
-    put(p, 1, 4), put(p + 4, 8, 4), put(p + 8, wait, 8), memcpy(p + 16, out + 8, 8);
-    put(p + 24, f->function, 8), put(p + 32, n - 24, 4), memcpy(p + HEAD, out + 24, n - 24);
+    if (n < 28 || get(out, 8) != 1) return 0;
+    memcpy(p, out + 16, 4), put(p + 4, 8, 4), put(p + 8, wait, 8), memcpy(p + 16, out + 8, 8);
+    put(p + 24, FRAME_ROOT, 8), put(p + 32, n - 24, 4), memcpy(p + HEAD, out + 24, n - 24);
     return check(p, HEAD + n - 24) ? 0 : HEAD + n - 24;
+}
+static struct { uint64_t result, waits; } right; // of the call at hand
+static int whole(uint64_t i) {
+    uint8_t in[16], out[64 + 4096];
+    put(in, 4, 8), put(in + 8, 7 * i + 5, 8);
+    if (step(in, 16, out) != 24) return 0;
+    right.result = get(out + 8, 8), right.waits = get(out + 16, 8);
+    return right.waits > 0;
 }
 static long start(uint64_t i, uint8_t *out) {
     uint8_t in[16];
@@ -83,10 +93,11 @@ static long go_on(const uint8_t *p, size_t n, uint8_t *out) { // the listener an
 }
 static const char *finish(uint64_t i, uint8_t *p, size_t n) {
     static uint8_t out[MOST];
+    if (!whole(i)) return "it does not run without a pause";
     for (uint64_t wait = get(p + 8, 8);; wait++) {
         long k = go_on(p, n, out);
         if (k < 0) return "it trapped";
-        if (k == 16 && !get(out, 8)) return wait != 4 ? "it ended after another number of requests" : get(out + 8, 8) == 7 * i + 29 ? 0 : "wrong result";
+        if (k == 24 && !get(out, 8)) return wait != right.waits ? "it ended after another number of requests" : get(out + 8, 8) == right.result ? 0 : "wrong result";
         if (!(n = pack(out, k, wait + 1, p))) return "it gave a frame that cannot be saved";
         if (get(p + 16, 8) != wait + 1) return "another request";
     }
@@ -102,10 +113,10 @@ int main(int argc, char **v) {
     struct wall_info in;
     wall_info(wall, &in);
     put(p, 3, 8);
-    if (step(p, 8, out) != 64 || memcmp(out, FRAME_BUILD, 64)) return fprintf(stderr, "this guest holds other code\n"), 2;
+    if (step(p, 8, out) != 128 || memcmp(out, FRAME_LAYOUT FRAME_CODE, 128)) return fprintf(stderr, "this guest holds other code\n"), 2;
 #endif
     if (!strcmp(v[1], "info")) {
-        printf("kind 2\npayload_format 1\nfamily arm64\nfeatures 1\nprogram %s\nstart %064d\nmaker frame/%s\n", FRAME_BUILD, 0,
+        printf("kind 2\npayload_format 1\nfamily arm64\nfeatures 1\nprogram %s\nstart %s\nmaker frame/%s\n", FRAME_LAYOUT, FRAME_CODE,
 #ifdef WALL
                in.kind
 #else
@@ -114,8 +125,8 @@ int main(int argc, char **v) {
         );
     } else if (!strcmp(v[1], "freeze") && argc == 6) {
         for (uint64_t i = strtoull(v[3], 0, 0), end = i + strtoull(v[4], 0, 0); i < end; i++) {
-            size_t n = pack(out, start(i, out), 1, p);
-            for (uint64_t w = 2; n && w <= 1 + i % 4; w++) n = pack(out, go_on(p, n, out), w, p);
+            size_t n = whole(i) ? pack(out, start(i, out), 1, p) : 0;
+            for (uint64_t w = 2; n && w <= 1 + i % right.waits; w++) n = pack(out, go_on(p, n, out), w, p);
             snprintf(path, sizeof path, "%s/%" PRIu64, v[5], i);
             FILE *f = n ? fopen(path, "wb") : 0;
             if (!f || fwrite(p, n, 1, f) != 1 || fclose(f)) return printf("call %" PRIu64 " was not saved\n", i), 1;
@@ -136,26 +147,27 @@ int main(int argc, char **v) {
         if (!d) return 1;
 #ifdef WALL
     } else if (!strcmp(v[1], "sizes") && argc == 3) { // the same function with the same seed at the same waits, saved in both ways
+        if (!whole(0)) return 1;
         long k = start(0, out);
         size_t n = pack(out, k, 1, p);
         uint8_t in[16], *row;
         put(in, 2, 8), put(in + 8, 5, 8);
         struct wall_call *c = 0;
         enum wall_result r = wall_run(wall, &c, in, 16, 0);
-        for (uint64_t w = 1; w <= 4; w++) {
+        for (uint64_t w = 1; w <= right.waits; w++) {
             size_t rn, qn;
             if (r != WALL_ASKS || !n || get(wall_text(c, &qn), 8) != w || get(p + 16, 8) != w || wall_export(wall, c, 0, &row, &rn)) return 1;
-            printf("wait %" PRIu64 ": frame %zu, its payload %zu, memory row %zu\n", w, n - HEAD, n, rn);
+            printf("wait %" PRIu64 ": frames %zu, their payload %zu, memory row %zu\n", w, n - HEAD, n, rn);
             free(row);
             uint8_t a[8];
             put(a, w + 1, 8);
-            k = go_on(p, n, out), n = w < 4 ? pack(out, k, w + 1, p) : 0;
+            k = go_on(p, n, out), n = w < right.waits ? pack(out, k, w + 1, p) : 0;
             r = wall_run(wall, &c, a, 8, 0);
         }
         size_t qn;
         const uint8_t *t = r == WALL_DONE ? wall_text(c, &qn) : 0;
-        if (!t || get(t + 8, 8) != 29 || k != 16 || get(out + 8, 8) != 29) return 1;
-        puts("both end with 29");
+        if (!t || get(t + 8, 8) != right.result || k != 24 || get(out + 8, 8) != right.result) return 1;
+        printf("both end with %" PRIu64 "\n", right.result);
 #endif
     } else
         return 2;

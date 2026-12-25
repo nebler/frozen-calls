@@ -45,7 +45,7 @@ The input of a call follows from its number, so the importing side knows the rig
 A row as in `runner/walls/row.h`: 200 bytes of labels starting with `FRZN`, all registers (101 words: x0 to x30, sp, pc, flags, thread register, FPCR, FPSR, v0 to v31), changed memory as (first word, count, words), the open request, SHA-256. With parked registers the register part goes away; that is payload format 2.
 
 ## Payload kind 2: a Blood frame
-60 bytes for the function tested so far: the frame, its open request and its function. See `FRAMES.md`.
+52 to 68 bytes for the functions tested so far: the frames, the open request and the outermost function. See `FRAMES.md`.
 
 ## Test list
 
@@ -60,5 +60,6 @@ A row as in `runner/walls/row.h`: 200 bytes of labels starting with `FRZN`, all 
 | 7 | A file from the other machine with one label changed | `test.py` covers it, the labels do not depend on the machine |
 | 8 | A call twice, an empty or shortened payload, a file cut short or with bytes left over | `test.py` |
 | 9 | Frames: each check inside the payload, what no check sees, and the keyed seal | `test-frame.py` |
+| 10 | Frames: a layout that is not what the code does, or that could carry an address | `test-layout.py` |
 
 A move between machines counts only if the last line says `right` = `calls`, `wrong=0 lost=0 refused=0 provider_exit=0`, and the line `from another binary` or `made by` names the other machine's maker.
