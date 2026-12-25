@@ -1,0 +1,20 @@
+{
+  "command": "LAB_IMAGE=$PWD/build/probe/a.elf python3 demo/still-here/probe.py",
+  "commit": "31ead3248a5e0a1f70517db9a2124f13e9d437d4",
+  "probe_source": "2ddda75",
+  "machine": "Apple M4 Pro, macOS 26.6.1",
+  "versions": {
+    "engine": "Rivet 3.1.4",
+    "engine_sha": "3133b5a8bf493ff2",
+    "server_sha": "c568157ba20201f1",
+    "image_sha": "f80b46837c652edd",
+    "kit": "cfa0e60b71921307729c703831f0da8b7ac1b2f0",
+    "blood": "0.0.19"
+  },
+  "settings": {"calls":256, "wait_ms":120000, "actor":"stock waiter"},
+  "timing": "busy Mac, not publishable",
+  "counts": [
+    {"actors":1,"waiting":256,"returned":0,"transaction_queue_full_log_lines":16,"seconds":3.56},
+    {"actors":256,"waiting":256,"returned":0,"transaction_queue_full_log_lines":0,"seconds":1.55}
+  ]
+}
