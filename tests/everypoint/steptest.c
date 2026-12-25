@@ -10,7 +10,7 @@ int main(void) {
     for (int p = AT_BEGIN; p <= AT_NO_WAKE_UP; p++)
         for (int e = EV_DONE; e <= EV_BAD_ROW; e++)
             for (int f = 0; f <= MAX_FAILURES; f++)
-                for (int saved = 0; saved < 2; saved++) {
+                for (int saved = 0; saved <= ENDS; saved++) {
                     if (p == AT_SLEEP || e >= EV_NO_ROW && p != AT_READ_BACK &&
                                              !(p == AT_EARLIEST && e == EV_NO_ROW)) // nothing is on its way there
                         continue;
@@ -27,7 +27,12 @@ int main(void) {
                          "the actor hears of a step that is not settled");
                     MUST(n.act != DO_SEND_OUT || p == AT_SAVE_SEND && e == EV_DONE,
                          "a request leaves that is not saved");
-                    MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE, "an outcome that is not recorded");
+                    MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE ||
+                             saved == ENDS && (p == AT_COMMIT && e == EV_DONE || p == AT_READ_BACK && e == EV_NO_ROW),
+                         "an outcome that is not recorded");
+                    MUST(saved != ENDS || p != AT_COMMIT || n.act != DO_ANSWER, "a call that is over goes on");
+                    MUST(saved != ENDS || n.act != TELL_LOST || e == EV_BAD_ROW,
+                         "an end that happened is told as a loss");
                     MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
                     MUST(n.act != TELL_NOTHING_SAVED || p == AT_READ_BACK && e == EV_NO_ROW && !saved,
                          "told that nothing is saved");
@@ -42,9 +47,10 @@ int main(void) {
                     MUST(e != EV_BROKEN || n.act == GIVE_UP || send && n.pause_ms > 0 && n.failures == f + 1,
                          "a failure that is not counted");
                     MUST(e != EV_BROKEN || f + 1 < MAX_FAILURES || n.act == GIVE_UP, "it never gives up");
-                    MUST(n.failures >= f || e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT || p == AT_SAVE_SEND ||
-                                                             p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED ||
-                                                             p == AT_RECORD || p == AT_LOAD),
+                    MUST(n.failures >= f || n.act == DO_END ||
+                             e == EV_DONE &&
+                                 (p == AT_COMMIT || p == AT_SAVE_WAIT || p == AT_SAVE_SEND || p == AT_WAKE_UP_AGAIN ||
+                                  p == AT_ALARM_STORED || p == AT_RECORD || p == AT_LOAD),
                          "failures forgotten without progress");
                 }
     printf("%d steps, %d wrong\n", tried, wrong);

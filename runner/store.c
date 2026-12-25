@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ahead.h"
 #include "answer.h"
 #include "clock.h"
 #include "images.h"
@@ -40,12 +41,12 @@ static rk_status save(struct call *k, int answered) {
     count.saved_bytes += blob.n;
     return k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, 3, (u)k, 0) : rk_sql_execute(rt, k->a->h, q, v, 3, (u)k, 0);
 }
+#define GONE S("DELETE FROM _frozen WHERE id = ?")
 // The call is over. Its row goes, and in the same transaction the reason stays, if it failed.
 static rk_status record(struct call *k) {
     rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
-    rk_str gone = S("DELETE FROM _frozen WHERE id = ?");
     if (!k->failed)
-        return rk_sql_execute(rt, k->a->h, gone, &id, 1, (u)k, 0);
+        return rk_sql_execute(rt, k->a->h, GONE, &id, 1, (u)k, 0);
     struct rd r = {k->pend.p, 0, k->pend.n};
     rk_str g = rt_(&r), c = rt_(&r), m = rt_(&r);
     char code[200];
@@ -56,7 +57,7 @@ static rk_status record(struct call *k) {
                          {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)m.ptr, m.len}}};
     rk_sql_statement s[2] = {
         {S("INSERT INTO _frozen_failed (id, at, code, message) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"), v, 4},
-        {gone, &id, 1}};
+        {GONE, &id, 1}};
     return rk_sql_execute_batch(rt, k->a->h, s, 2, (u)k, 0);
 }
 #ifdef ALARM_STORED // Rivet's library with lab/patches/rivet-alarm-stored.patch
@@ -110,6 +111,8 @@ enum event store_send(struct call *k, enum place p) {
         raw(&k->pend, ans.p, ans.n);
     } else if (p == AT_UNDO)
         s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
+    else if (p == AT_SAVE && (k->ends = set.join_end && k->saved && ends_ahead(k))) // docs/ending.md
+        s = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);
     else if (p == AT_SAVE || p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
         s = save(k, p == AT_SAVE ? 1 : p == AT_SAVE_SEND ? 2 : 0);
     else if (p == AT_COMMIT) {
@@ -181,6 +184,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->id = v[0].integer;
     k->due = v[1].integer;
     k->saved = 1;
+    k->ends = 0;
     k->c.cpu = r.cpu;
     k->c.image = r.image;
     k->clock = r.clock;

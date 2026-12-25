@@ -23,7 +23,9 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
             return go_to(DO_SEND, AT_COMMIT, failures);
         return e == EV_WRONG ? go_to(DO_SEND, AT_UNDO, failures) : after_failure(AT_READ_BACK, failures);
     case AT_COMMIT: // a commit that reports a failure may have happened
-        return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);
+        if (e == EV_DONE)
+            return go_to(saved == ENDS ? DO_END : DO_ANSWER, AT_COMPUTE, 0);
+        return after_failure(AT_READ_BACK, failures);
     case AT_SAVE_WAIT: // the same row again is harmless
         return e == EV_DONE ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_SAVE_WAIT, failures);
     case AT_SAVE_SEND: // nothing has left yet, and the same row again is harmless
@@ -31,6 +33,8 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
     case AT_READ_BACK:
         if (e == EV_DONE)
             return go_to(DO_CONTINUE, AT_COMPUTE, failures);
+        if (e == EV_NO_ROW && saved == ENDS) // nothing else deletes the row, so the commit happened
+            return go_to(DO_END, AT_COMPUTE, 0);
         if (e == EV_NO_ROW)
             return go_to(saved ? TELL_LOST : TELL_NOTHING_SAVED, AT_COMPUTE, failures);
         return e == EV_BAD_ROW ? go_to(TELL_LOST, AT_COMPUTE, failures) : after_failure(AT_READ_BACK, failures);
