@@ -7,6 +7,7 @@ sim/run.py --seeds 250                                 # all scenarios
 sim/run.py leaving --first 17 --seeds 1 --keep out     # one story, with its files
 sim/measure.py --seeds 3                               # machines taken away at a steady rate
 sim/test_payload.py && sim/test_remote.py              # the payload does not matter; the interface over a pipe
+sim/leaving_full.py --calls 1000                       # a machine leaves whose calls only some others can continue
 sim/wake.py --seeds 16                                 # ways to close the gap in the wake-up
 planted/gate.py --models                               # every planted mistake must be found
 ./check.sh                                             # all of this and the models, in short form; --full for the night
@@ -30,6 +31,7 @@ planted/gate.py --models                               # every planted mistake m
 | `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again. Every machine fetches the images it needs; one in ten fetches fails, and in half of the stories one machine cannot reach them for three days |
 | `takeovers` | Five images within 20 s. Most say how they take over the saved frames of the last one, some of all before; their function refuses one frame in five and is sometimes slow. Calls ask other actors and wait meanwhile. Tables change, old images are retired or, in every third story, some are deleted by force |
 | `forged` | A stranger forges, changes and repeats the messages between actors, about 30 a second, and takes the numbers of requests. Meanwhile the servers get a new key in three steps. In every other story the first two overtake each other and old servers are started again. Afterwards the stranger has the old key |
+| `outward` | Calls broadcast to clients that come and go, ask services outside, and schedule other calls (A22). One service and half of the clients drop a number that they know. Servers often stop within 8 ms of sending or scheduling; some scheduled calls are cancelled just when they are due |
 | `waking` | The placement service hears of a confirmed wake-up up to 0.1 s later. Servers die just after the first save of a call, some together with the watcher's server. Nobody asks twice. The three ways that are proved in `model/wake` take turns |
 
 Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.
@@ -191,6 +193,42 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - **Redone work hardly depends on the kind of call here:** without notice 1 to 2% at 20 minutes, 3 to 4% at 6.67 minutes, 6 to 7% at 3.33 minutes. It cannot, because both kinds save equally often and read and write equally fast in this simulation. What a smaller save gains beyond that is not in this table.
 - **Keeping the few machines with a hypervisor** saves at most one machine and shows no clear gain in redone work.
 - Three seeds and whole machines: a difference of one or two machines, or of one percent, means nothing. Shares of redone work in one row belong to fleets of different sizes.
+
+### Leaving when only some machines can take the calls
+
+**In one sentence:** emptying the machine is quick for any number of calls, because calls that wait are in their rows already; what takes time is starting their actors elsewhere, and what goes wrong is that a scheduler which does not know who is full sends them to full machines.
+
+`sim/leaving_full.py`, simulator 8. A machine with a hypervisor gets 30 s of notice while many calls saved as memory are open on it, one in each actor. Each is due at some moment of the next ten minutes. A new machine is ordered at once and joins after 30 s. "Full": two others exist, and for about five minutes calls that compute hold all 64 places of each. **Assumed:** an actor's start takes 120 ms (81 to 151 ms were measured on the real engine for a sleeping one), 64 at once on a machine. Not in the table: the processor time and messages for giving back an actor on the real engine, which nobody has measured. So "empty after" is a lower limit, and at 100,000 actors it is the number to measure first.
+
+Each cell: when the last actor was started elsewhere; how late the latest due call was. One seed. Runs with 100,000 calls keep no history, so the checker did not judge them; their calls were counted, and all ended.
+
+| Memory images, if not said otherwise | 1,000 calls | 10,000 | 100,000 |
+|---|---|---|---|
+| Two others have room | 1 s; 1.1 s | 10 s; 4.3 s | 94 s; **89 s** |
+| Two others have room, put to sleep first | when due; 1.1 s | when due; 1.1 s | when due; 1.3 s |
+| The others are full, no new machine | 1 s; 302 s | 10 s; 302 s | 94 s; 306 s |
+| The others are full, a new one comes | 1 s; **302 s** | 10 s; **302 s** | not run |
+| The same, the scheduler knows who is full | 33 s; 27 s | 50 s; 42 s | 219 s; 213 s |
+| The same, and put to sleep first | when due; 26 s | when due; 27 s | when due; **34 s** |
+| It was the only one, a new one comes | 33 s; 27 s | 50 s; 44 s | 219 s; 212 s |
+| The same, put to sleep first | when due; 26 s | when due; 27 s | when due; 34 s |
+| Frames, 16 others without a hypervisor | 1 s; 1.1 s | 2 s; 1.1 s | 12 s; 6.9 s |
+
+**Empty after** 0.1 s in every run without sleeping first, and 2 s with it, whatever the number of calls. A second of each lateness comes from the scheduler here, which looks once a second.
+
+- **Where do they go when the others are full? Into their rows, where they are already.** Nothing is lost and nothing has to be moved: the calls stay saved, the alarm stays, and a call that is not due needs no machine. In no run was a call missing, and up to 10,000 calls the checker judged every run (A21 and A15 to A17 included; A1 is replaced by "never ended").
+- **What the machine itself has to do** does not grow with the calls: at most 64 compute. Each has until its next save, or until it is cut back to its last one. That is at most 64 times 7 KB, less than half a megabyte.
+- **What is read elsewhere** is small: 700 MB of memory images for 100,000 calls, 40 MB of frames at most. At 1 Gbit/s that is 5.6 s and 0.3 s (calculated). The starts take far longer.
+- **Without knowing who is full**, the scheduler sends actors to full machines, also while the new one has free places. There they wait behind the work of these, up to five minutes here. If it knows, nobody waits longer than until the new machine is there and has started them.
+- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back before the machine is emptied. Then nobody starts it before it is due. It costs 2 s of the notice here. With 1,000 calls it changes nothing. With 100,000 the latest call is 1.3 s late instead of 89 s, because due calls no longer queue behind actors that have nothing to do yet. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
+- **Frames** go to any machine, so sixteen others share the starts.
+
+What the scheduler has to know (for A21 and for this):
+
+1. For each machine: has it a hypervisor, how many of its 64 places are free, is it leaving.
+2. For each actor: does it need a hypervisor. This must be stored before the first such call is accepted. It goes only when no call of the actor is open. So one memory call ties all calls of its actor, also its frames, to these machines: with one call in ten a memory image and ten open calls in each actor, that is two actors in three (calculated, 1 - 0.9^10). Keep the two kinds in different actors.
+3. If no machine of the right kind has a free place: leave the actor where it is, and order a machine. Never start it on a machine without a hypervisor.
+4. Order the new machine when the old one is told to leave, not when it is empty.
 
 ## Many calls, many actors (A15 to A17)
 

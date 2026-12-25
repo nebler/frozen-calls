@@ -1,0 +1,29 @@
+{
+ "what": "The transaction that begins a scheduled call does not look whether it has begun or was cancelled.",
+ "breaks": "A2",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            if row[\"state\"] != \"later\":",
+    "                return \"fenced\"",
+    ""
+   ],
+   "new": [
+    ""
+   ]
+  },
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "elif self.busy(call):",
+    "            return  # somebody"
+   ],
+   "new": [
+    "elif self.busy(call) and row[\"state\"] != \"later\":",
+    "            return  # somebody"
+   ]
+  }
+ ]
+}

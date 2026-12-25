@@ -6,10 +6,10 @@
   {
    "file": "sim/decisions.py",
    "old": [
-    "row[\"state\"] in (\"open\", \"waiting\", \"asking\") and self.mine(row) and not self.draining and"
+    "if row[\"state\"] not in OVER + (\"damaged\",) and self.mine(row) and not self.draining and"
    ],
    "new": [
-    "row[\"state\"] in (\"open\", \"waiting\") and self.mine(row) and not self.draining and"
+    "if row[\"state\"] not in OVER + (\"damaged\", \"asking\") and self.mine(row) and not self.draining and"
    ]
   }
  ]

@@ -1,0 +1,20 @@
+{
+ "what": "A new life takes a saved outward request for done, although nobody knows whether it went out.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        elif row[\"state\"] == \"sending\":",
+    "            self.send_out(call, row)",
+    "        elif row[\"state\"] in"
+   ],
+   "new": [
+    "        elif row[\"state\"] == \"sending\":",
+    "            self.change(\"effect_done\", call, row[\"step\"] + 1, effect=row[\"sends\"][\"effect\"])",
+    "        elif row[\"state\"] in"
+   ]
+  }
+ ]
+}

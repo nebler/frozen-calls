@@ -1,0 +1,20 @@
+{
+ "what": "Any start of the actor begins its scheduled calls, whether they are due or not.",
+ "breaks": "A11",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        elif row[\"state\"] in (\"waiting\", \"later\"):",
+    ""
+   ],
+   "new": [
+    "        elif row[\"state\"] == \"later\":",
+    "            self.change(\"begun\", call, 0, input=row[\"input\"])",
+    "        elif row[\"state\"] == \"waiting\":",
+    ""
+   ]
+  }
+ ]
+}
