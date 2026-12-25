@@ -439,6 +439,23 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (gotnum(0))
             note_error();
         v = 8;
+    } else if (is(act, alen, "rounds")) { // three times a write and a wait of v ms
+        for (int i = 0; i < 3; i++)
+            note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(v * 1000000);
+        v = 8;
+    } else if (is(act, alen, "timed")) { // the same, and the length of its answer says whether v ms went by at the end
+        note("round 1", 0), note("round 2", 0);
+        u t = ask_clock(23);
+        note("round 3", 0), wait_(v * 1000000);
+        v = ask_clock(23) - t >= v * 1000000 ? 16 : 24;
+    } else if (is(act, alen, "event")) { // the last thing it does is an event
+        note("round 1", 0), note("round 2", 0), note("round 3", 0), tell(1, 0);
+        v = 8;
+    } else if (is(act, alen, "refuses")) { // it ends with an error after its last write
+        note("round 1", 0), note("round 2", 0), note("round 3", 0);
+        o = out, at = 0;
+        num(1), str("shop"), str("sold_out"), str("nothing left");
+        return at;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

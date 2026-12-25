@@ -390,6 +390,106 @@ def recording_a_failure_can_fail_too(a):
     return wrong
 
 
+ROUNDS = ["round 1", "round 2", "round 3"]
+
+
+def cost(a, call, **env):
+    """What one call sends to the storage, as (commits, requests): four calls less one, so that the start does not count."""
+    def total(n):
+        a.clean(); assert a.run(",".join([call] * n), image="probe", **env) == 0 and len(a.heard) == n, a.err[-300:]
+        return [int(next(l for l in a.log if l.startswith(w)).split()[1]) for w in ("committed", "sent")]
+    one, four = total(1), total(4); assert all((y - x) % 3 == 0 for x, y in zip(one, four)), (one, four)
+    return tuple((y - x) // 3 for x, y in zip(one, four))
+
+
+@test
+def the_budget_of_a_call(a):
+    # Counted, not timed. Three rounds of "write, wait 1 ms" (docs/ending.md): whoever makes it dearer has to change this line.
+    wrong = []
+    for name, call, most, env in (("not saved", "rounds:1", (3, 3), dict(DURABLE=None)), ("saved", "rounds:1", (3, 12), {}), ("saved, the end alone", "rounds:1", (4, 13), dict(FROZEN_JOIN_END=0)),
+                                  ("it asks for the time after its last write", "timed:1", (4, 13), {}), ("it waits for long after it", "rounds:90", (3, 12), {}), ("longer than a short wait", "rounds:101", (7, 16), {}),
+                                  ("it ends with an error", "refuses:1", (4, 13), {}), ("it ends with an event", "event:1", (4, 13), {})):
+        got = cost(a, call, **env)
+        if got != most: wrong.append(f"{name}: {got[0]} commits and {got[1]} requests, the budget is {most[0]} and {most[1]}")
+    return wrong
+
+
+def after_the_end(a, where, code, kills=False):
+    """Three writes whose end may be in the commit of the last: all or a beginning is there, and after a restart all, or nothing."""
+    if code not in (0, 137 if kills else 0): return [f"{where}: the server ended with {code}: {a.err[-200:]}"]
+    try: got, open_ = told(a), len(a.rows("SELECT 1 FROM _frozen"))
+    except sqlite3.OperationalError: got, open_ = [], 0 # stopped before the tables were there
+    heard = a.heard; wrong = [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if got != ROUNDS[:len(got)]: wrong.append(f"{where}: it wrote {got}")
+    if 0 < len(got) < 3 and not open_: wrong.append(f"{where}: it is over after {got}")
+    if any(h.startswith("ok") for h in heard) and (len(got) != 3 or open_): wrong.append(f"{where}: heard {heard} with {got} and {open_} saved calls")
+    if any("not_saved" in h for h in heard) and got: wrong.append(f"{where}: heard {heard} with {got}")
+    if any("lost" in h or "damaged" in h for h in heard): wrong.append(f"{where}: heard {heard}")
+    if a.run(image="probe", program="everypoint"): return wrong + [f"{where}: the restart ended with an error {a.err[-200:]}"]
+    if told(a) != (ROUNDS if got else []) or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: then it wrote {told(a)}, recorded {a.recorded()}")
+    return wrong
+
+
+def in_parts(work, items):
+    """The same work on every item, in folders of their own."""
+    def one(i):
+        with tempfile.TemporaryDirectory() as f: return work(Actor(f), i)
+    with ThreadPoolExecutor(4) as pool: return [x for w in pool.map(one, items) for x in w]
+
+
+@test
+def a_joined_end_is_stopped_at_every_moment(a):
+    # Killed at every moment, and once more at every third moment of the restart.
+    a.run("rounds:5", image="probe"); n = a.moments(); assert n > 25; reached = collections.Counter()
+    def work(a, job):
+        k, again = job; code = a.run("rounds:5", image="probe", KILL=k, program="everypoint"); where = f"stopped at {k}, then at {again}"
+        try: reached["over, and nobody has heard it"] += told(a) == ROUNDS and not a.rows("SELECT 1 FROM _frozen") and not a.heard
+        except sqlite3.OperationalError: pass
+        if again: a.run(image="probe", KILL=again, program="everypoint"); a.heard = []
+        return after_the_end(a, where, code, True)
+    wrong = in_parts(work, [(k, j) for k in range(1, n + 1) for j in range(0, n, 3)])
+    return wrong + ([] if reached["over, and nobody has heard it"] else ["never stopped between the last commit and the answer"])
+
+
+@test
+def a_joined_end_and_a_failing_storage(a):
+    # Every request fails once, or six times, in each way. A commit in doubt: whoever hears "ok" can rely on it, and nobody hears that something is lost.
+    def work(a, job):
+        n, how, closed, times = job; code = a.run("rounds:5", image="probe", FAIL=f"any:{n}:{how}:{times}", CLOSED=closed, may_miss=True, program="everypoint")
+        return after_the_end(a, f"request {n} {how} {times}, closed {closed}", code)
+    wrong = in_parts(work, [(n, how, closed, times) for n in range(1, 24) for how, closed in (("refuse", None), ("before", None), ("after", None), ("before", 1), ("after", 1)) for times in (1, 6)])
+    for n in (1, 2, 3):  # the doubt itself: the storage works again at once, so the caller hears the true end
+        for how in ("before", "after"):
+            a.clean(); a.run("rounds:5", image="probe", FAIL=f"commit:{n}:{how}")
+            if told(a) != ROUNDS * (n > 1 or how == "after") or (n > 1 or how == "after") != (a.heard == ["ok 5"]): wrong.append(f"commit {n} {how}: heard {a.heard}, wrote {told(a)}")
+    return wrong
+
+
+@test
+def a_joined_end_keeps_its_time(a):
+    # The caller hears it after the waits, and a program that looks at a clock sees that they went by.
+    wrong = []
+    for joined in (0, 1):
+        a.clean(); a.run("rounds:30", image="probe", FROZEN_JOIN_END=joined); at = next(int(l.split()[1]) for l in a.log if l.startswith("heard_at"))
+        if not 90 <= at < 100: wrong.append(f"joined {joined}: three waits of 30 ms, and the answer comes after {at}")
+        a.clean(); a.run("timed:30", image="probe", FROZEN_JOIN_END=joined); size = os.path.getsize(a.folder + "/log.0")
+        if size >= 24 - 8: wrong.append(f"joined {joined}: the program saw a wait of 30 ms end early")
+    return wrong
+
+
+@test
+def a_server_leaves_during_a_joined_end(a):
+    a.run("rounds:30", image="probe"); n = a.moments()
+    def work(a, k):
+        out = []
+        for finish in (0, None):
+            a.clean(); code = a.run("rounds:30", image="probe", LEAVE=k, FROZEN_FINISH_MS=finish, program="everypoint"); ms, bad = left(a)
+            if ms is None or ms > 300 or bad: out.append(f"told to stop at {k}: left after {ms} ms, {bad}")
+            out += after_the_end(a, f"told to stop at {k}", code)
+        return out
+    return in_parts(work, range(1, n + 1))
+
+
 @test
 def the_actor_sees_its_own_mistakes_only(a):
     a.run("badsql:1", image="probe"); log = [w for w, in a.rows("SELECT what FROM log")]
