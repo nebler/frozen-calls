@@ -7,7 +7,6 @@ struct settings {
     u max_wait_ns;  // FROZEN_MAX_WAIT_MS: the longest single wait
     u actor_calls;  // FROZEN_ACTOR_CALLS: calls of one actor at the same time
     u actor_bytes;  // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
-    u effects;      // FROZEN_EFFECTS: 1: a broadcast has a number, and is saved before it is sent
     u plans;        // FROZEN_PLANS: 1: a call can plan another one for later
     u slow_ms;      // FROZEN_SLOW_WAKE_MS: the longest period of the repeating job while calls only wait for later
     u alarm_stored; // FROZEN_ALARM_STORED: 1: no call starts before the engine has the alarm that would wake its actor
@@ -19,6 +18,8 @@ struct settings {
     u watcher;           // FROZEN_WATCHER: 1 if no call counts as saved before the watcher of the pool has its actor
                          // (calls/watch.h)
     u asks;              // FROZEN_ASKS: 1 if a call may ask other actors (calls/other.h)
+    u ask_ms;            // FROZEN_ASK_MS: how long a call waits for another actor when its program names no deadline
+    u effects;           // FROZEN_EFFECTS: 1: an event of a saved call has a number and is saved before it is sent
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
     u frames;            // FROZEN_FRAMES: 1 if a call is saved as a frame where its program offers one
     u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts

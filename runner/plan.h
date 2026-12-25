@@ -5,7 +5,6 @@
 enum event plan_send(struct call *);                          // the request in the box, in the transaction of this step
 enum event plan_answer(struct call *, const rk_completion *); // `ans`: the new call's number
 int plan_saved(struct call *);                                // the step is committed. Returns 1 if it planned a call
-extern const int plans_known;                                 // 0: this server has no table for them
 enum event plan_earliest(struct call *);                      // asks for the earliest call that waits for its time
 enum event plan_earliest_is(struct call *, const rk_completion *); // `due` is its time. EV_NO_ROW: none waits
 u plan_beat(const struct actor *);      // of the job while a call is open, or at a start: the usual one, or less

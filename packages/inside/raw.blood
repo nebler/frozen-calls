@@ -165,6 +165,15 @@ pub layer EventsRaw: rivet.Events needs { Door } {
     }
 }
 
+/// Later calls to the actor's own actions. The arguments are a CBOR array, as a caller sends them.
+pub layer ScheduleRaw: rivet.Schedule needs { Door } {
+    fn add(when: rivet.When, action: str, json: str) -> str fails { rivet.Error } { plan(when, action, encode_args(json))? }
+    fn list() -> Vec<rivet.Scheduled> fails { rivet.Error } { plans()? }
+    fn cancel(id: str) -> bool fails { rivet.Error } { take_away(12, id)? }
+    fn repeating() -> Vec<rivet.Repeating> fails { rivet.Error } { repeats()? }
+    fn stop(name: str) -> bool fails { rivet.Error } { take_away(14, name)? }
+}
+
 /// Asks another actor. The server saves the request before it sends it, and this computer is frozen until the answer is saved.
 /// Of the headers the server knows one, `frozen-deadline-ms`.
 pub layer ActorsRaw: rivet.Actors needs { Door } {
@@ -185,4 +194,4 @@ pub layer ActorsRaw: rivet.Actors needs { Door } {
     }
 }
 
-pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleDoor, ActorsRaw, ContextDoor, ClockDoor }
+pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleRaw, ActorsRaw, ContextDoor, ClockDoor }

@@ -1,4 +1,5 @@
-// Planned calls as rows of a table of their own, until the table of calls has them. Nobody starts them here: the tests
+// Planned calls as rows of a table of their own, until the table of calls has them. They only count as started
+// (`begun`, set by rivet.c) once the actor starts or the job fires after their time: the tests
 // look at the rows and at the job. PLAN_SAYS=word:n: the first n requests to add a row are not sent, and this is why.
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,9 +35,10 @@ const char *planned_add(struct call *k, const struct planned *p, u user_data) {
 }
 void planned_saved(struct actor *a, int64_t due) {}
 bool planned_page(struct actor *a, int64_t after_due, rk_str after_number, int limit, u user_data) {
-    rk_sql_value v[2] = {{.kind = RK_SQL_INTEGER, .integer = wallclock()}, {.kind = RK_SQL_INTEGER, .integer = limit}};
-    return !rk_sql_execute(rt, a->h, S("SELECT number, due FROM _planned WHERE due > ? ORDER BY due, number LIMIT ?"),
-                           v, 2, user_data, 0);
+    rk_sql_value v = {.kind = RK_SQL_INTEGER, .integer = limit};
+    return !rk_sql_execute(rt, a->h,
+                           S("SELECT number, due FROM _planned WHERE begun IS NULL ORDER BY due, number LIMIT ?"), &v,
+                           1, user_data, 0);
 }
 bool planned_cancel(struct call *k, rk_str number, u user_data) {
     return false;

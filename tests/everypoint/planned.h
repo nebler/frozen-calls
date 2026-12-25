@@ -1,4 +1,9 @@
-// A copy of the names that calls/planned.h will have, for planned.c in this folder. It goes when that file is there.
+// The names of calls/planned.h for the simpler table of planned.c in this folder, which starts nothing. The server has the real one too.
+#define planned_number simple_planned_number
+#define planned_add simple_planned_add
+#define planned_saved simple_planned_saved
+#define planned_page simple_planned_page
+#define planned_cancel simple_planned_cancel
 // Planned calls: rows of _calls that start at a later time. The row is the truth, a job only wakes the actor. 
 #pragma once
 #include "../../runner/call.h"
@@ -21,8 +26,8 @@ void planned_saved(struct actor *, int64_t due);
 // 2. No function: calls_action takes the action PLANNED_DUE with [number] by itself, only with has_scheduled_fire, and answers Rivet.
 // The row starts if its time has come, waits here if the job came early, and nothing happens if it has run or was cancelled.
 #define PLANNED_DUE "_due"
-// 3. One page of the rows whose time has not come, the earliest first: the columns are number, due. Rows that are due are not among
-// them: the table starts these itself, at each start and whenever the repeating job fires, with or without their own job.
+// 3. One page of the rows that have not started, the earliest first: the columns are number, due. One that is due is among them until
+// it has started. The table starts these itself, at each start and whenever the repeating job fires, with or without their own job.
 // A limit of 1 gives the earliest. A row is seen from the commit that writes it. First page: 0 and an empty text; then the due and number of the last row. false: not sent.
 bool planned_page(struct actor *, int64_t after_due, rk_str after_number, int limit, u user_data);
 // 4. Cancels a row that has not started, in k->tx if there is one. One row = cancelled, its number stays and never runs.

@@ -2,6 +2,7 @@
 // moment at which the process dies. Everything happens in a fixed order, so every run can be repeated.
 //   DB=file        the actor's database            KILL=n   die at the n-th moment (0: never)
 //   CALLS=a,b      actions to send, in order: action:text, action:text*n for a text of n bytes, action:n for risky
+//                  pass:N       N ms go by, and the repeating job fires when its time comes
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
@@ -140,6 +141,12 @@ static int is_kind(const struct op *o, const char *w) {
 }
 static rk_sql_result res;
 static rk_op_result out;
+static void start_planned(void) {
+    sqlite3_stmt *s;
+    must(!sqlite3_prepare_v2(db, "UPDATE _planned SET begun = 1 WHERE due <= ?", -1, &s, 0), "no planned calls");
+    sqlite3_bind_int64(s, 1, sim_clock(CLOCK_REALTIME));
+    sqlite3_step(s), sqlite3_finalize(s);
+}
 static int is_job(const struct op *o) {
     return is_kind(o, "job") || is_kind(o, "unjob");
 }
@@ -416,12 +423,37 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         strsep(&calls, ",");
         must(!rename(getenv("ARRIVE"), getenv("ARRIVE_AS")), "nothing arrived");
     }
+    // The table starts the planned calls that are due when the actor starts and whenever the job fires.
+    static int begun;
+    if (phase == SEND && answered && !begun)
+        begun = 1, start_planned();
+    // `pass:N` lets N ms go by once the server asks for nothing more, and the job fires in that time as in Rivet.
+    char beat[] = "_frozen:x", *fired = 0;
+    if (phase == SEND && answered && calls && !strncmp(calls, "pass:", 5) && !ops && !sleeping) {
+        static long long until;
+        long long now = sim_clock(CLOCK_REALTIME) / 1000000, at = 0;
+        if (!until)
+            until = now + atol(calls + 5);
+        sqlite3_stmt *q;
+        must(!sqlite3_prepare_v2(db, "SELECT at FROM _job", -1, &q, 0), "no jobs");
+        if (sqlite3_step(q) == SQLITE_ROW)
+            at = sqlite3_column_int64(q, 0);
+        sqlite3_finalize(q);
+        long long to = at && at <= until ? at : until;
+        clock_ns += to > now ? (to - now) * 1000000 : 0;
+        if (at && at <= until) {
+            fprintf(lg, "beat %lld\n", to - 1800000000000), fflush(lg);
+            sql("UPDATE _job SET at = at + every_ms"), start_planned();
+            fired = beat;
+        } else
+            until = 0, strsep(&calls, ",");
+    }
     // `quiet:` holds the calls after it back until the server has asked for nothing more.
     int quiet = phase == SEND && answered && calls && !strncmp(calls, "quiet:", 6);
     if (quiet && !ops && !sleeping)
         strsep(&calls, ","), quiet = 0;
-    if (phase == SEND && answered && !sleep_next && !quiet) {
-        char *s = strsep(&calls, ",");
+    if (fired || phase == SEND && answered && !sleep_next && !quiet && (!calls || strncmp(calls, "pass:", 5))) {
+        char *s = fired ? fired : strsep(&calls, ",");
         if (s && *s) {
             // "action:name" with a wait of 150 ms, long enough to be saved
             char *text = strchr(s, ':');
@@ -678,7 +710,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
     sqlite3_exec(db,
                  "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"
-                 "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure);"
+                 "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure, begun);"
                  "CREATE TABLE IF NOT EXISTS _trace (seq INTEGER PRIMARY KEY, what, key, row, due, wall);"
                  "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
                  "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",

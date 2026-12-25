@@ -187,6 +187,14 @@ static enum served serve(struct call *k) {
         return WAITING;
     case 25: {
         rk_str n = rt_(&r), d = rt_(&r);
+        if (k->kept && set.effects) { // saved with a number first (calls/other.h)
+            frozen(k, 1);
+            const char *bad = calls_event(k, n, d);
+            if (!bad)
+                return WAITING;
+            deny(S("wall"), S("bad_event"), (rk_str){bad, strlen(bad)});
+            return ANSWERED;
+        }
         if (set.effects && k->id && !k->kept) {
             if (effect_make(k, n, d)) {
                 submit(k, AT_SAVE_SEND);
@@ -230,7 +238,12 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     }
     case PLAN:
-        if (set.plans && k->id && !k->kept) {
+        if (set.plans && k->kept) { // an open call of the table has its job
+            frozen(k, 1);
+            calls_write(k);
+            return WAITING;
+        }
+        if (set.plans && k->id) {
             // A row that waits must have a job that is sure. A new call has one; one that goes on after a start may not
             // yet.
             k->planning = !can_wake(k->a);
@@ -449,17 +462,13 @@ static void beat_over(struct call *k) {
 // With `start` it is the first thing a start asks, and the start goes on after it: setting the job without knowing them
 // could push it past one that is due.
 static void beat(struct actor *a, u start) {
-    if (!start && (!plans_known || a->ended || a->stopping || a->leaving))
+    if (!start && (a->ended || a->stopping || a->leaving))
         return;
     if (a->beats) {
         a->beat_more = 1;
         return;
     }
     struct call *k = newcall(a, start);
-    if (!plans_known) {
-        submit(k, AT_WAKE_UP);
-        return;
-    }
     k->beat = 1;
     a->beats = 1;
     submit(k, AT_EARLIEST);
@@ -492,6 +501,10 @@ static void beat_step(struct call *k, enum event e, const rk_completion *c) {
         submit(k, AT_EARLIEST);
     } else
         beat_over(k);
+}
+void planned_now(struct call *k) {
+    if (plan_saved(k))
+        beat(k->a, 0);
 }
 // The computers that were frozen when this actor last ran, continued where they were.
 void started(struct actor *a) {
@@ -535,9 +548,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) &&
-        plan_saved(k)) // the second: it is planned, or planned again
-        beat(a, 0);
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK)) // the second: it is planned, or planned again
+        planned_now(k);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
         if (!over)
