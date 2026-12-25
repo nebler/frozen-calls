@@ -2,7 +2,8 @@
 """The one gate of the repository. See check.sh.
 
 A part passes only if its command ends with 0, in time, AND its output shows that it did its work (`proof`). A command that did
-nothing and ended well is a failure. What cannot run here is SKIPPED, with the reason; a part without any result is a failure."""
+nothing and ended well is a failure. What cannot run here is SKIPPED, with the reason; a part without any result is a failure.
+The last line is the verdict. Exit code: 0 GREEN, 1 RED, 2 it did not begin, 3 NOT COMPLETE: nothing failed, but something was skipped."""
 import argparse
 import concurrent.futures
 import datetime
@@ -36,6 +37,14 @@ def blood():
     package = os.environ.get("BLOOD_VERIFY") or os.path.join(ROOT, "build", "inside", "pkg", "verify")
     if not any(os.path.exists(os.path.join(p, "package.blood")) for p in (os.path.join(ROOT, "model", "pkg", "verify"), package)):
         return "Blood's package `verify` is not here: run setup.sh or set BLOOD_VERIFY"
+
+
+def wrong_setting():
+    """A variable that is set and useless must stop the gate. Otherwise all models are skipped, and nobody notices."""
+    folder = os.environ.get("BLOOD_VERIFY")
+    if folder and not os.path.isfile(os.path.join(folder, "package.blood")):
+        return "BLOOD_VERIFY is set to %r, and that is %s. It must be the folder of Blood's package `verify`, or not be set" % (
+            folder, "a folder without package.blood" if os.path.isdir(folder) else "not a folder")
 
 
 def compiler():
@@ -94,6 +103,15 @@ def parts(full):
     return out
 
 
+LIMIT = "ulimit -v %d" % MEMORY
+
+
+def no_limit():
+    """macOS refuses this limit. The parts run there without it."""
+    if subprocess.run(["sh", "-c", LIMIT], stderr=subprocess.DEVNULL).returncode:
+        return "this system does not let a process limit its memory (`ulimit -v`)"
+
+
 def run_part(p, logs=LOGS):
     """(ok, FAILED or SKIPPED, seconds, one line about it)"""
     reason = p.needs and p.needs()
@@ -102,7 +120,7 @@ def run_part(p, logs=LOGS):
     began, log = time.time(), os.path.join(logs, p.name + ".log")
     with open(log, "w") as f:
         # A session of its own, so that everything the part has started ends with it.
-        limited = ("sh", "-c", 'ulimit -v %d; exec "$@"' % MEMORY, "sh") if p.command[0] == PY else ()
+        limited = ("sh", "-c", LIMIT + ' 2>/dev/null; exec "$@"', "sh") if p.command[0] == PY else ()
         process = subprocess.Popen(limited + tuple(p.command), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
         RUNNING[process] = (p.name, began, p.command)
         try:
@@ -162,7 +180,7 @@ def stop(process):
         pass
 
 
-def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
+def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True), about=None):
     os.makedirs(logs, exist_ok=True)
     results = {}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -185,10 +203,12 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
             results[p.name] = ("FAILED", 0, "no result")
             say("FAILED  %s: no result" % p.name)
     count = {w: sum(r[0] == w for r in results.values()) for w in ("ok", "FAILED", "SKIPPED")}
-    good = bool(count["ok"]) and not count["FAILED"] and len(results) == len(todo)
-    say("%s: %d of %d parts passed, %d failed, %d skipped%s" % ("GREEN" if good else "RED", count["ok"], len(todo), count["FAILED"], count["SKIPPED"],
+    word = "RED" if count["FAILED"] or len(results) != len(todo) else "NOT COMPLETE" if count["SKIPPED"] or not count["ok"] else "GREEN"
+    if about:
+        say(about())
+    say("%s: %d of %d parts passed, %d failed, %d skipped%s" % (word, count["ok"], len(todo), count["FAILED"], count["SKIPPED"],
         " (" + ", ".join(n for n, r in results.items() if r[0] == "SKIPPED") + ")" if count["SKIPPED"] else ""))
-    return good
+    return word
 
 
 TOLD = threading.Event()
@@ -237,14 +257,17 @@ def main():
     todo = [p for p in todo if not a.names or any(p.name.startswith(n) for n in a.names)]
     if a.list:
         return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
+    if wrong_setting():
+        print("NOT RUN: " + wrong_setting())
+        sys.exit(2)
     began = time.time()
+    about = lambda: "%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; only with --full: eight slow proofs (seven of the handover, the largest of the images), the model `first`, the second mode of the C decisions, the table of clocks and the large tables of scale.py")
     own_folder()
     try:
-        good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
+        word = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs, about=about)
     finally:
         clean()
-    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; only with --full: eight slow proofs (seven of the handover, the largest of the images), the model `first`, the second mode of the C decisions, the table of clocks and the large tables of scale.py"))
-    sys.exit(0 if good else 1)
+    sys.exit({"GREEN": 0, "RED": 1, "NOT COMPLETE": 3}[word])
 
 
 if __name__ == "__main__":

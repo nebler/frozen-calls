@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from check_all import PY, ROOT, Part, parts, run_all
+from check_all import PY, ROOT, Part, no_limit, parts, run_all
 
 
 def python(code):
@@ -18,8 +18,9 @@ class Gate(unittest.TestCase):
     def gate(self, *todo):
         lines = []
         with tempfile.TemporaryDirectory() as logs:
-            good = run_all(todo, 2, logs, lines.append)
-        return good, "\n".join(lines)
+            self.word = run_all(todo, 2, logs, lines.append, lambda: "about this run")
+        self.assertTrue(lines[-1].startswith(self.word + ": "), "the verdict is not the last line")
+        return self.word == "GREEN", "\n".join(lines)
 
     fine = Part("fine", 20, "3 checked", *python("print('3 checked')"))
 
@@ -53,6 +54,7 @@ class Gate(unittest.TestCase):
             time.sleep(0.4)
             self.assertEqual(size, os.path.getsize(mark), "the child of the part still runs")
 
+    @unittest.skipIf(no_limit(), no_limit())
     def test_a_part_that_takes_all_the_memory_fails_as_that_part(self):
         good, text = self.gate(self.fine, Part("greedy", 20, "x", *python("x = []\nwhile True: x.append('x' * 10**7)")))
         self.assertFalse(good, text)
@@ -91,15 +93,28 @@ class Gate(unittest.TestCase):
         good, text = self.gate(self.fine, Part("missing", 20, "x", "/no/such/program"))
         self.assertFalse(good, text)
 
-    def test_skipping_is_said(self):
-        good, text = self.gate(self.fine, Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))
-        self.assertTrue(good, text)
+    def test_a_skipped_part_is_not_green(self):
+        self.gate(self.fine, Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))
+        self.assertEqual(self.word, "NOT COMPLETE")
+        _, text = self.gate(self.fine, Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))
         self.assertRegex(text, "SKIPPED +mac .*needs a Mac")
-        self.assertRegex(text, r"1 skipped \(mac\)")
+        self.assertRegex(text.splitlines()[-1], r"^NOT COMPLETE: 1 of 2 parts passed, .* 1 skipped \(mac\)$")
+        self.assertNotIn("GREEN", text)
 
     def test_only_skipped_is_not_green(self):
-        good, text = self.gate(Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))
-        self.assertFalse(good, text)
+        self.assertFalse(self.gate(Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"))[0])
+
+    def test_a_failure_counts_more_than_a_skipped_part(self):
+        self.gate(Part("mac", 20, "x", *python(""), needs=lambda: "needs a Mac"), Part("bad", 20, "x", *python("raise SystemExit(1)")))
+        self.assertEqual(self.word, "RED")
+
+    def test_a_useless_setting_stops_the_gate(self):
+        gate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_all.py")
+        with tempfile.TemporaryDirectory() as empty:
+            for value, words in (("1", "not a folder"), (empty, "a folder without package.blood")):
+                r = subprocess.run([sys.executable, gate, "history-checker"], capture_output=True, text=True, env=dict(os.environ, BLOOD_VERIFY=value))
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertRegex(r.stdout, "^NOT RUN: BLOOD_VERIFY is set to .*" + words)
 
     def test_every_kind_of_check_is_a_part(self):
         for full in (False, True):
