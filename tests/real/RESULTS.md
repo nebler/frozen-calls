@@ -654,7 +654,11 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
 - **All 78 runs pass:** 37 with the ending as before, 37 with the shorter one, and 4 with the shorter one and saved frames.
 - **Two planted faults are found:** a server that takes a call for ended one write too early (its last write is missing, 4 of 4 calls), and one that tells the end and keeps the row (the calls never end, 4 of 4).
 - **The first fault passed at first.** The kill had taken every caller with it, so nobody was left to hear the empty answer. `lab/judge.py` now also looks for the last write of every order that ended. That names no other run among 414 histories.
-- **The other scenarios with the shorter ending:** 190 as expected and 12 not. Whether those 12 have to do with the ending is being tested by running them with both settings. Until then they are open: `safe-watcher*` (8), `alarm-slept`, `guard-early`, `stale-remove-control`, `owner-split`.
+- **The other scenarios with the shorter ending:** 190 as expected and 12 not. For none of them a fault of the ending is known; causes found so far (read in the code and in the histories, the repeat with both settings is still to come):
+  - `guard-early`, `stale-remove-control`: the lab planted its mistake only at an end with a commit of its own. All 48 and all 3 ends were joined, so there was no mistake to find. Corrected.
+  - `safe-watcher*` (8): the lab's own requests carried an old token. No actor was ever registered with the watcher (8 asked, 0 answered), so no call was saved. Corrected.
+  - `alarm-slept`: the actors took 10 s to start again on the busy machine, and the scenario gave them 15 s until their call waits. It now gives them 40 s.
+  - `owner-split`: a new check of the judge asked for something that this scenario does not do. Corrected.
 
 ### Is it faster?
 

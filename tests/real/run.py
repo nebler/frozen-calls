@@ -1430,7 +1430,7 @@ def alarm_slept(lose=True, n=8, quiet=45, watch=75, **more):
         w.lose = lose
         jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
         for k in keys:
-            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+            if not await l.h.until("waiting", 40, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
         await asyncio.sleep(0.5)
         l.h.write("alarms_lost", count=w.lost)
         a.fault("stop")
@@ -1647,7 +1647,7 @@ def alarm_lost(how, lose=True, n=8, first=False):
         w.lose = lose
         jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
         for k in keys:
-            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+            if not await l.h.until("waiting", 40, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
         await asyncio.sleep(0.5)    # far longer than the message needs
         if w.lost != (n if lose else 0): raise RuntimeError(f"{w.lost} alarms were lost")
         a.fault("stop")

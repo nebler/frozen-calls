@@ -192,8 +192,8 @@ static int act(const char *key, const char *action, const char *arg, char *out, 
     struct timeval limit = {.tv_sec = 5};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     n = snprintf(q, sizeof q, "POST /gateway/waiter/action/%s?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=%s&rvt-pool=%s HTTP/1.1\r\nHost: x\r\n"
-                 "Connection: close\r\nx-rivet-token: default\r\nAuthorization: Bearer default\r\nContent-Type: application/json\r\n"
-                 "Content-Length: %d\r\n\r\n%s", action, key, getenv("RIVET_POOL"), n, body);
+                 "Connection: close\r\nx-rivet-token: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\n"
+                 "Content-Length: %d\r\n\r\n%s", action, key, getenv("RIVET_POOL"), getenv("RIVET_TOKEN"), getenv("RIVET_TOKEN"), n, body);
     size_t have = 0;
     ssize_t r = -1;
     if (!connect(s, (void *)&to, sizeof to) && write(s, q, n) == n)
@@ -751,6 +751,7 @@ static int seen(RT *rt, rk_completion *c) {
             if (k->a->gone) reach("saved_again", k->a, k);
             say("saved", k->a, k, 0);
             if (k->joined) joined_end(k->a, k, "ended", why(0, 0));
+            if (k->joined && mistake("early")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
             arm(rt, k->a, 0);
             if (mistake("late") && !k->a->job) k->a->job = 1, job_set(rt, k->a, S("_frozen"), atoll(getenv("FROZEN_WAKE_MS")), S("_frozen"), (rk_bytes){0}, true, 0, 0, 0);
         } else if (op == O_ROW || op == O_PROOF) {
