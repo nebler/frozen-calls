@@ -118,7 +118,10 @@ def span(s):
     return "%.3g h" % (s / 3600) if s >= 3600 else "%.3g min" % (s / 60) if s >= 60 else "%g s" % s
 
 
-RECOVERY, LIVES = (0.2, 2, 15, 60), (3600, 1200, 400, 200, 100, 60)
+# 0.4 s: the parent of a killed process tells the engine; 6.4 and 45 s: the engine waits, with its lowest and its default settings
+# (measured on the real engine, tests/real/RESULTS.md, section 3). With notice these three are not told.
+MEASURED = (0.4, 6.4, 45)
+RECOVERY, LIVES = (0.2, 0.4, 2, 6.4, 15, 45, 60), (3600, 1200, 400, 200, 100, 60)
 
 
 def recovery(a, told):
@@ -127,12 +130,12 @@ def recovery(a, told):
     length = 600 if a.quick else 1200
     lives, times = ((200,), (0.2, 60)) if a.quick else (LIVES, RECOVERY)
     cells = [(life / MACHINES, notice, 46 if notice else r, length, seed, r if notice else 0)
-             for life in lives for notice in (0, 30) for r in times for seed in range(1, a.seeds + 1)]
+             for life in lives for notice in (0, 30) for r in times if not (notice and r in MEASURED) for seed in range(1, a.seeds + 1)]
     done = told(cells)
     print("| each machine lives | notice | recovery | redone | later by, median | later by, 99 of 100 | kept up |\n|" + "---|" * 7)
     for life in lives:
         for notice in (0, 30):
-            for r in times:
+            for r in [r for r in times if not (notice and r in MEASURED)]:
                 rows = [done[c] for c in cells if c[0] == life / MACHINES and c[1] == notice and (c[5] if notice else c[2]) == r]
                 kept = sum(not x["grows"] for x in rows)
                 print("| %s | %s | %s | %s%% | %s s | %s s | %s |" % (span(life), span(notice) if notice else "none", span(r), several(rows, "redone", "%.1f"),
