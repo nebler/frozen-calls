@@ -156,6 +156,8 @@ async def scenario(l,opt,page,counts,tasks):
     server='A'
     if not opt.control:
         if opt.saving=='off':
+            deadlines=await scan(l,keys,'SELECT MAX(due) FROM _frozen')
+            last_due=max(r[0][0] for r in deadlines)
             await scan(l,keys,'DELETE FROM _frozen')
             require(all(r==[[0]] for r in await scan(l,keys,'SELECT COUNT(*) FROM _frozen')),'delete failed')
         noise=hashlib.sha256(bytes(updated)).digest()
@@ -170,6 +172,11 @@ async def scenario(l,opt,page,counts,tasks):
         page.update(phase='restarting')
         counts['woken']=await wait_events(l,'tick',len(keys),'B')
         print('own jobs',counts['woken'])
+        if opt.saving=='off':
+            await asyncio.sleep(max(0,(last_due-time.time_ns())/1e9)+1)
+            counts['after_last_due_ns']=time.time_ns()-last_due
+            require(counts['after_last_due_ns']>0,'observation before the last wake')
+            require(all(r==[[0]] for r in await scan(l,keys,'SELECT COUNT(*) FROM _frozen')),'calls reappeared')
     if opt.saving=='on':
         async def refresh():
             pixels,_=await frame(l,keys)
