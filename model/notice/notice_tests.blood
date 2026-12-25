@@ -15,7 +15,7 @@
 ///   `fenced`   an alarm message of a server that lost the actor changes nothing.
 ///   `restarts` another process starts for one that ended.
 ///   `once`     when the alarm of a lost actor comes due, the engine looks at its server once, and after that only at the threshold. A
-///              notice that arrives in between starts no second look (read in the engine's source, version 3.1.4).
+///              notice that arrives in between starts no second look (read in the engine's source, version 3.1.4, and seen: 7 of 7 stops).
 /// And from outside: `asks` somebody asks for the actor again and again, and each request makes the engine look. `tells` every end is told.
 /// Not needed, so switched off in one proof: `learns`, the old server is asked to stop its actor.
 /// Ours: `life` (each start raises a number, each commit names it), `place` (a commit names the place that it began at),
