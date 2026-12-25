@@ -43,3 +43,5 @@ To rerun the probe from the repository root, build the stock lab with `lab/build
 The [control](results/1b6jg6yn.json) finished all 3,072 calls. In [one](results/evliiyde.json), [two](results/p2lpycgs.json) and [three](results/8dzbfcel.json), all 3,072 saved computers loaded again. Each time 3,071 pixels matched and one call crashed as requested. The 3,072 original callers each got an error. In the [deletion](results/26vifb3e.json), none loaded and the noise stayed put. These are counts from the generated test card on one Mac. The `right` total includes the expected crash. The `matched` total counts only successful pixels.
 
 Run `python3 verify.py` to check the records and `python3 -m unittest test_proof` for the corruptions. Run `python3 rehearsal.py "$image"` to exercise the page endpoints with a different click. The rehearsal does not launch a browser.
+
+The separate [loopback rehearsal](rehearsal.json) clicked position 901, checked the marked hole before and after the blackout and received empty frames while the server was down. It exercises HTTP and the live driver. It does not check browser rendering or include the real photograph.
