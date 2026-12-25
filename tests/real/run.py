@@ -817,6 +817,107 @@ def fires(how, early=False, runs=0, n=8):
     return go
 
 
+async def every(l, key, *ms):
+    """Sets the job "beat" to these periods, one right after the other. Returns when that began and ended (ms, wall clock) and the job's row: its next time and its period."""
+    at = time.time() * 1000
+    code, b = await l.action(key, "lab_every", f"EVERY:{','.join(map(str, ms))};;")
+    end = time.time() * 1000
+    row = await l.sql(key, "SELECT trigger_at, interval_ms FROM _rivet_schedule_events WHERE action = 'lab_fire'")
+    return at, end, b.get("output") if isinstance(b, dict) else b, row[0] if len(row) == 1 else row
+
+
+async def beats_on(l, keys, **more):
+    a = await Server(l, "A", LAB_OWN_WAKE="off", **more).ready()    # the server's own job would beat in between
+    for k in keys: await l.sql(k, "CREATE TABLE IF NOT EXISTS _fires (id INTEGER PRIMARY KEY, wall INTEGER)")
+    return a
+
+
+def every_table(n=5):
+    """An awake actor sets its repeating job again: with the same period, with others, and with ones that are too short. When does the job come next?"""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        keys, bad = [f"k{i}" for i in range(n)], []
+        await beats_on(l, keys)
+        async def one(k):
+            def want(what, ok, *seen):
+                l.h.write("facts", key=k, what=what, ok=bool(ok), seen=[str(x) for x in seen])
+                if not ok: bad.append(f"T {k}: {what}: {seen}")
+            fresh = lambda r, ms: r[2] == "stored" and r[3][1] == ms and r[0] + ms <= r[3][0] + 1 and r[3][0] <= r[1] + ms + 1
+            first = await every(l, k, 60000); want("a new job counts from now", fresh(first, 60000), first)
+            await asyncio.sleep(3)
+            r = await every(l, k, 60000); want("the same period keeps the next time", r[3] == first[3], first, r)
+            r = await every(l, k, 20000); want("a shorter one counts from now", fresh(r, 20000), r)
+            await asyncio.sleep(3)
+            r = await every(l, k, 60000); want("a longer one counts from now", fresh(r, 60000), r)
+            await asyncio.sleep(3)
+            before = r[3]; r = await every(l, k, 60001); want("one millisecond is another period", fresh(r, 60001), before, r)
+            before = r[3]
+            for ms in (4999, 1, 0, -5000):
+                r = await every(l, k, ms); want(f"{ms} is refused and the job stays", r[2] == "refused" and r[3] == before, r)
+            r = await every(l, k, 5000); want("5000 is taken", fresh(r, 5000), r)
+            due = r[3][0]
+            await asyncio.sleep(7)
+            again = await every(l, k, 5000); want("after a beat: old time and one period, also when it is set again", again[3] == [due + 5000, 5000], due, again)
+            await asyncio.sleep(max(0, due + 10000 - time.time() * 1000) / 1000 + 1)
+            fired = [x[0] / 1e6 for x in await l.sql(k, "SELECT wall FROM _fires ORDER BY id")]
+            want("it beats at these times", len(fired) >= 3 and all(0 <= t - (due + 5000 * i) < 1500 for i, t in enumerate(fired[:3])), [round(t - due) for t in fired])
+        await asyncio.gather(*(one(k) for k in keys))
+        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+    return go
+
+
+def every_burst(n=10):
+    """Two settings right after each other, the second sent before the first is answered. How often does the last one count? Rivet promises no order: seen 19 of 20. A fact, so it always passes."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        keys = [f"k{i}" for i in range(2 * n)]
+        await beats_on(l, keys)
+        got = await asyncio.gather(*(every(l, k, *((60000, 20000) if i % 2 else (20000, 60000))) for i, k in enumerate(keys)))
+        last = sum(r[3][1] == (20000 if i % 2 else 60000) for i, r in enumerate(got))
+        l.h.write("facts", actors=len(keys), the_last_one_counts=last)
+        l.h.write("numbered", accepted=len(keys), stranded=0, bad=[])
+    return go
+
+
+def every_often(ms, beats, n=3):
+    """The job is set again every 2 s for 32 s, with the periods `ms` in turn. How often does it beat?"""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        keys = [f"k{i}" for i in range(n)]
+        await beats_on(l, keys)
+        async def one(k):
+            start = time.time()
+            for i in range(16):
+                await every(l, k, ms[i % len(ms)]); await asyncio.sleep(max(0, start + 2 * (i + 1) - time.time()))
+            return (await l.sql(k, "SELECT COUNT(*) FROM _fires"))[0][0]
+        got = await asyncio.gather(*(one(k) for k in keys))
+        l.h.write("facts", periods=ms, beats=got)
+        l.h.write("numbered", accepted=n, stranded=0, bad=[] if set(got) == {beats} else [f"T beats {got}, expected {beats}"])
+    return go
+
+
+def every_killed(ms, due, gap=0, n=8, limit=80):
+    """The job is set to the periods `ms`, `gap` seconds apart; 2 s after the last the server is killed, another one is there, and nobody asks. The engine has to start
+    the actors `due` seconds after the first setting: it knows only the alarm that Rivet's library sent."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        keys = [f"k{i}" for i in range(n)]
+        a = await beats_on(l, keys)
+        at = time.time()
+        for i, x in enumerate(ms):
+            if i: await asyncio.sleep(max(0, at + gap * i - time.time()))
+            rows = await asyncio.gather(*(every(l, k, x) for k in keys))
+        await asyncio.sleep(2)
+        a.fault("stop")
+        await Server(l, "A2", LAB_OWN_WAKE="off").ready()
+        up = lambda: {x["key"]: x["wall_ns"] / 1e9 - at for x in l.h.lines() if x["event"] == "starting" and x["server"] == "A2"}
+        while len(up()) < n and time.time() < at + limit: await asyncio.sleep(0.2)
+        got = sorted(round(t, 1) for t in up().values())
+        l.h.write("facts", periods=ms, due_s=due, row_due_s=sorted(round(r[3][0] / 1000 - at, 1) for r in rows), started_s=got)
+        l.h.write("numbered", accepted=n, stranded=n - len(got), bad=[] if len(got) == n and all(due - 0.5 <= t <= due + 6 for t in got) else [f"T started after {got} s, due {due}"])
+    return go
+
+
 # ---- the server's own repeating job, there while any saved call exists (lab/wake-up.md); `own` in the settings, `guard` in the names
 def overlap(how, hold=None, seed=1, n=24, watch=32, around=(-0.02, 0.05)):
     """Two orders on each actor. The job removes itself at the first beat after the first order has ended, and the second order arrives
@@ -1313,6 +1414,75 @@ def frames_other(n=4):
     return go
 
 
+OLD = os.environ.get("LAB_OLD", "")    # a server from before the frames were bound to their request (5e8fd5b), and beside it a.elf, a build of that time
+
+
+async def ended_damaged(l, keys, server):
+    """Each call has ended once as `wall.damaged`, `frame`; nothing of it is left, nothing was saved for it by `server`, and its last step was never done."""
+    bad = []
+    for k in keys:
+        why = await l.sql(k, "SELECT code, message FROM _frozen_failed")
+        left, done = (await l.sql(k, "SELECT (SELECT COUNT(*) FROM _frozen), (SELECT COUNT(*) FROM finished)"))[0]
+        if why != [["wall.damaged", "frame"]] or left or done: bad.append(f"T {k}: recorded {why}, {left} saved, {done} finished")
+    x = [x for x in l.h.lines() if x.get("server") == server]
+    sent = [e["event"] for e in x if e["event"] in ("saving", "broadcast") and any(f"-{k}\"" in e["key"] for k in keys)]
+    if sent: bad.append(f"T {server} went on: {sent}")
+    ends = sum(e["event"] == "ended" for e in x)
+    l.h.write("facts", damaged=len(keys) - len(bad), of=len(keys), ends_on_it=ends, sent=len(sent))
+    if ends != len(keys): bad.append(f"T {ends} ends for {len(keys)} calls")
+    return bad
+
+
+def frames_before(frames="1", newer=True, n=4):
+    """Calls saved by the server and the image of before the commit. A new server with a new build gets that image from the store and has to continue the calls.
+    The old image fetches its answer without naming the request, so a frame has to end as damaged; saved as memory the call goes on. `newer`: False is the control, the old server."""
+    async def go(l):
+        dead = frames == "1" and newer
+        l.plan(end_s=20, expect=["a stop during a call"], guard_gone=False, reads=True)
+        more = dict(FROZEN_FRAMES=frames, FROZEN_WAKE_MS="5000", FROZEN_IMAGES=f"{l.folder}/{l.name}.images")
+        keys, new = [f"k{i}" for i in range(n)], f"{ROOT}/build/lab/{VARIANTS}/a.elf"
+        a = await Server(l, "A", image=OLD + "/a.elf", binary=OLD + "/server", **more).ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 4000)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
+        seen = kinds_of([r for k in keys for r in await l.sql(k, "SELECT hex(substr(computer, 5, 4)) FROM _frozen")])
+        l.h.write("kinds", seen=seen)
+        if [x[2:] for x in seen] != ["000100" if frames == "1" else "000000"]: raise RuntimeError(f"rows of the kinds {seen}")
+        a.fault("stop")
+        await Server(l, "B", image=new, RIVET_ENVOY_VERSION="2", **({} if newer else {"binary": OLD + "/server"}), **more).ready()
+        await asyncio.sleep(35)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        if dead:
+            bad = await ended_damaged(l, keys, "B")
+            await asyncio.gather(*(l.order(k, f"o-{k}-2", 500) for k in keys))    # the actor is not harmed
+            fine = sum(x["event"] == "heard" and x["ok"] and x["call"].endswith("-2") for x in l.h.lines())
+            if fine != n: bad.append(f"T only {fine} of {n} new calls were answered")
+            l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+        else: await l.collect(keys)
+    return go
+
+
+def frames_old_way(n=4):
+    """A program that is linked today and fetches its answer without saying to which request. Its call ends as damaged, its caller hears that, the server goes on."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        more, keys = dict(FROZEN_FRAMES="1", FROZEN_WAKE_MS="5000"), [f"k{i}" for i in range(n)]
+        a = await Server(l, "A", image=f"{ROOT}/build/lab/{VARIANTS}/oldway.elf", **more).ready()
+        await asyncio.gather(*(l.order(k, f"o-{k}", 500) for k in keys))
+        await asyncio.sleep(1)
+        bad, x = [], l.h.lines()
+        told = [str(e["value"]) for e in x if e["event"] == "heard" and not e["ok"] and "damaged" in str(e["value"])]
+        if len(told) != n: bad.append(f"T {len(told)} of {n} callers heard it: {[str(e['value'])[:90] for e in x if e['event'] == 'heard']}")
+        for k in keys:
+            why = await l.sql(k, "SELECT code, message FROM _frozen_failed")
+            left, done = (await l.sql(k, "SELECT (SELECT COUNT(*) FROM _frozen), (SELECT COUNT(*) FROM finished)"))[0]
+            if why != [["wall.damaged", "frame"]] or left or done: bad.append(f"T {k}: recorded {why}, {left} saved, {done} finished")
+        l.h.write("facts", heard=told[:1], server_lives=a.p.poll() is None)
+        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+    return go
+
+
 def big():
     """How large may a value and a transaction be, and how long does it take to read one back? Measured, not judged. Cold: the actor slept and its
     server is new; colder: the engine is new as well (its memory is empty; the files may still be in the Mac's)."""
@@ -1713,7 +1883,9 @@ FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '').replace('_', 
         (None, "before_wait:3:kill", "waiting:1:kill", "waiting:3:kill", "before_commit:6:kill", "after_commit:6:kill", "before_end:3:kill", "drain")},
     **{f"frames-{p.replace('_', '-')}{i}": (FAST, frames(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 12), ("after_commit", 12), ("before_wait", 4), ("waiting", 4), ("before_end", 4), ("before_reply", 4)) for i in range(5 if p == "before_commit" else 1, most + 1)},    # before the fifth commit nothing is accepted yet
     "frames-memory": (FAST, frames(None, "0"), "pass"), "frames-other": (FAST, frames_other(), "pass"),
-    "frames-deploy": (FAST, deploy("stop", images=VARIANTS, FROZEN_FRAMES="1"), "pass"), "frames-alone": (FAST, deploy("stop", store=False, images=VARIANTS, FROZEN_FRAMES="1"), "A1")}
+    "frames-deploy": (FAST, deploy("stop", images=VARIANTS, FROZEN_FRAMES="1"), "pass"), "frames-alone": (FAST, deploy("stop", store=False, images=VARIANTS, FROZEN_FRAMES="1"), "A1"),
+    "frames-before": (FAST, frames_before(), "pass"), "frames-before-memory": (FAST, frames_before("0"), "pass"), "frames-before-control": (FAST, frames_before(newer=False), "pass"),
+    "frames-old-way": (FAST, frames_old_way(), "pass")}
 # Twelve kills for each row of the table.
 STEPS = {f"steps-{n}-{i}": (settings, steps(i, **more), "pass") for i in range(12) for n, settings, more in (
     ("default", {}, {}), ("7s", FAST, {}), ("low", LOW, {}), ("low-alone", LOW, dict(other=False)),
@@ -1737,7 +1909,12 @@ STORED = {**{f"server-stored{i}": (FAST, safe_first("server", i), "pass") for i 
 WRONG |= {**{f"back-{how}-{i}": (QUICK, back(how), "pass") for how, n in (("waiting", 5), ("stuck", 5), ("leaves", 3)) for i in range(n)}, **{f"late-clear-{i}": (FAST, late_clear(), "pass") for i in range(6)}}
 KEEPER |= {**{f"keeper-dies-{i}": (QUICK, keeper_dies(i), "pass") for i in range(3)}, **{f"kept-frames-{i}": (QUICK, kept(i, i % 2 * 2, image=f"{ROOT}/build/lab/{VARIANTS}/a.elf", FROZEN_FRAMES="1"), "pass") for i in range(10)}}
 ASKS |= {f"needed-{n}": (FAST, s, "pass") for n, s in {"deadline": asks(wait=6000, deadline=2000, needed=130), **{f"thanks{i}": asks("A", f"row_sent:{i}:kill", needed=100) for i in (15, 16, 17, 18, 19)}}.items()}
-ALL = SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+EVERY = {"every-table": (FAST, every_table(), "pass"), "every-burst": (FAST, every_burst(), "pass"),
+    "every-often-same": (FAST, every_often([10000], 3), "pass"), "every-often-other": (FAST, every_often([10000, 10001], 0), "pass"),    # the second is pushed away for ever
+    "every-killed-sooner": (FAST, every_killed([60000, 25000], 28, gap=3), "pass"), "every-killed-later": (FAST, every_killed([25000, 60000], 63, gap=3), "pass"),
+    "every-killed-same": (FAST, every_killed([30000, 30000], 30, gap=10), "pass"), "every-killed-once": (FAST, every_killed([60000], 60), "pass"),
+    "every-planted": (FAST, every_killed([60000, 60001], 60, gap=15), "T")}    # wrong on purpose: another period does not keep the next time
+ALL = EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):

@@ -410,6 +410,61 @@ One notice is enough for all 48; it was sent 160 to 180 ms after the server's en
 
 Planted damage in seven histories of sections 13 and 14: 112 of 112 noticed (16 each).
 
+## 15. The repeating job, set again
+
+`run.py 'every-*'`, server of commit 5e8fd5b with Rivet's library as it is, engine 3.1.4 with the 7 s threshold, one run. The lab sets a job of its own; the server's job is switched off.
+
+**In the job's table** (`every-table`, 5 actors, all the same):
+
+| Set again with | The next time |
+|---|---|
+| the same period, 3 s later | stays as it was, to the millisecond |
+| a shorter or a longer period, or one that differs by 1 ms | counts from now |
+| 4,999 ms, 1 ms, 0 or less | refused (`schedule.invalid_interval`), and the job stays as it was |
+| 5,000 ms | taken; it beats every 5 s |
+| the same period, after a beat | stays: the old time and one period |
+
+**At the engine.** The server is killed 2 s after the last setting, another one is there, nobody asks. 8 actors each, seconds after the first setting:
+
+| Set to | Due | Started on the other server |
+|---|---|---|
+| 60 s | 60 | 61.1 to 62.7 |
+| 60 s, and 3 s later 25 s | 28 | 29.2 to 30.6 |
+| 25 s, and 3 s later 60 s | 63 | 64.3 to 65.9. The earlier alarm is gone |
+| 30 s, and 10 s later 30 s again | 30 | 31.6 to 33.0 |
+
+Planted: a scenario that expects another period to keep the old time fails, as it should (due 75, started after 76.2 to 78.0).
+
+- **Set again every 2 s for 32 s:** with 10 s each time it beat 3 times in 3 of 3 actors; with 10,000 and 10,001 ms in turn **never**, 3 of 3. Each change starts the wait again.
+- **Two settings without waiting for the first answer: the last one does not always count.** In 1 of 20 actors Rivet answered the second first, and the period of the first stayed. So wait for each answer before the next request.
+- So the next beat can be moved to any time at least 5 s ahead, earlier or later, by setting the period to the time that is left. The new period has to be counted from the earliest row of all, because the old beat is gone. It repeats from then on, until it is set again.
+
+## 16. Frames that are bound to their request
+
+Server and images of commit cf6064b, engine 3.1.4, `FROZEN_FRAMES=1`, one run each. There the server gives a frame's stored answer only to the request that the frame names. `run.py 'frames-*' 'kept-frames-*'`, with `LAB_OLD` naming a server and an image of 5e8fd5b, from before that.
+
+| | Calls accepted | Ended once |
+|---|---|---|
+| killed at 43 points (the points of section 13); a second server goes on, nobody visits | 170 | 170, of these 143 on the second server |
+| builds A to B to C and back to B, killed at each change, frames open | 16 | 16 |
+| the same without the image store (control) | 16 | 8; the others are stranded, and A1 says so |
+| told to leave; met by another build; saved as memory; all waiting | 16 | 16 |
+| under the keeper, Rivet's default threshold | 10 | 10; stored state after 244 to 736 ms |
+
+**A frame row of an image from before the commit**, on a new server that gets the old image from the store:
+
+| Saved by the old server as | Continued by | |
+|---|---|---|
+| a frame | the new server | **4 of 4 end as `wall.damaged`, `frame`**, once each. Nothing was saved or sent for them, no row is left, and each actor answered a new call |
+| a frame | the old server (control) | 4 of 4 end as usual |
+| memory | the new server | 4 of 4 end as usual |
+
+So a call that is a frame does not survive this change of server, and its caller gets no result. Before such a deploy the frames have to be finished on the old server. `FROZEN_FRAMES` is off by default, and calls saved as memory are not touched. A call with a number was not tried here; its recorded outcome would be the failure (read).
+
+**A program that asks for its answer the old way:** with `wall_late_answer` it does not link (`undefined symbol`). With the bare `hvc #5` and no request named it runs until its first wait; 4 of 4 calls ended as `wall.damaged`, their callers heard that, nothing was done after the wait, and the server went on.
+
+Planted damage in six of these histories: 96 of 96 noticed. Not run: frames under a pause or a network split.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

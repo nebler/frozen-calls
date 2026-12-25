@@ -39,6 +39,18 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 
 [demo/still-here/](demo/still-here/) turns a picture into 3,072 dots. Each dot is one Blood call that waits in the middle of its function, with its brightness and its place only in local variables; the calls run as 48 actors on Rivet's engine. The actor server is killed with SIGKILL and a fresh one started. In three runs all 3,072 saved calls came back each time and 3,071 dots matched the picture; the one dot that was clicked had been marked to divide by zero, and only that call crashed. With the saved calls deleted before the kill, none came back and the picture stayed noise. Every original caller got an error after the kill. Measured on 2026-12-25 with a generated test picture on one Mac (Rivet 3.1.4, Blood 0.0.19); the page was not yet checked in a browser.
 
+[demo/one-line/](demo/one-line/) is one Blood function that draws one unbroken line of 3,072 points through a picture, with its position only in local variables. It starts on one server process; that process is killed somewhere in the line, and a second server continues the same call from the same point in another colour. In 20 runs, ten in each direction, with the kill between point 67 and point 2,587, the finished line matched an uninterrupted control point for point, and the saved call was loaded once each time. With the saved call deleted at point 947 the line stayed at 947 points. Both servers ran on one Mac against one engine (Rivet 3.1.4, Blood 0.0.19).
+
+## A smaller saved call (experimental, off by default)
+
+With `FROZEN_FRAMES=1` a call can be saved as the function's own live values in place of the memory it changed: a few hundred bytes against 5 to 7 KB, and such a row can continue on a machine with another kind of wall. It needs a Blood compiler that splits a function at a wait, which no released Blood does; the split programs used in the tests were made with a privately changed compiler that is not in this repository, through an adapter written for each method. So today this is a part of the server and its tests, not something you can use for your own actor. [docs/frames.md](docs/frames.md) describes it.
+
+What ran: on Rivet's engine, kills at 43 points with a second server taking over, 170 calls accepted and 170 ended once; four builds in a row with frames open, 16 of 16. On Linux behind the process wall, 15,750 stop stories in each save kind and 22,360 with a key, 0 wrong. The server gives a frame's stored answer only to the request that the frame names; anything else ends the call as `wall.damaged`.
+
+Two things to know before switching it on. A change to how frames are checked or laid out ends every open frame call of an older image (the caller gets a failure, never a wrong result), so let such calls finish on the old server first; calls saved as memory are not affected. And with `FROZEN_KEY`, saved places of numbered calls are sealed too: one saved before the key was set waits until `FROZEN_UNSEALED=1` allows it.
+
+Two more settings came with it, both off by default: `FROZEN_ALARM_STORED=1` waits until the engine has an actor's alarm before the first save (it needs a patch to Rivet's library, `lab/patches/rivet-alarm-stored.patch`; with it no kill at 43 points left a saved call without an alarm), and `FROZEN_EFFECTS=1` gives every broadcast a number that a repeat carries again.
+
 ## Limits
 
 - After a crash, or when its server is told to stop, the caller gets an error, even though the call finishes later. There is no way to fetch the answer yet.

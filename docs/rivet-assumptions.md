@@ -25,10 +25,10 @@ After every change of version: `lab/all.sh`, then the scenarios named in the sec
 | # | Rivet's behaviour | What rests on it | How we know | If it changes |
 |---|---|---|---|---|
 | 8 | It does **not** start the actors of a dead server by itself; a request or a due alarm does | The reason for our repeating job | Ran: §1, 0 of 4 without a job, 4 of 4 with one. Read: `machine`, `handle_stopped` | If it did start them, our job would only be superfluous |
-| 9 | `rk_cron_every` with the same name replaces the job (upsert). The same period keeps the next time; another period counts from now | P1; one job per actor | Ran: §6, one job after two requests (4 of 4). Read: `core/schedule.rs`, `cron_every`. The two rules for the next time are only read | Jobs pile up, or setting the job at every start pushes it away for ever |
+| 9 | `rk_cron_every` with the same name replaces the job (upsert). The same period keeps the next time; another period counts from now | P1; one job per actor | Ran: §6, one job after two requests (4 of 4); §15, the next time in 5 of 5 actors, and what the engine does after a kill in 32 of 32. Read: `core/schedule.rs`, `cron_every` | Jobs pile up, or setting the job at every start pushes it away for ever |
 | 10 | A repeating job writes its next time before its action runs | P1 after a second kill | Ran: §6, 16 of 16; `beat-unanswered` in [wake-up.md](../lab/wake-up.md). Read: `core/schedule.rs`, `take_due_schedule_dispatches` | A kill at the beat strands the call |
 | 11 | A **one-time** job is deleted before its action runs | Why scheduled calls are rows of ours and never one-time jobs | Ran: §6, killed at the handover 0 of 16 ran. Read: the same function | If it were kept until done, one-time jobs would become usable |
-| 12 | The shortest period is 5 s | How late a scheduled call can be | Read: `core/schedule.rs`, `MIN_INTERVAL_MS`. We never ask for less | A longer minimum makes our setting fail with an error |
+| 12 | The shortest period is 5 s | How late a scheduled call can be | Ran: §15, 4,999 ms refused and 5,000 ms taken, 5 of 5. Read: `core/schedule.rs`, `MIN_INTERVAL_MS` | A longer minimum makes our setting fail with an error |
 | 13 | A confirmed job is **not yet** an alarm in the engine | The known gap: a kill in between strands the call unless the watcher or patch 14 is used | Ran: §0, 8 of 8 stranded. Read: `core/schedule.rs`, `wait_for_pending_alarm_pushes` | |
 | 14 | *Our patch*, `lab/patches/rivet-alarm-stored.patch`: a wait until the engine has acknowledged the alarm. It rests on the library's list of unacknowledged events | P1 with `FROZEN_ALARM_STORED=1` | Ran: §13, 43 of 43 points. Read: `client/events.rs`, `handle_ack_events` | Not part of Rivet. A new version may need a new patch; without it the setting cannot be used |
 | 15 | An actor's messages to the engine are applied in order, and are sent again after a reconnection until acknowledged | The watcher's proof that it is safe (alarm, then sleep) | Ran: §10, 0 of 31 false proofs; wake-up.md, `stored-order`, 42 of 42. Read: `gate/connection.rs`, `ActorHandle`; `client/events.rs`, `resend_unacknowledged_events` | The watcher calls itself ready too early, and a call can strand |
@@ -53,6 +53,10 @@ After every change of version: `lab/all.sh`, then the scenarios named in the sec
 | 24 | If the server dies with a request, the caller hears "unknown" (`request_outcome_unknown`, `ups.consumer_closed`) and not "failed" | P7 | Ran: §0, §2, §13. Our client treats every error without an answer as unknown | Callers without a number believe that nothing happened |
 | 25 | A broadcast is an attempt. It is not kept for a client that is away, and nobody learns whether it arrived | Why events carry a number, and why a client reads the state when it comes back | Ran: §13, of 9 events that were sent twice the client saw 4 never. Read: `core/context.rs`, `broadcast` returns nothing | |
 | 26 | The gateway starts a sleeping actor and hands it the request. It keeps no order between requests | The watcher's visits, and requests between actors (P10) | Ran: §0, `route`; §11, 72 kill points | Sleeping calls are not visited |
+
+## What we must not rest on
+
+- **The order of two requests to the library.** Sent without waiting for the first answer, the second can be carried out first: §15, 1 of 20 settings of a job. Read: `rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs`, `rk_cron_every` hands each request to a task of its own.
 
 ## Not known
 

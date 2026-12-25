@@ -9,7 +9,8 @@
 | `dispatch.c` | Rivet's events, the computers' requests, and carrying out what `step.c` decides |
 | `step.c` | what a call does next after each answer or failure of the storage. No clock, input or output |
 | `store.c` | the SQL: saving a call, reading it back, recording how it ended |
-| `row.c` | a saved call as bytes, and the checks when it is read |
+| `effect.c` | the number of a request that leaves the actor, and sending it (`docs/effects.md`) |
+| `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
 | `queue.c` | who runs next. Knows no clock |
@@ -29,6 +30,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
 | `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
 | `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
+| `FROZEN_ALARM_STORED` | 0 | 1: no new call starts before the engine has said that it has the alarm of the repeating job. Without it a server that dies right after an actor's first save can leave the call stranded (`lab/wake-up.md`, "The gap that is left"). Needs Rivet's library with `lab/patches/rivet-alarm-stored.patch` |
 | `FROZEN_WAKE_MS` | 15000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
 | `FROZEN_SLEEP_REMOVES_JOB` | 0 | 1: an actor that goes to sleep with nothing saved removes its wake-up job, so it is not started once more for nothing. Off, because Rivet confirms a new job before its engine has the alarm: a server that dies in between strands the call, and each removal opens that gap once more (`lab/wake-up.md`) |
 | `FROZEN_WATCHER` | 0 | 1: an actor accepts a call with a number only when the watcher of its pool knows it, so that no saved call is left lying ([calls/README.md](../calls/README.md)). Needs `FROZEN_KEY` and libcurl; otherwise it stays off and the server says why |
@@ -38,6 +40,10 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_IMAGES` | none | the folder with the program images of all builds. Every server that can get an actor has to see the same one. Without it a saved call waits for a server of its own build |
+| `FROZEN_EFFECTS` | 0 | 1: an event that a call sends has a number of its own and is saved before it is sent, so an attempt that is repeated after a crash can be recognised (`docs/effects.md`). One more commit for each event, and one more argument at its end. Rows with such a request are continued with either value |
+| `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. Calls with a number of their caller are always saved as memory |
+| `FROZEN_KEY` | none | the secret of this namespace, 64 hex digits, or up to four of them with commas between: every saved call gets a seal that only somebody with the secret can make (`docs/seal.md`). The first one seals, all are accepted. Without it a row has only a sum against accidents, and the server says so when it starts |
+| `FROZEN_UNSEALED` | 0 | 1, together with a key: saved calls without a seal are still continued. Only while a key is introduced |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
@@ -61,9 +67,9 @@ Not there yet: nothing deletes an image, neither from the folder nor from memory
 
 ## In the actor's database
 
-`_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`format`, `other_namespace`, `other_actor`, `other_build`) stays as it is. A damaged one ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. The last 8 bytes are a sum over the rest, against mistakes and failing disks. It does not stop an actor from forging its own rows, so everything else is checked too. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
+`_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`format`, `other_namespace`, `other_actor`, `other_build`, `other_layout`, `other_key`, `no_seal`) stays as it is. A damaged one ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. The last 8 bytes are a sum over the rest, against mistakes and failing disks. With `FROZEN_KEY` there are 40 bytes of a seal instead, also against somebody who can write to the database. Everything else is checked too. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
 
-Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls, or before the first call with a number is accepted. When the job fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build or format keeps the job; a row of another actor does not. So an actor that was used is started once more, to remove its job, unless `FROZEN_SLEEP_REMOVES_JOB` is 1. A job that cannot be removed, for example because the actor is already closing, fires once more and is removed then.
+Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls, or before the first call with a number is accepted. When the job fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner. A row of another build, format, frame layout or key keeps the job; a row of another actor does not. So an actor that was used is started once more, to remove its job, unless `FROZEN_SLEEP_REMOVES_JOB` is 1. A job that cannot be removed, for example because the actor is already closing, fires once more and is removed then.
 
 ## Stopping a server
 

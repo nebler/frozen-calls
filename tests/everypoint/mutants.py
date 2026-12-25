@@ -12,8 +12,37 @@ KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/
 F, R = "tests/everypoint/faults.py", "tests/everypoint/run.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
+    ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
+    ("frames are taken unasked", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (m->len <= WALL_FRAME) {", [F, "split call is saved"]),
+    ("a frame is not in its row", "runner/store.c", "                    k->c.frame,\n                    k->c.nframe,", "                    0, 0,", [F, "split call is saved"]),
+    ("a saved frame is not read", "runner/store.c", "    if (r.frame) {", "    if (0) {", [F, "split call is saved"]),
+    ("a frame goes on in the new image", "runner/store.c", "    k->c.image = r.image;\n", "", [F, "frame of another"]),
+    ("a frame goes on with its last request as the answer", "runner/wall.c", "            memcpy(m->box, c->late, c->nlate);\n", "", [F, "split call is saved"]),
+    ("an interrupted call forgets its answer", "runner/wall.c", "        c->len = BOXALL;\n        out(c);", "        c->len = BOXALL;\n        forget_frame(c);\n        out(c);", [F, "interrupted anywhere"]),
+    ("frames are offered for ever", "runner/wall.c", "if (e == 4 && !c->offered && m->len) {", "if (e == 4 && m->len) {", [F, "hold the server"]),
+    ("an answer that is not there is given for ever", "runner/wall.c", "} else if (e == 5 && c->late) {", "} else if (e == 5) {", [F, "hold the server"]),
+    ("a refused frame is a crash", "runner/dispatch.c", "else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)", "else if (0)", [F, "changed frame"]),
+    ("the length of a frame is not checked", "runner/row.c", "if (n > (size - HEAD - 8) / (frame ? 1 : CHANGE)", "if (!frame && n > (size - HEAD - 8) / CHANGE", [F, "changed frame"]),
+    ("any unknown kind is a frame", "runner/row.c", "        format &= ~FRAME;", "        format &= 0xffffffffffff;", [F, "changed frame"]),
+    ("a frame stays for the next stop", "runner/wall.c", "            forget_frame(c);\n            c->late = copy(in, n);", "            c->late = copy(in, n);", [F, "only while it waits"]),
+    ("a frame's row says memory", "runner/row.c", "(r->frame ? FRAME : 0)", "0", [F, "only while it waits"]),
+    ("another program's frame ends the call", "runner/dispatch.c", "if (k->c.why == WHY_OTHER_FRAME &&", "if (0 &&", [F, "changed frame"]),
+    ("another program's frame loses its wake-up", "runner/dispatch.c", "                leaves(k->a, k->id, 0);\n                tell_error(", "                tell_error(", [F, "changed frame"]),
+    ("a frame goes out before its request is checked", "runner/kernel.c", "    record = p, record_n = n, record_op = 0;\n", "    memcpy((char *)mail.box, p, n);\n    mail.len = n;\n    __asm__ volatile(\"hvc #4\" ::: \"memory\");\n", [F, "takes its frame along"]),
+    ("a frame stays behind when its request is refused", "runner/kernel.c", "        record = 0, record_n = 0;\n        *(volatile", "        *(volatile", [F, "takes its frame along"]),
+    ("a seal is not checked", "runner/row.c", "if (v != SEAL_GOOD)", "if (v == SEAL_OTHER_KEY)", [F, "changed row with a seal"]),
+    ("a seal is not checked, every byte", "runner/row.c", "if (v != SEAL_GOOD)", "if (v == SEAL_OTHER_KEY)", [F, "as its page says"]),
+    ("a missing key ends the call", "runner/row.c", "v == SEAL_OTHER_KEY ? \"other_key\" : \"seal\"", "\"seal\"", [F, "key can be replaced"]),
+    ("rows without a seal are always taken", "runner/row.c", "row_keys.n && !row_unsealed", "0", [F, "changed row with a seal"]),
+    ("a row without a seal ends the call", "runner/row.c", "!strcmp(why, \"no_seal\") || ", "", [F, "key can be replaced"]),
+    ("the seal is checked before the namespace", "runner/row.c", "        if (memcmp(p + 8, r->owner.space, 16)) // before the seal: the key belongs to a namespace\n            return \"other_namespace\";\n", "", [F, "changed row with a seal"]),
+    ("the seal leaves out the last byte", "runner/row.c", "&(struct piece){start, o - start}", "&(struct piece){start, o - start - 1}", [F, "as its page says"]),
+    ("a row is sealed with the last key", "runner/seal.c", "memcpy(out, k->key[0].id, SEAL_ID);\n    make(k->key[0].secret", "memcpy(out, k->key[k->n - 1].id, SEAL_ID);\n    make(k->key[k->n - 1].secret", [F, "key can be replaced"]),
+    ("a call with another key has no wake-up", "runner/store.c", "!strcmp(why, \"other_key\") || !strcmp(why, \"no_seal\")", "0", [F, "key can be replaced"]),
+    ("a server starts with half a key", "runner/settings.c", "    if (bad) {", "    if (0) {", [F, "cannot be used"]),
+    ("a missing key is not mentioned", "runner/server.c", "if (!row_keys.n)", "if (0)", [F, "cannot be used"]),
     ("an old call runs in the new image", "runner/store.c", "    k->c.image = r.image;\n", "", [F, "own image"]),
-    ("an old call is saved as one of the new image", "runner/store.c", "                    k->c.image};", "                    0};", [F, "own image"]),
+    ("an old call is saved as one of the new image", "runner/store.c", "                    k->c.image,\n", "                    0,\n", [F, "own image"]),
     ("the machine keeps the image it has", "runner/wall.c", "    if (im == here)\n        return;\n    if (here) {", "    if (im == here || nall && here)\n        return;\n    if (here) {", [F, "own image"]),
     ("another image's data stays in place", "runner/wall.c", "    W = (u *)(im->ram + im->ro);\n    base = im->base;", "    W = (u *)(im->ram + im->ro);\n    if (!base) base = im->base;", [F, "take turns"]),
     ("changes are checked by the size of the new image", "runner/row.c", "wall_fits(image, change,", "wall_fits(0, change,", [F, "rollback"]),
@@ -24,19 +53,19 @@ MUTANTS = [
     ("a server without a store starts", "runner/images.c", "    return !done;", "    return 0;", [F, "missing or damaged"]),
     ("a damaged image is kept", "runner/images.c", "    int good = there && !judge(there, n);", "    int good = there != 0;", [F, "missing or damaged"]),
     ("start gives up when its turn ends", "runner/server.c", "while (d.state == W_PREEMPTED);", "while (0);", [F, "busy machine"]),
-    ("no range check", "runner/row.c", "if (!wall_fits(image, change, (uint32_t)n))", "if (0)", [F, "every damaged"]),
-    ("no range check, whole server", "runner/row.c", "if (!wall_fits(image, change, (uint32_t)n))", "if (0)", [F, "harms"]),
+    ("no range check", "runner/row.c", "if (!frame && !wall_fits(image, change, (uint32_t)n))", "if (0)", [F, "every damaged"]),
+    ("no range check, whole server", "runner/row.c", "if (!frame && !wall_fits(image, change, (uint32_t)n))", "if (0)", [F, "harms"]),
     ("range one too far", "runner/wall.c", "u next = BOXALL / 8, end", "u next = BOXALL / 8 - 1, end", [F, "every damaged"]),
     ("too much input is cut off", "runner/wall.c", "    if (c->state != W_PREEMPTED && n > BOXCAP) {", "    if (n > BOXCAP)\n        n = 0;\n    if (0) {", [F, "does not check"]),
     ("registers accepted", "runner/wall.c", "c.i >= end)", "c.i >= end + 100)", [F, "every damaged"]),
     ("order not checked", "runner/wall.c", "        next = (u)c.i + 1;\n", "", [F, "every damaged"]),
     ("a copy continues the calls", "runner/row.c", "if (memcmp(p + 24, r->owner.actor, 16))", "if (0)", [F, "belong to"]),
-    ("a copied namespace continues the calls", "runner/row.c", "if (memcmp(p + 8, r->owner.space, 16))", "if (0)", [F, "belong to"]),
+    ("a copied namespace continues the calls", "runner/row.c", "    // Whose it is comes first: \"not yours\" matters more than \"you cannot run it\".\n    if (memcmp(p + 8, r->owner.space, 16))", "    if (0)", [F, "belong to"]),
     ("a row stands in for another", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 56) != r->due)", [F, "belong to"]),
     ("a changed time goes unnoticed", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 48) != r->id)", [F, "belong to"]),
     ("a nameless actor starts", "runner/dispatch.c", "if (owner_ask(rt, a->h, &a->owner))", "if (owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
     ("no wake-up at the start", "runner/dispatch.c", "submit(newcall(a, c->reply), AT_WAKE_UP);", "submit(newcall(a, c->reply), AT_LOAD), a->wake_up = THERE;", [F, "wake up"]),
-    ("the wake-up is not put back", "runner/dispatch.c", "durable && a->wake_up != THERE", "0", [F, "wake up"]),
+    ("the wake-up is not put back", "runner/dispatch.c", "durable && !can_wake(a)", "0", [F, "wake up"]),
     ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
     ("the wake-up forgets other builds", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->calls ||", [F, "wake up"]),
     ("nobody hears that the actor sleeps", "runner/server.c", " | RK_CALLBACK_ON_SLEEP", "", [F, "wake up"]),
@@ -47,7 +76,7 @@ MUTANTS = [
     ("a damaged row is left lying", "runner/dispatch.c", "if (why && row_stays(why))", "if (why)", [F, "belong to"]),
     ("a copy's rows are recorded as damaged", "runner/dispatch.c", "if (why && row_stays(why))", "if (0)", [F, "belong to"]),
     ("left-over bytes accepted", "runner/row.c", "if (len != size - at - 8)", "if (len > size - at - 8)", [F, "every damaged"]),
-    ("count not checked", "runner/row.c", "if (n > (size - HEAD - 8) / CHANGE)", "if (0)", [F, "every damaged"]),
+    ("count not checked", "runner/row.c", "if (n > (size - HEAD - 8) / (frame ? 1 : CHANGE) || frame && n > WALL_FRAME)", "if (0)", [F, "every damaged"]),
     ("large input is empty", "runner/dispatch.c", "if (in.n > WALL_BOX)", "if (in.n > WALL_BOX) in.n = 0; if (0)", [F, "input at"]),
     ("large answer of the database is empty", "runner/answer.c", "if (ans.n > WALL_BOX)\n", "if (ans.n > WALL_BOX) ans.n = 0, num(&ans, 0); if (0)\n", [F, "database answer"]),
     ("large request is dropped", "runner/kernel.c", "*(volatile u *)mail.box = 1;", "return 0;", [F, "request at"]),
@@ -83,6 +112,22 @@ MUTANTS = [
     ("only the first page is read", "runner/dispatch.c", "    return q->row_count < set.page;", "    return 1;", [F, "pages"]),
     ("no limit on calls", "runner/dispatch.c", "if (a->calls > set.actor_calls)", "if (0)", [F, "limits have"]),
     ("no limit on memory", "runner/dispatch.c", "if (a->bytes > (long)set.actor_bytes)", "if (0)", [F, "limits have"]),
+    ("a request leaves before it is saved", "runner/dispatch.c", "                submit(k, AT_SAVE_SEND);\n                return WAITING;", "                effect_send(k);\n                return ANSWERED;", [F, "one number"]),
+    ("a resumed call counts again", "runner/dispatch.c", "    k->sending = 1;\n", "    k->sending = 1;\n    k->effects++;\n", [F, "one number"]),
+    ("the count is not read back", "runner/store.c", "    k->effects = r.effects;\n", "", [F, "one number"]),
+    ("a number of the wrong call", "runner/effect.c", "    sha256_add(&s, &call, 8);", "    call++, sha256_add(&s, &call, 8);", [F, "one number"]),
+    ("the request on the row is not sent", "runner/store.c", "    k->sending = r.answered == 2;", "    k->sending = 0;", [F, "one number"]),
+    ("the largest event does not fit in a row", "runner/row.c", "len > WALL_BOX + SPARE", "len > WALL_BOX", [F, "one number"]),
+    ("any request is sent from a row", "runner/row.c", " || get(p + at + 8) != BROADCAST", "", [F, "row with a request"]),
+    ("a request without a count", "runner/row.c", " || counted && !effects", "", [F, "row with a request"]),
+    ("an unnumbered event", "runner/dispatch.c", "            deny(S(\"wall\"), S(\"bad_event\"), S(\"the arguments of an event have to be a CBOR array of a known length\"));\n            return ANSWERED;", "", [F, "row with a request"]),
+    ("a saved answer goes to any request", "runner/wall.c", "e == 5 && m->len != c->bound", "0", [F, "belongs to one"]),
+    ("a call may go on without its answer", "runner/wall.c", " || e == 2 || e == 3 && !m->trap)", ")", [F, "belongs to one"]),
+    ("a frame waits past another request", "runner/kernel.c", "op != record_op && op >= 21 && op <= 23)", "op != record_op)", [F, "belongs to one"]),
+    ("a clock takes the frame along", "runner/kernel.c", "op != record_op && op >= 21 && op <= 23)", "0)", [F, "stop for a frame"]),
+    ("a statement is sent again", "runner/kernel.c", "        __asm__ volatile(\"hvc #5\" ::: \"memory\");\n        return mail.len;", "", [F, "stop for a frame"]),
+    ("calls start before the alarm is stored", "runner/dispatch.c", "(a->alarm_stored || !set.alarm_stored)", "1", [F, "has the alarm"]),
+    ("an old alarm counts for a new job", "runner/dispatch.c", "a->wake_up = THERE, a->alarm_stored = 0;", "a->wake_up = THERE;", [F, "has the alarm"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
 ]
 
@@ -90,7 +135,9 @@ MUTANTS = [
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "calls", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("runner", "calls", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("frames", "order7"):
+            if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False
@@ -99,6 +146,7 @@ def one(m):
         b = subprocess.run([t + "/tests/everypoint/build.sh"], env=env, capture_output=True, text=True)
         if b.returncode: print(f"BAD {name}: does not build\n{b.stderr[-500:]}"); return False
         p = subprocess.run([sys.executable, f"{t}/{how[0]}", *how[1:]], env=env, capture_output=True, text=True)
+        if "\n0 of 0 passed" in "\n" + p.stdout: print(f"--  {name}: skipped: no frame program"); return None
         why = [l.strip() for l in p.stdout.splitlines() if l.startswith("      ") or l.startswith("FAILED")]
         print(f"{'ok  noticed' if p.returncode else 'BAD NOT NOTICED'}: {name}" + (f" ({why[-1][:110]})" if why and p.returncode else ""), flush=True)
         return p.returncode != 0
@@ -107,4 +155,5 @@ def one(m):
 if __name__ == "__main__":
     todo = [m for m in MUTANTS if not sys.argv[1:] or any(w in m[0] for w in sys.argv[1:])]
     with ThreadPoolExecutor(int(os.environ.get("WORKERS", 3))) as pool: done = list(pool.map(one, todo))
-    print(f"{sum(done)} of {len(done)} mistakes noticed"); sys.exit(not all(done) or not done)
+    ran = [d for d in done if d is not None]
+    print(f"{sum(ran)} of {len(ran)} mistakes noticed" + f", {len(done) - len(ran)} skipped" * (len(ran) < len(done))); sys.exit(not all(ran) or not done)
