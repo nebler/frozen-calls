@@ -52,13 +52,17 @@ def judge(b):
         return "processor", None, None
     if flags or key:
         return "key", None, None
-    if (q > MAX_MESSAGE or a > MAX_MESSAGE or reserved
+    if (q > MAX_MESSAGE or a > MAX_MESSAGE
             or not BOX_WORDS <= d <= MAX_DATA_WORDS
             or size != CHANGES_AT + c + q + a + SEAL_SIZE):
         return "length", None, None
     if sha256(memoryview(b)[:-SEAL_SIZE]).digest() != b[-SEAL_SIZE:]:
         return "seal", None, None
-    if stage > 2 or (stage != 1 and a):
+    if reserved:            # rightly sealed: whoever wrote it knows more than this reader
+        return "format", None, None
+    if stage > 2:
+        return "other_stage", None, None
+    if stage != 1 and a:
         return "stage", None, None
 
     runs = []
