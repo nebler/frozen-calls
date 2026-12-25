@@ -326,8 +326,12 @@ def kinds(seed, rules):
         for name in sorted(set(w.servers) - w.only_frames):
             w.stop(name)
     w.at(15 * S, none_left)
-    w.at(30 * S + 1, w.add_server)
-    w.at(30 * S + 1, w.add_server)
+
+    def some_again():
+        while w.full_ones() < 2:
+            w.add_server()
+    w.at(30 * S + 1, some_again)
+    w.at(45 * S, some_again)  # without any such machine the memory calls would wait for ever, and rightly so
     return finish(w, 45 * S)
 
 

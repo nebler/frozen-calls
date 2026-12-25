@@ -900,6 +900,9 @@ class World:
         elif what == "heard":
             self.send(a, conn[1], "answered", conn[2], conn[3], call, *args)
 
+    def full_ones(self):
+        return sum(s.leaving is None and name not in self.only_frames for name, s in self.servers.items())
+
     def is_memory(self, call):
         return self.full is not None and int(digest("kind", call), 16) % 3 == 0
 
@@ -1024,7 +1027,7 @@ class World:
     def add_server(self):
         self.names += 1
         name = "s%d" % self.names
-        if self.full is not None and (self.now < self.no_full_until or len(set(self.servers) - self.only_frames) >= self.full):
+        if self.full is not None and (self.now < self.no_full_until or self.full_ones() >= self.full):
             self.only_frames.add(name)
         self.servers[name] = self.server_class(self, name, self.build)
         return name

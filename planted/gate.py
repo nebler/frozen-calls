@@ -64,6 +64,10 @@ def check(name, seeds):
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1] if text else "")
     code, text = run_copy(p["edits"], [p["scenario"], "--first", str(p.get("first", 1)), "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
+    seed = int(re.search(r"by seed (\d+)", text).group(1)) if found else 0
+    if seed > (8 if p["scenario"] == "releases" else 15):  # the gate has not shown that this story is green without the mistake
+        if run_copy([], [p["scenario"], "--first", str(seed), "--seeds", "1", "--jobs", "1"])[0] == 1:
+            found, text = False, "seed %d is red without the mistake too, so this proves nothing" % seed
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)
 
 

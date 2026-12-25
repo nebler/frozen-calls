@@ -461,13 +461,16 @@ class Judge:
         for where, rows in self.journal.items():
             open_calls = set()
             started = {x["life"]: x["server"] for rows_ in self.servers.values() for x in rows_ if x["event"] == "woke" and (x["namespace"], x["actor"]) == where}
-            for x in rows:
+            for i, x in enumerate(rows):
                 server = x.get("server") or started.get(x["life"])
                 if x["event"] == "woke":
                     self.v.checked["A21"] += 1
                     if server in cannot and open_calls:
                         self.bad("A21", sorted(open_calls)[0], "its actor was started on a machine that cannot continue it", x)
                 elif x["event"] == "accepted" and x["call"] in memory:
+                    after = rows[i + 1] if i + 1 < len(rows) else {}
+                    if (after.get("event"), after.get("call"), after.get("fault")) == ("ended", x["call"], "cancelled"):
+                        continue  # cancelled before anybody asked: the row is over from the start
                     open_calls.add(x["call"])
                     if server in cannot:
                         self.bad("A21", x["call"], "accepted on a machine that cannot continue it", x)
