@@ -606,7 +606,7 @@ class Server:
         if c.get("wait") is not None:  # the end of a wait is a wall time, computed once and saved
             c["due"] = wall + c.pop("wait")
         # Clocks of servers differ, so the elapsed time a call has seen is saved with it and never falls.
-        about = slot["calls"].setdefault(c["call"], {"build": self.build, "began": wall, "elapsed": 0, "taken": 0})
+        about = self.about(slot, c["call"])
         c["elapsed"] = about["elapsed"] = max(about["elapsed"], wall - about["began"])
         c["build"] = about["build"]
         if c.get("successor"):
@@ -656,6 +656,10 @@ class Server:
         slot["runs"][call, run] = self.w.now
         self.start_run(actor, slot, call, run, row)
 
+    def about(self, slot, call):
+        """What the server knows of a call beside the decisions. today.py runs a call before it has a row."""
+        return slot["calls"].setdefault(call, {"build": self.build, "began": self.wall(), "elapsed": 0, "taken": 0})
+
     def start_run(self, actor, slot, call, run, row):
         if self.actors.get(actor) is not slot or (call, run) not in slot["runs"]:
             return
@@ -664,7 +668,7 @@ class Server:
             if not self.image(build):  # the transaction gave this new call an image that is not here yet
                 slot["needs"][call, run] = build, row
                 return
-        ops, at = self.w.programs[call], row["step"] - slot["calls"][call]["taken"]
+        ops, at = self.w.programs[call], row["step"] - self.about(slot, call)["taken"]
         op = ops[min(at, len(ops) - 1)]  # a call that is over must not be here. If it is, it ends again, and the checker sees that
         self.after(op["compute"], self.computed, actor, slot, call, run, row, op)
 
@@ -672,8 +676,8 @@ class Server:
         if self.actors.get(actor) is not slot or (call, run) not in slot["runs"]:
             return
         self.stop_run(slot, (call, run))
-        image = slot["calls"][call]["build"]  # a takeover is a step of the call, but none of its program
-        local = digest(unpack(row["payload"], image) if row["payload"] else digest("start", call), row["step"] + 1 - slot["calls"][call]["taken"], row["reply"])
+        image, taken = self.about(slot, call)["build"], self.about(slot, call)["taken"]  # a takeover is a step of the call, but none of its program
+        local = digest(unpack(row["payload"], image) if row["payload"] else digest("start", call), row["step"] + 1 - taken, row["reply"])
         out = {"kind": op["kind"]}
         if op["kind"] != "ended":
             out["payload"] = pack(local, self.w.payloads(call, row["step"]), image)

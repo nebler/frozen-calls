@@ -6,7 +6,7 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "            self.insert(name, life, c[\"successor\"], row[\"input\"], None, c[\"wants\"], server, wall, restart_of=c[\"call\"])",
+    "            self.insert(name, life, c[\"successor\"], row[\"input\"], None, c[\"wants\"], server, wall, restart_of=c[\"call\"])[\"key\"] = c[\"key\"]",
     ""
    ],
    "new": [
