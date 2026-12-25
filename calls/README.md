@@ -5,7 +5,14 @@ A caller gives a call a number and may send it as often as it likes. The work is
 | File | What it is |
 |---|---|
 | `decide.c`, `decide.h` | The decisions, without input or output. The C counterpart of `sim/decisions.py` |
-| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface and the parts of `runner/`: `store.c` sends the statements, `row.c` writes and checks a place, `owner.c` says whose it is |
+| `watch.c`, `watch.h` | The rules of the watcher and of an actor that it watches, without input or output. The C counterpart of `sim/watcher.py` |
+| `watching.c`, `watching.h` | The watcher itself, as an actor inside the server |
+| `other.c`, `other.h` | A request to another actor as bytes: how it is saved, numbered, sent and answered |
+| `post.c`, `post.h` | The way to other actors: HTTP to the engine's gateway, with libcurl, which is loaded only when a setting needs it |
+| `letter.c`, `letter.h` | Sealed messages between servers and their replies, as [docs/seal.md](../docs/seal.md) describes them. The seal itself is `runner/seal.c` |
+| `cbor.c`, `cbor.h` | The little of CBOR that is needed |
+| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface and the parts of `runner/`: `store.c` sends the statements, `owner.c` says whose it is |
+| `place.c`, `place.h` | The saved form of a call: how it is written, checked, continued and run one turn ahead. Today the changed memory of its computer (`runner/row.c`). Nothing else in this folder looks into a place, so another form needs its branch here only |
 | `client.mjs` | The caller's side |
 | `pipe.c` | `decide.c` as a program that the simulator can ask |
 | `linux/` | what `runner/wall.c` takes from macOS, for `build.sh` on Linux |
@@ -29,8 +36,8 @@ Without `frozen_reply`, the answer comes as the action returned it, and an error
 | `gone` | `call.gone` | the call has ended and its answer is no longer kept |
 | `refused` | `call.refused` | this actor is a copy and inherited the number |
 | `not_found` | `call.not_found` | only when fetching: no such call here |
-| `too_large` | `call.too_large` | input over 65,472 bytes; nothing was run |
-| `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes |
+| `too_large` | `call.too_large` | input over 65,472 bytes, counted with its names; nothing was run. Rivet's own limit for a message stands at four times that (`runner/server.c`), so up to there the table answers. Beyond it Rivet refuses the message (`message.incoming_too_long`) before any actor sees it, and `client.mjs` tells its caller the same word |
+| `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes, or it begins with `ask:`, which is for requests between actors |
 | `running`, `unknown` | `call.running`, `call.unknown` | not known now; ask again |
 
 A call without a number works as before and has none of these promises.
@@ -51,9 +58,11 @@ A call without a number works as before and has none of these promises.
 | `due` | when a wait ends, or 0 |
 | `place` | the frozen computer and what it gets when it goes on, in the form of `runner/row.c`. Before the first save: the input. Empty once the call has ended |
 | `answer`, `fault_group`, `fault_code`, `fault_message` | the outcome |
-| `life`, `build` | who wrote the row; the program image that can continue it |
+| `life`, `build` | who wrote the row; the program image that continues it |
 | `accepted`, `saved`, `ended` | times of day |
 | `seal` | SHA-256 over all other columns: notices damage. An actor that writes to its own table can forge it, so the place is checked as well |
+
+`_askers(number, whom, call, again, pause)`: for each request from another actor, the asker's ID and its call, and when to ask it next. The row comes in the transaction of the accept and goes with the answer.
 
 ## Transitions
 
@@ -68,6 +77,10 @@ T: an action of `model/table`. H: an action of `model/handover`.
 | The last write | the write **and the outcome**, step + 2 | T: Step, twice in one commit |
 | The end without a write before it | the outcome, step + 1 | T: Step, or Trap for a failure |
 | A wait | the place and `due`, step + 1 | T: Step |
+| A question to another actor | the request, the place and the deadline, step + 1; only then it is sent | between |
+| Its answer, or the deadline | the place with the answer, step + 1; then thanks are sent | between |
+| Thanks arrive | state 3, the answer goes, the number stays; the row in `_askers` goes | between; T: Forget |
+| An answer for another actor is old | none for the answer; `_askers` notes when to ask again. The asker says thanks again if its call is over | between |
 | The reply | none; only after the commit was confirmed | T: Reply |
 | A commit whose result is unknown | everything of the actor leaves memory; a new life; the rows are read again | T: Step with fate Lost or Refused; H: Doubt, Raise |
 | An answer was kept for 7 days | state 3, the answer goes, the number stays | T: Forget |
@@ -83,13 +96,70 @@ Rivet does not start the actors of a lost server by itself. The runner's repeati
 
 If seven commits or starts in a row stay without a clear answer, the actor stops, because Rivet closes a database for good after some errors. Its open calls keep the job, so it starts again.
 
-**A confirmed job does not promise that the actor is woken.** Rivet confirms the job before its engine has the alarm. If the server dies in between, a saved call waits until somebody visits the actor (`tests/real/RESULTS.md`). Until there is a second safety net, a caller that needs the call to go on has to ask again with its number.
+**A confirmed job does not promise that the actor is woken.** Rivet confirms the job before its engine has the alarm. If the server dies in between, a saved call waits until somebody visits the actor (`tests/real/RESULTS.md`). The watcher closes this gap. While it is off, a caller that needs the call to go on has to ask again with its number.
 
 **Sleep.** The job stays when Rivet puts the actor to sleep. With `FROZEN_SLEEP_REMOVES_JOB=1` it goes then if nothing is saved; it still stays as long as a call is open, a commit is in doubt or the rows are not read yet.
+
+## The watcher
+
+`FROZEN_WATCHER=1` with a `FROZEN_KEY` switches it on. **It is off by default.** An earlier version closed the gap on Rivet's real engine, but its proof of the alarm below was wrong. This version ran against the stand-in and in the simulator only.
+
+One small actor for each pool, `_frozen_watcher`, lives inside the server. It keeps the name of every actor with open calls. The rules are those of `sim/watcher.py`, proved in `model/wake`; `watch.c` holds them for both sides.
+
+| | |
+|---|---|
+| **Before the first accept** | The actor sends `_store [its ID, 30000]`. It accepts nothing until its job is confirmed **and** the watcher has answered with a number. No answer: again after 2 s |
+| **When nothing is open** | `_remove [its ID, the number]`. If that is lost, the next visit repeats it |
+| **A visit** | The watcher sends `_visit [number]` to an actor it has not heard of for 30 s, then every 10 s. That it starts is most of it: a starting actor goes on with its saved calls. The visited actor alone says whether something is open |
+| **A new watcher** | Takes no actor (it answers 0) until the engine is known to have the alarm of its own job, see below. Whoever asked asks again after 1 to 2 s. The job is never removed |
+| **An actor that does not exist** | The engine answers 404. The row stays, because only its actor may say that nothing is open. It is visited after 20 s, then twice as long each time, at most an hour |
+
+- **It costs** about two extra commits, both of the watcher, for each call to an idle actor. An actor whose calls stay open for longer than 30 s is visited every 10 s.
+- **When the watcher is away**, actors that need it accept nothing: callers wait or hear "unknown", and nothing is lost.
+- **How it knows that the engine has its alarm.** A confirmed job does not prove it, and neither does a job that runs: an overdue one runs at every start, also at one that a request caused (seen by the Real engine team, 7 of 7 stranded). So a watcher that is not ready sets its job, waits for the confirmation, and asks to sleep. Rivet puts it to sleep only after the engine has read that wish, and the engine reads what one actor says in the order in which it was said. So at that moment it has read the alarm. Only then "ready" is saved. Every life that is not ready does all of it again.
+- **What this rests on** was read in Rivet's source, not run: `cron_every` returns after the alarm was put in line, the wish to sleep takes the same line, and only the engine's answer leads to `ON_SLEEP`. **One gap is left:** the engine can send an actor away by itself. If that happens in the milliseconds after the wish, and the server then dies before either message has left it, the watcher takes a wrong proof. That needs both, once in the life of a pool.
+- A stranger's request to the watcher is refused, but it still starts the watcher, as any request starts an actor. It cannot hold up the proof.
+- Calls without a number do not use the watcher.
+
+## Calls that ask other actors
+
+`FROZEN_ASKS=1` with a `FROZEN_KEY` switches it on. **Off by default, and not run on Rivet's real engine yet.** Inside a call that has a number of its caller, a program uses Rivet's own client: `waiter.Waiter.at("w1").order(...)`. The computer is frozen until the other actor's outcome is saved here. The rules were proved in `model/between`.
+
+- **Saved before it is sent.** The request and the call's place are one row in one commit. Every attempt sends the body in that row, under a new seal. A program that would compute another request the second time cannot.
+- **The number** is `ask:` and a hash of the namespace, the actor, the call's number and its step, see below. It says nothing about an attempt. The receiver runs it like any numbered call: once.
+- **Silence is no failure,** and neither is a reply without a good seal. The same body goes again after 0.1 s, then twice as long each time up to about 13 s. One attempt waits up to 60 s for the outcome, so a call that takes hours is asked for again and again and still runs once.
+- **A deadline** is a header: `.with_header("frozen-deadline-ms", "5000")`. When it passes, the program gets `call.deadline`. That is the asker's own outcome and says nothing about the other side, which may still do the work. Without a deadline the call waits as long as it takes, also for an actor or an action that never comes.
+- **The answer is kept** at the receiver until the asker says that it is saved (`_thanks`), not for 7 days. Thanks can be lost, or come before the answer when a deadline has passed. So after ten minutes the receiver asks whether the answer is still needed (`_needed`), then after twice as long each time, at most a day. The asker says thanks again only if its call is over. The receiver does this when it is awake anyway: an answer whose own actor never starts again stays.
+- **While a call asks it does not have the turn**, so the actor can be asked back. Two calls that wait for each other's answers never end without a deadline.
+- **What the program hears** besides the other side's own errors: `call.deadline`; `call.too_large`; `call.gone`, `call.refused`; `wall.not_offered` when requests are off, the call has no number, or the client was given parameters, a create input or another header.
+- A server without this version, or without the key, gives no reply that counts: the asker asks until the deadline.
+- `FROZEN_ASKS` belongs on every server of the pool: one without it runs requests, but cannot ask about old answers.
+- **The bytes of the number,** for every request that leaves an actor: `ask:` and 64 lower-case hexadecimal digits, the SHA-256 over the namespace (16 bytes) and the actor (16, both as in `runner/owner.c`), the length of the call's number (8 bytes, the lowest first) and the number, and a counter (8 bytes). For a call without a number of its caller the number is empty, and the server's own number of the call (8 bytes) follows it. The counter only rises and is saved before the request is sent. Here it is the step, so it has gaps. For the namespace 00 to 0f, the actor 10 to 1f and the counter 3, the call `n-1` gives `ask:45939e684fb495d328aa1f5d4ba0dd7547b189eea7cd19b2dab73c9fe5678a0c`, and the server's own call 7 gives `ask:5d86a6a0f55730f15301997ec87438d95032b545f30bd95a73492e6cfcbf25e6`.
+- An asking actor stays awake. It does not sleep until the answer comes.
+
+While a call asks, its place begins with a format number that older servers do not know. They leave the row alone.
+
+## Messages that only a server may send
+
+Whoever may send actions can send any action. So `_store`, `_remove`, `_visit`, `_thanks`, `_needed` and every request between actors are sealed as [docs/seal.md](../docs/seal.md) describes under "In a message", and so are the replies. A message without a good seal is refused as `wall.not_allowed`, and nothing is written. A reply without one counts as none. A caller cannot use a number that begins with `ask:`.
+
+**Who the receiver is.** The seal names the receiver, and `docs/seal.md` takes the hash of its ID for that. A request from a program, and one to the watcher, goes to a name and a key, and the sender does not know the ID. For these the receiver is the first 16 bytes of SHA-256 over: the length of the name (8 bytes, the lowest first) and the name, the number of parts of the key (8 bytes), and each part with its length before it. A receiver accepts both.
+
+`FROZEN_KEY` is read as `docs/seal.md` says: 64 hexadecimal digits, up to four keys with commas between, the first one seals. That page also says how to replace a key. Without a key the watcher and requests stay off, and the server says so when it starts. The table's own rows are not sealed with the key yet.
+
+The key, the engine's address and its token stay in the server: `tests/calls/between.py secret` looks for them in every database, letter, history, log and message. A message can be sent again by somebody who has seen it: a repeated request finds its number, repeated thanks find nothing, a repeated `_remove` or `_visit` carries an old number, a repeated `_needed` costs a look.
 
 ## When the machine under a computer fails
 
 This is no failure of the call: its row is right, so nothing is recorded. A new computer goes on from the row after a pause (25 ms, then twice as long each time). After seven failures in a row without a save in between, the actor stops; row and job stay, and callers hear "unknown".
+
+## After a deploy
+
+A call belongs to the build that accepted it: its row names it, and only that program runs it, from its start to its end. With `FROZEN_IMAGES` ([runner/images.h](../runner/images.h)) a server of another build takes the image from the store and goes on with the call, also with one that asks another actor. A call that is new starts on the server's own image. Without the setting, open calls wait for a server of their own build.
+
+- **The row and its place name the same program.** If they do not, the row was written by hand. The call ends as `call.damaged`, whichever images are loaded.
+- **An image that is missing** is looked for at each start of the actor and each time its job fires. So after the image has arrived a call waits for at most one interval (`FROZEN_WAKE_MS`, 15 s).
+- Nothing checks whether an old program can live with tables that a newer one has changed.
 
 ## Stopping a server
 
@@ -99,8 +169,8 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
-- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet.
-- `cancel` and requests between actors with their deadlines exist in `decide.c`, but the shell does not offer them.
+- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet. It is damage inside a place that only shows when the image is there: such a call ends then.
+- `cancel` exists in `decide.c`, but the shell does not offer it.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
 
@@ -111,8 +181,14 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
     tests/calls/run.py                every mode; they are described in its first lines
     tests/calls/planted.py            removes each check once; a test must turn red
     OUT=build/bin/everypoint STANDIN=tests/everypoint/rivet.c calls/build.sh    the same server for tests/everypoint
+    tests/calls/watch.py 10           watch.c in the simulator, against the reference; watch_planted.py takes its rules out
+    tests/calls/watcher.py            the watcher as an actor of the server; watcher_planted.py takes its rules out
+    tests/calls/between.py            calls that ask other actors: one real server for each actor, and the letters between them
+    tests/calls/between_planted.py    takes the rules of requests and seals out
+    tests/calls/other.py planted      the bytes of requests, replies, saved requests and sealed messages, also cut off at every place; with planted faults
+    tests/calls/post.py planted       the way over HTTP against a small gateway, with planted faults
     node tests/calls/client.mjs       the client, with planted faults
-    cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide --sleeps
+    cc -O2 -o build/bin/decide calls/pipe.c calls/decide.c && sim/run.py --decisions build/bin/decide --sleeps --cleans
     tests/calls/decide.py 5           decide.c gives the same histories as the reference, also asleep and at the limit of open calls
 
-The stand-in is not Rivet. Nothing here has run on Rivet's real engine yet.
+The stand-in is not Rivet. Of all this, only the table of calls and an earlier version of the watcher have run on Rivet's real engine ([tests/real/RESULTS.md](../tests/real/RESULTS.md)).

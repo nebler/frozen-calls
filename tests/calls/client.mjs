@@ -29,8 +29,9 @@ function actor(random, trouble) {
   };
   const ask = async (name, args) => {
     await nap(0);
+    if (args[0]?.text?.length > 100) throw err("message", "incoming_too_long"); // Rivet refuses it before the server sees it
     const x = random();
-    if (x < trouble / 3) throw err("guard", "service_unavailable");
+    if (x < trouble / 3) throw random() < 0.5 ? err("guard", "service_unavailable") : err("message", "queue_full");
     if (x < trouble / 2) return new Promise(() => {}); // hangs
     let out, bad;
     try { out = serve(name, args); } catch (e) { bad = e; }
@@ -61,6 +62,8 @@ async function judge(c, seeds) {
     }
     want((await catch_(c.answer(a.ask, "n2", FAST))).e instanceof c.CallFailed, "a recorded failure cannot be fetched");
     want((await catch_(c.answer(a.ask, "n9", FAST))).e?.code === "not_found", "an unknown number is not told");
+    const large = (await catch_(c.call(a.ask, "order", { text: "x".repeat(200) }, { number: "n8", ...FAST }))).e;
+    want(large instanceof c.CallRefused && large.code === "too_large", "an input that Rivet itself refuses gets no final answer");
     if (a.rows.has("n1")) a.rows.get("n1").gone = true;
     want((await catch_(c.call(a.ask, "order", { text: "a" }, { number: "n1", ...FAST }))).e?.code === "gone", "a dropped answer is not told");
     want(a.ran.length === 5, "something ran twice");
@@ -83,6 +86,8 @@ const FAULTS = {
   "every attempt has a new number": ["await once(ask, name, args,", "await once(ask, name, name[0] === \"_\" ? args : [args[0], { ...args[1], frozen_call: newNumber() }],"],
   "an error counts as an outcome": ["catch (e) { last = e; }", "catch (e) { throw new CallFailed(e.message, number, e); }"],
   "a full server counts as an outcome": ["catch (e) { last = e; }", 'catch (e) { if (e.group === "wall") throw new CallRefused(e.message, number, e); last = e; }'],
+  "an input that Rivet refuses is sent again and again": ["if (last?.group === ", "if (0 && last?.group === "],
+  "every error of that group is final": ["&& last.code === \"incoming_too_long\"", ""],
   "unknown counts as final": ['told.state !== "unknown" && ', ""],
   "a recorded failure is asked again": ['told.state !== "unknown" && ', 'told.state !== "unknown" && told.state !== "failed" && '],
   "a failure is told by its group and not by its word": ['state === "failed" ?', 'told.group !== "call" ?'],

@@ -17,6 +17,7 @@ struct actor {
     u h;
     struct type *t;
     struct owner owner;
+    uint8_t named[16]; // who it is for those who know only its name and key (calls/letter.h)
     int calls, ended, stopping;
     int resting; // calls that only wait, and are saved as they are
     int busy;    // this actor is being worked on: it may not go away yet
@@ -29,6 +30,7 @@ struct actor {
     struct left *was;                      // and which
     long bytes;                            // of its frozen calls
     u last;                                // the last saved call that was read while it starts
+    struct watching *watching;             // only in the watcher of the pool (calls/)
     struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`

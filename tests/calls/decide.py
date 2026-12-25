@@ -9,6 +9,17 @@ seeds = int(sys.argv[1]) if sys.argv[1:] else 2; program = sys.argv[2] if sys.ar
 os.environ["LIKE_THE_REFERENCE"] = "1"; bad = n = 0; seen = set()
 
 
+
+class Reference(run.decisions.Actor):
+    """sim/decisions.py and one rule that it does not have yet: a call that asks while its program's image is missing stands still like any
+    other. Without the program its answer cannot be saved, so it neither asks nor counts the time (between.py deploys)."""
+    def take_up(self, call, row):
+        if row["state"] != "asking" or row["runnable"]: super().take_up(call, row)
+    def on_image_back(self, call):
+        row = self.rows.get(call); asks = row and row["state"] == "asking" and not row["runnable"]; super().on_image_back(call)
+        if asks and self.mine(row) and not self.draining: self.take_up(call, row); self.go_on()
+
+
 class Sorted:
     """An actor of either side, whose "unknown" replies that follow each other come in the order of their callers."""
     def __init__(self, actor): self.actor = actor
@@ -27,7 +38,7 @@ def dance(seed, far, most):
         due=now + r.randrange(1, 90) if state == "waiting" or state == "asking" and r.random() < .5 else None, child=dict(call=f"c{i}.1", to="b", input="x") if state == "asking" else None,
         reply=None, value="v" if state == "ended" else None, fault=None, payload="p" if state in ("open", "waiting", "asking") else None)
     rows = {f"c{i}": row(i, r.choice(["open", "waiting", "waiting", "asking", "ended", "forgotten", "damaged"])) for i in range(r.randrange(4))}
-    a = type("Actor", (run.decisions.Actor,), {"most": most})(1, me, copy.deepcopy(rows)); b = far.Actor(1, me, copy.deepcopy(rows)); told = []; wakes = set(); flight = running = None; conn = 0; alarm = False
+    a = type("Actor", (Reference,), {"most": most})(1, me, copy.deepcopy(rows)); b = far.Actor(1, me, copy.deepcopy(rows)); told = []; wakes = set(); flight = running = None; conn = 0; alarm = False
     todo = ("opened", {})
     for _ in range(60):
         event, f = todo; told.append((event, f)); x, y = (Sorted(z).on(event, **copy.deepcopy(f)) for z in (a, b))
@@ -43,7 +54,7 @@ def dance(seed, far, most):
             if q[0] in ("set_alarm", "alarm_at"): alarm = True
             if q[0] in ("reopen", "gone", "empty", "asleep"): return ""
         can = [("ask", dict(conn=["k", conn], call=f"c{r.randrange(5)}", input=f"i{r.randrange(5)}", parent=r.choice([None, None, "p"]))), ("cancel", dict(conn=["k", conn], call=f"c{r.randrange(5)}"))] * 2 + [("again", dict(conn=["k", conn], call=f"c{r.randrange(5)}", successor=f"c{r.randrange(5, 9)}"))]
-        can += [("due", dict(call=c, step=s)) for c, s in sorted(wakes)] * 2 + [("rest", dict(now=now)), ("thanks", dict(call=f"c{r.randrange(5)}")), ("forget", dict(call=f"c{r.randrange(5)}")), ("image_back", dict(call=f"c{r.randrange(5)}")), ("left", dict(conn=["k", r.randrange(conn + 1)], call=f"c{r.randrange(5)}"))]
+        can += [("due", dict(call=c, step=s)) for c, s in sorted(wakes)] * 2 + [("rest", dict(now=now)), ("thanks", dict(call=f"c{r.randrange(5)}")), ("forget", dict(call=f"c{r.randrange(5)}")), ("needed", dict(call=f"c{r.randrange(5)}", child="p.1", to="b")), ("image_back", dict(call=f"c{r.randrange(5)}")), ("left", dict(conn=["k", r.randrange(conn + 1)], call=f"c{r.randrange(5)}"))]
         i = r.randrange(5); can.append(("answer", dict(call=f"c{i}", child=f"c{i}.1", value="w", fault=None)))
         if r.random() < .03: can = [("drain", dict(limit=5))]
         if told[-1][0] == "drain" or a.draining: can.append(("cut", {}))
@@ -60,14 +71,14 @@ def dance(seed, far, most):
 
 
 for most in (1000, 3):
-    os.environ["MOST"] = str(most); far = remote.Remote(program, True); found = [(s, w) for s in range(400 * seeds or 400) for w in [dance(s, far, most)] if w]; far.close(); n += 400 * seeds or 400; bad += len(found)
+    os.environ["MOST"] = str(most); far = remote.Remote(program, True, True); found = [(s, w) for s in range(400 * seeds or 400) for w in [dance(s, far, most)] if w]; far.close(); n += 400 * seeds or 400; bad += len(found)
     if found: print(f"events in any order, at most {most} calls: {len(found)} of {400 * seeds or 400} differ. Seed {found[0][0]} {found[0][1][:700]}")
 for most in (1000, 3) if seeds else ():
-    os.environ["MOST"] = str(most); reference = type("Actor", (run.decisions.Actor,), {"most": most})
+    os.environ["MOST"] = str(most); reference = type("Actor", (Reference,), {"most": most})
     for scenario in sorted(run.SCENARIOS):
         for seed in range(1, seeds + 1):
-            far = remote.Remote(program, True); n += 1
-            a, b = (run.SCENARIOS[scenario](seed, types.SimpleNamespace(Actor=lambda *x, new=new: Sorted(new(*x)), SLEEPS=True, AGAIN=True)) for new in (reference, far.Actor)); far.close()
+            far = remote.Remote(program, True, True); n += 1
+            a, b = (run.SCENARIOS[scenario](seed, types.SimpleNamespace(Actor=lambda *x, new=new: Sorted(new(*x)), SLEEPS=True, AGAIN=True, CLEANS=True)) for new in (reference, far.Actor)); far.close()
             if a != b: bad += 1; print(f"{scenario} seed {seed}, at most {most} calls: differs")
-missing = {"rest", "left", "alarm_at", "asleep", "again", "busy", "deadline"} - seen if seeds else set()
+missing = {"rest", "left", "alarm_at", "asleep", "again", "busy", "deadline", "needed", "ask_needed"} - seen if seeds else set()
 print(f"{n} stories, {bad} differ" + (f"; never reached: {', '.join(sorted(missing))}" if missing else "")); sys.exit(bool(bad or missing))

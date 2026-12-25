@@ -12,6 +12,8 @@ struct settings {
     u finish_ns;         // FROZEN_FINISH_MS: how long calls may go on when their actor has to leave this server
     u leave_ns;          // FROZEN_LEAVE_MS: how long this server waits for Rivet when it has to stop
     u processes;         // FROZEN_PROCESSES: servers side by side, one for each core that calls may use
+    u watcher;           // FROZEN_WATCHER: 1 if no call counts as saved before the watcher of the pool has its actor (calls/watch.h)
+    u asks;              // FROZEN_ASKS: 1 if a call may ask other actors (calls/other.h)
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
     u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };
