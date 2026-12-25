@@ -1040,6 +1040,10 @@ def the_job_of_calls_that_wait_for_later(a):
     for between in ("", "quiet:,"): # the call comes while the job is being changed, or after it
         a.clean(); code = a.run(f"plan:60000,sleep:idle,{between}hand:5", **env)
         if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after the change: exit {code}, {jobs(a)}, {told(a)}")
+    # The job is slow, fires and stays, because the storage fails when the earliest is asked for. The next call gets the usual period all the same.
+    for how in ("refuse", "before", "after"):
+        a.clean(); code = a.run("plan:9000000,sleep:idle,pass:21000,hand:5", FROZEN_SLOW_WAKE_MS=20000, FAIL=f"earliest:5:{how}", **env)
+        if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after a slow job that stayed, {how}: exit {code}, {jobs(a)}, {told(a)}")
     # While a call is open, or when the actor starts, the next beat comes no later than the earliest call that waits.
     a.clean(); code = a.run("plan:9000", **env); job = jobs(a)
     if code or not 5000 <= job[0][1] <= 9000: wrong.append(f"the call before is just over: exit {code}, {job}")

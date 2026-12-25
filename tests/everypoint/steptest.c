@@ -31,7 +31,9 @@ int main(void) {
                     MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
                     MUST(n.act != TELL_NOTHING_SAVED || p == AT_READ_BACK && e == EV_NO_ROW && !saved,
                          "told that nothing is saved");
-                    MUST((n.act == DO_FORGET) == (p == AT_NO_WAKE_UP || p == AT_SLOWER), "the wake-up is not settled");
+                    MUST((n.act == DO_FORGET) == (p == AT_NO_WAKE_UP || p == AT_SLOWER ||
+                                                  p == AT_EARLIEST && e != EV_DONE && e != EV_NO_ROW),
+                         "the wake-up is not settled");
                     MUST(!(send && n.place == AT_LOAD) || p == AT_LOAD || p == AT_WAKE_UP && e == EV_DONE,
                          "saved calls without a wake-up");
                     MUST(!(send && n.place == AT_NO_WAKE_UP) || p == AT_EARLIEST && e == EV_NO_ROW,

@@ -40,8 +40,7 @@ enum act {
     DO_END,             // tell the caller the outcome, which is recorded now
     TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
     TELL_LOST,          // something was saved, and is gone or damaged
-    DO_KEEP,            // nobody knows whether a call waits: the job stays as it is
-    DO_FORGET,          // the wake-up is gone, or may be
+    DO_FORGET,          // the wake-up is gone, or may be, or has another period
     GIVE_UP,            // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
 };
 struct next {

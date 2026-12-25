@@ -945,11 +945,11 @@ def m_later():
             s.run([], SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {})); s.moment_names = {"died while a call was due"}
             took = min((l["wall_ns"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")), default=None)
             return s.wrong + (["a call that was due was stranded"] if took is None else [f"a call that was due started more than 8 s late"] * (took - min(due) > 8 * 10**9))
-        if how == "page late":  # nothing is open and the server asks for the earliest row; the answer comes when that row has begun and is on no page any more
-            s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else (); more = dict(on, **(dict(DURABLE=1) if plain else {}))
-            s.run([s.send(Ask("n-a", "remind", "a", wait_ms=400, after=3, how="fine"), 0, numbered=not plain), s.send(Ask("n-b", "remind", "b", wait_ms=ms, after=3, how="fine"), 0, numbered=not plain)], k, PAGELATE=1, SETTLE=3600, **more); log = open(s.f + "/log").read()
+        if how in ("page late", "page late, more"):  # nothing is open and the server asks for the earliest row; the answer comes when that row has begun and is on no page any more
+            s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b", "n-c") if plain else (); more = dict(on, **(dict(LATER=1) if "more" in how else {}), **(dict(DURABLE=1) if plain else {}))
+            s.run([s.send(Ask("n-a", "remind", "a", wait_ms=400, after=3, how="fine"), 0, numbered=not plain), s.send(Ask("n-b", "remind", "b", wait_ms=ms, after=3, how="fine"), 0, numbered=not plain)] + ([s.send(Ask("n-c", "remind", "c", wait_ms=900_000, after=3, how="fine"), 0, numbered=not plain)] if "more" in how else []), k, PAGELATE=1, SETTLE=3600, **more); log = open(s.f + "/log").read()
             if "page late" in log: s.moment_names = {"a call began while the server asked for the earliest"}
-            bad = ["the job went while a call was open"] * ("gone while open" in log); s.run([], SETTLE=3600, **more)
+            bad = ["the job went while a call was open"] * ("gone while open" in log) + ["the job got a long period while a call was open"] * ("slow while open" in log); s.run([], SETTLE=3600, **more)
             return s.wrong + bad + ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
         bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
         def note():
@@ -994,6 +994,7 @@ def m_later():
     jobs = [("just due", ms, plain, k, gap) for plain in (0, 1) for ms in (400, 9_000, 20_000) for k in (-20, -3, -2, -1, 0, 1, 2, 3, 20) for gap in (0, 1, 5000)]
     jobs += [("due dies", 4_000, plain, k, m) for plain in (0, 1) for k in (-1, 0, 1) for m in range(1, 200, 2)]
     jobs += [("page late", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 200)]
+    jobs += [("page late, more", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 260, 2)]
     jobs += [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
     for plain in (0, 1):
         for ms in WAITS:
