@@ -24,6 +24,7 @@ class Story:
         self.fires = 0
         self.life, self.mind, self.computing, self.waiting = 0, None, {}, []
         self.saving, self.risky = 0, self.rng.random() < 0.5
+        self.tight = 0
         self.wrong, self.slept, self.stops, self.gone, self.again = [], 0, 0, 0, 0
 
     def at(self, delay, fn, *args):
@@ -34,7 +35,9 @@ class Story:
         return self.rng.randrange(1, TRIP if self.rng.random() < 0.3 else 5 * MS)
 
     # The engine and the actor's database.
-    def set_job(self, ms):
+    def set_job(self, ms, fired=False):
+        if ms and self.job and self.job[1] == ms * MS and not fired:
+            return  # the same period keeps the next time (seen on the real engine, tests/real/RESULTS.md, 15)
         self.job = ms and (self.now + ms * MS, ms * MS)
         self.gone += not ms
         self.fires += 1
@@ -46,7 +49,7 @@ class Story:
     def fire(self, nr):
         if nr != self.fires or not self.job:
             return
-        self.set_job(self.job[1] // MS)
+        self.set_job(self.job[1] // MS, True)
         if self.mind:
             self.tell("rest", now=self.now)
         else:
@@ -66,6 +69,9 @@ class Story:
             moving = self.mind.up and (self.mind.changing or self.mind.asked or self.saving)
             wait = max(self.job[0] - self.now if self.job and (moving or not self.mind.up) else 0, USUAL * MS)
             for row in self.rows.values():
+                if row[1] == "later" and row[0] <= self.now and not moving and self.mind.up:  # it is due, begun or not: the shortest beat
+                    row[2], self.tight = self.now + SLACK, self.tight + 1
+                    continue
                 if row[1] == "open" or row[0] <= self.now + plan.LEAST * MS or moving or not self.mind.up:
                     row[2] = max(row[0], self.now) + wait + SLACK
             self.mind, self.stops = None, self.stops + 1
@@ -89,8 +95,8 @@ class Story:
                 self.at(self.trip(), self.back, life, then, look())
         self.at(self.trip(), arrive)
 
-    def do_ask_later(self, nr, after):
-        look = lambda: min((r[0] for r in self.rows.values() if r[1] == "later" and (after is None or r[0] > after)), default=None)
+    def do_ask_later(self, nr):
+        look = lambda: min((r[0] for r in self.rows.values() if r[1] == "later"), default=None)
         self.answer(look, lambda due: self.tell("later", nr=nr, due=due, now=self.now))
 
     def do_ask_open(self, nr):
@@ -200,7 +206,7 @@ class Story:
 def table():
     """The two functions at their edges, with the numbers written out."""
     good = [plan.period(*x) for x in ((0, 0, 60_000), (6 * S, 0, 60_000), (6 * S + 1, 0, 60_000), (S, 5 * S, 60_000), (61 * S, 0, 60_000), (5 * S - 1, 0, 60_000))] == [5000, 6000, 6001, 5000, 60_000, 5000]
-    return good and [plan.beat(*x, 15_000) for x in ((None, True, 0), (S, True, 2 * S), (S, False, 2 * S), (9 * S, True, 0), (99 * S, True, 0))] == [15_000, 15_000, 5000, 9000, 15_000]
+    return good and [plan.beat(*x, 15_000) for x in ((None, True, 0), (S, True, 2 * S), (S, False, 2 * S), (9 * S, True, 0), (99 * S, True, 0))] == [15_000, 5000, 5000, 9000, 15_000]
 
 
 def main(stories=6000):
@@ -215,7 +221,7 @@ def main(stories=6000):
     if not table():
         bad += 1
         print("a period is wrong")
-    count = {"rows for later": sum(len([n for n in s.rows if n[0] == "r"]) for s in told), "stops": sum(s.stops for s in told), "sleeps": sum(s.slept for s in told), "jobs removed": sum(s.gone for s in told)}
+    count = {"rows for later": sum(len([n for n in s.rows if n[0] == "r"]) for s in told), "stops": sum(s.stops for s in told), "sleeps": sum(s.slept for s in told), "jobs removed": sum(s.gone for s in told), "stops with a due row": sum(s.tight for s in told)}
     if not all(count.values()):
         bad += 1
     print("%d stories, %s: %s" % (stories, ", ".join("%d %s" % (n, k) for k, n in count.items()), "%d wrong" % bad if bad else "all rows began on time"))
