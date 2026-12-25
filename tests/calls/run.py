@@ -515,12 +515,13 @@ def m_unknown():
     n, _, known, _ = undisturbed(ORDERS); cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended, seal"; own = Ask("n-own", "order", "own")
     def play(s, k, kind, which):
         key = {} if k % 4 == 1 else dict(FROZEN_KEY=None); s.run(again(s, ORDERS), k, **key); names = {a.number: a for a in ORDERS}
-        table = lambda: rows(s, cols); was = {r[0]: r for r in table()}; hits = [r for r in was.values() if (r[3] in (1, 2)) == (which == "ended") and (kind != "place" or r[4] > 0 and r[3] == 0)]
+        table = lambda: rows(s, cols); was = {r[0]: r for r in table()}; hits = [r for r in was.values() if (r[3] in (1, 2)) == (which == "ended") and (not kind.startswith("place") or r[4] > 0 and r[3] == 0)]
         if not hits: return s.wrong
         old = hits[k % len(hits)]; hit = old[0]; row = list(old[:-1]); seal = None
         if kind.startswith("state"): row[3] = int(kind.split()[1])
         if kind == "place": row[6] = row[6][:4] + b"\7" + row[6][5:]
-        if "seal" in kind: seal = (hashlib.sha512(b"a kind that is not known").digest() * 2)[:int(kind.split()[-1])]
+        if kind == "place under another key": row[6] = row[6][:4] + b"\6" + row[6][5:-8 if row[6][4] == 5 else -40] + bytes(40)
+        elif "seal" in kind: seal = (hashlib.sha512(b"a kind that is not known").digest() * 2)[:int(kind.split()[-1])]
         def put(row, seal):
             db = sqlite3.connect(s.f + "/db"); db.execute(f"UPDATE _calls SET {', '.join(c + ' = ?' for c in cols.split(', '))} WHERE number = ?", (*row, seal, hit)); db.commit(); db.close()
         put(row, seal or row_seal(row, FIRST if not key else None)); mine = lambda: [r for r in table() if r[0] == hit]; before = mine(); data = counts(s).get(names[hit].input["text"], 0); bad = []; at = len(s.lines)
@@ -530,6 +531,7 @@ def m_unknown():
             if which == "open" and not int(s.log["jobs"]): bad.append(f"{when}: it lost its wake-up")
         s.run([], **key); look("nobody asks")
         if which == "open" and not any(c == hit and not w.startswith("damaged") for c, w in s.refused): bad.append("it is not named in the log, or as damaged")
+        if kind == "place under another key" and (hit, "other_key") not in [(c, w.split()[0].strip(";")) for c, w in s.refused]: bad.append("the log does not name the reason")
         others = [a for a in ORDERS if a.number != hit] + [own]; x = names[hit]
         s.run([s.send(x), s.send(x.other()), s.send(x, 0, "attach"), s.send(x, 0, "peek"), s.send(x, 0, "cancel")] + [s.send(a) for a in others], **key); look("asked for")
         said = [l for l in s.lines[at:] if l["event"] == "heard"]
@@ -539,8 +541,8 @@ def m_unknown():
         s.clock += 9 * DAY; s.run([s.send(own, 0, "peek")], **key); look("after the time that answers are kept")
         s.moment_names = {f"{kind}, {which}"}
         return bad + s.wrong
-    KINDS = ["state 5", "state -1", "state 9 and seal 40", "seal 40", "seal 33", "seal 31", "place"]
-    return [(k, kind, which) for kind in KINDS for which in ("open", "ended") if (kind, which) != ("place", "ended") for k in range(1, n + 1, 2)], play, [f"{kind}, open" for kind in KINDS] + ["seal 40, ended", "state 5, ended"]
+    KINDS = ["state 5", "state -1", "state 9 and seal 40", "seal 40", "seal 33", "seal 31", "place", "place under another key"]
+    return [(k, kind, which) for kind in KINDS for which in ("open", "ended") if (not kind.startswith("place") or which == "open") for k in range(1, n + 1, 2)], play, [f"{kind}, open" for kind in KINDS] + ["seal 40, ended", "state 5, ended"]
 
 
 OLDER = os.environ.get("OLDER", ROOT + "/build/bin/calls-older")

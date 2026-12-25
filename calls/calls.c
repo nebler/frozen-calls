@@ -295,7 +295,7 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
         child_number(&a->owner, e->number, l->n[C_STEP], number);
         if (!event_read(&l->text[C_PLACE], &v) || memcmp(v.number.ptr, number, CHILD)) why = "event";
     }
-    if (!why && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) e->stays = strcmp(why, "format") ? 0 : "place", built = 0, why = 0; // a later runner's form of a place
+    if (!why && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built = 0, why = 0; // a later runner's form of a place
     if (!e->stays && !why && s == ROW_OPEN && mine && whole && l->n[C_STEP] && place_unknown(&place)) e->stays = "place", built = 0;
     struct entry r = {.call = e->number, .input = input, .step = l->n[C_STEP], .due = l->n[C_DUE], .mine = mine, .runnable = built, .payload = "p", .parent = from_actor(e->number) ? e->number : 0};
     *input = 0;
