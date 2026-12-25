@@ -26,9 +26,8 @@ LATE, REPEATS = ("lost", "none", "once"), () if MISTAKE == "deaf" else ("once", 
 def stop(kind, due):
     async def go(l):
         l.plan(end_s=0, expect=[], guard_gone=False); more = dict(FROZEN_WAKE_MS="5000")
-        t = await asyncio.to_thread(told.Told, lab.settings(l, "A", "", **more)); a = await lab.Server(l, "A", **more).ready()
+        t = await asyncio.to_thread(told.Told, lab.settings(l, "A", "", **more)); a = await lab.Server(l, "A", **more).ready(); t.follow(a.p)
         async def tell(beat):
-            t.look.cancel()    # as the keeper does at the death; a look during the delay below would forget the dead server's name
             if kind != "after" and MISTAKE != "early": await asyncio.sleep(max(0, (beat - now()) / S + 0.4))    # the keeper itself needs 0.1 to 1 s
             said = await asyncio.to_thread(t.ended, a.p.returncode); return l.h.write("keeper", server="A", said=said)["wall_ns"]
         async def caller():

@@ -14,6 +14,10 @@ class Told:
         asyncio.run_coroutine_threadsafe(self.watch.start(), self.loop).result()
         self.look = asyncio.run_coroutine_threadsafe(self.watch.look(), self.loop)
 
+    def follow(self, p):
+        """Ends the looking in the moment when `p` ends, however late `ended` comes: one look after the death, and its name is forgotten."""
+        threading.Thread(target=lambda: (p.wait(), self.look.cancel()), daemon=True).start()
+
     def ended(self, code):
         """Blocks until the engine was told, or it is clear that it is not. Returns what the keeper says."""
         self.look.cancel()

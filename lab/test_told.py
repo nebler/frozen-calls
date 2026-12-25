@@ -16,6 +16,7 @@ MISTAKES = {    # file, what is there, what takes its place
 
 def alive(pid):
     try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except ProcessLookupError: return False    # it went while we read
     except FileNotFoundError:
         if os.path.exists("/proc/self/stat"): return False
     try: os.kill(pid, 0); return True
@@ -24,11 +25,12 @@ def alive(pid):
 
 def check(changes={}):
     src = dict(far=FAR, told=TOLD); [src.update({f: src[f].replace(a, b)}) for f, a, b in changes.values() if src[f].count(a) == 1 or sys.exit("the mistake does not fit: " + a)]
-    bad, tells, pids = [], [], set()
+    bad, tells, pids, went = [], [], set(), {}
+    listed = lambda p: alive(p) or time.monotonic() - went.setdefault(p, time.monotonic()) < 0.05    # the engine sees the end a little later than the system says it
     class Engine:
         def __init__(self, env): pass
         async def version(self): return "3.1.4"
-        async def names(self): return {f"s{p}" for p in pids if alive(p)} | {"other"}
+        async def names(self): return {f"s{p}" for p in list(pids) if listed(p)} | {"other"}
         async def tell(self, name): tells.append((name, name[0] == "s" and not alive(int(name[1:]))))
     mods = {}
     for n in ("told", "far"):
