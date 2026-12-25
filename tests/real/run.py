@@ -389,7 +389,8 @@ def told_wrongly(hold):
         if hold: a.fault("go")
         await job
         early = hold and hold.startswith("before_commit:1")    # nothing is saved, so the call was never accepted
-        if not early and not await l.h.until("ended", 40): raise RuntimeError("nobody finished the call")
+        if early: await l.order("k", "o-2", 500, limit=30)    # the caller heard "unknown" and asks for something else
+        if not await l.h.until("ended", 40): raise RuntimeError("nobody finished the call")
         await asyncio.sleep(12)
         l.h.write("facts", ended_on=[x["server"] for x in l.h.lines() if x["event"] == "ended"], taken_over=any(x["event"] == "starting" and x["server"] == "B" for x in l.h.lines()))
         await l.collect(["k"])
@@ -425,7 +426,7 @@ def kept(i, others=0, told=True, both=False):
         while not await ask(l): await asyncio.sleep(0.02)
         state = now()
         await job
-        await asyncio.sleep(1)
+        await l.h.until("ended", 20)
         ended = [x for x in l.h.lines() if x["event"] == "ended" and x["server"] != first]
         if not ended: raise RuntimeError("the call did not continue")
         said = l.servers[0].said()
