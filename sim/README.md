@@ -28,6 +28,8 @@ planted/gate.py --models                               # every planted mistake m
 | `resting` | Calls wait for up to a minute; their actors sleep meanwhile, without a server. 5% of messages lost |
 | `clocks` | The machines' clocks are up to ten minutes apart and jump by ten minutes. Servers use the placement service's time |
 | `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again. Every machine fetches the images it needs; one in ten fetches fails, and in half of the stories one machine cannot reach them for three days |
+| `takeovers` | Five images within 20 s. Most say how they take over the saved frames of the last one, some of all before; their function refuses one frame in five and is sometimes slow. Calls ask other actors and wait meanwhile. Tables change, old images are retired or, in every third story, some are deleted by force |
+| `forged` | A stranger forges, changes and repeats the messages between actors, about 30 a second, and takes the numbers of requests. Meanwhile the servers get a new key in three steps. In every other story the first two overtake each other and old servers are started again. Afterwards the stranger has the old key |
 | `waking` | The placement service hears of a confirmed wake-up up to 0.1 s later. Servers die just after the first save of a call, some together with the watcher's server. Nobody asks twice. The three ways that are proved in `model/wake` take turns |
 
 Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.
@@ -127,6 +129,68 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - **It stops working** at 1.7 minutes of life with 5 s or no notice, and at 1 minute also with 30 s. With 30 s of notice at 1.7 minutes it kept up in only three of five runs. (One seed had said "yes" here.)
 - Giving up on a silent machine after 13 s instead of 46 s shows no clear gain in the ranges, except at 3.3 minutes of life: the median call is 50 s later instead of 67 s. At 1.7 minutes and less, where nothing keeps up, it is worse: more is redone.
 - **Rules:** none was broken in any of the 180 runs. A1, "every accepted call ends", is not judged here, because the clock stops while calls are still open.
+
+### How much does the time until a call continues matter?
+
+**In one sentence:** for the whole cluster it decides little: machines that live 20 minutes or longer show no clear difference between 0.4 s and 45 s, and at 1.67 minutes and less, without notice, no recovery time helps; it matters to the calls that were on the lost machine.
+
+`sim/economics.py --recovery --seeds 5`, 330 runs of 1,200 simulated seconds, no rule broken; 20 machines, the work and the replacement as above. "Recovery" is the time from the loss of a machine until its saved calls may compute elsewhere. Measured on the real engine (`tests/real/RESULTS.md`, section 3) are about 0.4 s, when the parent of a killed process tells the engine, 6.4 s with the engine's lowest settings, and 45 s with its default. When a whole machine is lost nobody can tell, and the threshold of the engine's settings counts. The other times are there for the shape.
+
+**Taken without notice.** Each cell: the median call is later by (smallest and largest of five seeds); redone, median. In bold: how many of the five runs kept up, if not all.
+
+| a machine lives | 0.2 s | 0.4 s | 2 s | 6.4 s | 15 s | 45 s | 1 min |
+|---|---|---|---|---|---|---|---|
+| 1 h | 17 (16 to 19) s; 0.2% | 18 (15 to 21) s; 0.2% | 17 (16 to 19) s; 0.3% | 18 (16 to 21) s; 0.4% | 17 (15 to 22) s; 0.4% | 19 (17 to 21) s; 0.4% | 18 (16 to 18) s; 0.2% |
+| 20 min | 18 (17 to 20) s; 1.3% | 20 (16 to 22) s; 1.6% | 17 (17 to 19) s; 1.2% | 19 (19 to 22) s; 1.0% | 18 (16 to 20) s; 1.0% | 20 (19 to 22) s; 1.1% | 20 (19 to 21) s; 0.8% |
+| 6.67 min | 25 (23 to 27) s; 3.9% | 26 (23 to 28) s; 4.5% | 26 (23 to 34) s; 4.1% | 25 (22 to 31) s; 4.2% | 28 (23 to 31) s; 4.2% | 32 (28 to 33) s; 4.7% | 33 (27 to 36) s; 4.2% |
+| 3.33 min | 62 (45 to 65) s; 13.6% | 50 (41 to 58) s; 11.0% | 54 (48 to 66) s; 14.1% | 56 (36 to 63) s; 11.6% **4 of 5** | 63 (57 to 66) s; 16.2% **4 of 5** | 70 (55 to 90) s; 12.5% | 71 (66 to 80) s; 11.8% |
+| 1.67 min | 359 (321 to 373) s; 67.3% **0 of 5** | 356 (328 to 405) s; 68.4% **0 of 5** | 362 (335 to 402) s; 66.0% **0 of 5** | 340 (303 to 370) s; 64.4% **0 of 5** | 355 (332 to 401) s; 64.1% **0 of 5** | 277 (247 to 287) s; 50.9% **0 of 5** | 250 (246 to 273) s; 45.5% **0 of 5** |
+| 1 min | 550 (542 to 562) s; 89.7% **0 of 5** | 545 (542 to 553) s; 88.8% **0 of 5** | 555 (540 to 562) s; 89.4% **0 of 5** | 558 (532 to 560) s; 88.7% **0 of 5** | 545 (523 to 558) s; 87.2% **0 of 5** | 502 (493 to 508) s; 75.8% **0 of 5** | 473 (455 to 488) s; 69.5% **0 of 5** |
+
+**With 30 s of notice.** Nobody has to notice a loss; the same time is taken as the start of an actor on its new machine.
+
+| a machine lives | 0.2 s | 2 s | 15 s | 1 min |
+|---|---|---|---|---|
+| 1 h | 18 (16 to 18) s; 0.0% | 16 (14 to 18) s; 0.1% | 16 (14 to 18) s; 0.0% | 16 (14 to 17) s; 0.0% |
+| 20 min | 16 (16 to 18) s; 0.3% | 17 (15 to 18) s; 0.3% | 18 (17 to 19) s; 0.2% | 18 (17 to 20) s; 0.1% |
+| 6.67 min | 20 (18 to 23) s; 1.5% | 19 (17 to 23) s; 0.6% | 22 (18 to 24) s; 0.8% | 21 (18 to 27) s; 1.5% |
+| 3.33 min | 26 (23 to 27) s; 2.8% | 27 (23 to 29) s; 2.7% | 28 (25 to 31) s; 3.3% | 29 (24 to 34) s; 3.7% |
+| 1.67 min | 60 (49 to 71) s; 19.0% **3 of 5** | 80 (52 to 108) s; 27.1% **1 of 5** | 110 (71 to 115) s; 32.6% **0 of 5** | 79 (71 to 82) s; 19.3% **0 of 5** |
+| 1 min | 290 (262 to 322) s; 69.1% **0 of 5** | 317 (308 to 353) s; 70.0% **0 of 5** | 350 (315 to 372) s; 63.1% **0 of 5** | 243 (215 to 258) s; 22.9% **0 of 5** |
+
+- **20 minutes and longer: no clear difference** in the median call, in the slowest one of 100, or in redone work. Few calls are hit, and the queue hides the rest.
+- **3 to 7 minutes: some seconds.** Without notice the median call is about 25 s late with 6.4 s or less and 32 s with 45 s, at 6.67 minutes of life; 50 to 62 s against 70 s at 3.33 minutes. Whether the cluster keeps up does not depend on it.
+- **At 1.67 minutes and less without notice it never kept up,** whatever the recovery. There a long one even looks better, because a call that is not started is not lost again; that is no gain.
+- **The one place where it seems to decide:** 1.67 minutes of life with 30 s of notice. With 0.2 s three of five runs kept up, with 2 s one, with 15 s or more none.
+- So the notice of a killed process is worth building for the caller who waits (0.4 s instead of 45 s), not for the number of machines. How often machines are taken, and whether they say so, counts for much more.
+- Five seeds: a few seconds or one percent between neighbouring cells mean nothing.
+
+### Frames that any machine can continue, and some memory images
+
+**In one sentence:** if nine of ten calls are frames and the rest memory images, and each kind gets its own machines, the same work needs about as many machines as with memory images only, but just 2 or 3 of them need a hypervisor instead of 17 to 26.
+
+`sim/frames_economics.py`, Python 3.14.4, three seeds, 1,200 simulated seconds each, 1,338 runs; no rule was broken (A1 is not judged). The work keeps 12 machines busy; calls as above. A machine that is taken is replaced by one of its kind, which joins 30 s later. The table gives the **smallest fleet that was enough**: in every seed the queue did not grow, and the median call of each kind ended at most 30 s later than on a machine of its own. Sizes were tried upwards, from one machine less than the row above needed. "2 + 16" means 2 machines with a hypervisor and 16 without. "Redone" is the median, in brackets the smallest and the largest.
+
+- *One pool:* a frame goes to any machine, also to one with a hypervisor. Tried with 2, 3, 4, 5, 6, 8, 10 and 12 of these (the first five in an earlier run of the same program, in which 23 or more machines were always needed).
+- *Two pools:* a frame goes to a machine without a hypervisor as long as there is one. Tried with 2 to 6.
+
+| a machine lives | notice | all memory images | redone | one pool | redone | two pools | redone | two pools, those with a hypervisor are never taken | redone |
+|---|---|---|---|---|---|---|---|---|---|
+| for ever | none | 17 | 0.0% | 10 + 8 | 0.0% | 2 + 16 | 0.0% | 2 + 16 | 0.0% |
+| 1 h | 30 s | 17 | 0.0 (0.0 to 0.1)% | 12 + 7 | 0.2 (0.0 to 0.6)% | 2 + 17 | 0.5 (0.2 to 0.8)% | 2 + 16 | 0.0% |
+| 1 h | none | 18 | 0.5 (0.2 to 0.9)% | 12 + 6 | 0.3 (0.2 to 0.3)% | 2 + 16 | 0.3 (0.3 to 0.6)% | 2 + 16 | 0.1 (0.1 to 0.4)% |
+| 20 min | 30 s | 17 | 0.0 (0.0 to 0.4)% | 12 + 6 | 0.6 (0.4 to 0.7)% | 3 + 16 | 0.2 (0.1 to 0.2)% | 2 + 16 | 0.5 (0.1 to 0.5)% |
+| 20 min | none | 18 | 1.3 (1.1 to 1.9)% | 10 + 10 | 1.3 (1.2 to 1.6)% | 2 + 17 | 1.5 (1.4 to 1.8)% | 2 + 17 | 1.6 (1.1 to 1.9)% |
+| 6.67 min | 30 s | 19 | 1.5 (1.3 to 2.1)% | 10 + 10 | 1.2 (0.5 to 1.8)% | 2 + 17 | 2.0 (1.2 to 2.0)% | 2 + 18 | 0.8 (0.8 to 0.8)% |
+| 6.67 min | none | 21 | 4.0 (3.6 to 4.9)% | 12 + 13 | 3.2 (2.3 to 3.7)% | 3 + 19 | 3.7 (3.3 to 4.0)% | 3 + 19 | 2.8 (2.6 to 3.6)% |
+| 3.33 min | 30 s | 20 | 4.1 (1.3 to 4.2)% | 12 + 10 | 2.8 (1.9 to 3.8)% | 2 + 20 | 2.0 (1.4 to 2.7)% | 2 + 19 | 2.3 (1.9 to 2.5)% |
+| 3.33 min | none | 26 | 6.1 (5.5 to 8.6)% | 12 + 22 | 6.4 (5.1 to 7.2)% | 3 + 26 | 6.3 (5.4 to 7.3)% | 3 + 26 | 7.2 (6.3 to 7.7)% |
+
+- **Separate the two kinds.** In one pool, frames fill the machines with a hypervisor, and the memory images, which can go nowhere else, wait. That needs 10 to 12 of these machines (12 was the most that was tried), or many more machines in all.
+- **When machines are taken without notice, more are needed:** at 6.67 minutes of life 21 or 22 instead of 17 or 18, at 3.33 minutes 26 to 29 (in one pool 25 and 34). With 30 s of notice 17 to 22 are enough in every row.
+- **Redone work hardly depends on the kind of call here:** without notice 1 to 2% at 20 minutes, 3 to 4% at 6.67 minutes, 6 to 7% at 3.33 minutes. It cannot, because both kinds save equally often and read and write equally fast in this simulation. What a smaller save gains beyond that is not in this table.
+- **Keeping the few machines with a hypervisor** saves at most one machine and shows no clear gain in redone work.
+- Three seeds and whole machines: a difference of one or two machines, or of one percent, means nothing. Shares of redone work in one row belong to fleets of different sizes.
 
 ## Many calls, many actors (A15 to A17)
 

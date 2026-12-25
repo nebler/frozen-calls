@@ -1,0 +1,17 @@
+{
+ "what": "The time of a wait is asked for twice. The second time comes while the call computes, and it gets a second turn.",
+ "breaks": "A2",
+ "scenario": "takeovers",
+ "first": 9,
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "call not in self.ready and not self.computes(call):"
+   ],
+   "new": [
+    "call not in self.ready:"
+   ]
+  }
+ ]
+}

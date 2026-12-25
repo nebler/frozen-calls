@@ -3,10 +3,11 @@
 Every line of the history is one JSON object (docs/contract.md, section 6). The driver writes what callers sent and heard and
 the faults, each server writes what it did (lab/shim.c), and at the end the driver copies in the actors' journals and tables.
 """
-import asyncio, hashlib, json, os, shutil, signal, socket, subprocess, time, urllib.parse
-import ws
+import asyncio, hashlib, json, os, shutil, signal, socket, subprocess, sys, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT + "/tools/keeper")
+import ws
 BUILD = os.environ.get("FC_BUILD", ROOT + "/build")
 IMAGE = os.environ.get("LAB_IMAGE") or next((p for p in (ROOT + "/build/images/waiter.elf", BUILD + "/images/waiter.elf") if os.path.exists(p)), "")    # must be linked from this checkout's runner/
 ENGINE = os.environ.get("RIVET_ENGINE", os.path.expanduser("~/.rivetkit/engine/v3/3.1.4/rivet-engine-aarch64-apple-darwin"))
@@ -48,6 +49,9 @@ class History:
             await asyncio.sleep(0.05)
 
 
+TOKEN, KEY = "lab-token-4b1d77", "5e" * 31 + "a7"    # of the lab's own engines only; words that are easy to look for where they must not be
+
+
 class Engine:
     """A Rivet engine with its own ports (three from `port`) and a data folder that is deleted at the end."""
     def __init__(self, folder, port, **pegboard):
@@ -60,7 +64,7 @@ class Engine:
     def settings(self, folder):
         env = {"API_PEER__HOST": "127.0.0.1", "API_PEER__PORT": self.port + 1, "GUARD__HOST": "127.0.0.1", "GUARD__PORT": self.port,
             "METRICS__HOST": "127.0.0.1", "METRICS__PORT": self.port + 2, "OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH": folder + "/depot/objects",
-            "AUTH__ADMIN_TOKEN": "default", "RUNTIME__FORCE_SHUTDOWN_DURATION": 10, "RUNTIME__GUARD_SHUTDOWN_DURATION": 1,
+            "AUTH__ADMIN_TOKEN": TOKEN, "RUNTIME__FORCE_SHUTDOWN_DURATION": 10, "RUNTIME__GUARD_SHUTDOWN_DURATION": 1,
             "RUNTIME__WORKER_SHUTDOWN_DURATION": 1, "STORAGE__AUTO_PROVISION_PARTITIONS": 1, "STORAGE__BALANCING__ENABLED": "false",
             "STORAGE__COLD_STORE__DISK_CACHE_BYTES": 0, "STORAGE__LOG_DIRECTORY": folder + "/depot/log",
             "STORAGE__LOG_SHARD__MAX_DISK_BYTES": 1073741824, "STORAGE__STOP_TEARDOWN_MS": 2000, "STORAGE__STOP_TIMEOUT_MS": 6000,
@@ -105,14 +109,49 @@ class Engine:
         shutil.rmtree(self.folder + "/depot", ignore_errors=True)
 
 
+def settings(lab, name, go, port=0, pool=None, **more):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
+    return env | dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN=TOKEN, FROZEN_KEY=KEY, RIVET_POOL=pool or lab.name,
+                      LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=go, **more)
+
+
+class Kept:
+    """A server under tools/keeper/keeper.py. Each process of it has a name of its own in the history: `name` and its process number."""
+    def __init__(self, lab, name, image=None, **more):
+        self.lab, self.name, self.log = lab, name, f"{lab.folder}/{lab.name}.{name}.log"
+        self.p = subprocess.Popen([sys.executable, ROOT + "/tools/keeper/keeper.py", "/bin/sh", "-c", f'LAB_SERVER={name}$$ exec "$0" "$1"', SERVER, image or IMAGE],
+                                  env=settings(lab, name, f"{lab.folder}/{lab.name}.{name}.go", **more), cwd=lab.folder, stdout=open(self.log, "w"), stderr=subprocess.STDOUT)
+        lab.servers.append(self)
+        lab.h.write("started", server=name, pid=self.p.pid, settings=more | {"keeper": True}, image=os.path.basename(image or IMAGE), pool=lab.name)
+
+    def lives(self): return [x["server"] for x in self.lab.h.lines() if x["event"] == "registry" and x["what"] == 2 and x["server"][:len(self.name)] == self.name and x["server"][len(self.name):].isdigit()]
+
+    async def up(self, n=1, limit=30):
+        """The name of its n-th server, once that is ready."""
+        end = time.time() + limit
+        while len(self.lives()) < n:
+            if time.time() > end: raise RuntimeError(f"server {n} of keeper {self.name} did not become ready")
+            await asyncio.sleep(0.05)
+        return self.lives()[n - 1]
+
+    def kill(self, server, keeper=False):
+        self.lab.h.write("fault", fault="stop", server=server)
+        if keeper: self.p.kill(); self.p.wait()
+        os.kill(int(server[len(self.name):]), signal.SIGKILL)
+
+    def orphans(self):    # what a dead keeper leaves behind; only processes that are still our server
+        for pid in {x.split()[-1] for x in self.said() if x.startswith("started server ")}:
+            if out(["ps", "-o", "command=", "-p", pid]).startswith(SERVER): os.kill(int(pid), signal.SIGKILL)
+
+    def said(self): return [x[8:].strip() for x in open(self.log, errors="replace") if x.startswith("keeper: ")]
+
+
 class Server:
     """One process of build/lab/server. `more` are the LAB_ settings of lab/shim.c."""
     def __init__(self, lab, name, port=0, image=None, pool=None, **more):
         self.lab, self.name, self.pool = lab, name, pool or lab.name
         self.go = f"{lab.folder}/{lab.name}.{name}.go"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
-        env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=pool or lab.name,
-                    LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=self.go, **more)
+        env = settings(lab, name, self.go, port, pool, **more)
         self.p = subprocess.Popen([SERVER, image or IMAGE], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
@@ -145,7 +184,9 @@ class Wire:
     what was sent meanwhile arrives when it is healed. With `catch` it instead holds back one message, the first WebSocket frame
     from the server to the engine that contains these bytes; everything else passes. `let_go` sends it on, and what the engine
     then says is noted as `engine_said`. With `lose` set to True it drops every message that gives the engine an actor's new alarm;
-    the server is not told, which is what happens when it dies before the message has left. `spare`: actor IDs whose alarms still pass."""
+    the server is not told, which is what happens when it dies before the message has left. `spare`: actor IDs whose alarms still pass.
+    `stall` (says yes to a message): from the first alarm that it wants on, nothing more goes from the server to the engine on that connection, in the
+    order in which it was said; the engine's words still arrive. `snap` breaks the connection, and what was held is gone, as on a real network."""
     def frames(self, buf):
         """Cuts whole WebSocket frames off the front of `buf`: (bytes, content without its mask)."""
         while len(buf) >= 2:
@@ -168,6 +209,7 @@ class Wire:
                     h, _, rest = bytes(buf).partition(b"\r\n\r\n")
                     if b"upgrade: websocket" not in h.lower(): w.write(bytes(buf)); buf.clear(); continue    # an ordinary request
                     w.write(h + b"\r\n\r\n"); buf[:], greeted = rest, True
+                    if not up: self.h.write("greeted")
                 for raw, body in self.frames(buf):
                     if not up and self.hear:    # looks for a time of day in small messages: the engine's clock, as every server gets it
                         for i in range(len(body) - 7) if len(body) < 24 else ():
@@ -175,11 +217,17 @@ class Wire:
                             if abs(t - time.time() * 1000) < 86400000: self.h.write("engine_time", ms=t, ahead_ms=round(t - time.time() * 1000, 1), size=len(body), at=i); break
                     small = up and 9 < len(body) < 200 and int.from_bytes(body[-8:], "little") - time.time() * 1000
                     if small and body[-9] == 1 and 0 < small < 20000: self.h.write("alarm_passes", size=len(body), lost=bool(self.lose) and not any(x in body for x in self.spare), tail=body[:-9].hex()[-120:])
+                    if small and body[-9] == 3 and -20000 < small <= 5: self.h.write("answer_passes", held=self.stalled is w, lost=bool(self.lose_answers), ago_ms=round(-small))
                     # an event of one actor that ends in "every alarm up to this time is dealt with"
                     if small and self.lose_answers and body[-9] == 3 and -20000 < small <= 5: self.answers += 1; self.h.write("answer_lost", ago_ms=round(-small)); continue
                     # an event of one actor that ends in "there is an alarm" and its time, up to `within` ms ahead
                     if up and self.lose and not any(x in body for x in self.spare) and 9 < len(body) < 200 and body[-9] == 1 and 0 < int.from_bytes(body[-8:], "little") - time.time() * 1000 < self.within:
                         self.lost += 1; self.h.write("alarm_lost", size=len(body), in_ms=round(int.from_bytes(body[-8:], "little") - time.time() * 1000)); continue
+                    if up and small and body[-9] == 1 and self.stall and not self.stalled and self.stall(body): self.stalled = w; self.h.write("stalled", held="the alarm and everything after it")
+                    if up and 9 < len(body) and body[-2:] == b"\x02\x00" and any(x in body for x in self.clears):    # "this actor has no alarm any more"
+                        if self.hold_clear and not self.stalled: self.stalled = w; self.h.write("stalled", held="that there is no alarm any more, and everything after it")
+                        else: self.h.write("clear_passes", size=len(body), held=self.stalled is w)
+                    if self.stalled is w: self.after.append(raw); continue
                     if up and self.catch and self.catch in body and not self.caught:
                         self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
                     if not up and self.listen and len(body) > 8:
@@ -190,6 +238,9 @@ class Wire:
         except OSError: pass
         finally: w.close()
 
+    def snap(self):
+        self.h.write("snapped", lost_messages=len(self.after)); self.stall = None; self.stalled.close(); self.after = []
+
     def let_go(self):
         raw, w = self.caught
         self.h.write("let_go", size=len(raw), closed=w.is_closing())
@@ -199,6 +250,8 @@ class Wire:
     async def start(self, lab, to, catch=None, hear=False, frames=False):
         self.lose, self.lost, self.within, self.spare = False, 0, 20000, []
         self.lose_answers, self.answers = False, 0
+        self.stall, self.stalled, self.after = None, None, []
+        self.clears, self.hold_clear = [], False
         self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
@@ -233,7 +286,7 @@ async def http(port, method, path, body=None, limit=20):
     r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), limit)
     try:
         b = b"" if body is None else json.dumps(body).encode()
-        w.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nx-rivet-token: default\r\nAuthorization: Bearer default\r\nContent-Type: application/json\r\nContent-Length: {len(b)}\r\n\r\n".encode() + b)
+        w.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nx-rivet-token: {TOKEN}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {len(b)}\r\n\r\n".encode() + b)
         d = await asyncio.wait_for(r.read(), limit)
     finally: w.close()
     h, _, b = d.partition(b"\r\n\r\n")
@@ -330,14 +383,15 @@ class Lab:
 
     async def viewer(self, key, event, actor):
         """A client that wants every event of this name. When the connection is lost it comes back. Each event is a line `seen`."""
-        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": self.name})
+        q, seen = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": self.name}), 0
         while True:
             try:
-                s = await ws.Socket().open(self.engine.port, f"/gateway/{actor}/connect?{q}", ["rivet", "rivet_token.default", "rivet_encoding.json"])
+                s = await ws.Socket().open(self.engine.port, f"/gateway/{actor}/connect?{q}", ["rivet", "rivet_token." + TOKEN, "rivet_encoding.json"])
                 s.send(json.dumps({"body": {"tag": "SubscriptionRequest", "val": {"eventName": event, "subscribe": True}}}).encode(), 1)
                 while True:
                     b = json.loads(await s.next())["body"]
-                    self.h.write({"Init": "viewing", "Event": "seen"}.get(b["tag"], "viewer_told"), key=key, value=b["val"])
+                    seen += b["tag"] == "Event"
+                    self.h.write({"Init": "viewing", "Event": "seen"}.get(b["tag"], "viewer_told"), key=key, value=b["val"], n=seen)
             except (OSError, EOFError) as e: self.h.write("view_lost", key=key, why=str(e)[:200])
             await asyncio.sleep(0.2)
 
@@ -381,4 +435,5 @@ class Lab:
     def close(self):
         for s in self.servers:
             if s.p.poll() is None: s.p.kill(); s.p.wait()
+            if isinstance(s, Kept): s.orphans()
         for w in self.wires: w.close()

@@ -11,9 +11,9 @@ import decisions
 
 
 class Remote:
-    def __init__(self, command, sleeps=False, cleans=False):
+    def __init__(self, command, sleeps=False, cleans=False, takes=False):
         self.SLEEPS = self.AGAIN = sleeps
-        self.CLEANS = cleans
+        self.CLEANS, self.TAKES = cleans, takes
         self.process = subprocess.Popen(shlex.split(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.command, self.actors, self.payloads = command, 0, []
 
@@ -55,6 +55,7 @@ class Far:
     def on(self, event, **f):
         if "op" in f:
             f["op"] = self.remote.hide(f["op"])
+        f = self.remote.hide(f)
         actions = self.remote.call(dict(f, actor=self.id, event=event))
         for a in actions:
             if a[0] in ("reply", "unknown"):

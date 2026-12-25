@@ -21,7 +21,7 @@ def story(scenario, seed, kind):
 
 def main(seeds, without=()):
     bad = 0
-    scenarios = sorted(set(run.SCENARIOS) - set(without))
+    scenarios = sorted(set(run.SCENARIOS) - set(without) - {"takeovers"})  # there only a frame can be taken over, so the kinds must differ
     for scenario in scenarios:
         for seed in range(1, seeds + 1):
             a, b, c = [story(scenario, seed, kind) for kind in ("memory", "frame", "mixed")]

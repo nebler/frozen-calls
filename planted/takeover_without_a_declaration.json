@@ -1,0 +1,16 @@
+{
+ "what": "The newest image takes every frame, also when its author has said nothing.",
+ "breaks": "A12",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "or old not in self.w.takes.get(new, ()) or not"
+   ],
+   "new": [
+    "or old == new or not"
+   ]
+  }
+ ]
+}

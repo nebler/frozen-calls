@@ -8,32 +8,35 @@
 /// its own. `refuses`: that function finds a frame that it cannot take. `alike`: program 2 has another place with the same number and
 /// the same fields, for example because a new wait was put in front. A comparison of layouts cannot see that.
 ///
-/// Taking over ends K and makes its successor R, which goes on at the declared place. What the function computes is the author's work:
-/// that it is right is an input here, not a result.
+/// Taking over is one more step of K: one commit puts the new frame and the new program's name into K's row. K keeps its number, so
+/// whoever asks for K, a caller or another actor, notices nothing. What the function computes is the author's work: that it is right
+/// is an input here, not a result.
 namespace frames.tests
 
 @derive(Eq, Copy)
 priv enum Bug {
-    None, NoCheck, LayoutIsEnough, ProgramIsEnough, MismatchEndsCall, DeletesOnDeclaration, TwoCommits, LateCommit, LosesRequest, AsksAgain, FromTheStart, RunsOldAfterwards,
+    None, NoCheck, LayoutIsEnough, ProgramIsEnough, MismatchEndsCall, DeletesOnDeclaration, NameThenFrame, LateCommit, OldPlace, LosesRequest, AsksAgain, FromTheStart, RunsOldAfterwards,
+    NewNumber,
 }
-/// Paused: waits for the reply. Ready: the reply is in the row. Moved: ended, its successor goes on.
+/// Paused: waits for the reply. Ready: the reply is in the row. Moved: only planted, ended because it goes on under another number.
 @derive(Eq, Ord, Hash, Copy)
 priv enum Place { No, Paused, Ready, Ended, Failed, Moved }
 @derive(Eq, Ord, Hash, Copy)
 priv struct Row { priv at: Place, priv program: u8, priv asks: bool }
 @derive(Eq, Ord, Hash, Copy)
 priv struct State {
-    // Saved: both rows, what was written, and the request at the other actor (how many times it was made there).
-    priv k: Row, priv r: Row, priv first: u8, priv second: u8, priv made: u8,
+    // Saved: the row, what was written, and the request at the other actor (how many times it was made there).
+    priv k: Row, priv mixed: bool, priv first: u8, priv second: u8, priv made: u8,
     // The programs that machines can still get, and the one that new calls and takeovers use.
     priv one: bool, priv two: bool, priv default: u8,
-    // The server: a frame converted in memory; a commit of an older life that may still arrive; the reply on its way.
-    priv up: bool, priv on: u8, priv converted: bool, priv late: bool, priv half: bool, priv reply: bool,
+    // The server: a frame converted in memory, and the row it was read from; a commit of an older life that may still arrive; the reply on its way.
+    priv up: bool, priv on: u8, priv converted: bool, priv read: Row, priv late: bool, priv half: bool, priv reply: bool,
     priv stops: u8, priv backs: u8, priv losses: u8,
-    priv successors: u8, priv misread: bool, priv late_end: bool,
+    // `replied`: the reply was saved. `told`: what somebody who asked for K heard, 1 its outcome, 2 that it was cancelled.
+    priv replied: bool, priv told: u8, priv misread: bool,
 }
 @derive(Eq, Ord, Hash, Copy, std.Show)
-priv enum Act { Accept, Reply, LoseReply, SaveReply, Go, GoNew, GoSuccessor, Deploy, Back, Delete, Convert, TakeOver, Second, Late, Refuse, Stop, Start, StartOther, GiveBack, Rest }
+priv enum Act { Accept, Reply, LoseReply, SaveReply, Go, GoNew, Ask, Deploy, Back, Delete, Convert, TakeOver, Second, Late, Refuse, Stop, Start, StartOther, GiveBack, Rest }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { Accepted, Over }
 @derive(Eq, Ord, Hash, Copy)
@@ -44,16 +47,16 @@ priv struct Kind { priv bug: Bug, priv declared: bool, priv refuses: bool, priv 
 priv fn open(r: Row) -> bool { r.at is .Paused | .Ready }
 priv fn fits_here(m: Kind, s: State) -> bool { !m.differs || s.on == 1 }
 priv fn more(n: u8) -> u8 { if n >= 2 { 2 } else { n + 1 } }
-/// The one commit of a takeover. The successor gets the open request with its number, and what was written stays written.
-priv fn take(m: Kind, s: State) -> State {
+priv fn none() -> Row { Row { at: .No, program: 0, asks: false } }
+/// The one commit of a takeover, made from the row that was read. The open request stays with its number, and what was written stays written.
+priv fn take(m: Kind, s: State, read: Row) -> State {
     let n = s
-    n.k = Row { at: .Moved, program: s.k.program, asks: false }
-    n.successors = more(s.successors)
-    n.r = Row { at: s.k.at, program: 2, asks: s.k.asks }
-    if m.bug == Bug.LosesRequest { n.r.asks = false }
-    if m.bug == Bug.AsksAgain && s.k.asks { n.made = more(s.made) }
+    n.k = Row { at: read.at, program: 2, asks: read.asks }
+    if m.bug == Bug.LosesRequest { n.k.asks = false }
+    if m.bug == Bug.AsksAgain && read.asks { n.made = more(s.made) }
     if m.bug == Bug.FromTheStart { n.first = more(s.first) }
-    if m.bug == Bug.TwoCommits { n.r = s.r; n.successors = s.successors; n.half = true }
+    if m.bug == Bug.NewNumber { n.k = Row { at: .Moved, program: 1, asks: false } }
+    if m.bug == Bug.NameThenFrame { n.mixed = true; n.half = true }
     n
 }
 priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
@@ -68,20 +71,23 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
             .Some(n)
         },
         // The request is sent again until its reply is saved, so a lost reply comes again.
-        .Reply => { if !s.up || s.reply || !(s.k.asks || s.r.asks) { return .None }; n.reply = true; .Some(n) },
+        .Reply => { if !s.up || s.reply || !s.k.asks { return .None }; n.reply = true; .Some(n) },
         .LoseReply => { if !s.reply || s.losses == 0 { return .None }; n.losses -= 1; n.reply = false; .Some(n) },
-        // The reply names the request. It goes to the row that holds this request now.
+        // The reply names the request, whichever program made it. A frame that was converted before is worth nothing now.
         .SaveReply => {
             if !s.up || !s.reply { return .None }
             n.reply = false
-            if s.k.asks { n.k.at = .Ready; n.k.asks = false } else if s.r.asks { n.r.at = .Ready; n.r.asks = false }
-            n.converted = false
+            if s.k.asks { n.k.at = .Ready; n.k.asks = false; n.replied = true }
+            if m.bug != Bug.OldPlace { n.converted = false }
             .Some(n)
         },
         // K goes on in the program that its row names, if this program is there. Nothing else fits without a declaration.
         .Go => {
-            if !s.up || !(s.k.at is .Ready) || s.converted || !s.one { return .None }
-            if !fits_here(m, s) { if m.bug == Bug.ProgramIsEnough { n.misread = true } else { return .None } }
+            if !s.up || !(s.k.at is .Ready) || s.converted || s.half { return .None }
+            if s.k.program == 2 {
+                if s.mixed { n.misread = true }
+                if m.bug == Bug.RunsOldAfterwards && s.one && s.default == 1 { n.misread = true } else if !s.two { return .None }
+            } else if !s.one { return .None } else if !fits_here(m, s) { if m.bug == Bug.ProgramIsEnough { n.misread = true } else { return .None } }
             n.k.at = .Ended
             n.second = more(s.second)
             .Some(n)
@@ -89,17 +95,16 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
         // The planted mistakes: the new program continues the frame as it is.
         .GoNew => {
             let fits = m.bug == Bug.NoCheck || (m.bug == Bug.LayoutIsEnough && m.alike)
-            if !fits || !s.up || !(s.k.at is .Ready) || !s.two || s.default != 2 { return .None }
+            if !fits || !s.up || !(s.k.at is .Ready) || s.k.program != 1 || !s.two || s.default != 2 { return .None }
             n.k.at = .Ended
             n.second = more(s.second)
             n.misread = true
             .Some(n)
         },
-        .GoSuccessor => {
-            if !s.up || !(s.r.at is .Ready) { return .None }
-            if m.bug == Bug.RunsOldAfterwards && s.one && s.default == 1 { n.misread = true } else if !s.two { return .None }
-            n.r.at = .Ended
-            n.second = more(s.second)
+        // Somebody asks for K under the number that it has always had.
+        .Ask => {
+            if !s.up || s.told != 0 || !(s.k.at is .Ended | .Moved) { return .None }
+            n.told = if s.k.at is .Ended { 1 } else { 2 }
             .Some(n)
         },
         .Deploy => { if s.default != 1 || s.two { return .None }; n.two = true; n.default = 2; .Some(n) },
@@ -107,28 +112,29 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
         // A program goes when no open row names it and no new call can get it. That there is a declaration is not enough.
         .Delete => {
             if !s.one || s.default != 2 { return .None }
-            if open(s.k) && !(m.bug == Bug.DeletesOnDeclaration && m.declared) { return .None }
+            if open(s.k) && s.k.program == 1 && !(m.bug == Bug.DeletesOnDeclaration && m.declared) { return .None }
             n.one = false
             .Some(n)
         },
         // The function only reads the frame. It can refuse; then nothing has happened and K stays with its own program.
         .Convert => {
-            if !s.up || !open(s.k) || s.converted || s.default != 2 || !s.two || !m.declared || m.refuses || !fits_here(m, s) { return .None }
+            if !s.up || !open(s.k) || s.k.program != 1 || s.converted || s.default != 2 || !s.two || !m.declared || m.refuses || !fits_here(m, s) { return .None }
             n.converted = true
+            n.read = s.k
             .Some(n)
         },
         // The commit: this life is the newest and K's place is still the one that was read.
         .TakeOver => {
             if !s.up || !s.converted { return .None }
-            n = take(m, s)
+            n = take(m, s, s.read)
             n.converted = false
+            n.read = none()
             .Some(n)
         },
-        // Only a planted mistake makes the successor in a commit of its own.
+        // Only a planted mistake writes the frame in a commit of its own.
         .Second => {
             if !s.up || !s.half { return .None }
-            n.r = Row { at: .Ready, program: 2, asks: false }
-            n.successors = 1
+            n.mixed = false
             n.half = false
             .Some(n)
         },
@@ -136,12 +142,13 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
         .Late => {
             if !s.late { return .None }
             n.late = false
-            if m.bug == Bug.LateCommit { if !open(s.k) { n.late_end = true }; n = take(m, n) }
+            if m.bug == Bug.LateCommit { n = take(m, n, s.read) }
+            if !s.converted { n.read = none() }
             .Some(n)
         },
         // Only a planted mistake ends a call because its frame does not fit the newest program.
         .Refuse => {
-            if m.bug != Bug.MismatchEndsCall || !s.up || !open(s.k) || s.default != 2 { return .None }
+            if m.bug != Bug.MismatchEndsCall || !s.up || !open(s.k) || s.k.program != 1 || s.default != 2 { return .None }
             n.k = Row { at: .Failed, program: 1, asks: false }
             .Some(n)
         },
@@ -151,6 +158,7 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
             n.up = false
             n.reply = false
             n.late = s.converted
+            if !s.converted { n.read = none() }
             n.converted = false
             n.half = false
             .Some(n)
@@ -158,12 +166,12 @@ priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
         .Start => { if s.up { return .None }; n.up = true; n.on = 1; .Some(n) },
         .StartOther => { if s.up { return .None }; n.up = true; n.on = 2; .Some(n) },
         // This machine's build does not know the layout. The call stays as it is, and the actor goes to a machine that can continue it.
-        .GiveBack => { if !s.up || s.on != 2 || !(open(s.k) && !fits_here(m, s) || s.k.at is .No) { return .None }; n.on = 1; n.reply = false; .Some(n) },
+        .GiveBack => { if !s.up || s.on != 2 || !(open(s.k) && s.k.program == 1 && !fits_here(m, s) || s.k.at is .No) { return .None }; n.on = 1; n.reply = false; .Some(n) },
         .Rest => .Some(s),
     }
 }
 priv fn all(m: Kind, s: State, mut out: Vec<Act>) {
-    for a in [Act.Accept, .Reply, .LoseReply, .SaveReply, .Go, .GoNew, .GoSuccessor, .Deploy, .Back, .Delete, .Convert, .TakeOver, .Second, .Late, .Refuse, .Stop, .Start, .StartOther, .GiveBack] {
+    for a in [Act.Accept, .Reply, .LoseReply, .SaveReply, .Go, .GoNew, .Ask, .Deploy, .Back, .Delete, .Convert, .TakeOver, .Second, .Late, .Refuse, .Stop, .Start, .StartOther, .GiveBack] {
         if next(m, s, a) is .Some(_) { out.push(a) }
     }
     if out.len() == 0 { out.push(.Rest) }
@@ -176,16 +184,16 @@ impl verify.Model<State, Act> for Kind {
     fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
         if s.misread { broken.push(bad("A12", "a program continued a frame that means something else to it")) }
         if s.k.at is .Failed { broken.push(bad("A12", "a call was ended because the newest program does not know its frame")) }
-        if open(s.k) && !s.one && (m.refuses || !m.declared) { broken.push(bad("A12", "nothing that is left can continue an open call")) }
+        if open(s.k) && s.k.program == 1 && !s.one && (m.refuses || !m.declared) { broken.push(bad("A12", "nothing that is left can continue an open call")) }
         if s.first > 1 || s.second > 1 { broken.push(bad("A4", "a write was made twice")) }
         if s.made > 1 { broken.push(bad("A10", "the open request was made twice")) }
-        if s.successors > 1 { broken.push(bad("A19", "a call has two successors")) }
-        if s.late_end { broken.push(bad("A19", "a call that was over got a successor")) }
+        if s.replied && s.k.asks { broken.push(bad("A3", "a reply that was saved is gone again")) }
+        if s.told == 2 { broken.push(bad("A5", "somebody heard cancelled for a call that goes on")) }
     }
 }
 impl verify.Temporal<State, Act, Pred, Law> for Kind {
     fn holds(_m: Self, p: Pred, s: State) -> bool {
-        match p { .Accepted => !(s.k.at is .No), .Over => s.k.at is .Ended || (s.k.at is .Moved && s.r.at is .Ended) }
+        match p { .Accepted => !(s.k.at is .No), .Over => s.k.at is .Ended }
     }
     fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
     fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
@@ -195,10 +203,9 @@ impl verify.Temporal<State, Act, Pred, Law> for Kind {
     }
 }
 priv fn story(stops: u8, backs: u8, losses: u8) -> State {
-    let none = Row { at: .No, program: 0, asks: false }
     State {
-        k: none, r: none, first: 0, second: 0, made: 0, one: true, two: false, default: 1, up: true, on: 1, converted: false, late: false, half: false, reply: false,
-        stops, backs, losses, successors: 0, misread: false, late_end: false,
+        k: none(), mixed: false, first: 0, second: 0, made: 0, one: true, two: false, default: 1, up: true, on: 1, converted: false, read: none(), late: false, half: false, reply: false,
+        stops, backs, losses, replied: false, told: 0, misread: false,
     }
 }
 priv fn proved(name: str, declared: bool, refuses: bool, alike: bool, differs: bool, start: State) needs { std.test.Asserts } {
@@ -234,8 +241,10 @@ test "planted: ProgramIsEnough" { caught("ProgramIsEnough", .ProgramIsEnough, "A
 test "planted: RunsOldAfterwards" { caught("RunsOldAfterwards", .RunsOldAfterwards, "A12", OTHER, true, false, false) }
 test "planted: MismatchEndsCall" { caught("MismatchEndsCall", .MismatchEndsCall, "A12", "a call was ended because the newest program does not know its frame", false, false, false) }
 test "planted: DeletesOnDeclaration" { caught("DeletesOnDeclaration", .DeletesOnDeclaration, "A12", "nothing that is left can continue an open call", true, true, false) }
-test "planted: LateCommit" { caught("LateCommit", .LateCommit, "A19", "a call has two successors", true, false, false) }
+test "planted: LateCommit" { caught("LateCommit", .LateCommit, "A3", "a reply that was saved is gone again", true, false, false) }
 test "planted: AsksAgain" { caught("AsksAgain", .AsksAgain, "A10", "the open request was made twice", true, false, false) }
 test "planted: FromTheStart" { caught("FromTheStart", .FromTheStart, "A4", "a write was made twice", true, false, false) }
 test "planted: LosesRequest" { never("LosesRequest", .LosesRequest) }
-test "planted: TwoCommits" { never("TwoCommits", .TwoCommits) }
+test "planted: OldPlace" { caught("OldPlace", .OldPlace, "A3", "a reply that was saved is gone again", true, false, false) }
+test "planted: NameThenFrame" { caught("NameThenFrame", .NameThenFrame, "A12", OTHER, true, false, false) }
+test "planted: NewNumber" { caught("NewNumber", .NewNumber, "A5", "somebody heard cancelled for a call that goes on", true, false, false) }

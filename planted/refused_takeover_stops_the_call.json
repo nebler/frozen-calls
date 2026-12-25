@@ -1,0 +1,17 @@
+{
+ "what": "The transaction refuses a takeover, and the call is not put back.",
+ "breaks": "A1",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            call, self.flight = self.flight[1][\"call\"], None",
+    "            self.resume(call)"
+   ],
+   "new": [
+    "            self.flight = None"
+   ]
+  }
+ ]
+}

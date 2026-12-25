@@ -1,0 +1,324 @@
+/// Whoever started a server learns from the system that its process has ended, and tells the engine under the server's name: "I hold
+/// nothing and am stopping". The engine then gives its actors away at once and does not wait until it is sure.
+///
+/// One actor with one accepted call: it computes, saves a request to the outside, sends it, computes, saves its outcome, answers.
+/// Two places for a server process. A process can be killed, and another starts in its place. The notice can be true, be told of a
+/// living server, come twice, come late, or never. A commit is a message: it can land after its sender was replaced or killed.
+///
+/// What is taken from the engine is a switch each, so that every proof can say what it rests on:
+///   `session`  the storage takes commits only from the server that got the actor last,
+///   `threshold` a silent server is given up some time, also without a notice,
+///   `alarm`    the engine starts a lost actor although nobody asks,
+///   `returns`  whoever connects under a name that was told gone counts as alive again. A living server that was told gone does so by
+///              itself (seen: after about 0.5 s). Until then its actors can be given away; if nobody asks for them, it keeps them,
+///   `replaces` a server that still has the actor of an earlier time in memory can be given it again, and begins from the row,
+///   `fenced`   an alarm message of a server that lost the actor changes nothing.
+///   `restarts` another process starts for one that ended.
+/// Not needed, so switched off in one proof: `learns`, the old server is asked to stop its actor.
+/// Ours: `life` (each start raises a number, each commit names it), `place` (a commit names the place that it began at),
+/// `fresh` (every process has a name that was never used).
+namespace notice.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, AnswersBeforeItsCommit, SendsBeforeSaving, GoesOnAfterRefusal, OldIsIdle }
+@derive(Copy)
+priv struct Way {
+    priv session: bool, priv life: bool, priv place: bool, priv threshold: bool, priv alarm: bool, priv returns: bool, priv replaces: bool, priv fenced: bool, priv learns: bool, priv restarts: bool, priv fresh: bool,
+    priv keeps: bool, priv bug: Bug, priv goal: u8, priv kills: u8, priv wrongs: u8,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Sent { No, Way, Did, Refused }
+/// `session` 0: does not act for the actor. `life` 0: has not read the row yet. `at`: 0 accepted, 1 the request is saved, 2 ended.
+/// `value`: what it saved or read last. `sent`: this life has sent the request. `debt`: the process has ended and nobody told it yet.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Proc {
+    priv up: bool, priv name: u8, priv session: u8, priv life: u8, priv at: u8, priv value: u8, priv sent: bool, priv debt: bool,
+    // One commit on its way: from which place, of which session and life. It outlives the process.
+    priv flight: Sent, priv f_at: u8, priv f_session: u8, priv f_life: u8,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // Storage.
+    priv life: u8, priv at: u8, priv content: u8, priv value: u8,
+    // The engine: the newest session, the name of the server that has the actor (0: nobody), names that were told gone (bits).
+    // `loose`: the owner was told gone and has not come back yet. `alarm`: the engine will start a lost actor by itself.
+    priv session: u8, priv owner: u8, priv gone: u8, priv loose: bool, priv alarm: bool,
+    // Notices on their way: names.
+    priv n1: u8, priv n2: u8,
+    priv p0: Proc, priv p1: Proc, priv names: u8,
+    priv kills: u8, priv wrongs: u8, priv copies: u8,
+    // What an observer remembers: the outcome that the caller heard, how often the effect was done, what was sent.
+    priv heard: u8, priv ended: u8, priv effects: u8, priv sent: u8, priv mixed: bool, priv split: bool, priv unsaved: bool, priv old_sent: bool, priv sent_after_end: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Start { i: u8 }, Give { i: u8 }, Load { i: u8 }, Send { i: u8 }, Save { i: u8 }, Land { i: u8 }, Hear { i: u8 }, Answer { i: u8 }, Kill { i: u8 },
+    Tell { i: u8 }, TellTwice { i: u8 }, NeverTell { i: u8 }, TellWrongly { i: u8 }, Arrive1, Arrive2, GiveUp, Return { i: u8 }, Learn { i: u8 }, OldAlarm { i: u8 }, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Open, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+
+priv fn bit(n: u8) -> u8 { match n { 1 => 1, 2 => 2, 3 => 4, 4 => 8, 5 => 16, 6 => 32, 7 => 64, _ => 128 } }
+priv fn proc(s: State, i: u8) -> Proc { if i == 0 { s.p0 } else { s.p1 } }
+priv fn put(s: State, i: u8, p: Proc) -> State { let n = s; if i == 0 { n.p0 = p } else { n.p1 = p }; n }
+/// The process no longer acts for the actor. A commit on its way stays on its way.
+priv fn drop_actor(p: Proc) -> Proc { let n = p; n.session = 0; n.life = 0; n.at = 0; n.value = 0; n.sent = false; n }
+priv fn notice(s: State, name: u8) -> Option<State> {
+    let n = s
+    if s.n1 == 0 { n.n1 = name } else if s.n2 == 0 { n.n2 = name } else { return .None }
+    .Some(n)
+}
+priv fn arrives(s: State, name: u8) -> State {
+    let n = s
+    n.gone |= bit(name)
+    if s.owner == name { n.loose = true }
+    n
+}
+/// Does a living process hold the newest session?
+priv fn held(s: State) -> bool { (s.p0.up && s.p0.session == s.session) || (s.p1.up && s.p1.session == s.session) }
+
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Start { i } => {
+            let p = proc(s, i)
+            if p.up || p.debt || p.flight != Sent.No || !c.restarts { return .None }
+            p.up = true
+            if c.fresh { n.names += 1; p.name = n.names } else { p.name = i + 1 }
+            if c.returns { n.gone &= 255 - bit(p.name) }
+            .Some(put(n, i, p))
+        },
+        // The engine gives the actor to a server that it does not think is gone.
+        .Give { i } => {
+            let p = proc(s, i)
+            if !(s.owner == 0 || s.loose) || !p.up || s.gone & bit(p.name) != 0 || p.flight != Sent.No { return .None }
+            if (s.session != 0 && !(c.alarm && s.alarm)) || (p.session != 0 && !c.replaces) { return .None }
+            p = drop_actor(p)
+            n.loose = false
+            n.session += 1
+            n.owner = p.name
+            p.session = n.session
+            .Some(put(n, i, p))
+        },
+        // One commit: raise the life and read the row.
+        .Load { i } => {
+            let p = proc(s, i)
+            if !p.up || p.session == 0 || p.life != 0 { return .None }
+            if c.session && p.session != s.session { return .Some(put(n, i, drop_actor(p))) }
+            // Every start sets the wake-up first.
+            n.alarm = true
+            n.life += 1
+            p.life = n.life
+            p.at = s.at
+            p.value = if s.at == 1 { s.content } else { s.value }
+            .Some(put(n, i, p))
+        },
+        // A living server that was told gone goes on like this, until one of its commits is refused.
+        .Send { i } => {
+            let p = proc(s, i)
+            let early = c.bug == Bug.SendsBeforeSaving && p.at == 0
+            if !p.up || p.life == 0 || p.sent || !(p.at == 1 || early) || (p.flight != Sent.No && !early) { return .None }
+            let content = if early { p.life } else { p.value }
+            if s.at == 0 || s.content != content { n.unsaved = true }
+            if s.sent != 0 && s.sent != content { n.mixed = true }
+            n.sent = content
+            if !(c.keeps && s.effects > 0) && s.effects < 2 { n.effects += 1 }
+            if p.session != s.session { n.old_sent = true; if s.at == 2 { n.sent_after_end = true } }
+            p.sent = true
+            .Some(put(n, i, p))
+        },
+        .Save { i } => {
+            let p = proc(s, i)
+            if !p.up || p.life == 0 || p.flight != Sent.No || p.at == 2 || (p.at == 1 && !p.sent) { return .None }
+            if c.bug == Bug.OldIsIdle && p.session != s.session { return .None }
+            p.flight = Sent.Way
+            p.f_at = p.at
+            p.f_session = p.session
+            p.f_life = p.life
+            .Some(put(n, i, p))
+        },
+        .Land { i } => {
+            let p = proc(s, i)
+            if p.flight != Sent.Way { return .None }
+            if (c.session && p.f_session != s.session) || (c.life && p.f_life != s.life) || (c.place && p.f_at != s.at) {
+                p.flight = Sent.Refused
+            } else {
+                p.flight = Sent.Did
+                n.at = p.f_at + 1
+                if p.f_at == 0 { n.content = p.f_life } else { n.value = p.f_life; if s.ended < 2 { n.ended += 1 } }
+            }
+            if !p.up { p.flight = Sent.No }
+            .Some(put(n, i, p))
+        },
+        .Hear { i } => {
+            let p = proc(s, i)
+            if !p.up || !(p.flight == Sent.Did || p.flight == Sent.Refused) { return .None }
+            let did = p.flight == Sent.Did || c.bug == Bug.GoesOnAfterRefusal
+            p.flight = Sent.No
+            // It may have lost the actor meanwhile and got it again: that is another session.
+            if p.life == p.f_life { if did { p.at = p.f_at + 1; p.value = p.f_life } else { p = drop_actor(p) } }
+            .Some(put(n, i, p))
+        },
+        .Answer { i } => {
+            let p = proc(s, i)
+            let early = c.bug == Bug.AnswersBeforeItsCommit && p.at == 1 && p.flight == Sent.Way && p.f_at == 1
+            if !p.up || p.life == 0 || !(p.at == 2 || early) { return .None }
+            let value = if early { p.f_life } else { p.value }
+            if s.heard == value { return .None }
+            if s.heard != 0 { n.split = true }
+            n.heard = value
+            .Some(n)
+        },
+        .Kill { i } => {
+            let p = proc(s, i)
+            if !p.up || s.kills == 0 { return .None }
+            n.kills -= 1
+            p = drop_actor(p)
+            p.up = false
+            p.debt = true
+            if p.flight != Sent.Way { p.flight = Sent.No }
+            .Some(put(n, i, p))
+        },
+        // Whoever started it saw it end. The next process may start before the notice arrives.
+        .Tell { i } => {
+            let p = proc(s, i)
+            if !p.debt { return .None }
+            p.debt = false
+            match notice(put(n, i, p), p.name) { .Some(x) => .Some(x), .None => .None }
+        },
+        .TellTwice { i } => { let p = proc(s, i); if !p.debt || s.copies == 0 { return .None }; n.copies -= 1; notice(n, p.name) },
+        .NeverTell { i } => { let p = proc(s, i); if !p.debt { return .None }; p.debt = false; .Some(put(n, i, p)) },
+        .TellWrongly { i } => { let p = proc(s, i); if !p.up || s.wrongs == 0 { return .None }; n.wrongs -= 1; notice(n, p.name) },
+        .Arrive1 => { if s.n1 == 0 { return .None }; n.n1 = 0; .Some(arrives(n, s.n1)) },
+        .Arrive2 => { if s.n2 == 0 { return .None }; n.n2 = 0; .Some(arrives(n, s.n2)) },
+        // The threshold, and a server that says itself that it no longer has the actor.
+        .GiveUp => { if s.owner == 0 || held(s) || !c.threshold { return .None }; n.owner = 0; n.loose = false; .Some(n) },
+        // Told gone and alive: it connects again. What was not given away meanwhile is still its own.
+        .Return { i } => {
+            let p = proc(s, i)
+            if !c.returns || !p.up || s.gone & bit(p.name) == 0 { return .None }
+            n.gone &= 255 - bit(p.name)
+            if s.owner == p.name { n.loose = false }
+            .Some(n)
+        },
+        // The engine asks the old server to stop its actor.
+        .Learn { i } => {
+            let p = proc(s, i)
+            if !c.learns || !p.up || p.session == 0 || p.session == s.session || p.flight != Sent.No { return .None }
+            .Some(put(n, i, drop_actor(p)))
+        },
+        // A message from before, "no alarm any more", arrives after the actor was given away.
+        .OldAlarm { i } => {
+            let p = proc(s, i)
+            if c.fenced || !s.alarm || !p.up || p.session == 0 || p.session == s.session { return .None }
+            n.alarm = false
+            .Some(n)
+        },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(c: Way, s: State, mut out: Vec<Act>) {
+    for i in [0u8, 1u8] {
+        for a in [Act.Start { i }, .Give { i }, .Load { i }, .Send { i }, .Save { i }, .Land { i }, .Hear { i }, .Answer { i }, .Kill { i }, .Tell { i },
+                  .TellTwice { i }, .NeverTell { i }, .TellWrongly { i }, .Return { i }, .Learn { i }, .OldAlarm { i }] {
+            if next(c, s, a) is .Some(_) { out.push(a) }
+        }
+    }
+    for a in [Act.Arrive1, .Arrive2, .GiveUp] { if next(c, s, a) is .Some(_) { out.push(a) } }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("notice", verify.FailureKind.Custom(what.clone())) }
+priv const TWO_ENDS: str = "the call ended twice"
+priv const TWO_ANSWERS: str = "the caller heard an outcome that is not the recorded one"
+priv const STRANDED: str = "an accepted call never ends"
+priv const UNSAVED: str = "something was sent that is not saved"
+priv const TWO_EFFECTS: str = "the effect was done twice"
+priv const OLD_SENDS: str = "a server that lost the actor still sent"
+priv const OLD_SENDS_LATE: str = "a server that lost the actor sent after the call was over"
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        let off = Proc { up: true, name: 1, session: 0, life: 0, at: 0, value: 0, sent: false, debt: false, flight: .No, f_at: 0, f_session: 0, f_life: 0 }
+        let other = off
+        other.name = 2
+        out.push(State {
+            life: 0, at: 0, content: 0, value: 0, session: 0, owner: 0, gone: 0, loose: false, alarm: true, n1: 0, n2: 0, p0: off, p1: other, names: 2, kills: c.kills, wrongs: c.wrongs, copies: 1,
+            heard: 0, ended: 0, effects: 0, sent: 0, mixed: false, split: false, unsaved: false, old_sent: false, sent_after_end: false,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) { all(c, s, mut out) }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.ended > 1 { broken.push(bad(TWO_ENDS)) }
+        if s.split || (s.heard != 0 && s.heard != s.value) { broken.push(bad(TWO_ANSWERS)) }
+        if s.unsaved || s.mixed { broken.push(bad(UNSAVED)) }
+        if s.effects > 1 { broken.push(bad(TWO_EFFECTS)) }
+        if c.goal == 1 && s.old_sent { broken.push(bad(OLD_SENDS)) }
+        if c.goal == 2 && s.sent_after_end { broken.push(bad(OLD_SENDS_LATE)) }
+        // Every story is finite, so a call that never ends stands in a last state. (The proofs also ask for A1 as a property of time.)
+        if s.heard == 0 {
+            let acts: Vec<Act> = []
+            all(c, s, mut acts)
+            if acts.len() == 1 && next(c, s, .Rest) is .Some(_) { if acts[0] is .Rest { broken.push(bad(STRANDED)) } }
+        }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Way {
+    fn holds(_c: Self, p: Pred, s: State) -> bool { match p { .Open => true, .Over => s.at == 2 && s.heard != 0 } }
+    fn law(_c: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_c: Self, _l: Law) -> u8 { 0 }
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Open, response: .Over })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn way(kills: u8, wrongs: u8) -> Way {
+    Way { session: true, life: true, place: true, threshold: true, alarm: true, returns: true, replaces: true, fenced: true, learns: true, restarts: true, fresh: true, keeps: true, bug: .None, goal: 0, kills, wrongs }
+}
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) })
+    dbg(match space.verdict {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: name.clone() }).assert_proved()
+}
+test "proof: rightly, wrongly, twice, late or never" { holds(way(1, 1), "all three checks") }
+test "proof: two wrong notices" { holds(way(0, 2), "two wrong notices") }
+test "proof: the old server never learns" { let c = way(1, 1); c.learns = false; holds(c, "never learns") }
+test "proof: two kills, each told once, twice, late or never" { holds(way(2, 0), "two kills") }
+priv fn only(session: bool, life: bool, place: bool) -> Way { let c = way(1, 1); c.session = session; c.life = life; c.place = place; c }
+test "proof: only the engine's check" { holds(only(true, false, false), "only the engine's check") }
+test "proof: only our life and place" { holds(only(false, true, true), "only our life and place") }
+/// Then the server that was wrongly told gone, and lost the actor, may be the only one left. It still has the old actor in memory.
+test "proof: no other server starts" { let c = way(1, 1); c.restarts = false; c.learns = false; holds(c, "no other server starts") }
+/// The same, and the old server does nothing that could be refused, for example because its call waits for a time.
+test "proof: the old server is idle" { let c = way(1, 1); c.restarts = false; c.learns = false; c.bug = .OldIsIdle; holds(c, "old server idle") }
+/// A name in use again: a late notice hits the living server that has it now. It is then a wrong one.
+test "proof: names used again" { let c = way(1, 0); c.fresh = false; holds(c, "names used again") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("notice".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn mistake(bug: Bug) -> Way { let c = way(1, 1); c.bug = bug; c }
+test "planted: NoCheckAtAll" { caught(only(false, false, false), "NoCheckAtAll", UNSAVED) }
+test "planted: AnswersBeforeItsCommit" { caught(mistake(.AnswersBeforeItsCommit), "AnswersBeforeItsCommit", TWO_ANSWERS) }
+test "planted: SendsBeforeSaving" { caught(mistake(.SendsBeforeSaving), "SendsBeforeSaving", UNSAVED) }
+test "planted: GoesOnAfterRefusal" { caught(mistake(.GoesOnAfterRefusal), "GoesOnAfterRefusal", UNSAVED) }
+test "planted: NoThreshold" { let c = way(1, 0); c.threshold = false; caught(c, "NoThreshold", STRANDED) }
+test "planted: NoAlarm" { let c = way(1, 0); c.alarm = false; caught(c, "NoAlarm", STRANDED) }
+/// "Gone" sticks to the name: every server that was told gone is there and gets nothing.
+test "planted: GoneForGood" { let c = way(0, 2); c.returns = false; caught(c, "GoneForGood", STRANDED) }
+/// The server that lost the actor still has it in memory, and is the only one left when the actor is lost again.
+test "planted: OldMemoryIsInTheWay" { let c = way(1, 1); c.replaces = false; c.learns = false; c.restarts = false; c.bug = .OldIsIdle; caught(c, "OldMemoryIsInTheWay", STRANDED) }
+test "planted: OldAlarmCounts" { let c = way(1, 1); c.fenced = false; caught(c, "OldAlarmCounts", STRANDED) }
+/// Not mistakes of ours, but what a living server that was told gone can still do. The shortest stories.
+test "planted: OldServerSends" { let c = way(0, 1); c.goal = 1; caught(c, "OldServerSends", OLD_SENDS) }
+test "planted: OldServerSendsAfterTheEnd" { let c = way(0, 1); c.goal = 2; caught(c, "OldServerSendsAfterTheEnd", OLD_SENDS_LATE) }
+test "planted: ReceiverKeepsNothing" { let c = way(0, 1); c.keeps = false; caught(c, "ReceiverKeepsNothing", TWO_EFFECTS) }

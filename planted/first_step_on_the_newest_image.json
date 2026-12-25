@@ -1,0 +1,18 @@
+{
+ "what": "A call that was accepted and has not saved anything yet is begun on the image of the server that reads it, not on the one in its row.",
+ "breaks": "A12",
+ "scenario": "deploys",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            image = self.image(row[\"build\"])",
+    "            slot[\"calls\"][call]"
+   ],
+   "new": [
+    "            image = self.image(row[\"build\"] if row[\"step\"] else self.build)",
+    "            slot[\"calls\"][call]"
+   ]
+  }
+ ]
+}
