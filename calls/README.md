@@ -21,7 +21,7 @@ A caller gives a call a number and may send it as often as it likes. The work is
 
 ## What a caller and an author see
 
-**A caller** sends the number as a second argument of the action: `[input, {"frozen_call": "a number"}]`, a text of 1 to 200 bytes. Two reserved actions fetch: `_attach [number]` waits for the outcome, `_peek [number]` looks once. Neither starts anything. `client.mjs` does the retries.
+**A caller** sends the number as a second argument of the action: `[input, {"frozen_call": "a number"}]`, a text of 1 to 200 bytes. Two reserved actions fetch: `_attach [number]` waits for the outcome, `_peek [number]` looks once. Neither starts anything. A third one ends a call: `_cancel [number]`, see "Cancelling". `client.mjs` does the retries.
 
 **How the outcome comes back.** With `"frozen_reply": "value"` in the same map (for the two reserved actions: in a second argument), the table tells every outcome as an ordinary value: `{"frozen_call": "answered", "value": ...}`, or for a failure `{"frozen_call": word, "group": ..., "code": ..., "message": ...}`. `client.mjs` always asks for this. The reason is Rivet's real route: of an error only the group and the code arrive; the message is replaced and the metadata is gone. An author may use any group and code, so nobody could tell a recorded failure from trouble on the way. So for a caller that asks for values there is one rule: **an error is never an outcome; ask again with the same number.** A value without the word comes from a server that knows no numbers. The client then stops, because each attempt would run the action again.
 
@@ -31,7 +31,7 @@ Without `frozen_reply`, the answer comes as the action returned it, and an error
 
 | Word | Error | Meaning |
 |---|---|---|
-| `failed` | the author's own, or `call.damaged` | the call ran and failed; final |
+| `failed` | the author's own, `call.damaged` or `call.cancelled` | the call ran and failed, or somebody ended it; final |
 | `conflict` | `call.conflict` | the number was used with another input; nothing was run |
 | `gone` | `call.gone` | the call has ended and its answer is no longer kept |
 | `refused` | `call.refused` | this actor is a copy and inherited the number |
@@ -64,6 +64,8 @@ A call without a number works as before and has none of these promises.
 
 `_askers(number, whom, call, again, pause)`: for each request from another actor, the asker's ID and its call, and when to ask it next. The row comes in the transaction of the accept and goes with the answer.
 
+`_known(call, child, whom)`: for an open call that asks an actor by its name, the number of that request and the ID of the actor that has it, see "Who the receiver is". Old rows go at a start and about once a minute.
+
 ## Transitions
 
 T: an action of `model/table`. H: an action of `model/handover`.
@@ -79,10 +81,13 @@ T: an action of `model/table`. H: an action of `model/handover`.
 | A wait | the place and `due`, step + 1 | T: Step |
 | A question to another actor | the request, the place and the deadline, step + 1; only then it is sent | between |
 | Its answer, or the deadline | the place with the answer, step + 1; then thanks are sent | between |
+| An asked actor says its ID | one row in `_known` | none |
+| An event | the event and the place, step + 1; only then it is sent | none |
 | Thanks arrive | state 3, the answer goes, the number stays; the row in `_askers` goes | between; T: Forget |
 | An answer for another actor is old | none for the answer; `_askers` notes when to ask again. The asker says thanks again if its call is over | between |
 | The reply | none; only after the commit was confirmed | T: Reply |
 | A commit whose result is unknown | everything of the actor leaves memory; a new life; the rows are read again | T: Step with fate Lost or Refused; H: Doubt, Raise |
+| Somebody cancels it | the outcome `call.cancelled`, step + 1. A number that nobody has used gets a row that has ended | T: Cancel |
 | An answer was kept for 7 days | state 3, the answer goes, the number stays | T: Forget |
 | Nothing is open | the job is removed | H: Retire |
 
@@ -117,7 +122,7 @@ One small actor for each pool, `_frozen_watcher`, lives inside the server. It ke
 - **It costs** about two extra commits, both of the watcher, for each call to an idle actor. An actor whose calls stay open for longer than 30 s is visited every 10 s.
 - **When the watcher is away**, actors that need it accept nothing: callers wait or hear "unknown", and nothing is lost.
 - **How it knows that the engine has its alarm.** A confirmed job does not prove it, and neither does a job that runs: an overdue one runs at every start, also at one that a request caused (seen by the Real engine team, 7 of 7 stranded). So a watcher that is not ready sets its job, waits for the confirmation, and asks to sleep. Rivet puts it to sleep only after the engine has read that wish, and the engine reads what one actor says in the order in which it was said. So at that moment it has read the alarm. Only then "ready" is saved. Every life that is not ready does all of it again.
-- **What this rests on** was read in Rivet's source, not run: `cron_every` returns after the alarm was put in line, the wish to sleep takes the same line, and only the engine's answer leads to `ON_SLEEP`. **One gap is left:** the engine can send an actor away by itself. If that happens in the milliseconds after the wish, and the server then dies before either message has left it, the watcher takes a wrong proof. That needs both, once in the life of a pool.
+- **What this rests on** was read in Rivet's source, not run: `cron_every` returns after the alarm was put in line, the wish to sleep takes the same line, and only the engine's answer leads to `ON_SLEEP`. **One gap is left:** the engine can send an actor away by itself. If that happens in the milliseconds after the wish, and the server then dies before either message has left it, the watcher takes a wrong proof. That needs both, once in the life of a pool. `tests/calls/watcher.py gap` tells this story and fails.
 - A stranger's request to the watcher is refused, but it still starts the watcher, as any request starts an actor. It cannot hold up the proof.
 - Calls without a number do not use the watcher.
 
@@ -139,11 +144,35 @@ One small actor for each pool, `_frozen_watcher`, lives inside the server. It ke
 
 While a call asks, its place begins with a format number that older servers do not know. They leave the row alone.
 
+## Cancelling
+
+`_cancel [number]` ends a call; `cancel` in `client.mjs` does the retries. Whoever may send actions to the actor may do that, as with `_attach`.
+
+- **One outcome.** It waits until no commit is on its way, because that commit may be the end of the call. Then the call ends as `call.cancelled`, or the one who cancels hears the outcome that was there first. Everybody who asks later hears the same.
+- **What the call has written stays.** Nothing is undone. A computation that runs is thrown away, and a wait or a request to another actor ends. That actor is not told and finishes its work; its answer goes once it asks whether it is still needed.
+- **A call that has not come yet** can be cancelled too. The number gets a row that has ended, or a request that is still on its way would run later. Such a row is kept like any other.
+- It also ends a call whose program image is missing.
+- The calls of other actors (`ask:`) cannot be cancelled here, only at the actor that asked.
+
+## Events
+
+`FROZEN_EFFECTS=1` gives every event of a numbered call (`rivet.Events.broadcast`) a number. **Off by default, and not run on Rivet's real engine yet.** Without it an event is sent at once, and a call that goes on after a restart can send it a second time with nothing that shows it.
+
+- **Saved before it is sent.** The event and the call's place are one row in one commit, one more than without the setting. Whenever the call is taken up from that row the event is sent, each time with the bytes of the row. So it arrives at least once for those who are connected, with the same number and the same content, and never with a new number.
+- **The number** is one more argument at the end, the map `{"frozen_ask": "ask:..."}`, made as described above from the step. Old clients ignore it. A client that must act once remembers the numbers it has seen.
+- **What the program hears** is what Rivet says to the last sending. Arguments that are no CBOR array of a known length are refused as `wall.bad_event`, and nothing is sent.
+- **Limits.** The number only makes a repeat visible, it does not prevent it. Whoever is not connected gets nothing, as always. A server without the setting still sends an event that is already saved, with its number.
+- While an event is saved, the row begins with a format number of its own (1001), which older servers do not know. They leave the row alone.
+
 ## Messages that only a server may send
 
 Whoever may send actions can send any action. So `_store`, `_remove`, `_visit`, `_thanks`, `_needed` and every request between actors are sealed as [docs/seal.md](../docs/seal.md) describes under "In a message", and so are the replies. A message without a good seal is refused as `wall.not_allowed`, and nothing is written. A reply without one counts as none. A caller cannot use a number that begins with `ask:`.
 
 **Who the receiver is.** The seal names the receiver, and `docs/seal.md` takes the hash of its ID for that. A request from a program, and one to the watcher, goes to a name and a key, and the sender does not know the ID. For these the receiver is the first 16 bytes of SHA-256 over: the length of the name (8 bytes, the lowest first) and the name, the number of parts of the key (8 bytes), and each part with its length before it. A receiver accepts both.
+
+**A name and a key outlive an actor, an ID does not.** If an actor is destroyed and created again under the same name and key, a request to the name still has a good seal, and the new actor's empty table would run it a second time. So the asker uses the ID as soon as it knows it. A receiver that has to answer "unknown", because its server is going or its storage is in doubt, says its ID under the seal (`frozen_id`). The asker saves it in `_known` and sends every later attempt and the thanks to that ID, also after a start. If that actor is gone, nobody answers, and the asker waits until its deadline.
+
+**The limit:** until the first such reply the asker knows only the name. If the receiver takes the request, its server dies without a word, and it is destroyed and created again before the next attempt, the new actor runs the request again. The same holds if the reply that names the ID was not saved before the asker's server died. Do not destroy an actor that others may still be asking. `tests/calls/between.py recreated` shows both, what is prevented and the limit.
 
 `FROZEN_KEY` is read as `docs/seal.md` says: 64 hexadecimal digits, up to four keys with commas between, the first one seals. That page also says how to replace a key. Without a key the watcher and requests stay off, and the server says so when it starts. The table's own rows are not sealed with the key yet.
 
@@ -169,8 +198,7 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
-- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet. It is damage inside a place that only shows when the image is there: such a call ends then.
-- `cancel` exists in `decide.c`, but the shell does not offer it.
+- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Only `_cancel` ends such a call. It is damage inside a place that only shows when the image is there: such a call ends then.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
 

@@ -79,6 +79,20 @@ FAULTS = {
     "a visit counts nothing as open while the rows are read": ("watched", [(C, "    if (!t->visit || t->phase != READY) return;", "    if (!t->visit) return;"), (C, "{ return t->phase == READY && t->d->alarm == NO_ALARM; }", "{ return !t->d || t->d->alarm == NO_ALARM; }")]),
     "Rivet's own limit stands in front of the table's": ("large", [("runner/server.c", ".max_incoming_message_size = 4 * WALL_BOX", ".max_incoming_message_size = -1")]),
     "an input is not measured": ("large", [(C, "if (!fits)", "if (0)")]),
+    # events with a number
+    "a new number on resume": ("events", [(C, "    ans.n = 0, num(&ans, 0);\n    if (rk_actor_ctx_broadcast(", "    ((char *)v.args.ptr)[v.args.len - 1] = \"abcdef\"[a->table->life % 6];\n    ans.n = 0, num(&ans, 0);\n    if (rk_actor_ctx_broadcast(")]),
+    "an event is sent before it is saved": ("events", [(C, "    e->event = 1;\n    calls_write(k);", "    { struct rd r = {e->request.p, 0, e->request.n}; rk_str n = rt_(&r), d = rt_(&r); rk_error *x = 0; rk_actor_ctx_broadcast(rt, k->a->h, n, (rk_bytes){(const uint8_t *)d.ptr, d.len}, &x); }\n    e->event = 1;\n    calls_write(k);")]),
+    "a saved event is not sent again after a start": ("events", [(C, "            send_event(a, e);\n", "            if (e->row.n[C_LIFE] == t->life) send_event(a, e);\n")]),
+    "a refused event is told as sent": ("events", [(C, "&bad)) deny_with(bad);\n    put(&e->in", "&bad)) (void)0;\n    put(&e->in")]),
+    "an event keeps its old form": ("events", [(R, "if (k->kept && set.effects)", "if (0)")]),
+    "the setting is not asked": ("events", [(R, "if (k->kept && set.effects)", "if (k->kept)")]),
+    "a saved event may have any number": ("events", [(C, "!event_read(&l->text[C_PLACE], &v) || memcmp(v.number.ptr, number, CHILD)", "!event_read(&l->text[C_PLACE], &v)")]),
+    # ending a call by its number
+    "a call that is cancelled before it comes leaves no row": ("cancel", [(C, "    if (insert(t, a, &e, w, me)) op_refused(me);\n    line_free(n);", "    struct buf o[4] = {{0}, n->text[C_GROUP], n->text[C_CODE], n->text[C_MESSAGE]};\n    outcome(w, 1, o), a->calls--, free((void *)(me & ~1ull));")]),
+    "a cancel does not wait for the commit on its way": ("cancel", [(C, "(t->d->ticket || t->d->queue || t->d->alarm != SET)", "0")]),
+    "a cancelled call goes on computing": ("cancel", [(D, "        if (is_running(d, call)) ACT(A_KILL, d->run, .call = (char *)call), stop_running(d);\n        struct pair *p = take(&d->ready, call);\n        if (p) drop(p);", "")]),
+    "a cancel is recorded without its reason": ("cancel", [(C, "if (!strcmp(c->fault ? c->fault : \"\", CANCELLED_FAULT)) e->failed", "if (0) e->failed")]),
+    "a request that comes after its cancel is another input": ("cancel", [(C, "else if (!l->text[C_INPUT].n) r.input = 0;", ";")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 

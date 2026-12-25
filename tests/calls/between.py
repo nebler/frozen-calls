@@ -2,7 +2,7 @@
 """Calls that ask calls of other actors: the real server once for each actor, against the stand-in for Rivet. A letter that one server
 sends is carried to the next one byte by byte, and so is the reply.
 
-usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone]
+usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone] [recreated] [cancel]
   stops     orders at one waiter by two actors under the same call number, two orders in a row, and a chain that comes back into the
             actor that waits. Each server of each story is stopped at every moment
   odd       a letter or its reply gets lost, or an error or half a reply comes back; the reply to a commit is lost at either side
@@ -18,6 +18,10 @@ usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [of
             store. With `late` the next server does not find that image, and the one after it does
   alone     what one server has to do without being started again: send a lost request once more, send the next one, take up a call that asks when its image
             arrives, and let the actor sleep once the answer is there
+  cancel    a call that asks is cancelled at its own actor, which may be stopped at every moment: it hears nothing more of its request, the other
+            side finishes its work, and the answer that nobody needs goes
+  recreated the actor that was asked is destroyed, and another one is created under its name and key. Once the asker has heard the first one's
+            ID it asks nobody else, also after a start. Until then it knows only the name: that limit is shown too
 The history of all actors together is judged by history/check.py. The stand-in itself breaks off when a request is sent before it is
 saved, when its body changes, and when thanks are said for a reply that is not saved.   JOBS=n (4), SHARD=i/n, SHOW=n"""
 import collections, hashlib, hmac, os, sqlite3, sys, tempfile, time
@@ -57,7 +61,7 @@ def opened(reply, args, to):
 
 class Town:
     def __init__(self, f, kinds):
-        self.errors = []
+        self.errors = []; self.thanked, self.asked = set(), []  # how those were named who got thanks, and requests
         self.f, self.s, self.letters, self.answers, self.given, self.bad, self.runs, self.asks, self.raw, self.more, self.deploy, self.late = f, {}, [], {}, set(), [], [], {}, {}, {}, 0, False
         for name, kind in kinds.items(): os.mkdir(f"{f}/{name}"); self.s[name] = Story(f"{f}/{name}", kind)
 
@@ -72,7 +76,8 @@ class Town:
         if not env.get("SETTLE"): env.setdefault("FOR", 1500)
         stopped = s.run(lines, kill, **dict(dict(ACTOR_ID=name, FROZEN_ASKS=1, POST=post, ANSWERS=ans, HEARD=heard, **SECRETS, **self.more), **env)); self.runs.append((name, s.moments() if not stopped else 0, int(s.log.get("commits", 0)) if not stopped else 0))
         for l in open(post).read().splitlines():
-            child, kind, key, act, args = l.split("\t")
+            child, kind, key, act, args = l.split("\t"); self.thanked |= {kind} if act == "_thanks" else set()
+            if act[0] != "_" and self.asked[-1:] != [kind]: self.asked.append(kind)
             if key in self.s and kind not in ("-", self.s[key].actor): self.bad.append("a letter went to the wrong actor")
             b = bytes.fromhex(args)
             if not parts(b) or not good(b, act, by_id(key) if kind == "-" else by_name(kind, key)): self.bad.append("a letter is not sealed as docs/seal.md says"); continue
@@ -136,6 +141,7 @@ class Town:
         """What the actors' own tables say, without the order of things: nothing here knows of a table of calls."""
         out = {}
         for name in self.s:
+            if not os.path.exists(f"{self.s[name].f}/db"): out[name] = {}; continue
             has = {n for n, in self.q(name, "SELECT name FROM sqlite_master WHERE type = 'table'")}
             out[name] = {t: sorted(x for x, in self.q(name, f"SELECT name FROM {t}")) for t in ("started", "finished", "steps") if t in has}
         return out
@@ -250,7 +256,53 @@ def m_alone():
         if how == "sleep" and "slept\n" not in log: t.bad.append("an actor that has its answer is kept awake")
         if os.path.exists(aside): os.rename(aside, file)
         t.play(); bad = t.judge(["A10"]); t.moments = set(t.moments) | reached; return bad
-    return [(h,) for h in ("lost", "mute", "error", "broken", "sleep", "second")] + [("image", at) for at in range(4, 25, 2)], play, ["lost", "sleep", "image"]
+    return [(h,) for h in ("lost", "mute", "error", "broken", "sleep", "second")] + [("image", at) for at in range(4, 27, 2)], play, ["lost", "sleep", "image"]
+
+
+def m_recreated():
+    def posted(t): return [l.split("\t")[1:4] for l in open(t.s["a1"].f + "/post").read().splitlines() if l.split("\t")[3][0] != "_"]
+    def play(t, how, k=0):
+        t.first("a1", [wish("n-a", "both" if how == "next" else "buy", "a", "w1", wait=4000 if how in ("next", "thanked") else 60000)]); t.run("a1", t.asks["a1"]); child = t.letters[0][0]
+        t.run("w1", LEAVE=40); told = [r for c, act, r in t.heard if c == child and b"unknown" in bytes.fromhex(r)[:40]]  # its server is told to go
+        if len(told) != 1 or t.data()["w1"].get("started") != ["a 1" if how == "next" else "for a"]: return ["the test does not meet a call that is under way: " + str((len(told), t.data()["w1"]))]
+        if how != "not told": t.answers[child] = told[0]; t.run("a1", kill=k, FOR=60000); t.answers.clear()
+        knows = t.q("a1", "SELECT count(*) FROM sqlite_master WHERE name = '_known'") == [(1,)] and t.q("a1", "SELECT child, whom FROM _known") == [(child, "w1")]
+        if how == "told":
+            if posted(t)[0] != ["waiter", "w1", "order"] or not posted(t)[1:] or any(p != ["-", "w1", "order"] for p in posted(t)[1:]): t.bad.append("an asker that knows the ID asks by the name")
+            if not knows: t.bad.append("the ID is not saved")
+        if how == "next":  # what is known of one request says nothing about the next one, which may go to somebody else
+            t.play()
+            if {l[1] for l in t.letters} != {"w1"} or t.asked != ["waiter", "-", "waiter"]: t.bad.append(f"the next request does not go to the name: {t.asked}")
+            t.moments = {"known"}; return t.bad + t.judge(["A10"])
+        if how == "thanked":  # the call goes on where it is, and the thanks go to the same actor
+            t.play()
+            if t.thanked != {"-"}: t.bad.append("thanks go to the name although the ID is known")
+            if t.q("a1", "SELECT count(*) FROM _known") != [(0,)]: t.bad.append("the ID of who was asked stays when the call is over")
+            t.moments = {"known"}; return t.bad + t.judge(["A10"])
+        t.letters = []; t.run("a1", FOR=60000); by = {p[0] for p in posted(t)}; new = [l for l in t.letters if l[2] == "order"]
+        if by != ({"-"} if knows else {"waiter"}): t.bad.append("after a start the request goes to somebody else")
+        f = f"{t.f}/again"; os.mkdir(f); old = t.s["w1"]; t.s["w1"] = Story(f, "waiter"); t.s["w1"].clock = old.clock; t.letters = new  # Rivet's own routing would not even find the ID
+        t.run("w1", ACTOR_ID="w9", ACTOR_KEY="w1", FOR=90000); ran = os.path.exists(f + "/db") and t.data()["w1"].get("started", [])
+        if knows and ran: t.bad.append("the new actor ran the old request a second time")
+        if not knows and ran != ["for a"]: t.bad.append("the limit is gone: the README says that the new actor runs a request whose sender knows only the name")
+        t.moments = {"known" if knows else "only the name"} | ({"stopped, and knows"} if how == "stopped" and knows else set()); return t.bad
+    return [("not told",), ("told",), ("thanked",), ("next",)] + [("stopped", k) for k in range(1, 60)], play, ["known", "only the name", "stopped, and knows"]
+
+
+def m_cancel():
+    def play(t, k, answered):
+        a = wish("n-a", "buy", "a", "w1"); t.first("a1", [a]); t.run("a1", [a]); s = t.s["a1"]
+        if answered: t.run("w1")
+        ends = lambda: [s.send(a, 0, "cancel")]
+        if t.run("a1", kill=k, extra=ends()): t.run("a1", extra=ends())
+        said = {l.get("fault") or l["value_hash"] for l in s.heard("n-a")}; t.play(); said |= {l.get("fault") or l["value_hash"] for l in s.heard("n-a")}
+        if len(said) != 1: t.bad.append(f"a cancelled call has {len(said)} outcomes")
+        gone = {run.word(x) for x in said} == {"cancelled"}; end = t.data()
+        if gone and end["a1"].get("finished"): t.bad.append("a cancelled call went on")
+        if end["w1"].get("finished") != ["for a"]: t.bad.append("the other actor did not finish what it was asked")
+        if t.kept(): t.bad.append("an answer that nobody needs stays for ever")
+        bad = t.judge(["A10"]); t.moments = set(t.moments) | {"cancelled" if gone else "it was over"}; return bad
+    return [(k, w) for k in range(0, 60) for w in (0, 1)], play, ["cancelled"]
 
 
 def m_odd():
@@ -325,7 +377,7 @@ def m_forged():
         return {"no envelope": (act, body), "an ordinary request with that number": (act, number(child)), "envelope of zeros": (act, b"\x82" + blob(body) + blob(b"\x01" + bytes(72))), "changed seal": (act, flip(raw, len(raw) - 1)), "changed key number": (act, flip(raw, at + 33)), "changed random": (act, flip(raw, at + 17)), "changed sender": (act, flip(raw, at + 1)),
                 "other input": (act, raw.replace(b"for a", b"for z")), "other action": ("tour", raw), "other number": (act, raw.replace(child.encode()[-8:], b"00000000")), "for another actor": (act, message(act, by_name("waiter", "w2"), body)), "for another kind of actor": (act, message(act, by_name("buyer", "w1"), body)), "another key": (act, message(act, me, body, key=foreign)),
                 "sealed as a reply": (act, message(act, me, body)[:-40] + seal("reply", b"\x01" + by_id("a1") + b"r" * 16 + me + n8(len(act)) + act.encode() + body)), "sealed without a number": (act, message(act, me, b"\x81" + plain)), "sealed with a caller's number": (act, message(act, me, number("n-1"))), "sealed with its asker and a caller's number": (act, message(act, me, body.replace(b"\x7a\0\0\0\x44" + child.encode(), b"\x7a\0\0\0\x03n-1").replace(b"\x78\x44" + child.encode(), b"\x63n-1"))), "sealed without its asker": (act, message(act, me, number(child))),
-                "fetch": ("_attach", b"\x81" + cbor(child)), "look": ("_peek", b"\x81" + cbor(child))}
+                "fetch": ("_attach", b"\x81" + cbor(child)), "look": ("_peek", b"\x81" + cbor(child)), "cancel": ("_cancel", b"\x81" + cbor(child))}
     REQUESTS = list(requests("ask:" + "0" * 64, "order", message("order", me, b"\x82" + cbor(dict(wait_ms=1)) + b"\xa4")))
     def play(t, how):
         orders(t); t.run("a1", t.asks["a1"])
@@ -419,7 +471,7 @@ def m_large():
     return [(h,) for h in ("answer", "error", "refused")], play, []
 
 
-MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone)
+MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone, recreated=m_recreated, cancel=m_cancel)
 
 
 def main(name):

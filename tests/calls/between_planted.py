@@ -7,7 +7,7 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 C, O, S, D, W, R, M = "calls/calls.c", "calls/other.c", "calls/letter.c", "calls/decide.c", "calls/watching.c", "runner/dispatch.c", "runner/server.c"
 SENT = "asked_write(&n->text[C_PLACE], S(c->child), (rk_str){e->request.p, e->request.n}, &place), free(place.p);"
-AGAIN = "else send_request(s, (100ull << (s->tries < 7 ? s->tries++ : 7)) + arc4random() % 100);"
+AGAIN = "send_request(s, (100ull << (s->tries < 7 ? s->tries++ : 7)) + arc4random() % 100);"
 FAULTS = {
     # saved before it is sent, and the same each time
     "a request is sent before it is saved": ("stops", [(C, SENT, SENT + "\n        { struct buf b = {0}; struct request q; request_read((rk_str){e->request.p, e->request.n}, &q); request_body(&b, &q, S(c->child), S(t->id), S(e->number)); letter_send(&a->owner, TO_NAMED, q.whom, strndup(q.action.ptr, q.action.len), &b, 0, 0, 0, 0); }")]),
@@ -21,9 +21,17 @@ FAULTS = {
     "a call asks although its program is not there": ("deploys", [(D, "    else if (!r->runnable) return; // the image", "    else if (!r->runnable && r->state != ASKING) return; // the image")]),
     "the image of a call that asks is back and nobody is told": ("alone", [(C, "r->state != WAITING && r->state != ASKING)) continue;", "r->state != WAITING)) continue;")]),
     "after a deploy a call that asked waits for its old server": ("deploys", [("calls/place.c", "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
+    # the ID instead of the name, once it is known
+    "whoever knows the ID asks by the name": ("recreated", [(C, "    const char *id = whom_of(s->e, x.child.ptr);", "    const char *id = 0;")]),
+    "the ID is not saved": ("recreated", [(C, "    know(s->e, x.child, id);\n", "    know(s->e, x.child, id); return;\n")]),
+    "a start does not read the ID": ("recreated", [(C, "if (child->bytes.len == CHILD) know(", "if (0) know(")]),
+    "nobody says who it is": ("recreated", [(C, "int named = w && w->sealed &&", "int named = 0 &&")]),
+    "thanks go to the name": ("recreated", [(C, "id = whom_of(i, x->child);", "id = 0;")]),
+    "the ID of one request counts for the next": ("recreated", [(C, "return e->whom && !memcmp(e->whose, child, CHILD) ? e->whom : 0;", "return e->whom;")]),
+    "the IDs stay for ever": ("recreated", [(C, "{S(OLD_KNOWN), &life, 1}", "{S(\"SELECT 1\"), 0, 0}")]),
     # replies
     "a request that was lost is not sent again": ("alone", [(C, AGAIN, ";")]),
-    "silence is a failure": ("odd", [(C, AGAIN, "else on_answer(a->table->d, e->number, e->row.text[C_PLACE].n ? e->child : \"\", 0, \"f\"), pump(a);")]),
+    "silence is a failure": ("odd", [(C, AGAIN, "on_answer(a->table->d, e->number, e->row.text[C_PLACE].n ? e->child : \"\", 0, \"f\"), pump(a);")]),
     "the outcome of a request is not saved": ("stops", [(C, "else raw(&k->pend, e->said.p, e->said.n);", "else raw(&k->pend, e->said.p, e->said.n - 1);")]),
     "an answer that does not fit goes to the computer": ("large", [(O, "if (value.len + 16 > WALL_BOX)", "if (0)")]),
     "an error that does not fit goes to the computer": ("large", [(O, "if (out->n > WALL_BOX)", "if (0)")]),

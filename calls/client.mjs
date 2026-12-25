@@ -51,6 +51,13 @@ async function insist(ask, name, args, number, { withinMs = 60_000, attemptMs = 
 export function call(ask, action, input, { number = newNumber(), ...how } = {}) { return insist(ask, action, [input, { frozen_call: number, ...AS_VALUE }], number, how); }
 /** Waits for the answer of a call that was sent before. Never starts anything. */
 export function answer(ask, number, how) { return insist(ask, "_attach", [number, AS_VALUE], number, how); }
+/** Ends a call, also one that has not arrived yet. True: it was cancelled. False: it had ended before, and `answer` has its outcome. */
+export async function cancel(ask, number, how) {
+  try { await insist(ask, "_cancel", [number, AS_VALUE], number, how); return false; } catch (e) {
+    if (e instanceof CallFailed) return e.group === "call" && e.code === "cancelled";
+    throw e;
+  }
+}
 /** Looks once, without waiting: { state: "answered", value }, or "failed" | "running" | "gone" | "not_found" | "refused" | "unknown" with `error`. */
 export async function look(ask, number, { attemptMs = 30_000 } = {}) {
   try { return read(await once(ask, "_peek", [number, AS_VALUE], attemptMs), number); } catch (error) { return { state: "unknown", error }; }

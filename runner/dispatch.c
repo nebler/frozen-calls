@@ -144,6 +144,14 @@ static enum served serve(struct call *k) {
         return WAITING;
     case 25: {
         rk_str n = rt_(&r), d = rt_(&r);
+        if (k->kept && set.effects) { // saved with a number first (calls/other.h)
+            frozen(k, 1);
+            const char *bad = calls_event(k, n, d);
+            if (!bad)
+                return WAITING;
+            deny(S("wall"), S("bad_event"), (rk_str){bad, strlen(bad)});
+            return ANSWERED;
+        }
         rk_status s = rk_actor_ctx_broadcast(rt, ctx, n, (rk_bytes){(const uint8_t *)d.ptr, d.len}, &e);
         if (s)
             deny_with(e);

@@ -19,6 +19,7 @@ function actor(random, trouble) {
     const own = (word) => tell(word, "call", word, `the table says ${word}`);
     if (random() < trouble / 9) throw err("wall", "too_many_calls");
     let r = rows.get(number);
+    if (name === "_cancel" && !r?.ready) rows.set(number, r = { fault: ["call", "cancelled", "somebody cancelled this call"], ready: true });
     if (fetch && !r) return own("not_found");
     if (!r) { ran.push(args[0].text); rows.set(number, r = { input, fault: FAILS[args[0].text], value: `did ${args[0].text}`, ready: random() < 0.5 }); }
     if (!fetch && r.input !== input) return own("conflict");
@@ -64,7 +65,10 @@ async function judge(c, seeds) {
     want((await catch_(c.answer(a.ask, "n9", FAST))).e?.code === "not_found", "an unknown number is not told");
     const large = (await catch_(c.call(a.ask, "order", { text: "x".repeat(200) }, { number: "n8", ...FAST }))).e;
     want(large instanceof c.CallRefused && large.code === "too_large", "an input that Rivet itself refuses gets no final answer");
+    want((await catch_(c.cancel(a.ask, "n3", FAST))).v === true && (await catch_(c.answer(a.ask, "n3", FAST))).e?.code === "cancelled", "a call that was cancelled is not told");
+    want((await catch_(c.cancel(a.ask, "n1", FAST))).v === false && (await catch_(c.cancel(a.ask, "n2", FAST))).v === false, "a call that had ended counts as cancelled");
     if (a.rows.has("n1")) a.rows.get("n1").gone = true;
+    want((await catch_(c.cancel(a.ask, "n1", FAST))).e?.code === "gone", "a cancel of a dropped answer says that it was cancelled, or not");
     want((await catch_(c.call(a.ask, "order", { text: "a" }, { number: "n1", ...FAST }))).e?.code === "gone", "a dropped answer is not told");
     want(a.ran.length === 5, "something ran twice");
   }));
@@ -83,6 +87,8 @@ async function judge(c, seeds) {
   return [...bad];
 }
 const FAULTS = {
+  "every failure counts as cancelled": ['return e.group === "call" && e.code === "cancelled";', "return true;"],
+  "whatever goes wrong counts as cancelled": ["    if (e instanceof CallFailed) return e.group", "    return e.group"],
   "every attempt has a new number": ["await once(ask, name, args,", "await once(ask, name, name[0] === \"_\" ? args : [args[0], { ...args[1], frozen_call: newNumber() }],"],
   "an error counts as an outcome": ["catch (e) { last = e; }", "catch (e) { throw new CallFailed(e.message, number, e); }"],
   "a full server counts as an outcome": ["catch (e) { last = e; }", 'catch (e) { if (e.group === "wall") throw new CallRefused(e.message, number, e); last = e; }'],
