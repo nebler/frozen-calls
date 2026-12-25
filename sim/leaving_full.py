@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A machine with a hypervisor is told to leave while many calls saved as memory are open on it. Where do they go, and how long does it take?
 
-  sim/leaving_full.py [--calls 1000] [--start MS] [--lanes one|each] [--order any|due] [--seed 1] [--jobs 2] [--only TEXT]
+  sim/leaving_full.py [--calls 1000] [--start MS] [--every 16] [--lanes one|each] [--order any|due] [--seed 1] [--jobs 2] [--only TEXT]
 
 Every call waits, one in each actor, and is due at some moment of the ten minutes after the order to leave. "Awake": all actors are
 loaded on the machine at that moment, the worst case. The machine has 30 s of notice. A new one of its kind is ordered at once and
@@ -10,8 +10,9 @@ more wait for a place: about five minutes of work for each machine.
 
 Moving an actor, as the Real engine team measured it (one busy Mac, engine 3.1.4, a server that leaves with 100 and with 1,000 waiting actors):
 they are given back one after another, 8 ms each (5 to 11), and are up elsewhere 2.15 s after that, one every 16 ms (tests/real/RESULTS.md, 18). The last two numbers are the
-line through the middle of the two measured ends (3.5 to 4.0 s and 15.7 to 20.5 s). Whether the 16 ms belong to the engine (--lanes one) or to each receiving
-machine (--lanes each) is not known. An actor that slept is up after 120 ms (81 to 151 ms were measured), in the same line (assumed). More than 1,000 actors is a guess with the same line. Putting an actor to sleep costs as much as giving it back (assumed).
+line through the middle of the two measured ends (3.5 to 4.0 s and 15.7 to 20.5 s). **The 16 ms are a mean and no constant of the engine:** later runs had means from 7.7 to 43 ms, and
+starts that came in bunches. --every sets another mean; this program always spaces them evenly. A second receiving server did not make the starts faster, with all on one machine, so
+the line is one for all (--lanes one). One for each receiving machine (--lanes each) is a what-if that no measurement supports. An actor that slept is up after 120 ms (81 to 151 ms were measured), in the same line (assumed). More than 1,000 actors is a guess with the same line. Putting an actor to sleep costs as much as giving it back (assumed).
 The machine is filled before the order to leave, and nobody stands in line for that.
 With --start instead: all are given back at once, a start takes that many ms, 64 at once on a machine. All times are simulated and follow from that. Runs of up to 10,000 calls are judged by history/check.py. Larger
 ones keep no history, so there only the calls are counted."""
@@ -40,7 +41,7 @@ class Uncounted(collections.Counter):
 
 class Machine(scale.Worker):
     """Starting an actor takes a while, and only 64 are started at once."""
-    sleep_first, gives_back, start, lanes, order = False, False, START, "one", "any"  # start None: as measured
+    sleep_first, gives_back, start, lanes, order, every = False, False, START, "one", "any", EVERY  # start None: as measured
 
     def __init__(self, *args):
         self.coming, self.line_up, self.starting = {}, collections.deque(), 0
@@ -55,7 +56,7 @@ class Machine(scale.Worker):
             self.after(START, self.begin, actor)  # filling the machine is not measured here, so nobody stands in line for it
         elif new and self.start is None:
             lane = self if self.lanes == "each" else self.w
-            lane.next_free = max(self.w.now, getattr(lane, "next_free", 0)) + EVERY
+            lane.next_free = max(self.w.now, getattr(lane, "next_free", 0)) + self.every
             self.after(lane.next_free - self.w.now + (APART if actor in self.w.handed else START), self.begin, actor)
             self.w.handed.discard(actor)
         elif new:
@@ -220,9 +221,10 @@ def ask_until_saved(w, call, actor):
 
 
 def story(job):
-    name, calls, start, lanes, order, seed = job
+    name, calls, start, lanes, order, seed, every = job
     others, full, new, knows, sleep_first, awake, kind = CASES[name]
     decisions.Actor.most = 1000
+    Machine.every = every * MS
     Machine.start, Machine.lanes, Machine.order = start and start * MS, lanes, order
     World.kind, Machine.sleep_first, Scheduler.informed, Scheduler.counts = kind, sleep_first, knows is True, knows in (COUNTS, RETURNS)
     Machine.gives_back = knows == RETURNS
@@ -281,6 +283,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--calls", type=int, default=1000)
     p.add_argument("--start", type=int, help="assume this many ms for the start of an actor instead of what was measured")
+    p.add_argument("--every", type=int, default=EVERY // MS, help="mean time between two starts, in ms. Measured: 7.7 to 43")
     p.add_argument("--lanes", choices=("one", "each"), default="one", help="is the line for starts one for the engine, or one for each machine")
     p.add_argument("--order", choices=("any", "due"), default="any", help="does the machine give back its actors in any order, or first the one whose call is due first")
     p.add_argument("--seed", type=int, default=1)
@@ -288,10 +291,10 @@ def main():
     p.add_argument("--only", default="")
     a = p.parse_args()
     names, bad = [n for n in CASES if a.only in n], 0
-    print("%s. %d open calls on the machine. All of them read anew: %s" % ("An actor starts in %d ms" % a.start if a.start else "Moves as measured, the line for starts: %s, order: %s, seed %d" % (a.lanes, a.order, a.seed), a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
+    print("%s. %d open calls on the machine. All of them read anew: %s" % ("An actor starts in %d ms" % a.start if a.start else "Moves as measured, one start every %d ms, the line for starts: %s, order: %s, seed %d" % (a.every, a.lanes, a.order, a.seed), a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
     print("| %d calls | actors on it | empty after | all started elsewhere after | a due call is late: median | 99 of 100 | most | never ended |\n|" % a.calls + "---|" * 8)
     with multiprocessing.Pool(a.jobs) as pool:
-        for name, r in pool.imap(story, [(n, a.calls, a.start, a.lanes, a.order, a.seed) for n in names]):
+        for name, r in pool.imap(story, [(n, a.calls, a.start, a.lanes, a.order, a.seed, a.every) for n in names]):
             print("| %s | %d | %s | %s | %.1f s | %.1f s | %.1f s | %d |" % (name, r["here"], "%.1f s" % r["empty"] if r["empty"] is not None else "not in time",
                   "%.1f s" % r["back"] if r["back"] else "not seen", *r["late"], r["missing"]), flush=True)
             bad += bool(r["rules"]) or r["waiting"] != a.calls
