@@ -189,3 +189,10 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 - **Frames:** a frame is continued only by a program with the same revision and the same frame layout. A newer program continues an old frame only if its author declared the takeover for that position. One commit ends the old call and makes its one successor (A19), and the successor keeps the call's number.
 - **Sealed messages:** messages that only the system may send carry a keyed seal. An ordinary caller is also refused a number that has the form of a system request.
 - **Images:** the proposal is one small actor per program image in Rivet's storage, with a cache on each server's disk.
+
+## Additions of 2026-12-25, morning
+
+- **Rolling back:** a rollback is a deploy. The build that replaces a newer one must carry a higher version for Rivet's engine than the build it replaces; otherwise new actors keep going to the newer build while it is connected. Calls of all three builds then end as in their own build (16 of 16 on the engine, `tests/real/RESULTS.md`).
+- **Machine kinds:** machines of different kinds register different actor names. Pools alone do not bind an actor: a sleeping actor asked for by key under another pool starts there.
+- **Size of one commit:** Rivet's engine refuses a transaction that changes 128 MiB of pages or more, and one of 120 MiB failed inside the engine. A saved call and its write must stay far below that.
+- **Outward requests (rule, not yet built for all three):** every request a call sends outward (a broadcast, a scheduling request, a request to another actor) carries a stable number made of the call's identity and a per-call counter, saved before the request is sent. A resumed call sends the same number again and never a new one. Attempts may repeat; whether the effect happens once depends on the receiver keeping the numbers. Today only requests between actors are saved before sending; broadcasts and scheduling requests can be sent twice after a crash.
