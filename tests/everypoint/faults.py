@@ -849,9 +849,10 @@ def a_changed_frame_is_refused(a):
     # Another value with a right sum is another valid frame. No kind of saved call can know better: it goes on, once, with that value.
     check("another total", sealed(put(f + 40, "<Q", 17)), [], end=["S5 = 30"])
     # A kind that this server does not know may be a newer server's: it stays.
-    a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", sealed(put(6, "<H", 2))); before = a.rows("SELECT * FROM _frozen")
-    code = a.run(image="split", FROZEN_FRAMES=1)
-    if code or a.rows("SELECT * FROM _frozen") != before or "call: format " not in a.err: wrong.append(f"an unknown kind: exit {code}, {a.err[-200:]}")
+    for kind in (2, 3, 0x101):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", sealed(put(6, "<H", kind))); before = a.rows("SELECT * FROM _frozen")
+        code = a.run(image="split", FROZEN_FRAMES=1)
+        if code or a.rows("SELECT * FROM _frozen") != before or "call: format " not in a.err: wrong.append(f"the unknown kind {kind}: exit {code}, {a.err[-200:]}")
     return wrong
 
 
@@ -1008,7 +1009,7 @@ def the_key_can_be_replaced(a):
         a.clean(); code = a.run("tale:200", image="probe", KILL=first_save("probe"), FROZEN_KEY=keys); assert code == 137
         row, = a.rows("SELECT computer FROM _frozen"); return row[0]
     def leaves_alone(name, why, **env):
-        before = a.rows("SELECT * FROM _frozen"); code = a.run(image="probe", **env)
+        before = a.rows("SELECT * FROM _frozen"); code = a.run("sleep:idle", image="probe", FROZEN_SLEEP_REMOVES_JOB=1, **env) # asleep, the job goes unless a call needs it
         if code or a.rows("SELECT * FROM _frozen") != before or a.recorded() or a.err.count(f"call: {why} ") != 1 or not a.rows(job): wrong.append(f"{name}: exit {code}, recorded {a.recorded()}, jobs {a.rows(job)}, {a.err[-200:]}")
     def finishes(name, **env):
         code = a.run(image="probe", **env)

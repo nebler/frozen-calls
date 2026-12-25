@@ -28,7 +28,7 @@ MUTANTS = [
     ("a frame's row says memory", "runner/row.c", "(r->frame ? FRAME : 0)", "0", [F, "only while it waits"]),
     ("another program's frame ends the call", "runner/dispatch.c", "if (k->c.why == WHY_OTHER_FRAME &&", "if (0 &&", [F, "changed frame"]),
     ("another program's frame loses its wake-up", "runner/dispatch.c", "                leaves(k->a, k->id, 0);\n                tell_error(", "                tell_error(", [F, "changed frame"]),
-    ("a frame goes out before its request is checked", "runner/kernel.c", "    record = p, record_n = n;\n", "    record = p, record_n = n;\n    offer();\n", [F, "takes its frame along"]),
+    ("a frame goes out before its request is checked", "runner/kernel.c", "    record = p, record_n = n;\n", "    memcpy((char *)mail.box, p, n);\n    mail.len = n;\n    __asm__ volatile(\"hvc #4\" ::: \"memory\");\n", [F, "takes its frame along"]),
     ("a frame stays behind when its request is refused", "runner/kernel.c", "        record = 0, record_n = 0;\n        *(volatile", "        *(volatile", [F, "takes its frame along"]),
     ("a seal is not checked", "runner/row.c", "if (v != SEAL_GOOD)", "if (v == SEAL_OTHER_KEY)", [F, "changed row with a seal"]),
     ("a seal is not checked, every byte", "runner/row.c", "if (v != SEAL_GOOD)", "if (v == SEAL_OTHER_KEY)", [F, "as its page says"]),
