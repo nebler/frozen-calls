@@ -9,8 +9,8 @@ joins after 30 s, if the row says so. "Full": all 64 places of a machine are tak
 more wait for a place: about five minutes of work for each machine.
 
 Moving an actor, as the Real engine team measured it (one busy Mac, engine 3.1.4, a server that leaves with 100 and with 1,000 waiting actors):
-they are given back one after another, 6 ms each, and are up elsewhere 2.15 s after that, one every 16 ms. The last two numbers are the
-line through the two measured ends (3.75 s and 18.15 s). Whether the 16 ms belong to the engine (--lanes one) or to each receiving
+they are given back one after another, 8 ms each (5 to 11), and are up elsewhere 2.15 s after that, one every 16 ms (tests/real/RESULTS.md, 18). The last two numbers are the
+line through the middle of the two measured ends (3.5 to 4.0 s and 15.7 to 20.5 s). Whether the 16 ms belong to the engine (--lanes one) or to each receiving
 machine (--lanes each) is not known. An actor that slept is up after 120 ms (81 to 151 ms were measured), in the same line (assumed). More than 1,000 actors is a guess with the same line.
 With --start instead: all are given back at once, a start takes that many ms, 64 at once on a machine. All times are simulated and follow from that. Runs of up to 10,000 calls are judged by history/check.py. Larger
 ones keep no history, so there only the calls are counted."""
@@ -26,7 +26,7 @@ import run
 from frames_economics import Apart
 
 START, NOTICE, DURING, PLACES, LEAST = 120 * MS, 30, 600, scale.LOADED, 5 * S
-GIVE, APART, EVERY = 6 * MS, 2150 * MS, 16 * MS  # measured: giving one back; from there to its start elsewhere; between two starts
+GIVE, APART, EVERY = 8 * MS, 2150 * MS, 16 * MS  # measured: giving one back; from there to its start elsewhere; between two starts
 SIZES = (("memory, 7 KB", 7000), ("frame, 243 to 404 bytes", 404))
 
 
