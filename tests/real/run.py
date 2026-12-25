@@ -1414,6 +1414,75 @@ def frames_other(n=4):
     return go
 
 
+OLD = os.environ.get("LAB_OLD", "")    # a server from before the frames were bound to their request (5e8fd5b), and beside it a.elf, a build of that time
+
+
+async def ended_damaged(l, keys, server):
+    """Each call has ended once as `wall.damaged`, `frame`; nothing of it is left, nothing was saved for it by `server`, and its last step was never done."""
+    bad = []
+    for k in keys:
+        why = await l.sql(k, "SELECT code, message FROM _frozen_failed")
+        left, done = (await l.sql(k, "SELECT (SELECT COUNT(*) FROM _frozen), (SELECT COUNT(*) FROM finished)"))[0]
+        if why != [["wall.damaged", "frame"]] or left or done: bad.append(f"T {k}: recorded {why}, {left} saved, {done} finished")
+    x = [x for x in l.h.lines() if x.get("server") == server]
+    sent = [e["event"] for e in x if e["event"] in ("saving", "broadcast") and any(f"-{k}\"" in e["key"] for k in keys)]
+    if sent: bad.append(f"T {server} went on: {sent}")
+    ends = sum(e["event"] == "ended" for e in x)
+    l.h.write("facts", damaged=len(keys) - len(bad), of=len(keys), ends_on_it=ends, sent=len(sent))
+    if ends != len(keys): bad.append(f"T {ends} ends for {len(keys)} calls")
+    return bad
+
+
+def frames_before(frames="1", newer=True, n=4):
+    """Calls saved by the server and the image of before the commit. A new server with a new build gets that image from the store and has to continue the calls.
+    The old image fetches its answer without naming the request, so a frame has to end as damaged; saved as memory the call goes on. `newer`: False is the control, the old server."""
+    async def go(l):
+        dead = frames == "1" and newer
+        l.plan(end_s=20, expect=["a stop during a call"], guard_gone=False, reads=True)
+        more = dict(FROZEN_FRAMES=frames, FROZEN_WAKE_MS="5000", FROZEN_IMAGES=f"{l.folder}/{l.name}.images")
+        keys, new = [f"k{i}" for i in range(n)], f"{ROOT}/build/lab/{VARIANTS}/a.elf"
+        a = await Server(l, "A", image=OLD + "/a.elf", binary=OLD + "/server", **more).ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 4000)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
+        seen = kinds_of([r for k in keys for r in await l.sql(k, "SELECT hex(substr(computer, 5, 4)) FROM _frozen")])
+        l.h.write("kinds", seen=seen)
+        if [x[2:] for x in seen] != ["000100" if frames == "1" else "000000"]: raise RuntimeError(f"rows of the kinds {seen}")
+        a.fault("stop")
+        await Server(l, "B", image=new, RIVET_ENVOY_VERSION="2", **({} if newer else {"binary": OLD + "/server"}), **more).ready()
+        await asyncio.sleep(35)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        if dead:
+            bad = await ended_damaged(l, keys, "B")
+            await asyncio.gather(*(l.order(k, f"o-{k}-2", 500) for k in keys))    # the actor is not harmed
+            fine = sum(x["event"] == "heard" and x["ok"] and x["call"].endswith("-2") for x in l.h.lines())
+            if fine != n: bad.append(f"T only {fine} of {n} new calls were answered")
+            l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+        else: await l.collect(keys)
+    return go
+
+
+def frames_old_way(n=4):
+    """A program that is linked today and fetches its answer without saying to which request. Its call ends as damaged, its caller hears that, the server goes on."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        more, keys = dict(FROZEN_FRAMES="1", FROZEN_WAKE_MS="5000"), [f"k{i}" for i in range(n)]
+        a = await Server(l, "A", image=f"{ROOT}/build/lab/{VARIANTS}/oldway.elf", **more).ready()
+        await asyncio.gather(*(l.order(k, f"o-{k}", 500) for k in keys))
+        await asyncio.sleep(1)
+        bad, x = [], l.h.lines()
+        told = [str(e["value"]) for e in x if e["event"] == "heard" and not e["ok"] and "damaged" in str(e["value"])]
+        if len(told) != n: bad.append(f"T {len(told)} of {n} callers heard it: {[str(e['value'])[:90] for e in x if e['event'] == 'heard']}")
+        for k in keys:
+            why = await l.sql(k, "SELECT code, message FROM _frozen_failed")
+            left, done = (await l.sql(k, "SELECT (SELECT COUNT(*) FROM _frozen), (SELECT COUNT(*) FROM finished)"))[0]
+            if why != [["wall.damaged", "frame"]] or left or done: bad.append(f"T {k}: recorded {why}, {left} saved, {done} finished")
+        l.h.write("facts", heard=told[:1], server_lives=a.p.poll() is None)
+        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+    return go
+
+
 def big():
     """How large may a value and a transaction be, and how long does it take to read one back? Measured, not judged. Cold: the actor slept and its
     server is new; colder: the engine is new as well (its memory is empty; the files may still be in the Mac's)."""
@@ -1814,7 +1883,9 @@ FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '').replace('_', 
         (None, "before_wait:3:kill", "waiting:1:kill", "waiting:3:kill", "before_commit:6:kill", "after_commit:6:kill", "before_end:3:kill", "drain")},
     **{f"frames-{p.replace('_', '-')}{i}": (FAST, frames(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 12), ("after_commit", 12), ("before_wait", 4), ("waiting", 4), ("before_end", 4), ("before_reply", 4)) for i in range(5 if p == "before_commit" else 1, most + 1)},    # before the fifth commit nothing is accepted yet
     "frames-memory": (FAST, frames(None, "0"), "pass"), "frames-other": (FAST, frames_other(), "pass"),
-    "frames-deploy": (FAST, deploy("stop", images=VARIANTS, FROZEN_FRAMES="1"), "pass"), "frames-alone": (FAST, deploy("stop", store=False, images=VARIANTS, FROZEN_FRAMES="1"), "A1")}
+    "frames-deploy": (FAST, deploy("stop", images=VARIANTS, FROZEN_FRAMES="1"), "pass"), "frames-alone": (FAST, deploy("stop", store=False, images=VARIANTS, FROZEN_FRAMES="1"), "A1"),
+    "frames-before": (FAST, frames_before(), "pass"), "frames-before-memory": (FAST, frames_before("0"), "pass"), "frames-before-control": (FAST, frames_before(newer=False), "pass"),
+    "frames-old-way": (FAST, frames_old_way(), "pass")}
 # Twelve kills for each row of the table.
 STEPS = {f"steps-{n}-{i}": (settings, steps(i, **more), "pass") for i in range(12) for n, settings, more in (
     ("default", {}, {}), ("7s", FAST, {}), ("low", LOW, {}), ("low-alone", LOW, dict(other=False)),
