@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The keeper with real child processes and an engine that is only pretended. About fifteen seconds, no Rivet needed.
-Afterwards the same with nine mistakes put into the keeper, each of which a test has to notice."""
+Afterwards the same with eleven mistakes put into the keeper, each of which a test has to notice."""
 import asyncio, os, re, signal, sys, tempfile, time, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 SOURCE = open(HERE + "/keeper.py").read()
@@ -87,6 +87,26 @@ def settles(source, slow, lag, breaks=None, others=("late",)):
     return name, why, round(seen[first + 1][0] - seen[first][1], 3) if first is not None and first + 1 < len(seen) else None
 
 
+def looks(source, death, handled, late=None, lag=0.0, back=None):
+    """The same clock, but the keeper's own periodic look runs from 0 on, and `handled` is when the keeper hears that our server ended at `death`.
+    `late` is lost by the engine at that time and is there again at `back`. Returns (the name that would be told, why none, the looks between the two)."""
+    loop = Clock(); seen = []
+    class E:
+        async def names(self):
+            await asyncio.sleep(0.005); t = loop.time(); seen.append(t); await asyncio.sleep(0.005)
+            return {"old"} | ({"ours"} if t < death + lag else set()) | ({"late"} if late is not None and (t < late or back is not None and t >= back) else set())
+    k = types.ModuleType("keeper"); k.__file__ = HERE + "/keeper.py"; exec(compile(source, "keeper", "exec"), k.__dict__)
+    k.time = types.SimpleNamespace(monotonic=loop.time)
+    w = k.Watch(E()); w.before = {"old"}
+    async def story():
+        look = asyncio.create_task(w.look()); await asyncio.sleep(handled); look.cancel()
+        between = sum(death + lag < t < handled for t in seen)
+        w.ended(); await asyncio.sleep(2)    # the question for the version takes long
+        return *await w.dead(), between
+    try: return loop.run_until_complete(story())
+    finally: loop.close()
+
+
 async def check(source):
     bad = []
     def want(what, ok, got):
@@ -98,6 +118,8 @@ async def check(source):
         run(source, dies, breaks=99, lag=0.4, seconds=4))
     quick, slow, slower, alone, late, late_slow = await asyncio.to_thread(lambda: [settles(source, *a) for a in (
         (0.01, 0.005), (0.2, 0.1), (0.8, 0.4), (0.2, 0.1, None, ()), (0.01, 0.09, -0.01), (0.2, 0.5, -0.01))])
+    between, both, before, again = await asyncio.to_thread(lambda: [looks(source, **a) for a in (
+        dict(death=0.6, handled=0.9), dict(death=0.6, handled=0.9, late=0.6), dict(death=6, handled=6.01, late=3), dict(death=0.9, handled=0.9, late=0.6, lag=2.05, back=9))])
     (told, lied, words, code, starts) = got[0]
     want("a dead server is told, by its name, and the next one started", len(told) >= 1 and told[0] == f"s{starts[0]}" and len(starts) >= 2 and not lied, got[0])
     want("others in the pool do not disturb that", got[1][0][:1] == [f"s{got[1][4][0]}"] and not got[1][1], got[1])
@@ -114,6 +136,10 @@ async def check(source):
     want("no other new server: hardly a wait, also if the engine is slow", alone[0] == "ours" and alone[2] <= 0.031, alone)
     want("another server's connection breaks just before ours is seen to go: silence", late[0] is None and "same moment" in late[1], late)
     want("the same with a slow engine: silence", late_slow[0] is None and "same moment" in late_slow[1], late_slow)
+    want("a look falls between the death and its handling: told all the same", between[0] == "ours" and between[2] >= 1, between)
+    want("the same, and another one went with it: silence", both[0] is None and "same moment" in both[1] and both[2] >= 1, both)
+    want("another new one that went long before does not disturb", before[0] == "ours", before)
+    want("another's connection broke at the last look, ours is still listed: silence", again[0] is None and "same moment" in again[1], again)
     # signals are for the whole process, so these run alone
     x = await run(source, "trap 'sleep 0.3; exit 7' TERM; while :; do sleep 0.05; done", stop=0.5, seconds=2)
     want("a request to end reaches the server, and its code comes back", x[3] == 7 and len(x[4]) == 1 and not x[1], x)
@@ -129,6 +155,8 @@ MISTAKES = {    # what is there, what takes its place, the story that must go wr
     "takes the first that goes": ("if len(self.new) < 2 else", "if True else", "another server's connection breaks"),
     "waits 0.1 s whatever the engine's speed": ("max(AMONG_S[0], 3 * self.took)", "AMONG_S[0]", "the same with a slow engine"),
     "waits without a limit": ("min(max(AMONG_S[0], 3 * self.took), AMONG_S[1])", "max(AMONG_S[0], 3 * self.took)", "a very slow engine"),
+    "forgets a name at the next look": ("KEEP_S = 1 ", "KEEP_S = 0 ", "a look falls between the death and its handling"),
+    "never forgets a name": ("KEEP_S = 1 ", "KEEP_S = 1e9 ", "another new one that went long before"),
     "does not look at the version": ("if v != KNOWN:", "if False:", "an engine of another version"),
     "tells after a good end": ("if code == 0:", "if False:", "a server that ends in good order"),
     "keeps a request to end for itself": ("child.send_signal(s)", "pass", "a request to end reaches the server"),
@@ -148,7 +176,7 @@ async def main():
     mistakes = asyncio.gather(*map(seen, MISTAKES))
     bad = await check(SOURCE)
     for b in bad: print("BAD", b)
-    print("the keeper is right in 16 of 16 stories" if not bad else f"{len(bad)} of 16 stories went wrong")
+    print("the keeper is right in 20 of 20 stories" if not bad else f"{len(bad)} of 20 stories went wrong")
     unseen = 0
     for name, out in await mistakes:
         story = MISTAKES[name][2]; ok = any(x.startswith(story) for x in out.splitlines()); unseen += not ok
