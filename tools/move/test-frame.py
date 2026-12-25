@@ -5,6 +5,7 @@ import os, struct, subprocess, sys, tempfile
 import move
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(1, os.path.dirname(here)); import atmost; atmost.programs(2000)    # a limit that refuses
 provider, program = sys.argv[1:3]
 failed = 0
 HEAD = 36
