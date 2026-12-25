@@ -28,7 +28,7 @@ typedef enum {
 enum { HV_MEMORY_READ = 1, HV_MEMORY_WRITE = 2, HV_MEMORY_EXEC = 4 };
 enum { HV_EXIT_REASON_CANCELED, HV_EXIT_REASON_EXCEPTION, HV_EXIT_REASON_VTIMER_ACTIVATED, HV_EXIT_REASON_UNKNOWN };
 typedef struct { uint32_t reason; struct { uint64_t syndrome, virtual_address, physical_address; } exception; } hv_vcpu_exit_t;
-hv_return_t hv_vm_create(void *), hv_vm_destroy(void), hv_vm_map(void *, uint64_t, size_t, uint64_t);
+hv_return_t hv_vm_create(void *), hv_vm_destroy(void), hv_vm_map(void *, uint64_t, size_t, uint64_t), hv_vm_unmap(uint64_t, size_t);
 hv_return_t hv_vcpu_create(hv_vcpu_t *, hv_vcpu_exit_t **, void *), hv_vcpu_destroy(hv_vcpu_t), hv_vcpu_run(hv_vcpu_t);
 hv_return_t hv_vcpus_exit(hv_vcpu_t *, uint32_t), hv_vcpu_get_exec_time(hv_vcpu_t, uint64_t *);
 hv_return_t hv_vcpu_set_reg(hv_vcpu_t, hv_reg_t, uint64_t), hv_vcpu_get_reg(hv_vcpu_t, hv_reg_t, uint64_t *);

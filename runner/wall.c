@@ -1,5 +1,5 @@
 // Runs actors, each call in a computer of its own. One VM and one processor per process, reset completely between
-// computers.
+// computers. Several program images can be loaded; the machine sees the memory of one at a time.
 #include <Hypervisor/Hypervisor.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach_time.h>
@@ -49,15 +49,21 @@ struct mail {
     char box[BOXCAP];
 };
 enum { PC = 31, CPSR = 34 };
-static u regs0[RW], regs[RW], *W, *base, words, ro, rw;
-static char *ram;
+struct image {
+    u id, at[3], ro, rw, words; // at: where it lies, where its data starts, where its memory ends
+    char *ram;                  // code and data; the data is always as at the start while no computer runs
+    u *base, regs[RW];          // the data and the registers of a freshly started computer
+};
+static struct image **all, *here; // all[0]: the one of wall_boot. here: the one the machine sees
+static int nall;
+static u regs[RW], power_on[RW], *regs0, *W, *base, words; // the last four belong to `here`
 static struct chg tmp[1 << 19];
 u wall_image, wall_slice_ns = 5000000, wall_boot_ns, wall_heap_used;
 u wall_private_bytes(void) {
-    return rw;
+    return all[0]->rw;
 }
 u wall_code_bytes(void) {
-    return ro;
+    return all[0]->ro;
 }
 static _Atomic u started; // when the running computer got its turn, 0 when none runs
 static void *ticker(void *p) {
@@ -108,83 +114,177 @@ static int run(void) {
     u s = ex->exception.syndrome;
     return s >> 26 == 0x16 ? (int)(s & 0xffff) : -100 - (int)(s >> 26);
 }
-void wall_boot(const char *f) {
-    OK(hv_vm_create(NULL));
-    OK(hv_vcpu_create(&cpu, &ex, NULL));
-    static char img[4 << 20];
-    FILE *o = fopen(f, "rb");
-    if (!o) {
-        perror(f);
-        exit(2);
+static void see(struct image *im) {
+    if (im == here)
+        return;
+    if (here) {
+        OK(hv_vm_unmap(here->at[0], here->ro));
+        OK(hv_vm_unmap(here->at[1], here->rw));
     }
-    fread(img, 1, sizeof img, o);
-    fclose(o);
-    Elf64_Ehdr *h = (void *)img;
-    Elf64_Phdr *p = (void *)(img + h->e_phoff);
-    char sym[999];
-    snprintf(sym, 999, "%s.map", f);
-    o = fopen(sym, "r");
-    u a, b, c;
-    if (!o || fscanf(o, "%llx %llx %llx", &a, &b, &c) != 3) {
-        perror(sym);
-        exit(2);
+    here = im;
+    if (!im)
+        return;
+    OK(hv_vm_map(im->ram, im->at[0], im->ro, HV_MEMORY_READ | HV_MEMORY_EXEC));
+    OK(hv_vm_map(im->ram + im->ro, im->at[1], im->rw, HV_MEMORY_READ | HV_MEMORY_WRITE));
+    W = (u *)(im->ram + im->ro);
+    base = im->base;
+    regs0 = im->regs;
+    words = im->words;
+}
+// Copies the program to where it runs. Every number in the file is checked: it may come from a store.
+static const char *place(struct image *im, const char *elf, size_t n) {
+    const u *at = im->at;
+    Elf64_Ehdr h;
+    if (at[0] % 16384 || at[1] % 16384 || at[2] % 16384 || at[0] >= at[1] || at[1] >= at[2] ||
+        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
+        return "its layout is not supported";
+    if (n < sizeof h)
+        return "it is not a program";
+    memcpy(&h, elf, sizeof h);
+    if (memcmp(elf, "\177ELF\2\1", 6) || h.e_phoff > n || h.e_phnum > (n - h.e_phoff) / sizeof(Elf64_Phdr) ||
+        h.e_entry < at[0] || h.e_entry >= at[1])
+        return "it is not a program";
+    im->ro = at[1] - at[0];
+    im->rw = at[2] - at[1];
+    im->words = im->rw / 8;
+    im->base = malloc(im->rw);
+    im->ram = mmap(0, im->ro + im->rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (!im->base || im->ram == MAP_FAILED) {
+        im->ram = 0;
+        return "there is no memory for it";
     }
-    fclose(o);
-    ro = b - a;
-    rw = c - b;
-    ram = mmap(0, ro + rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    for (int i = 0; i < h->e_phnum; i++)
-        if (p[i].p_type == PT_LOAD)
-            memcpy(ram + p[i].p_vaddr - a, img + p[i].p_offset, p[i].p_filesz);
-    sys_icache_invalidate(ram, ro);
-    OK(hv_vm_map(ram, a, ro, HV_MEMORY_READ | HV_MEMORY_EXEC));
-    OK(hv_vm_map(ram + ro, b, rw, HV_MEMORY_READ | HV_MEMORY_WRITE));
-    OK(hv_vcpu_set_reg(cpu, HV_REG_PC, h->e_entry));
-    OK(hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3c5));
-    OK(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, 0x30d00980));
+    for (int i = 0; i < h.e_phnum; i++) {
+        Elf64_Phdr p;
+        memcpy(&p, elf + h.e_phoff + i * sizeof p, sizeof p);
+        if (p.p_type != PT_LOAD)
+            continue;
+        if (p.p_offset > n || p.p_filesz > n - p.p_offset || p.p_vaddr < at[0] || p.p_vaddr > at[2] ||
+            p.p_filesz > at[2] - p.p_vaddr)
+            return "a part of it lies outside";
+        memcpy(im->ram + (p.p_vaddr - at[0]), elf + p.p_offset, p.p_filesz);
+    }
+    im->regs[PC] = h.e_entry;
+    return 0;
+}
+// Starts it once, up to the point where it waits for its first call. All its computers start from there.
+static const char *warm(struct image *im) {
+    static char text[100];
+    memcpy(regs, power_on, sizeof regs);
+    regs[PC] = im->regs[PC];
+    regs[CPSR] = 0x3c5;
+    for (int i = 0; i < NS; i++)
+        if (SR[i] == HV_SYS_REG_SCTLR_EL1)
+            regs[RG + 64 + i] = 0x30d00980;
+    wr(regs);
     u t = now();
-    int e = run();
+    int e;
+    do // others do not wait for this turn to end
+        e = run();
+    while (e == -1 && now() - t < 10000000000);
     wall_boot_ns = now() - t;
     if (e != 1) {
-        fprintf(stderr, "boot failed %d syndrome %llx addr %llx\n", e, ex->exception.syndrome,
-                ex->exception.physical_address);
-        exit(4);
+        snprintf(text, sizeof text, "it does not start (%d, syndrome %llx, address %llx)", e, (u)ex->exception.syndrome,
+                 (u)ex->exception.physical_address);
+        return text;
     }
-    W = (u *)(ram + ro);
-    words = rw / 8;
-    base = malloc(rw);
-    memcpy(base, W, rw);
+    memcpy(base, W, im->rw);
     rd(regs0);
     // The guest stops with all its registers parked in its memory. Every computer starts and continues from here.
     for (int i = 0; i < RG + 65; i++)
-        if (regs0[i] && i != PC && i != CPSR) {
-            fprintf(stderr, "%s does not park its registers\n", f);
-            exit(4);
-        }
+        if (regs0[i] && i != PC && i != CPSR)
+            return "it does not park its registers";
     // These two read back the state of the hardware, not of the program.
     for (int i = 0; i < NS; i++)
         if (SR[i] == HV_SYS_REG_PAR_EL1 || SR[i] == HV_SYS_REG_CNTV_CTL_EL0)
             regs0[RG + 64 + i] = 0;
     // The program: where it lies, where it continues, and all of its memory. Equal in every kind of wall.
-    u hh = 14695981039346656037ull, at[] = {a, b, c, regs0[PC]};
+    u hh = 14695981039346656037ull, at[] = {im->at[0], im->at[1], im->at[2], regs0[PC]};
     for (int i = 0; i < 4; i++)
         hh = (hh ^ at[i]) * 1099511628211ull;
-    for (u i = 0; i < (ro + rw) / 8; i++)
-        hh = (hh ^ ((u *)ram)[i]) * 1099511628211ull;
-    wall_image = hh;
+    for (u i = 0; i < (im->ro + im->rw) / 8; i++)
+        hh = (hh ^ ((u *)im->ram)[i]) * 1099511628211ull;
+    im->id = hh;
+    memset(W, 0, BOXALL);
+    return 0;
+}
+struct image *wall_image_load(const void *elf, size_t n, const u at[3], const char **why) {
+    struct image *im = calloc(1, sizeof *im), *before = here, *same;
+    memcpy(im->at, at, sizeof im->at);
+    if (!(*why = place(im, elf, n))) {
+        sys_icache_invalidate(im->ram, im->ro);
+        see(im);
+        *why = warm(im);
+    }
+    same = *why ? 0 : wall_image_find(im->id);
+    if (!*why && !same) {
+        all = realloc(all, (nall + 1) * sizeof *all);
+        return all[nall++] = im;
+    }
+    if (here == im)
+        see(before);
+    if (im->ram)
+        munmap(im->ram, im->ro + im->rw);
+    free(im->base);
+    free(im);
+    return same;
+}
+struct image *wall_image_find(u id) {
+    for (int i = 0; i < nall; i++)
+        if (all[i]->id == id)
+            return all[i];
+    return 0;
+}
+u wall_image_id(const struct image *im) {
+    return im ? im->id : wall_image;
+}
+void wall_image_place(const struct image *im, u at[3]) {
+    memcpy(at, (im ? im : all[0])->at, sizeof im->at);
+}
+void wall_boot(const char *f) {
+    OK(hv_vm_create(NULL));
+    OK(hv_vcpu_create(&cpu, &ex, NULL));
+    rd(power_on);
+    char sym[999], *elf = 0;
+    long n = 0;
+    u at[3];
+    FILE *o = fopen(f, "rb");
+    if (!o || fseek(o, 0, SEEK_END) || (n = ftell(o)) < 0 || fseek(o, 0, SEEK_SET) || !(elf = malloc(n + 1)) ||
+        fread(elf, 1, n, o) != n) {
+        perror(f);
+        exit(2);
+    }
+    fclose(o);
+    snprintf(sym, 999, "%s.map", f);
+    o = fopen(sym, "r");
+    if (!o || fscanf(o, "%llx %llx %llx", &at[0], &at[1], &at[2]) != 3) {
+        perror(sym);
+        exit(2);
+    }
+    fclose(o);
+    const char *why;
+    struct image *im = wall_image_load(elf, n, at, &why);
+    free(elf);
+    if (!im) {
+        fprintf(stderr, "%s: %s\n", f, why);
+        exit(4);
+    }
+    wall_image = im->id;
     pthread_t th;
     pthread_create(&th, 0, ticker, 0);
 }
-int wall_check(const void *changes, uint32_t n) {
-    u next = BOXALL / 8;
+int wall_fits(const struct image *im, const void *changes, uint32_t n) {
+    u next = BOXALL / 8, end = (im ? im : all[0])->words;
     for (uint32_t i = 0; i < n; i++) {
         struct chg c;
         memcpy(&c, (const char *)changes + i * sizeof c, sizeof c);
-        if (c.i < next || c.i >= words)
+        if (c.i < next || c.i >= end)
             return 0;
         next = (u)c.i + 1;
     }
     return 1;
+}
+int wall_check(const void *changes, uint32_t n) {
+    return wall_fits(0, changes, n);
 }
 // Puts the machine back to the freshly started one. With `c` it first writes down what was different.
 static void out(struct comp *c) {
@@ -227,6 +327,7 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->state = W_TOO_LARGE;
         return;
     }
+    see(c->image ? c->image : all[0]);
     struct mail *m = (void *)W;
     memcpy(regs, regs0, sizeof regs);
     for (uint32_t i = 0; i < c->n; i++) {

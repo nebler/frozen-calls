@@ -25,12 +25,19 @@ void rests(struct call *k, int yes) {
     k->a->resting += yes - k->resting;
     k->resting = yes;
 }
+void leaves(struct actor *a, u id, u image) {
+    if (a->waiting == a->room)
+        a->left = realloc(a->left, (a->room = a->room * 2 + 8) * sizeof *a->left);
+    a->left[a->waiting++] = (struct left){id, image};
+}
 // Lets go of the actor itself once it has ended and nothing here uses it.
 void actor_gone(struct actor *a) {
     if (a->ended && !a->calls && !a->busy) {
         struct actor **p = find(a->h);
         *p = a->next;
         rk_actor_ctx_release(rt, a->h, 0);
+        free(a->left);
+        free(a->was);
         free(a->table);
         free(a);
     }

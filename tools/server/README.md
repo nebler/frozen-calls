@@ -4,6 +4,7 @@
 
 | Command | What it does |
 |---|---|
+| `LAB=1 RIVET=LIB.a RIVET_H=rivetkit.h tools/server/build.sh` | On Linux, the server of the lab (`lab/README.md`), for `tests/real/run.py`. With a library that has the patches of `lab/patches/` also for the scenarios that need them. `RIVET_ENGINE` names the engine, `LAB_PORT` its first port |
 | `tools/server/everypoint.sh LIB.a` | On Linux, builds what `tests/everypoint/build.sh` builds on a Mac: the images `waiter` (from Blood's library `LIB.a`, compiled on a Mac) and `probe`, the server against the stand-in, the same with the address checker, `rowtest`, `steptest` and `queuetest`. Then `run.py`, `test_run.py` and `faults.py` in `tests/everypoint` work as on a Mac. |
 | `tools/server/build.sh [PATCH]...` | One server: against the stand-in, or with `RIVET=librivetkit_ffi.a` with Rivet's real library. Patches go into a copy; they are for planted faults. |
 | `tools/server/image.sh LIB.a OUT.elf [PATCH]...` | Links a library with the guest side of the runner. |

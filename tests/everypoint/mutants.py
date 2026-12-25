@@ -12,18 +12,29 @@ KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/
 F, R = "tests/everypoint/faults.py", "tests/everypoint/run.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
+    ("an old call runs in the new image", "runner/store.c", "    k->c.image = r.image;\n", "", [F, "own image"]),
+    ("an old call is saved as one of the new image", "runner/store.c", "                    k->c.image};", "                    0};", [F, "own image"]),
+    ("the machine keeps the image it has", "runner/wall.c", "    if (im == here)\n        return;\n    if (here) {", "    if (im == here || nall && here)\n        return;\n    if (here) {", [F, "own image"]),
+    ("another image's data stays in place", "runner/wall.c", "    W = (u *)(im->ram + im->ro);\n    base = im->base;", "    W = (u *)(im->ram + im->ro);\n    if (!base) base = im->base;", [F, "take turns"]),
+    ("changes are checked by the size of the new image", "runner/row.c", "wall_fits(image, change,", "wall_fits(0, change,", [F, "rollback"]),
+    ("the sum of an image is not checked", "runner/images.c", "return memcmp(sum, b + n - SUM, SUM) ? \"wrong sum\" : 0;", "return 0;", [F, "missing or damaged"]),
+    ("an image is taken by its name", "runner/images.c", "wall_image_id(im) != id", "0", [F, "missing or damaged"]),
+    ("nobody looks for the image again", "runner/dispatch.c", "&& arrived(a))", "&& 0)", [F, "missing or damaged"]),
+    ("reading again continues calls twice", "runner/dispatch.c", "if (a->at == a->nwas || a->was[a->at].id != a->last)", "if (0)", [F, "missing or damaged"]),
+    ("a server without a store starts", "runner/images.c", "    return !done;", "    return 0;", [F, "missing or damaged"]),
+    ("a damaged image is kept", "runner/images.c", "    int good = there && !judge(there, n);", "    int good = there != 0;", [F, "missing or damaged"]),
     ("start gives up when its turn ends", "runner/server.c", "while (d.state == W_PREEMPTED);", "while (0);", [F, "busy machine"]),
-    ("no range check", "runner/row.c", "if (!wall_check(change, (uint32_t)n))", "if (0)", [F, "every damaged"]),
-    ("no range check, whole server", "runner/row.c", "if (!wall_check(change, (uint32_t)n))", "if (0)", [F, "harms"]),
-    ("range one too far", "runner/wall.c", "u next = BOXALL / 8;", "u next = BOXALL / 8 - 1;", [F, "every damaged"]),
+    ("no range check", "runner/row.c", "if (!wall_fits(image, change, (uint32_t)n))", "if (0)", [F, "every damaged"]),
+    ("no range check, whole server", "runner/row.c", "if (!wall_fits(image, change, (uint32_t)n))", "if (0)", [F, "harms"]),
+    ("range one too far", "runner/wall.c", "u next = BOXALL / 8, end", "u next = BOXALL / 8 - 1, end", [F, "every damaged"]),
     ("too much input is cut off", "runner/wall.c", "    if (c->state != W_PREEMPTED && n > BOXCAP) {", "    if (n > BOXCAP)\n        n = 0;\n    if (0) {", [F, "does not check"]),
-    ("registers accepted", "runner/wall.c", "c.i >= words)", "c.i >= words + 100)", [F, "every damaged"]),
+    ("registers accepted", "runner/wall.c", "c.i >= end)", "c.i >= end + 100)", [F, "every damaged"]),
     ("order not checked", "runner/wall.c", "        next = (u)c.i + 1;\n", "", [F, "every damaged"]),
     ("a copy continues the calls", "runner/row.c", "if (memcmp(p + 24, r->owner.actor, 16))", "if (0)", [F, "belong to"]),
     ("a copied namespace continues the calls", "runner/row.c", "if (memcmp(p + 8, r->owner.space, 16))", "if (0)", [F, "belong to"]),
     ("a row stands in for another", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 56) != r->due)", [F, "belong to"]),
     ("a changed time goes unnoticed", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 48) != r->id)", [F, "belong to"]),
-    ("a nameless actor starts", "runner/dispatch.c", "if (durable && owner_ask(rt, a->h, &a->owner))", "if (durable && owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
+    ("a nameless actor starts", "runner/dispatch.c", "if (owner_ask(rt, a->h, &a->owner))", "if (owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
     ("no wake-up at the start", "runner/dispatch.c", "submit(newcall(a, c->reply), AT_WAKE_UP);", "submit(newcall(a, c->reply), AT_LOAD), a->wake_up = THERE;", [F, "wake up"]),
     ("the wake-up is not put back", "runner/dispatch.c", "durable && a->wake_up != THERE", "0", [F, "wake up"]),
     ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
@@ -31,7 +42,7 @@ MUTANTS = [
     ("nobody hears that the actor sleeps", "runner/server.c", " | RK_CALLBACK_ON_SLEEP", "", [F, "wake up"]),
     ("sleep is answered before the job is gone", "runner/dispatch.c", "submit(newcall(a, reply), AT_NO_WAKE_UP);", "rk_reply_unit(rt, reply, 0); drop(newcall(a, 0));", [F, "wake up"]),
     ("the job goes with sleep, unasked", "runner/settings.c", '"FROZEN_SLEEP_REMOVES_JOB", 0, 0, 1', '"FROZEN_SLEEP_REMOVES_JOB", 1, 0, 1', [F, "wake up"]),
-    ("sleep is not answered", "runner/dispatch.c", "        if (k->reply)\n            rk_reply_unit(rt, k->reply, 0);\n", "", [F, "wake up"]),
+    ("sleep is not answered", "runner/dispatch.c", "        a->wake_up = REMOVED;\n        if (k->reply)\n            rk_reply_unit(rt, k->reply, 0);\n", "        a->wake_up = REMOVED;\n", [F, "wake up"]),
     ("the wake-up never goes", "runner/dispatch.c", "    a->wake_up = LEAVING;", "    return;", [F, "wake up"]),
     ("a damaged row is left lying", "runner/dispatch.c", "if (why && row_stays(why))", "if (why)", [F, "belong to"]),
     ("a copy's rows are recorded as damaged", "runner/dispatch.c", "if (why && row_stays(why))", "if (0)", [F, "belong to"]),
@@ -49,8 +60,8 @@ MUTANTS = [
     ("commit forgets the save", "runner/step.c", "return go_to(DO_SEND, AT_SAVE, failures);", "return go_to(DO_SEND, AT_COMMIT, failures);", [F, "decisions"]),
     ("storage failures shown to the actor", "runner/store.c", "                   ? EV_BROKEN\n", "                   ? EV_WRONG\n", [F, "each request not done"]),
     ("a failure vanishes", "runner/store.c", "    if (!k->failed)\n        return rk_sql_execute", "    if (1)\n        return rk_sql_execute", [F, "after a write"]),
-    ("answer before it is recorded", "runner/dispatch.c", "    if (k->saved)\n        submit(k, AT_RECORD);", "    if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n    if (k->saved)\n        submit(k, AT_RECORD);", [F, "nobody hears"]),
-    ("answer before it is recorded, stopped between", "runner/dispatch.c", "    if (k->saved)\n        submit(k, AT_RECORD);", "    if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n    if (k->saved)\n        submit(k, AT_RECORD);", [F, "of an end"]),
+    ("answer before it is recorded", "runner/dispatch.c", "    else if (k->saved)\n        submit(k, AT_RECORD);", "    else if (k->saved) {\n        if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n        submit(k, AT_RECORD);\n    }", [F, "nobody hears"]),
+    ("answer before it is recorded, stopped between", "runner/dispatch.c", "    else if (k->saved)\n        submit(k, AT_RECORD);", "    else if (k->saved) {\n        if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n        submit(k, AT_RECORD);\n    }", [F, "of an end"]),
     ("damage is not noticed", "runner/row.c", "if (get(p + size) != row_sum(p, size))", "if (0)", [F, "harms"]),
     ("the sum leaves out the end", "runner/row.c", "    memcpy(&w, p, n);\n    h =", "    h =", [F, "every damaged"]),
     ("long wait cut", "runner/dispatch.c", "if (ns > set.max_wait_ns) {", "if (ns > set.max_wait_ns) ns = set.max_wait_ns; if (0) {", [F, "hour"]),
@@ -79,7 +90,7 @@ MUTANTS = [
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("runner", "calls", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False

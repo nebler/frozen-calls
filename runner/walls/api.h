@@ -35,6 +35,8 @@ enum wall_why {
     WHY_CPU = -4,         // over limits.cpu_ns
     WHY_STATE = -5,       // over limits.state_bytes
     WHY_EXIT = -6,        // the program ended itself (exit or abort)
+    WHY_BAD_FRAME = -7,   // it offered two records for one request, an empty or too long one, or took its answer twice
+    WHY_FRAME_REFUSED = -8, // it says that it cannot continue the record it was given
     // greater than 0: the trap number the program itself reported
 };
 struct wall_limits {
@@ -63,6 +65,16 @@ uint64_t wall_cpu(const struct wall_call *);          // computing time used, in
 size_t wall_state_bytes(const struct wall_call *);
 void wall_drop(struct wall_call **);
 void wall_close(struct wall *);
+
+// Calls whose code the compiler split. Just before a request such a program can hand out a record of its own: with it a fresh
+// guest can go on, and the memory of this one is not needed. A call that offers nothing, or whose host does not care, stays
+// as it is. The guest's doors: hvc 4 "this is my record", hvc 5 "give me the answer", hvc 6 "I cannot continue this".
+const void *wall_record(const struct wall_call *, size_t *n); // of a call that asks; 0 = it offered none
+// Starts a fresh guest that goes on from a record. `input` is what tells it so, with the record in it; `answer` is the answer
+// to the request of that record, given to the guest when it asks for it. cpu_ns: the computing time the call has used so far.
+// *call must be null. Input and answer are each at most WALL_BOX bytes: a record that leaves no room in the input for the rest
+// cannot be continued this way, so do not throw the memory away for it.
+enum wall_result wall_continue(struct wall *, struct wall_call **call, const void *input, size_t n, const void *answer, size_t answer_n, uint64_t cpu_ns, uint64_t turn_ns);
 
 // A saved call as bytes, see tools/move/FORMAT.md. Only a call that asks can be saved. `number` comes back at import.
 int wall_export(const struct wall *, const struct wall_call *, uint64_t number, uint8_t **bytes, size_t *n); // 0 = done

@@ -3,6 +3,8 @@
 #include <string.h>
 #include "answer.h"
 #include "clock.h"
+#include "images.h"
+#include "life.h"
 #include "row.h"
 #include "settings.h"
 #include "store.h"
@@ -19,7 +21,8 @@ static rk_status save(struct call *k, int answered) {
                     (char *)k->c.c,
                     k->c.n,
                     k->pend.p,
-                    answered ? k->pend.n : 0};
+                    answered ? k->pend.n : 0,
+                    k->c.image};
     blob.n = 0;
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
@@ -137,13 +140,17 @@ enum event store_event(const rk_completion *c, enum place at) {
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {
     struct row r = {k->a->owner, (u)v[0].integer, (u)v[1].integer};
+    const void *p = v[2].bytes.ptr;
+    size_t n = v[2].bytes.len;
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
                       : v[2].kind != RK_SQL_BLOB ? "not_bytes"
-                                                 : row_read(v[2].bytes.ptr, v[2].bytes.len, MOST_CPU_NS, &r);
+                                                 : row_read(p, n, MOST_CPU_NS, &r);
+    if (why && !strcmp(why, "other_build") && images_get(row_image(p, n)))
+        why = row_read(p, n, MOST_CPU_NS, &r);
     if (why) { // the caller decides what becomes of it
         count.refused++;
         if (!strcmp(why, "other_build") || !strcmp(why, "format"))
-            k->a->waiting = 1;
+            leaves(k->a, (u)v[0].integer, row_image(p, n));
         fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
         return why;
     }
@@ -152,6 +159,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->due = v[1].integer;
     k->saved = 1;
     k->c.cpu = r.cpu;
+    k->c.image = r.image;
     k->clock = r.clock;
     k->clock_at = r.clock_at;
     k->clock_up = 0;
