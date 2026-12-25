@@ -15,6 +15,8 @@ enum rk_status lab_register(struct rk_runtime *, uint64_t, struct rk_str, uint64
 enum rk_status lab_serve(struct rk_runtime *, uint64_t, const struct rk_serve_config *, uint64_t, struct rk_error **);
 enum rk_status lab_reply_bytes(struct rk_runtime *, uint64_t, struct rk_bytes, struct rk_error **);
 enum rk_status lab_reply_error(struct rk_runtime *, uint64_t, struct rk_str, struct rk_str, struct rk_str, struct rk_str, struct rk_error **);
+enum rk_status lab_broadcast(struct rk_runtime *, uint64_t, struct rk_str, struct rk_bytes, struct rk_error **);
+#define rk_actor_ctx_broadcast lab_broadcast
 #define rk_cq_wait lab_cq_wait
 #define rk_sql_execute lab_sql_execute
 #define rk_sql_begin_transaction lab_begin
