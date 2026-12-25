@@ -55,6 +55,17 @@ After every change of version: `lab/all.sh`, then the scenarios named in the sec
 | 25 | A broadcast is an attempt. It is not kept for a client that is away, and nobody learns whether it arrived | Why events carry a number, and why a client reads the state when it comes back | Ran: §13, of 9 events that were sent twice the client saw 4 never. Read: `core/context.rs`, `broadcast` returns nothing | |
 | 26 | The gateway starts a sleeping actor and hands it the request. It keeps no order between requests | The watcher's visits, and requests between actors (P10) | Ran: §0, `route`; §11, 72 kill points | Sleeping calls are not visited |
 
+## What our speed rests on
+
+No promise depends on these; they decide how long a call takes. Numbers: §21.
+
+| # | Rivet's behaviour | What rests on it | How we know | If it changes |
+|---|---|---|---|---|
+| 28 | A commit is answered only after a sync to the disk. An actor's commits come one after the other, so each has a sync of its own when nobody else commits | Fewer commits in a call make it shorter by about one sync each | Ran: §21, 600 commits, 1.0 per sync, on two machines | If answers came before the sync, calls would be faster and row 3 would no longer hold |
+| 29 | Commits of different actors share a sync: one batch fills while the one before it is written. There is no timer | Many calls at once do not need as many syncs | Ran: §21, 11 to 18 commits per sync with 64 actors on a Mac, 1.5 to 1.9 on one CPU of a small server. Read: the log shard in the engine's source | Each commit would wait for all others |
+| 30 | At most two requests to the log are under way per worker (`STORAGE__LOG_CLIENT_INFLIGHT_PER_WORKER`); what comes meanwhile goes together | How many share a sync | Ran: §21, with 1 more of them share it. Read: `engine/packages/depot-volume/src/ups/lanes.rs` | Only the times change |
+| 31 | Statements run in the server's own SQLite; only the commit goes to the engine | A statement costs little, a commit much | Ran: §21, about 0.2 ms for a statement and 2.8 ms for the commit after it | Every statement would cost a way to the engine |
+
 ## What we must not rest on
 
 - **The order of two requests to the library.** Sent without waiting for the first answer, the second can be carried out first: §15, 1 of 20 settings of a job. Read: `rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs`, `rk_cron_every` hands each request to a task of its own.
