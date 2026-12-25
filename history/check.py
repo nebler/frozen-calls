@@ -161,8 +161,8 @@ class Judge:
             want = Counter((x["call"], x["step"], x.get("value_hash")) for x in rows if x["event"] == "saved")
             have = Counter((d["call"], d["step"], d["value_hash"]) for d in self.final.get(where, {"data": []})["data"])
             self.v.checked["A3"] += len(want)
-            own = {c for ns, a, c in self.calls if (ns, a) == where}
             if where in self.copies:  # what a copy inherited is not in its own journal
+                own = {c for ns, a, c in self.calls if (ns, a) == where}
                 inherited = {(x["call"], x["step"], x.get("value_hash")) for w, r in self.journal.items() if w != where
                              for x in r if x["event"] == "saved"}
                 for item, n in list(have.items()):
@@ -483,11 +483,11 @@ class Judge:
         cannot, memory = set(self.all_final.get("frame_machines", ())), set(self.all_final.get("memory_calls", ()))
         if not cannot:
             return
+        starts = {(x["namespace"], x["actor"], x["life"]): x["server"] for rows in self.servers.values() for x in rows if x["event"] == "woke"}
         for where, rows in self.journal.items():
             open_calls = set()
-            started = {x["life"]: x["server"] for rows_ in self.servers.values() for x in rows_ if x["event"] == "woke" and (x["namespace"], x["actor"]) == where}
             for i, x in enumerate(rows):
-                server = x.get("server") or started.get(x["life"])
+                server = x.get("server") or starts.get(where + (x["life"],))
                 if x["event"] == "woke":
                     self.v.checked["A21"] += 1
                     if server in cannot and open_calls:
