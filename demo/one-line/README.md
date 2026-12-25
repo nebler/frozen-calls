@@ -36,3 +36,9 @@ On one Mac with Rivet 3.1.4, kit cfa0e60 and Blood 0.0.19, revision fbcbfe1, the
 Run `python3 verify_series.py` to check the records and `python3 -m unittest test_line test_series` for the planted errors. For the individual run logs, use `python3 ../../history/check.py RUN_DIRECTORY` and expect the raw verdict described above.
 
 An [extra Chrome run](browser.json) used `--seed 88 --against "$control"` without `--auto`. Chrome 159 showed the line stop at 1,630 points and finish with both colours at 3,072 points.
+
+## Pen and hatch
+
+The default pen changes pressure with the rise between consecutive stored points. The edge turn stays thin. With `--style hatch`, each sample drives two steps, one up and one down, for 128 columns and 6,144 points. Both still draw one continuous path. The page has no access to the sampled shades.
+
+Rebuild before changing from the old 64-column image. Run a control with the same style, then `node browser.mjs picture.png "$control" hatch` or replace `hatch` with `pen`. The [two controls and Chrome restarts](styles/) used the generated card. Both paths matched point for point. The pen makes heavier marks with half as many writes. Run `node test_paint.mjs` to check stroke contrast.
