@@ -45,11 +45,11 @@ def commits(trace):
         lines = [] if begun else [("accepted", dict(input_hash="i"))]; begun = True
         if was and was[0] == 2: lines.append(("effect_done", dict(effect=was[2])))
         stage, count = state(row); number = None
-        if data is not None and (stage == 2 or what == "delete"): raise ValueError("a commit that this page does not know")
+        if data is not None and stage == 2: raise ValueError("a commit that this page does not know")
         if stage == 2:
             name, args = request(row); number = args[-68:].decode()
             lines += extra + [("effect", dict(effect=number, kind="broadcast", to="a", input_hash=short(name, args)))]
-        elif what == "delete": lines += extra + [("ended", dict(value_hash=ANSWER))]
+        elif what == "delete": lines += extra + ([("saved", dict(value_hash=short(data.encode())))] if data is not None else []) + [("ended", dict(value_hash=ANSWER))] # its last write can be in this commit (docs/ending.md)
         elif data is not None: lines += extra + [("saved", dict(value_hash=short(data.encode())))]
         elif extra: lines += extra
         elif due: lines.append(("waiting", dict(due_ns=due)))
@@ -70,7 +70,8 @@ def collect(folder, call, plain=None, name="everypoint"):
             _, at, lines = todo.pop(0)
             if lines[0][0] == "accepted": rec.add("journal", "accepted", call=call, step=0, life=life, build=BUILD, wall_ns=at, **lines[0][1], **AT); known.append(("accepted", dict(lines.pop(0)[1], step=0)))
             step += 1
-            for ev, f in lines:
+            for i, (ev, f) in enumerate(lines):
+                step += ev == "ended" and i > 0 and lines[i - 1][0] == "saved" # two steps, as in the table of calls/, though it is one commit
                 rec.add("journal", ev, call=call, step=step, life=life, build=BUILD, wall_ns=at, **f, **AT)
                 if f.get("kind") != "schedule": known.append((ev, dict({k: v for k, v in f.items() if k in ("effect", "value_hash", "due_ns")}, step=step)))
                 if ev == "effect": effects.setdefault(str(step), []).append(f["effect"])

@@ -1,0 +1,245 @@
+/// The end of a call is recorded in the commit of its last write (docs/ending.md). May a caller then hear something that is not true?
+///
+/// One call before its last write, one actor, two servers. The engine may move the actor at any moment, also while the old owner goes on, and
+/// commits of an old owner are refused. Any reply of a commit can be lost, so that its server does not know whether it happened. Then it reads
+/// the row. Another call may change the data, so the last statement may be answered differently when it runs again, and so may the call.
+///
+/// `numbered`: the row stays and holds the answer, and a second caller may ask for it. Otherwise the row is deleted, and nothing holds the answer.
+/// `first`: the last write is the only one: there is no row before it.
+/// `waits`: a short wait stands between the last write and the answer.
+/// `sees`: an old owner can still read what the new one wrote. Engine 3.1.4 does not let it (tests/real/RESULTS.md, 2).
+/// `lives`: every start writes the number of its life, and who finds no row compares it in the same read.
+/// `holds`: the row says when the wait is over, and nobody tells the answer before.
+namespace ending.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, TellsBeforeTheCommit, EndBeforeTheWrite, DoubtIsDone, DoubtIsLost, NoRowIsDone, TellsBeforeTheWait }
+@derive(Copy)
+priv struct Way { priv numbered: bool, priv first: bool, priv waits: bool, priv sees: bool, priv lives: bool, priv holds: bool, priv bug: Bug, priv moves: u8, priv losses: u8 }
+
+/// Where a server is with the call. Sent: its commit is on the way. Kept: it takes the call for ended and holds the answer.
+@derive(Eq, Ord, Hash, Copy)
+priv enum At { Off, Ready, Sent, Doubt, Kept, Idle }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Server { priv at: At, priv life: u8, priv answer: u8 }
+/// What the caller heard. The answers are 1 and 2; nothing else is told as an answer.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Heard { Nothing, Answer { v: u8 }, Failed, Unknown }
+/// Row: 0 not there, 1 the call is open, 2 ended (only with a number). `end`: the answer that the commit recorded, 0 none; kept here for the check.
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv row: u8, priv writes: u8, priv end: u8, priv life: u8, priv owner: u8, priv data: u8, priv a: Server, priv b: Server,
+    priv caller: Heard, priv second: Heard, priv over: bool, priv moves: u8, priv losses: u8, priv early: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Start { i: u8 }, Compute { i: u8 }, Lands { i: u8 }, ReplyLost { i: u8 }, NotSent { i: u8 }, WriteLands { i: u8 }, Read { i: u8 }, Tell { i: u8 }, Stop { i: u8 }, Move, Other, WaitOver, AskAgain, Nothing }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Open, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { First, Second, Clock }
+
+priv fn get(s: State, i: u8) -> Server { if i == 0 { s.a } else { s.b } }
+priv fn put(s: State, i: u8, x: Server) -> State { let n = s; if i == 0 { n.a = x } else { n.b = x }; n }
+priv fn owns(s: State, x: Server) -> bool { x.life != 0 && x.life == s.owner }
+/// The caller's connection goes to server 0. It hears one thing.
+priv fn say(s: State, i: u8, h: Heard) -> State { let n = s; if i == 0 && s.caller is .Nothing { n.caller = h }; n }
+priv fn commit(c: Way, s: State, x: Server) -> State {
+    let n = s
+    if !owns(s, x) { return n }
+    if c.bug != Bug.EndBeforeTheWrite { n.writes += 1 }
+    n.end = x.answer
+    n.row = if c.numbered { 2 } else { 0 }
+    n
+}
+
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    match act {
+        // A start reads the row. Without a number the first one runs the call although there is no row yet: its caller is there.
+        .Start { i } => {
+            let x = get(s, i)
+            if s.owner != 0 || !(x.at is .Off || x.at is .Idle) { return .None }
+            let n = s
+            n.life += 1
+            n.owner = n.life
+            let runs = s.row == 1 || (c.first && i == 0 && s.life == 0)
+            return .Some(put(n, i, Server { at: if runs { At.Ready } else { At.Idle }, life: n.life, answer: 0 }))
+        },
+        // The statement is answered in the open transaction, and a copy of the call runs on to its answer.
+        .Compute { i } => {
+            let x = get(s, i)
+            if !(x.at is .Ready) { return .None }
+            x.answer = s.data
+            x.at = .Sent
+            let n = put(s, i, x)
+            if c.bug is .TellsBeforeTheCommit { n = say(n, i, .Answer { v: x.answer }) }
+            return .Some(n)
+        },
+        // The commit is carried out, or refused, and the server hears it.
+        .Lands { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) { return .None }
+            let n = commit(c, s, x)
+            x.at = if owns(s, x) { At.Kept } else { At.Doubt }
+            return .Some(put(n, i, x))
+        },
+        .ReplyLost { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) || s.losses == 0 { return .None }
+            let n = commit(c, s, x)
+            x.at = .Doubt
+            n.losses -= 1
+            return .Some(put(n, i, x))
+        },
+        .NotSent { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) || s.losses == 0 { return .None }
+            x.at = .Doubt
+            let n = put(s, i, x)
+            n.losses -= 1
+            return .Some(n)
+        },
+        // Only with the write in a commit of its own, after the end.
+        .WriteLands { i } => {
+            if c.bug != Bug.EndBeforeTheWrite || s.end == 0 || s.writes > 0 || !owns(s, get(s, i)) || !(get(s, i).at is .Kept) { return .None }
+            let n = s
+            n.writes = 1
+            return .Some(n)
+        },
+        .Read { i } => {
+            let x = get(s, i)
+            if !(x.at is .Doubt) { return .None }
+            if c.bug is .DoubtIsDone { x.at = .Kept; return .Some(put(s, i, x)) }
+            if c.bug is .DoubtIsLost { x.at = .Idle; return .Some(say(put(s, i, x), i, .Failed)) }
+            let gone = put(s, i, Server { at: At.Idle, life: x.life, answer: 0 })
+            if !owns(s, x) && !c.sees { return .Some(say(gone, i, .Unknown)) }
+            if s.row == 2 { x.at = .Kept; x.answer = s.end; return .Some(put(s, i, x)) }
+            // An old owner would go on from it. Every commit of it is refused, and after seven tries it gives up; here after the first.
+            if s.row == 1 && !owns(s, x) { return .Some(say(gone, i, .Unknown)) }
+            if s.row == 1 { x.at = .Ready; x.answer = 0; return .Some(put(s, i, x)) }
+            // No row. Without one before, this says nothing. With one, somebody ended the call: this server, or a newer owner.
+            if (c.first && c.bug != Bug.NoRowIsDone) || (c.lives && x.life != s.life) { return .Some(say(gone, i, .Unknown)) }
+            x.at = .Kept
+            return .Some(put(s, i, x))
+        },
+        .Tell { i } => {
+            let x = get(s, i)
+            if !(x.at is .Kept) || (c.waits && !s.over && c.bug != Bug.TellsBeforeTheWait) { return .None }
+            let n = say(s, i, .Answer { v: x.answer })
+            if c.waits && !s.over { n.early = true }
+            x.at = .Idle
+            x.answer = 0
+            return .Some(put(n, i, x))
+        },
+        // The process is gone, and its caller hears that nobody knows. A commit on its way may still land.
+        .Stop { i } => {
+            let x = get(s, i)
+            if x.at is .Off || s.moves == 0 { return .None }
+            let n = if x.at is .Sent && s.losses > 0 { commit(c, s, x) } else { s }
+            if x.at is .Sent && s.losses > 0 { n.losses -= 1 }
+            if owns(s, x) { n.owner = 0 }
+            n.moves -= 1
+            return .Some(say(put(n, i, Server { at: At.Off, life: 0, answer: 0 }), i, .Unknown))
+        },
+        // The engine gives the actor to somebody else. The old owner does not know it.
+        .Move => {
+            if s.owner == 0 || s.moves == 0 { return .None }
+            let n = s
+            n.moves -= 1
+            n.owner = 0
+            return .Some(n)
+        },
+        .Other => { if s.data == 2 || s.owner == 0 { return .None }; let n = s; n.data = 2; return .Some(n) },
+        // The clock is the same for all here.
+        .WaitOver => { if !c.waits || s.over || s.end == 0 { return .None }; let n = s; n.over = true; return .Some(n) },
+        // A second caller with the same number, at the owner of now.
+        .AskAgain => {
+            if !c.numbered || s.row != 2 || s.owner == 0 || !(s.second is .Nothing) || (c.waits && c.holds && !s.over) { return .None }
+            let n = s
+            n.second = .Answer { v: s.end }
+            if c.waits && !s.over { n.early = true }
+            return .Some(n)
+        },
+        .Nothing => return .Some(s),
+    }
+}
+priv const ALL: [Act; 21] = [
+    Act.Start { i: 0 }, .Start { i: 1 }, .Compute { i: 0 }, .Compute { i: 1 }, .Lands { i: 0 }, .Lands { i: 1 }, .Read { i: 0 }, .Read { i: 1 }, .Tell { i: 0 }, .Tell { i: 1 },
+    .WriteLands { i: 0 }, .WaitOver, .AskAgain, .ReplyLost { i: 0 }, .ReplyLost { i: 1 }, .NotSent { i: 0 }, .NotSent { i: 1 }, .Stop { i: 0 }, .Stop { i: 1 }, .Move, .Other,
+]
+priv const TWICE: str = "the last write is there twice"
+priv const HALF: str = "the call has ended without its last write"
+priv const UNTRUE: str = "a caller heard an answer that is not the recorded one"
+priv const DENIED: str = "a caller heard that the call failed, and it did not"
+priv const EARLY: str = "somebody heard the answer before the wait was over"
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("ending", verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        let off = Server { at: At.Off, life: 0, answer: 0 }
+        out.push(State { row: if c.first { 0 } else { 1 }, writes: 0, end: 0, life: 0, owner: 0, data: 1, a: off, b: off, caller: .Nothing, second: .Nothing, over: false, moves: c.moves, losses: c.losses, early: false })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) {
+        for a in ALL { if next(c, s, a) is .Some(_) { out.push(a) } }
+        if out.len() == 0 { out.push(.Nothing) }
+    }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(_c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.writes > 1 { broken.push(bad(TWICE)) }
+        if s.end != 0 && s.writes == 0 { broken.push(bad(HALF)) }
+        if s.caller is .Answer { v } { if v != s.end { broken.push(bad(UNTRUE)) } }
+        if s.caller is .Failed { broken.push(bad(DENIED)) }
+        if s.early { broken.push(bad(EARLY)) }
+    }
+}
+/// Every call that has a row ends.
+impl verify.Temporal<State, Act, Pred, Law> for Way {
+    fn holds(_c: Self, p: Pred, s: State) -> bool { match p { .Open => s.row == 1, .Over => s.end != 0 } }
+    fn law(_c: Self, a: Act) -> Option<Law> {
+        match a {
+            .Start { i } | .Compute { i } | .Lands { i } | .Read { i } | .Tell { i } => .Some(if i == 0 { Law.First } else { Law.Second }),
+            .WaitOver => .Some(.Clock),
+            _ => .None,
+        }
+    }
+    fn law_bit(_c: Self, l: Law) -> u8 { match l { .First => 0, .Second => 1, .Clock => 2 } }
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Open, response: .Over })
+        fair.push(.Weak { law: .First })
+        fair.push(.Weak { law: .Second })
+        fair.push(.Weak { law: .Clock })
+    }
+}
+/// As it is built in the runner: no number, a row before, a short wait after the write, and an engine that lets no old owner read.
+priv fn built() -> Way { Way { numbered: false, first: false, waits: true, sees: false, lives: false, holds: true, bug: .None, moves: 2, losses: 2 } }
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) })
+    dbg(match space.verdict {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: name.clone() }).assert_proved()
+}
+test "proof: as it is built" { holds(built(), "as built") }
+test "proof: an old owner may read, and the life is compared" { let c = built(); c.sees = true; c.lives = true; holds(c, "life compared") }
+test "proof: with a number, also if an old owner may read" { let c = built(); c.numbered = true; c.sees = true; holds(c, "with a number") }
+/// The exception for calls with one write is not needed for the rules: it buys a certain answer instead of "unknown".
+test "proof: one write only, and no row says unknown" { let c = built(); c.first = true; holds(c, "one write") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("ending".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn with(b: Bug) -> Way { let c = built(); c.waits = b is .TellsBeforeTheWait; c.bug = b; c }
+test "planted: TellsBeforeTheCommit" { caught(with(.TellsBeforeTheCommit), "TellsBeforeTheCommit", UNTRUE) }
+test "planted: EndBeforeTheWrite" { caught(with(.EndBeforeTheWrite), "EndBeforeTheWrite", HALF) }
+test "planted: DoubtIsDone" { caught(with(.DoubtIsDone), "DoubtIsDone", UNTRUE) }
+test "planted: DoubtIsLost" { caught(with(.DoubtIsLost), "DoubtIsLost", DENIED) }
+test "planted: TellsBeforeTheWait" { caught(with(.TellsBeforeTheWait), "TellsBeforeTheWait", EARLY) }
+test "planted: NoRowIsDone" { let c = with(.NoRowIsDone); c.first = true; caught(c, "NoRowIsDone", UNTRUE) }
+/// Not a mistake of the runner on engine 3.1.4, but what it rests on: an engine that lets an old owner read, and no life to compare.
+test "planted: OldOwnerReads" { let c = with(.None); c.sees = true; caught(c, "OldOwnerReads", UNTRUE) }
+/// The exception to A11: a second caller hears the recorded end at once, although the wait is not over.
+test "planted: RecordedEndIsToldAtOnce" { let c = built(); c.numbered = true; c.holds = false; caught(c, "RecordedEndIsToldAtOnce", EARLY) }

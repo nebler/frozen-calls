@@ -5,8 +5,9 @@
 //                  pass:N       N ms go by, and the repeating job fires when its time comes
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
-//   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
-//   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
+//   LOG=file       what callers were told, how many requests and commits there were, and the number of moments; LOG.n
+//   holds the answer to the n-th action FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more
+//   after it (0: all).
 //                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
 //                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
@@ -35,6 +36,7 @@
 #include "rivetkit.h"
 static sqlite3 *db;
 static FILE *lg;
+static long requests, commits; // what the server sent to the database since it started
 static long moment, die, end_at, leave_at, clock_ns;
 // Leaving: when the server was told, what it has not heard yet, and until when its actor may finish.
 static long told_at, tell_done, tell_abort, grace_end;
@@ -116,7 +118,8 @@ struct op {
 static struct op *ops;
 static sqlite3 *other; // sees only what is committed
 static int execute(struct op *o);
-static uint64_t open_tx, last_tx;
+static uint64_t open_tx, last_tx, released;
+static long expires;
 // Which life of the actor a handle belongs to: actors are LIFE + 1, + 2 ..., transactions count from TX(life).
 #define LIFE 1000000
 #define TX(l) ((uint64_t)(l) << 32)
@@ -332,6 +335,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     memset(c, 0, sizeof *c);
     *n = 1;
     c->actor = LIFE + life;
+    if (open_tx && open_tx == released && clock_ns >= expires)
+        sql("ROLLBACK"), open_tx = 0;
     if (tell_done) { // comes at once, long before the actors are gone
         tell_done = 0;
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
@@ -508,6 +513,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         memset(&out, 0, sizeof out);
         point();
         int bad = 0;
+        long wrote = sqlite3_total_changes(db);
+        requests++;
         if (closed || o->tx && o->tx != open_tx || o->fail == 'b') {
             bad = 1;
             set_err("sqlite", closed || o->fail ? "remote_unavailable" : "transaction_terminal", "not done");
@@ -533,6 +540,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK");
             open_tx = 0;
         }
+        if (!bad &&
+            (o->what == COMMIT || o->what == BATCH || o->what == RUN && !o->tx && sqlite3_total_changes(db) > wrote))
+            commits++;
         if (o->fail == 'a')
             bad = 1, set_err("sqlite", "remote_indeterminate_result", "it may have happened");
         if (o->fail && getenv("CLOSED")) {
@@ -549,7 +559,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         return 0;
     }
     if (phase == REST && !open_replies && !regions && !sleeping) {
-        fprintf(lg, "moments %ld\n", moment);
+        fprintf(lg, "sent %ld\ncommitted %ld\nmoments %ld\n", requests, commits, moment);
         fflush(lg);
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
@@ -584,6 +594,7 @@ static rk_status told(uint64_t reply, const char *how, const char *why) {
     snprintf(said, sizeof said, "told %s", how);
     story(said, 0, 0, 0, 0);
     fprintf(lg, "%s %s%s%s\n", how, names[reply - 100], *why ? " " : "", why);
+    fprintf(lg, "heard_at %ld\n", clock_ns / 1000000);
     fflush(lg);
     open_replies--;
     point();
@@ -832,6 +843,8 @@ rk_str rk_error_message(const rk_error *e) {
     return (rk_str){e->m, strlen(e->m)};
 }
 void rk_error_free(rk_error *e) {}
+// One that is still open then expires on Rivet's timeout: here after 1 s.
 rk_status rk_sql_tx_release(rk_runtime *r, uint64_t tx, rk_error **e) {
+    released = tx, expires = clock_ns + 1000000000;
     return 0;
 }

@@ -42,6 +42,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_IMAGES` | none | the folder with the program images of all builds. Every server that can get an actor has to see the same one. Without it a saved call waits for a server of its own build |
 | `FROZEN_EFFECTS` | 0 | 1: an event that a call sends has a number of its own and is saved before it is sent, so an attempt that is repeated after a crash can be recognised (`docs/effects.md`). One more commit for each event, and one more argument at its end. Rows with such a request are continued with either value. For calls with a number of their caller see [calls/README.md](../calls/README.md) |
+| `FROZEN_JOIN_END` | 0 | 1: a saved call that only answers after its last write, or waits for up to 100 ms first, ends in the commit of that write: one commit less (`docs/ending.md`). 0: with a commit of its own |
 | `FROZEN_PLANS` | 0 | 1: a call can plan another one for later (`docs/effects.md`). |
 | `FROZEN_SLOW_WAKE_MS` | 600000 | the longest period of the repeating job while no call is open and planned calls wait for their time |
 | `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. This holds for calls with a number of their caller too |

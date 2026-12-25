@@ -28,7 +28,7 @@ class Actor:
         """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
         if image.startswith(("probe", "split")): env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
-        env = {k: str(v) for k, v in {"DURABLE": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
+        env = {k: str(v) for k, v in {"DURABLE": 1, "FROZEN_JOIN_END": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
         p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
         self.log = open(log).read().splitlines()
         self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
@@ -352,10 +352,10 @@ def nobody_hears_of_an_end_that_is_not_committed(a):
     # The server stops at every moment, also between the commit of the end and the answer. Whoever heard the outcome can
     # rely on it: the end is in the database. And an end that nobody heard is not run again.
     wrong = []
-    for call, image, end in (("order:a", "waiter", "SELECT 1 FROM finished"), ("fail:1", "probe", "SELECT 1 FROM _frozen_failed WHERE code = 'shop.sold_out'")):
+    for call, image, end, joined in (("order:a", "waiter", "SELECT 1 FROM finished", 0), ("order:a", "waiter", "SELECT 1 FROM finished", 1), ("fail:1", "probe", "SELECT 1 FROM _frozen_failed WHERE code = 'shop.sold_out'", 1)):
         kill = between = 0
         while True:
-            kill += 1; a.clean(); code = a.run(call, image=image, KILL=kill, program="everypoint")
+            kill += 1; a.clean(); code = a.run(call, image=image, KILL=kill, program="everypoint", FROZEN_JOIN_END=joined)
             try: open_, ended = len(a.rows("SELECT 1 FROM _frozen")), len(a.rows(end))
             except sqlite3.OperationalError: open_, ended = 1, 0 # stopped before the tables were there
             if a.heard and (open_ or ended != 1): wrong.append(f"{call}, stopped at {kill}: heard {a.heard} with {open_} saved calls and {ended} ends")
@@ -370,8 +370,8 @@ def nobody_hears_of_an_end_that_is_not_committed(a):
 @test
 def nobody_hears_an_answer_before_it_is_recorded(a):
     wrong = []
-    for how in ("refuse", "before", "after"):
-        a.clean(); code = a.run("order:a", FAIL=f"delete:1:{how}:20")
+    for how, joined in ((h, j) for h in ("refuse", "before", "after") for j in (0, 1)):
+        a.clean(); code = a.run("order:a", FAIL=f"delete:1:{how}:20", FROZEN_JOIN_END=joined)
         if code or a.heard != ["error a wall.unknown"]: wrong.append(f"{how}: exit {code}, heard {a.heard}")
     return wrong
 
@@ -388,6 +388,114 @@ def recording_a_failure_can_fail_too(a):
                 if got != ["user.actor_crashed"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: recorded {got}")
                 if heard[0].split()[-1] not in ("user.actor_crashed", "wall.unknown"): wrong.append(f"{where}: heard {heard}")
     return wrong
+
+
+ROUNDS = ["round 1", "round 2", "round 3"]
+
+
+def cost(a, call, **env):
+    """What one call sends to the storage, as (commits, requests): four calls less one, so that the start does not count."""
+    def total(n):
+        a.clean(); assert a.run(",".join([call] * n), image="probe", **env) == 0 and len(a.heard) == n, a.err[-300:]
+        return [int(next(l for l in a.log if l.startswith(w)).split()[1]) for w in ("committed", "sent")]
+    one, four = total(1), total(4); return tuple(round((y - x) / 3, 1) for x, y in zip(one, four))
+
+
+@test
+def the_budget_of_a_call(a):
+    # Counted, not timed. Three rounds of "write, wait 1 ms" (docs/ending.md): whoever makes it dearer has to change this line.
+    wrong = []
+    for name, call, most, env in (("not saved", "rounds:1", (3, 3), dict(DURABLE=None)), ("saved", "rounds:1", (3, 12), {}), ("saved, the end alone", "rounds:1", (4, 13), dict(FROZEN_JOIN_END=0)), ("saved, as it is without a setting", "rounds:1", (4, 13), dict(FROZEN_JOIN_END=None)),
+                                  *[("saved, on a machine that interrupts it all the time", "rounds:1", (3, 12), dict(SLICE=1))] * 5, ("it asks for the time after its last write", "timed:1", (4, 13), {}), ("it waits for long after it", "rounds:90", (3, 12), {}), ("longer than a short wait", "rounds:101", (7, 16), {}),
+                                  ("it ends with an error", "refuses:1", (4, 13), {}), ("it ends with an event", "event:1", (4, 13), {})):
+        got = cost(a, call, **env)
+        if got != most: wrong.append(f"{name}: {got[0]} commits and {got[1]} requests, the budget is {most[0]} and {most[1]}")
+    return wrong
+
+
+def after_the_end(a, where, code, kills=False, lines=ROUNDS, **env):
+    """Three writes whose end may be in the commit of the last: all or a beginning is there, and after a restart all, or nothing."""
+    if code not in (0, 137 if kills else 0): return [f"{where}: the server ended with {code}: {a.err[-200:]}"]
+    try: got, open_ = told(a), len(a.rows("SELECT 1 FROM _frozen"))
+    except sqlite3.OperationalError: got, open_ = [], 0 # stopped before the tables were there
+    heard = a.heard; wrong = [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if got != lines[:len(got)]: wrong.append(f"{where}: it wrote {got}")
+    if 0 < len(got) < len(lines) and not open_: wrong.append(f"{where}: it is over after {got}")
+    if any(h.startswith("ok") for h in heard) and (got != lines or open_): wrong.append(f"{where}: heard {heard} with {got} and {open_} saved calls")
+    if any("not_saved" in h for h in heard) and got: wrong.append(f"{where}: heard {heard} with {got}")
+    if any("lost" in h or "damaged" in h for h in heard): wrong.append(f"{where}: heard {heard}")
+    if a.run(image="probe", program="everypoint", **env): return wrong + [f"{where}: the restart ended with an error {a.err[-200:]}"]
+    if told(a) != (lines if got else []) or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: then it wrote {told(a)}, recorded {a.recorded()}")
+    return wrong
+
+
+def in_parts(work, items):
+    """The same work on every item, in folders of their own."""
+    def one(i):
+        with tempfile.TemporaryDirectory() as f: return work(Actor(f), i)
+    with ThreadPoolExecutor(4) as pool: return [x for w in pool.map(one, items) for x in w]
+
+
+@test
+def a_joined_end_is_stopped_at_every_moment(a):
+    # Killed at every moment, and once more at moments of the restart. Saved as memory and as a frame, with a key and without.
+    kinds = [(call, lines, dict(FROZEN_FRAMES=frames, FROZEN_KEY=k)) for call, lines, frames in (("rounds:5", ROUNDS, 0), ("hand:0", ["H0 0", "H3 173"], 1)) for k in (None, key(OLD))]
+    wrong, reached, jobs = [], collections.Counter(), []
+    for kind, (call, lines, env) in enumerate(kinds):
+        a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and a.heard == [f"ok {call.split(':')[1]}"] and told(a) == lines, a.heard
+        jobs += [(kind, k, j) for k in range(1, n + 1) for j in range(k % 4, n, 4 + 5 * bool(env["FROZEN_KEY"]))]
+    def work(a, job):
+        kind, k, again = job; call, lines, env = kinds[kind]; code = a.run(call, image="probe", KILL=k, program="everypoint", **env); where = f"{call} {env}, stopped at {k}, then at {again}"
+        try:
+            reached[kind, "over, and nobody has heard it"] += told(a) == lines and not a.rows("SELECT 1 FROM _frozen") and not a.heard
+            for row, in a.rows("SELECT computer FROM _frozen"): reached[kind, "saved as it should be"] += row[6] & 1 == env["FROZEN_FRAMES"] and row[4] == (6 if env["FROZEN_KEY"] else 5)
+        except sqlite3.OperationalError: pass
+        if again: a.run(image="probe", KILL=again, program="everypoint", **env); a.heard = []
+        return after_the_end(a, where, code, True, lines, **env)
+    wrong = in_parts(work, jobs)
+    return wrong + [f"{kinds[k][0]} {kinds[k][2]}: never {what}" for k in range(4) for what in ("over, and nobody has heard it", "saved as it should be") if not reached[k, what]]
+
+
+@test
+def a_joined_end_and_a_failing_storage(a):
+    # Every request fails once, or six times, in each way. A commit in doubt: whoever hears "ok" can rely on it, and nobody hears that something is lost.
+    def work(a, job):
+        n, how, closed, times = job; code = a.run("rounds:5", image="probe", FAIL=f"any:{n}:{how}:{times}", CLOSED=closed, may_miss=True, program="everypoint")
+        return after_the_end(a, f"request {n} {how} {times}, closed {closed}", code)
+    wrong = in_parts(work, [(n, how, closed, times) for n in range(1, 24) for how, closed in (("refuse", None), ("before", None), ("after", None), ("before", 1), ("after", 1)) for times in (1, 6)])
+    for n in (1, 2, 3):  # the doubt itself: the storage works again at once, so the caller hears the true end
+        for how in ("before", "after"):
+            a.clean(); a.run("rounds:5", image="probe", FAIL=f"commit:{n}:{how}")
+            if told(a) != ROUNDS * (n > 1 or how == "after") or (n > 1 or how == "after") != (a.heard == ["ok 5"]): wrong.append(f"commit {n} {how}: heard {a.heard}, wrote {told(a)}")
+    for how in ("before", "after"):  # a call with one write has no row before, so nothing would say whether that commit happened
+        a.clean(); a.run("waits:5", image="probe", FAIL=f"commit:1:{how}"); wrote = told(a)
+        if a.heard != (["ok 5"] if how == "after" else ["error 5 wall.not_saved"]) or wrote != ["after"] * (how == "after"): wrong.append(f"one write, commit {how}: heard {a.heard}, wrote {wrote}")
+    return wrong
+
+
+@test
+def a_joined_end_keeps_its_time(a):
+    # The caller hears it after the waits, and a program that looks at a clock sees that they went by.
+    wrong = []
+    for joined in (0, 1):
+        a.clean(); a.run("rounds:30", image="probe", FROZEN_JOIN_END=joined); at = next(int(l.split()[1]) for l in a.log if l.startswith("heard_at"))
+        if not 90 <= at < 100: wrong.append(f"joined {joined}: three waits of 30 ms, and the answer comes after {at}")
+        a.clean(); a.run("timed:30", image="probe", FROZEN_JOIN_END=joined); size = os.path.getsize(a.folder + "/log.0")
+        if size: wrong.append(f"joined {joined}: the program saw a wait of 30 ms end early")
+    return wrong
+
+
+@test
+def a_server_leaves_during_a_joined_end(a):
+    a.run("rounds:30", image="probe"); n = a.moments()
+    def work(a, k):
+        out = []
+        for finish in (0, None):
+            a.clean(); code = a.run("rounds:30", image="probe", LEAVE=k, FROZEN_FINISH_MS=finish, program="everypoint"); ms, bad = left(a)
+            if ms is None or ms > 300 or bad: out.append(f"told to stop at {k}: left after {ms} ms, {bad}")
+            out += after_the_end(a, f"told to stop at {k}", code)
+        return out
+    return in_parts(work, range(1, n + 1))
 
 
 @test
@@ -827,11 +935,11 @@ HAND = ["H0 5", "H3 5173"]
 
 @test
 def a_statement_is_a_stop_for_a_frame(a):
-    # Frame, write and answer are saved together, and going on the statement is not sent again. A failed one leaves the row as it was.
+    # Frame, write and answer are saved together (here also after the last write, so the end stays alone), and going on the statement is not sent again. A failed one leaves the row as it was.
     wrong = []; seen = {0: set(), 1: set()}
     for frames, then in ((1, 1), (1, 0), (0, 1)):
         for kill in range(1, 200):
-            a.clean(); code = a.run("hand:5", image="probe", KILL=kill, FROZEN_FRAMES=frames)
+            a.clean(); code = a.run("hand:5", image="probe", KILL=kill, FROZEN_FRAMES=frames, FROZEN_JOIN_END=0)
             rows = [r for r, in a.rows("SELECT computer FROM _frozen")] if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
             begun = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
             for r in rows:
@@ -1108,6 +1216,18 @@ def a_call_that_is_due_has_its_beat(a):
 
 
 @test
+def a_plan_in_the_last_write(a):
+    # It is in the commit that also ends the call. Whatever happens to that commit, the job is in time for the planned call when the caller hears the end.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1)
+    for joined in (1, 0):
+        for fail in (None, "commit:2:refuse", "commit:2:before", "commit:2:after"):
+            a.clean(); code = a.run("lastplan:9000", FROZEN_JOIN_END=joined, FAIL=fail, **env); job = jobs(a)
+            if code or a.heard != ["ok 9000"] or len(planned(a)) != 1 or told(a) != ["P0"] or len(job) != 1 or not 5000 <= job[0][1] <= 9000:
+                wrong.append(f"joined {joined}, {fail}: exit {code}, heard {a.heard}, {len(planned(a))} planned, {jobs(a)}")
+    return wrong
+
+
+@test
 def one_change_of_the_job_at_a_time(a):
     # Two that are on their way together have no order in Rivet, so the older time could win. The stand-in turns them round.
     wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SWAP=1)
@@ -1300,7 +1420,7 @@ def a_blood_call_is_a_frame_only_while_it_waits(a):
     for frames, then in ((1, 1), (1, 0), (0, 1)):
         stops = []
         for kill in range(1, 200):
-            a.clean(); code = a.run("order:tea", image="order", KILL=kill, FROZEN_FRAMES=frames); started, finished, saved = orders(a)
+            a.clean(); code = a.run("order:tea", image="order", KILL=kill, FROZEN_FRAMES=frames, FROZEN_JOIN_END=0); started, finished, saved = orders(a)
             for f, size, length, _ in saved:
                 stop = (len(finished), length); kind = "frame" if f else "memory"
                 if stops[-1:] != [(stop, kind)]: stops.append((stop, kind))
@@ -1324,7 +1444,7 @@ def one_kind_is_never_read_as_the_other(a):
         put_right = (lambda row: resealed(row)) if env else sealed; seen = set()
         for kill in range(1, 200):
             a.clean()
-            if a.run("order:tea", image="order", KILL=kill, FROZEN_FRAMES=1, SEED=1, **env) != 137: break
+            if a.run("order:tea", image="order", KILL=kill, FROZEN_FRAMES=1, SEED=1, FROZEN_JOIN_END=0, **env) != 137: break
             if not (a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and (rows := a.rows("SELECT computer FROM _frozen"))): continue
             row = rows[0][0]
             if (row[6], len(row)) in seen: continue

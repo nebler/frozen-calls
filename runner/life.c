@@ -83,6 +83,7 @@ void drop(struct call *k) {
     actor_gone(k->a);
     wall_drop(&k->c);
     free(k->pend.p);
+    free(k->end.p);
     free(k);
     count.live--;
 }
