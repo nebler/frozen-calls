@@ -4,6 +4,7 @@ that could carry an address. A program with the same layout and other code must 
 import json, os, re, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(1, os.path.dirname(here)); import atmost; atmost.programs(2000)    # a limit that refuses
 code, raw = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 failed = 0
 

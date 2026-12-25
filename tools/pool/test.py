@@ -7,6 +7,7 @@ sys.dont_write_bytecode = True
 from concurrent.futures import ThreadPoolExecutor
 import pool
 from pool import H, ROOT, check
+sys.path.insert(1, ROOT + "/tools"); import atmost; atmost.programs(5000)    # a limit that refuses
 IMAGE = os.environ.get("IMAGE", ROOT + "/build/move/waiter.elf")
 
 
