@@ -257,7 +257,7 @@ def m_alone():
         if how == "sleep" and "slept\n" not in log: t.bad.append("an actor that has its answer is kept awake")
         if os.path.exists(aside): os.rename(aside, file)
         t.play(); bad = t.judge(["A10"]); t.moments = set(t.moments) | reached; return bad
-    return [(h,) for h in ("lost", "mute", "error", "broken", "sleep", "second")] + [("image", at) for at in range(4, 27, 2)], play, ["lost", "sleep", "image"]
+    return [(h,) for h in ("lost", "mute", "error", "broken", "sleep", "second")] + [("image", at) for at in range(4, 30, 2)], play, ["lost", "sleep", "image"]  # an image that comes later than 28 misses the last tick of this server
 
 
 def m_recreated():

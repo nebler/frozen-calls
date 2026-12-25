@@ -48,7 +48,7 @@ FAULTS = {
     "a question about an answer finds nobody": ("stops", [(C, "INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ?, ?, ?, ? WHERE", "INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ? || 'x', ?, ?, ? WHERE")]),
     "the row about an answer stays": ("thanks", [(C, "DELETE FROM _askers WHERE number = ? AND", "DELETE FROM _askers WHERE number = ? || 'x' AND")]),
     "a late copy leaves an asker behind": ("thanks", [(C, "\"AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT", "\"AND ? <> '' ON CONFLICT")]),
-    "an actor may sleep while it asks": ("forged", [(C, "rk_actor_ctx_keep_awake_begin(rt, a->h, &e->sending->awake, 0), send_request", "send_request")]),
+    "an actor may sleep while it asks": ("alone", [(C, "rk_actor_ctx_keep_awake_begin(rt, a->h, &e->sending->awake, 0), send_request", "send_request")]),
     # the deadline
     "a deadline is not kept": ("deadline", [(C, ".dated = 1,", ".dated = 0,")]),
     "a request without a deadline waits for ever": ("deadline", [(C, ".dated = 1,", ".dated = q.deadline_ms > 0,")]),

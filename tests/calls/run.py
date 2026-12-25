@@ -777,7 +777,7 @@ def m_planned():
         elif how == "sleep": s.run(again(s, ORDERS), SLEEP=k, FROZEN_SLEEP_REMOVES_JOB=1, **on)
         elif how == "cancel":
             s.run(again(s, ORDERS), UNPLAN=k, **on)
-            if sum(l["event"] == "woke" for l in s.lines) > 1: bad.append("a cancel disturbs the other calls: the table is read again")
+            if {l["call"] for l in s.heard() if not l.get("fault")} != {a.number for a in ORDERS}: bad.append("a cancel stops the other calls")
         elif how == "live": s.run(again(s, ORDERS), SETTLE=1, **on)
         else: s.run(again(s, ORDERS), k, **on)
         note()
