@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One pool, one Rivet engine, servers on two machines: a call saved on one continues on the other.
 
-usage: pool.py [-e ENGINE_PORT] [-p PORT] [-o FOLDER] [-n ROUNDS] [--deadline SECONDS] [SCENARIO]...
+usage: pool.py [-e ENGINE_PORT] [-p PORT] [-o FOLDER] [-n ROUNDS] [--deadline SECONDS] [--frames] [SCENARIO]...
               waits for two machines (agent.py), then runs all scenarios or some, ROUNDS times. Every round starts new pools. A
               round in which a machine went away does not count and is repeated.
        pool.py --judge FOLDER...     judges the histories of earlier runs again
@@ -19,6 +19,10 @@ anything until every call has ended: the servers' own job must wake them. A call
   leave   X is told to leave (SIGTERM) while calls wait, others run and new ones arrive. Rules A16 and A17, and A15 for each
           actor of which X says that it is empty; the table shows how many those are.
   calm    nobody is stopped. Also gives the values the others are compared with.
+
+--frames: the actor has one action, `split`, whose waits a compiler has split (docs/frames.md). It writes, waits, writes and waits
+again, and then writes the sum. The servers save it as frames, or as memory with FROZEN_FRAMES=0 here, whatever is set on the machines. The table shows how
+many saved calls went on elsewhere, of which kind, and how large they were. Such an actor is not in this repository.
 
 --deadline: after how long the engine gives up a silent server (engine.sh, LOST). With 7 s, the short setting of the tests, the
 servers' job runs every 10 s. With 40 s, Rivet's default, everything has its default, also the job.
@@ -46,7 +50,7 @@ hashed = lambda v: hashlib.sha256(json.dumps(v).encode()).hexdigest()[:16]
 class Run:
     def __init__(self, t, name, x, y):
         self.t, self.name, self.x, self.y, self.lines, self.seq = t, name, x, y, [], 0
-        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], errors=collections.Counter())
+        self.end = t.end; self.fetched = 0; self.notes = dict(told={}, stranded=[], carried=[], errors=collections.Counter())
         self.pool = f"{name}-{x.name}-{t.stamp}".lower()  # Rivet takes no capital letters, and its library then retries without a word
         self.count = collections.Counter(); self.servers = {}; self.ids = {}; self.news = asyncio.Event()
 
@@ -141,12 +145,15 @@ class Run:
         for key in keys:
             t = {n: await self.read(key, f"SELECT * FROM {n} ORDER BY 1") for n in ("_journal", "started", "finished", "steps")}
             left = await self.read(key, self.t.open); rows = t["_journal"]
+            if self.t.frames: self.alone_ |= {c: v for c in {r[3] for r in t["_journal"] if (r[3] or "").startswith("split-")} if (v := self.alone(c, t))}
             number = {r[2]: r[3] for r in rows if r[3]}
             value = {n: ["|".join(map(str, [n] + r)) for r in t[n]] for n in ("started", "finished", "steps")}
-            calls, data, seq = {}, [], 0
-            for pos, event, row, _, step, life, server, build, v, due, ms in rows:
+            calls, data, seq, last = {}, [], 0, {}
+            for pos, event, row, _, step, life, server, build, v, due, ms, kind, size in rows:
                 call = number.get(row)
                 if event != "woke" and not call: continue  # a visit
+                if call and call in last and last[call][0] != server: self.notes["carried"].append(last[call][1:])  # the saved call that another server went on with
+                if kind: last[call] = (server, kind, size)
                 seq += 1; l = dict(run=self.pool, seed=1, writer="journal", seq=seq, mono_ns=ms * 10**6, wall_ns=ms * 10**6, event=event, namespace="default", actor=key,
                                    life=life, server=server, build=build)
                 if call: l |= dict(call=call, step=step)
@@ -176,11 +183,24 @@ class Run:
         if call.startswith("order"):
             f = [r for r in t["finished"] if r[1] == name]
             return f"order {name} was number {f[0][2]}|{f[0][0]}" if len(f) == 1 else None
+        if call.startswith("split"):  # the sum that the split function has to get from the replies it was given, over all its waits
+            f, s = ([r for r in t[n] if r[1] == name] for n in ("finished", "steps"))
+            total = sum(map(ord, call[6:])) + 1 + 2 + 3 + 3 + 4 + 5 + sum(i + 1000 * step for i, _, step, _ in s)
+            return f"{name} gave {total}|{f[0][0]}" if len(f) == 1 and [r[2] for r in s] == [1, 3] else None
         total, story = 0, ""
         for i, n, step, before in t["steps"]:
             if n == name: total += i * (step + 1); story += f" {total}"
         f = [r for r in t["finished"] if r[1] == story]
         return f"{story}|{f[0][0]}" if len(f) == 1 else None
+
+    @staticmethod
+    def alone(call, t):
+        """What every step of a split call must have written, given the numbers its rows got. Another call of the same actor may take a number in
+        between, and the sum contains them, so a call that was alone is no measure for it."""
+        name = f"#{call}#"; start = sum(map(ord, call[6:])); f, s = ([r[0] for r in t[n] if r[1] == name] for n in ("finished", "steps"))
+        if len(s) != 2 or len(f) != 1: return None
+        total = start + sum(s) + 4018
+        return dict(steps={"1": f"steps|{s[0]}|{name}|1|{start}", "3": f"steps|{s[1]}|{name}|3|{start}", "5": f"finished|{f[0]}|{name}|{total}"}, outcome=[f"{name} gave {total}|{f[0]}", None])
 
     @staticmethod
     def place(key, data, journal):
@@ -195,7 +215,7 @@ class Run:
         return out
 
     async def finish(self, keys, expect, undisturbed):
-        journal, final = await self.collect(keys)
+        self.alone_ = {}; journal, final = await self.collect(keys); undisturbed = undisturbed | self.alone_
         for l in self.lines:
             if l["writer"] == "server" and l.get("actor") in self.names: l["actor"] = self.names[l["actor"]]
         # Calls that ended only after the visit, or never. The visit is on this machine's clock, the end on that of its server.
@@ -272,17 +292,18 @@ def outcome_of(v):
 
 async def scenario(r, undisturbed):
     keys = [f"a{i}" for i in range(4)] + ["t0", "t1"]
-    kinds = {k: "tour" if k[0] == "t" else "order" for k in keys}; number = {k: f"{kinds[k]}-{k}" for k in keys}
-    orders = [k for k in keys if kinds[k] == "order"]
+    kinds = {k: "split" if r.t.frames else "tour" if k[0] == "t" else "order" for k in keys}; number = {k: f"{kinds[k]}-{k}" for k in keys}
+    orders = [k for k in keys if k[0] != "t"]
     expect = ["A1", "A3", "A4", "A9", "A11", "A12"]
     a = await r.start(r.x, **{"commit": {"POOL_KILL": 7}, **{n: {"POOL_KILL": k} for n, k in FIRST.items()}, "paused-commit": {"POOL_STOP": 8}}.get(r.name, {}))
     if r.name == "calm": b = await r.start(r.y)
     # When X leaves, half of the orders wait longer than it may stay: those have to move. X may finish the others itself.
     wait = {k: r.t.stop * 1000 + 6000 if r.name == "leave" and k in ("a0", "a1") else WAIT for k in keys}
     # These need calls that still wait when the second server has come, and that can take 9 s.
-    if r.name in ("wait", "pause", "there-and-back"): wait = {k: 15000 for k in keys}
+    if r.name in ("wait", "pause", "there-and-back"): wait = {k: 10000 if r.t.frames else 15000 for k in keys}  # a split call waits twice
+    if r.t.frames: wait |= {"t0": 200, "t1": 200}
     jobs = [asyncio.create_task(r.call(k, kinds[k], wait=wait[k])) for k in keys]
-    waits = lambda s=None, again="": all(r.seen("waiting", f"order-{k}{again}", s) for k in orders)
+    waits = lambda s=None, again="": all(r.seen("waiting", f"{kinds[k]}-{k}{again}", s) for k in orders)
     if r.name != "calm": expect += ["a call continued by another life"]
     if r.name == "commit" or r.name in FIRST:
         await r.until("X stopped itself", lambda: a in r.t.gone, 90); r.write("stop", server=a)
@@ -296,16 +317,16 @@ async def scenario(r, undisturbed):
         await r.until("every order waits on X", lambda: waits(a), 90)
         b = await r.start(r.y)
         if r.name == "leave":  # calls that run while X is told; the first tours are over, so their rows are those of a calm run
-            await r.until("the first tours end", lambda: all(r.seen("ended", f"tour-{k}") for k in ("t0", "t1")), 90)
-            for i in range(6): jobs += [asyncio.create_task(r.call(k, "tour", f"-run{i}")) for k in ("t0", "t1")]; await asyncio.sleep(0.1)
+            await r.until("the first tours end", lambda: all(r.seen("ended", number[k]) for k in ("t0", "t1")), 90)
+            for i in range(6): jobs += [asyncio.create_task(r.call(k, kinds[k], f"-run{i}", wait[k])) for k in ("t0", "t1")]; await asyncio.sleep(0.1)
         r.do({"pause": "pause", "leave": "drain"}.get(r.name, "stop"), a)
         expect += {"pause": ["a wait that ended in another life", "pause"], "leave": ["A16", "A17", "drain"]}.get(r.name, ["a wait that ended in another life", "a stop during a call"])
         if r.name == "leave":
-            await asyncio.sleep(0.3); jobs += [asyncio.create_task(r.call(k, "order", "-late", wait[k])) for k in orders]
+            await asyncio.sleep(0.3); jobs += [asyncio.create_task(r.call(k, kinds[k], "-late", wait[k])) for k in orders]
         if r.name == "there-and-back":
             # Another round of calls to the same actors: saved on Y, continued by a new server on X.
             await r.quiet(); await r.start(r.x)
-            jobs += [asyncio.create_task(r.call(k, "order", "-again")) for k in orders]
+            jobs += [asyncio.create_task(r.call(k, kinds[k], "-again")) for k in orders]
             # The engine may start an actor that slept on the new server. Then its call stays there and only the others move.
             await r.until("the second calls wait", lambda: waits(again="-again"), 90)
             r.do("stop", b)
@@ -358,12 +379,13 @@ class Machine:
 
 
 class Test:
-    def __init__(self, engine, out, deadline=7, numbers=False):
-        self.numbers, self.open = numbers, "SELECT 1 FROM _calls WHERE state = 0" if numbers else "SELECT id FROM _frozen"
+    def __init__(self, engine, out, deadline=7, numbers=False, frames=False):
+        self.frames, self.numbers, self.open = frames, numbers, "SELECT 1 FROM _calls WHERE state = 0" if numbers else "SELECT id FROM _frozen"
         self.engine, self.out, self.stamp, self.first = engine, out, "", time.strftime("%H%M%S"); self.caller = Caller(engine)
         self.machines, self.runs, self.gone, self.gone_at, self.ready, self.lost, self.plain = {}, {}, {}, {}, set(), 0, {}
         short = deadline < 40
         self.deadline, self.stop, self.end, self.wake = deadline, 7 if short else 30, 60 if short else 180, {"FROZEN_WAKE_MS": 10000} if short else {}
+        if frames: self.wake["FROZEN_FRAMES"] = os.environ.get("FROZEN_FRAMES", "1")  # the driver decides it for both machines
 
     async def machine(self, r, w):
         try: m = Machine(self, json.loads(await r.readline()), w)
@@ -458,7 +480,7 @@ def look(f):
     moved = sum(len({x.rsplit("-", 1)[1].rstrip("0123456789") for x in ss}) > 1 for ss in lives.values())
     lies = broken_promises(lines); left = sum(a["saved"] for a in final["actors"]); base = os.path.basename(f).split("-", 1)[1]; name = next(x for x in SCENARIOS + sorted(FIRST, reverse=True) if base.startswith(x + "-"))
     ok = not v.why and set(v.rules) <= KNOWN and not lies and not left and not n["stranded"]
-    x = dict(name=name, way=base[len(name) + 1:], ok=ok, rules=list(v.rules), void=v.why, calls=len(lives), moved=moved, stranded=n["stranded"], refused_but_written=lies, told=n["told"], unknown=n["unknown"], emptied=n["emptied"], again=n.get("asked_again", 0), fetched=n.get("fetched", 0), errors=n.get("errors", {}),
+    x = dict(name=name, way=base[len(name) + 1:], ok=ok, rules=list(v.rules), void=v.why, calls=len(lives), moved=moved, stranded=n["stranded"], refused_but_written=lies, told=n["told"], unknown=n["unknown"], carried=n.get("carried", []), emptied=n["emptied"], again=n.get("asked_again", 0), fetched=n.get("fetched", 0), errors=n.get("errors", {}),
              back=[t["woke_s"] for t in n["times"]], on=[t["went_on_s"] for t in n["times"] if t["went_on_s"]], folder=os.path.basename(f))
     if not ok: print(f"BAD {base}: broken {','.join(v.rules) or 'nothing'}, stranded {n['stranded']}, refused but written {lies}, saved calls left {left}, {f}\n    " + v.text()[:1500].replace("\n", "\n    "), flush=True)
     return x
@@ -473,6 +495,7 @@ def summary(results):
         print(f"{' '.join(key):44}{sum(x['ok'] for x in r):3} of {len(r):<3} {sum(x['calls'] for x in full):6}{sum(x['moved'] for x in full):6}{sum(len(x['stranded']) for x in full):9}  {span([t for x in full for t in x['back']])}"
               + (f"  said empty: {sum(x['emptied'][0] for x in full)} of {sum(x['emptied'][1] for x in full)}" if any(x["emptied"][1] for x in full) else "")
               + (f"  asked again {sum(x.get('again', 0) for x in full)}, of these fetched {sum(x['fetched'] for x in full)}, no answer in the end {sum(x['unknown'] for x in full)}" if any(x.get("again") for x in full) else "")
+              + "".join(f"  {k} {len(b)}: {min(b)} to {max(b)} bytes" for k in ("frame", "memory") if (b := [size for x in full for kind, size in x.get("carried", []) if kind == k]))
               + (f"  broken: {dict(rules)}" if rules else "") + (f"  callers heard: {dict(told)}" if told else "") + (f"  not run to the end: {len(r) - len(full)}" if len(r) > len(full) else ""))
 
 
@@ -499,11 +522,12 @@ async def wait(port, n):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-e", type=int, default=7640); p.add_argument("-p", type=int, default=7610); p.add_argument("-o"); p.add_argument("--judge", action="store_true"); p.add_argument("--sum", action="store_true")
-    p.add_argument("-n", type=int, default=1); p.add_argument("--deadline", type=int, default=7); p.add_argument("--numbers", action="store_true"); p.add_argument("--wait", action="store_true"); p.add_argument("-m", type=int, default=2)
+    p.add_argument("-n", type=int, default=1); p.add_argument("--deadline", type=int, default=7); p.add_argument("--numbers", action="store_true"); p.add_argument("--frames", action="store_true"); p.add_argument("--wait", action="store_true"); p.add_argument("-m", type=int, default=2)
     p.add_argument("what", nargs="*"); a = p.parse_args()
     if a.sum: r = [json.loads(l) for f in a.what for l in open(f)]; summary(r); sys.exit(finish(r))
     if a.judge: sys.exit(judge(a.what))
     if a.wait: sys.exit(asyncio.run(wait(a.p, a.m)))
+    if a.frames and a.numbers: sys.exit("a call with a number is always saved as memory")
     if set(a.what) - set(SCENARIOS) - set(FIRST): sys.exit(f"scenarios: {' '.join(SCENARIOS)}")
     out = a.o or f"{ROOT}/build/pool/{time.strftime('%m%dT%H%M%S')}"
-    sys.exit(finish(asyncio.run(Test(a.e, out, a.deadline, a.numbers).all(a.p, a.what or SCENARIOS, a.n))))
+    sys.exit(finish(asyncio.run(Test(a.e, out, a.deadline, a.numbers, a.frames).all(a.p, a.what or SCENARIOS, a.n))))
