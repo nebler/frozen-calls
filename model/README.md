@@ -22,6 +22,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `wake` | Rivet confirms a wake-up before its engine has it: one actor with up to two calls, its messages to the engine, a watcher that may be lost, replaced or late, repeated and late messages between the two | See "The wake-up is confirmed too early" |
 | `store` | Two machines, one actor, three releases of which two have equal content. Images in a store beside the actors, or in the actor's own database; uploads that break off, a store that is away, a machine that never reaches it, damaged copies | See "Images across machines" |
 | `frames` | A call saved as a frame, a new program with or without a declaration for its place, a rollback, a late commit, one open request | See "Frames" below |
+| `seal` | One request between two actors, the watcher's row, and a stranger who makes up, changes and repeats system messages; the key changes once | See "Messages that only the system may send" below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -182,6 +183,19 @@ A frame is a position and the values that are live there. It is small and holds 
 10. Such a machine continues frames, but no memory images. Rivet places actors, not calls. So an actor with one open memory call needs a machine with a hypervisor, and its frame calls wait with it.
 11. **The placement must know this before the call is accepted**, as with the wake-up. Otherwise a stop right after the accept brings the actor to a machine where the call stands still (planted `kind_told_after_the_accept`).
 12. "Any machine will do again" is said only when nothing is open, and carries a number: a late one must not hide a newer call (planted `late_all_clear_counts`).
+
+**Messages that only the system may send** (`seal`, up to 452 states)
+
+Requests between actors, their answers and thanks, and a watcher's visits and removals carry a seal: a keyed hash, with one key for each namespace. The servers hold the key; no database does. The stranger in the model knows all names and numbers and has seen genuine messages. It makes messages up, changes them, and repeats them.
+
+1. **A message without a right seal is dropped, as if it had been lost.** It is never recorded as an outcome or told as a failure (planted `NoSeal`, `RefusalIsAnswer`).
+2. **The seal covers everything that gives the message its meaning:** the kind, the namespace, the receiver, the call's or row's number, and the content. With the content alone, a genuine message works as another one (planted `SealsContentOnly`).
+3. **Every kind needs it**, also the harmless-looking removal: without it a stranger takes the wake-up of an open call away (planted `OpenRemoval`). Answers and thanks belong to the list too. A forged answer is recorded for good.
+4. **A seal does not stop a repeat.** The numbers do: a request runs once also after its answer was dropped (planted `RepeatRunsAgain`), a removal names the number of its row.
+5. **The numbers of requests are closed to ordinary callers.** Otherwise a stranger needs no seal: a normal call under the number that a request will have makes the true request a "conflict" (planted `OpenNumbers`).
+6. **Seal when sending; never save a seal.** A request that is saved with its seal is refused for ever after the key has changed (planted `StoresSeal`).
+
+*Inputs here, not results:* that nobody can guess a seal or learn the key. *Not modelled:* a stranger who can stop messages, two keys at the same time during a change, and a copied namespace. Its servers need a key of their own, because the copy holds the same call numbers.
 
 ## Replaying recorded histories (C12)
 

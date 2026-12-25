@@ -112,3 +112,10 @@ frames AsksAgain
 frames FromTheStart
 frames LosesRequest
 frames TwoCommits
+seal NoSeal
+seal SealsContentOnly
+seal OpenNumbers
+seal OpenRemoval
+seal RefusalIsAnswer
+seal RepeatRunsAgain
+seal StoresSeal

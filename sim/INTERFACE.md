@@ -116,7 +116,8 @@ The decisions are only right if the server around them does this. For points 1 t
 9. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
 10. **Elapsed time** of a call is saved with each commit and never falls.
 11. **Machines of two kinds.** A machine without a hypervisor continues frames, but no memory images. Before a memory call is accepted (also as a successor), tell the placement that this actor needs a machine with a hypervisor, and wait for its answer; meanwhile the caller hears `unknown`. A machine without one then gives the actor back. Take it back only with `drop_alarm`, and number these messages by life and count.
-12. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+12. **System messages are sealed** with a key that only servers have: requests, answers, `thanks`, `needed`, and the watcher's messages. The seal covers kind, namespace, receiver, number and content, and is made at each sending. Drop what does not fit before the decisions see it, and record nothing. Refuse an ordinary `ask`, `cancel` or `again` under a number that has the form of a request ([model/README.md](../model/README.md)).
+13. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
 
 ## Plugging in a program
 

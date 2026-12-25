@@ -54,6 +54,10 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], ["1", "releases"], "test_payload.py")
         found = code == 1 and text.endswith("differ")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
+    if p["scenario"] == "watcher":
+        code, text = run_copy(p["edits"], ["1000"], "test_watcher.py")
+        found = code == 1 and text.endswith("wrong")
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
     if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
         code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
         found = code == 1 and text.startswith("BAD " + p["breaks"])

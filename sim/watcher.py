@@ -44,7 +44,7 @@ class Watcher:
                 last += 1
                 rows[actor] = (last, x)
                 replies.append((conn, actor, last))
-            elif rows.get(actor, self.rows.get(actor, (None,)))[0] == x:
+            elif (rows.get(actor, self.rows.get(actor)) or (None,))[0] == x:  # None: this commit removes it already
                 rows[actor] = None
         self.waiting = []
         self.tickets += 1

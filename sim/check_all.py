@@ -55,6 +55,7 @@ def parts(full):
     out = [
         Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
+        Part("watcher", 60, r"^[1-9]\d* stories of the watcher: all as the table says", PY, sim + "/test_watcher.py", "20000" if full else "3000"),
         Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", *(["2"] if full else ["1", "", "releases"])),
         Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", *(["2"] if full else ["1", "releases"])),
     ]
