@@ -18,11 +18,11 @@ ASK = b"\5" + b"\x1e" + b"1" + b"0" * 29 + struct.pack("<I", 1) + b"\0" + b"\0" 
 INIT, REFUSED = 0, 3
 
 
-async def gone(port, key, pool, version=1, namespace="default", token="default", host="127.0.0.1", limit=5):
+async def gone(port, key, pool, version=1, namespace="default", token="default", host="127.0.0.1", limit=5, tls=None):
     """Raises if the engine did not take the notice; the old wait then still applies."""
     async def go():
         q = urllib.parse.urlencode(dict(protocol_version=PROTOCOL, namespace=namespace, envoy_key=key, version=version, pool_name=pool))
-        s = await ws.Socket().open(port, f"/envoys/connect?{q}", ["rivet", f"rivet_token.{token}"], host)
+        s = await ws.Socket().open(port, f"/envoys/connect?{q}", ["rivet", f"rivet_token.{token}"], host, tls)
         async def until(tag):
             while (await s.next())[0] != tag: pass
         try:

@@ -1,10 +1,10 @@
-"""As much of a WebSocket client as the lab needs."""
+"""As much of a WebSocket client as the keeper and the lab need."""
 import asyncio, base64, os
 
 
 class Socket:
-    async def open(self, port, path, protocols, host="127.0.0.1"):
-        self.r, self.w = await asyncio.open_connection(host, port)
+    async def open(self, port, path, protocols, host="127.0.0.1", tls=None):
+        self.r, self.w = await asyncio.open_connection(host, port, ssl=tls)
         self.w.write(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
                      f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\nSec-WebSocket-Protocol: {', '.join(protocols)}\r\n\r\n".encode())
         try: head = await self.r.readuntil(b"\r\n\r\n")

@@ -4,10 +4,11 @@
 usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; needs lab/build.sh first
        run.py --judge FOLDER    judges the histories of an earlier run again
 """
-import asyncio, collections, fnmatch, json, os, random, sys, time
+import asyncio, collections, fnmatch, json, os, random, signal, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
-from lab import ROOT, Engine, Lab, Server, Wire, http, now
-import judge, notice
+from lab import ROOT, Engine, Kept, Lab, Server, Wire, http, now
+import judge, lab
+import notice, keeper    # tools/keeper
 
 
 def waking(how):
@@ -308,7 +309,7 @@ def engine_time():
         await l.order("k", "o-1", 8000)
         for path in ("/health", "/metadata"):
             r, out = await asyncio.open_connection("127.0.0.1", l.engine.port)
-            out.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer default\r\n\r\n".encode())
+            out.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {lab.TOKEN}\r\n\r\n".encode())
             l.h.write("http_head", path=path, text=(await r.read()).decode(errors="replace")[:700]); out.close()
         code, b = await http(l.engine.port, "GET", "/actors?namespace=default&name=waiter&limit=1")
         l.h.write("actors_answer", value=b)
@@ -348,7 +349,7 @@ def takeover(what, late=0):
 # ---- where do the seconds go after a kill?  (lab/steps.py makes the table)
 def steps(i, tell=False, other=True):
     """One actor with a saved call, and a caller that asks for stored state all the time. Its server is killed. `other`: a second server is
-    connected already; without it a new one is started at once. `tell`: the engine is told that the process has ended (lab/notice.py)."""
+    connected already; without it a new one is started at once. `tell`: the engine is told that the process has ended (tools/keeper/notice.py)."""
     async def go(l):
         l.plan(end_s=0, expect=["a call continued by another life"])
         a = await Server(l, "A").ready()
@@ -361,7 +362,7 @@ def steps(i, tell=False, other=True):
         if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
         a.fault("stop")
         if tell:
-            await notice.gone(l.engine.port, name, a.pool)
+            await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
             l.h.write("told")
         if not other: Server(l, "B")
         while not await ask(l): await asyncio.sleep(0.02)
@@ -372,23 +373,26 @@ def steps(i, tell=False, other=True):
 
 
 def told_wrongly(hold):
-    """The notice is wrong: A lives, and has not even noticed anything. It waits in a call, or stands just before a commit. B takes the actor over;
-    A goes on. Is the call still done once?"""
+    """The notice is wrong: A lives, and has not even noticed anything. It waits in a call, or is held at a point. Its connection is gone, and it
+    connects again by itself. Whoever asks first after that decides: B takes the actor over, or A has it still. Is the call done once?"""
     async def go(l):
-        l.plan(end_s=10, expect=["a call continued by another life"])
+        l.plan(end_s=10, expect=[])
         a = await Server(l, "A", LAB_PROBE="1", **({"LAB_HOLD": hold} if hold else {})).ready()
         name = (await a.envoy())["nodes"][0]["key"]
         while not await ask(l): await asyncio.sleep(0.1)
         await Server(l, "B").ready()
         job = asyncio.create_task(l.order("k", "o-1", 3000, limit=60))
         if not await (l.h.until("fault", 15, server="A") if hold else l.h.until("waiting", 15, call="o-1")): raise RuntimeError("A never came there")
-        await notice.gone(l.engine.port, name, a.pool)
+        await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
         l.h.write("told", wrongly=True)
         await l.visit("k", 60)
         if hold: a.fault("go")
         await job
-        if not await l.h.until("ended", 20, server="B"): raise RuntimeError("B did not finish the call")
+        early = hold and hold.startswith("before_commit:1")    # nothing is saved, so the call was never accepted
+        if early: await l.order("k", "o-2", 500, limit=30)    # the caller heard "unknown" and asks for something else
+        if not await l.h.until("ended", 40): raise RuntimeError("nobody finished the call")
         await asyncio.sleep(12)
+        l.h.write("facts", ended_on=[x["server"] for x in l.h.lines() if x["event"] == "ended"], taken_over=any(x["event"] == "starting" and x["server"] == "B" for x in l.h.lines()))
         await l.collect(["k"])
     return go
 
@@ -399,6 +403,177 @@ async def ask(l):
     ok = isinstance(b, dict) and "output" in b
     l.h.write("state" if ok else "no_state", http=code, value=b)
     return ok
+
+
+# ---- the parent of a server that tells the engine when it has died (tools/keeper)
+def kept(i, others=0, told=True, both=False):
+    """The server of a keeper is killed while a call waits. How long until a caller has stored state again? `others`: so many more servers with
+    keepers of their own in the pool. `both`: the keeper is killed together with its server, so nobody tells anything, and a new keeper is
+    started at once. `told`: the call must be back within 5 s; otherwise the engine must have waited its own time."""
+    async def go(l):
+        l.plan(end_s=0, expect=["a call continued by another life"])
+        a = Kept(l, "A")
+        first = await a.up()
+        while not await ask(l): await asyncio.sleep(0.1)    # so that the actor is on A
+        more = [Kept(l, f"B{'abcdef'[j]}") for j in range(others)]
+        for b in more: await b.up()
+        await asyncio.sleep(1 + 0.37 * (i % 10))    # not all at the same moment
+        job = asyncio.create_task(l.order("k", "o-1", 2000, limit=90))
+        if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
+        at = now()
+        a.kill(first, keeper=both)
+        if both: a.orphans(); a = Kept(l, "C"); await a.up()
+        while not await ask(l): await asyncio.sleep(0.02)
+        state = now()
+        await job
+        await l.h.until("ended", 20)
+        ended = [x for x in l.h.lines() if x["event"] == "ended" and x["server"] != first]
+        if not ended: raise RuntimeError("the call did not continue")
+        said = l.servers[0].said()
+        l.h.write("kept", state_ms=round((state - at) / 1e6), ended_ms=round((ended[0]["mono_ns"] - at) / 1e6), said=said)
+        if both and any("told" in x for x in said): raise RuntimeError("a dead keeper has spoken")
+        if told != (state - at < 5e9): raise RuntimeError(f"state after {(state - at) / 1e9:.1f} s; the keeper said {said}")
+        await l.collect(["k"])
+    return go
+
+
+def kept_leaves():
+    """The keeper is asked to end while calls run and wait. It passes that on, the server leaves in good order, and nothing is told."""
+    async def go(l):
+        l.plan(end_s=20, limit_s=8, expect=["a planned move"])
+        a = Kept(l, "A"); await a.up()
+        keys = [f"k{i}" for i in range(4)]
+        await asyncio.gather(*(l.visit(k) for k in keys))
+        b = Kept(l, "B"); await b.up()
+        await asyncio.sleep(1)
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 6000, limit=60)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("an order never waited")
+        l.h.write("fault", fault="drain", server=await a.up())
+        a.p.send_signal(signal.SIGTERM)
+        code = await asyncio.to_thread(a.p.wait, 60)
+        await asyncio.sleep(12)
+        await asyncio.gather(*(l.visit(k) for k in keys)); await asyncio.gather(*jobs)
+        await asyncio.sleep(8)
+        l.h.write("kept", code=code, said=a.said())
+        if code or not any("nothing to tell" in x for x in a.said()) or any(x.startswith("told") for x in a.said()): raise RuntimeError(f"the keeper ended with {code} and said {a.said()}")
+        await l.collect(keys)
+    return go
+
+
+def told_often(n=3):
+    """Several notices for one dead server at the same time."""
+    async def go(l):
+        l.plan(end_s=0, expect=["a call continued by another life"])
+        a = await Server(l, "A").ready()
+        name = (await a.envoy())["nodes"][0]["key"]
+        while not await ask(l): await asyncio.sleep(0.1)
+        await Server(l, "B").ready()
+        job = asyncio.create_task(l.order("k", "o-1", 250, limit=60))
+        if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
+        at = now()
+        a.fault("stop")
+        got = await asyncio.gather(*(notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN) for _ in range(n)), return_exceptions=True)
+        while not await ask(l): await asyncio.sleep(0.02)
+        l.h.write("facts", state_ms=round((now() - at) / 1e6), notices=[type(x).__name__ if x else "taken" for x in got])
+        await job
+        if not await l.h.until("ended", 20, server="B"): raise RuntimeError("the call did not continue")
+        await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)    # once more, long after
+        await asyncio.sleep(2)
+        await l.collect(["k"])
+    return go
+
+
+def told_quiet(other, n=6):
+    """The notice is wrong and nobody asks for the actors of the living server. `other`: a second server is there. Do its waiting calls still end?
+    And does the living server get new actors afterwards?"""
+    async def go(l):
+        l.plan(end_s=2, expect=[])
+        a = await Server(l, "A", FROZEN_WAKE_MS="5000").ready()
+        name = (await a.envoy())["nodes"][0]["key"]
+        keys = [f"k{i}" for i in range(n)]
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 3000 + 1500 * i, limit=8)) for i, k in enumerate(keys)]
+        for k in keys:
+            if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError("an order never waited")
+        if other: await Server(l, "B", FROZEN_WAKE_MS="5000").ready()
+        await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
+        l.h.write("told", wrongly=True)
+        await asyncio.sleep(45)
+        l.h.write("watch_over", keys=keys, visited=None)
+        ended = collections.Counter(x["server"] for x in l.h.lines() if x["event"] == "ended")
+        await asyncio.gather(*jobs)
+        new = [f"n{i}" for i in range(8)]
+        await asyncio.gather(*(l.visit(k, 30) for k in new))
+        l.h.write("facts", ended_on=ended, new_actors_on=collections.Counter(x["server"] for x in l.h.lines() if x["event"] == "starting" and "-n" in x["key"]),
+                  names=[x["key"] == name for x in (await a.envoy())["nodes"]], living=a.p.poll() is None)
+        await asyncio.gather(*(l.visit(k) for k in keys)); await asyncio.sleep(3)
+        await l.collect(keys)
+    return go
+
+
+def replayed():
+    """A notice comes again when its name is in use. Rivet gives every process a new random name, so the only way to that is a server that was
+    alive when it was said to be dead: it has connected again under its name and has new actors, and then the old notice arrives once more."""
+    async def go(l):
+        l.plan(end_s=5, expect=["a call continued by another life"])
+        a = await Server(l, "A").ready()
+        name = (await a.envoy())["nodes"][0]["key"]
+        while not await ask(l): await asyncio.sleep(0.1)
+        job = asyncio.create_task(l.order("k", "o-k", 3000, limit=90))
+        if not await l.h.until("waiting", 15, call="o-k"): raise RuntimeError("the order never waited")
+        tell = lambda: notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
+        await tell(); l.h.write("told", wrongly=True)
+        for _ in range(40):
+            nodes = (await a.envoy())["nodes"]
+            if [x for x in nodes if x["key"] == name and x["connected"]]: break
+            await asyncio.sleep(0.5)
+        l.h.write("back_in_use", nodes=nodes)
+        keys = [f"n{i}" for i in range(4)]
+        await asyncio.gather(*(l.visit(k, 60) for k in keys))
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", 3000, limit=90)) for k in keys]
+        for k in keys:
+            if not await l.h.until("waiting", 30, call=f"o-{k}"): raise RuntimeError("a later order never waited")
+        await Server(l, "B").ready()
+        await tell(); l.h.write("told", wrongly=True, again=True)
+        await asyncio.gather(*(l.visit(k, 60) for k in ["k"] + keys))
+        await asyncio.gather(job, *jobs)
+        await asyncio.sleep(15)
+        l.h.write("facts", in_use_again=bool(nodes), new_actors_on=sorted({x["server"] for x in l.h.lines() if x["event"] == "starting" and '-n' in x["key"]}))
+        await l.collect(["k"] + keys)
+    return go
+
+
+def outward_wrongly(hold):
+    """The notice is wrong while a call sends something outside. Rivet's counter writes, sends an event to its client and asks for a scheduled job.
+    Its server lives and is held just before it sends (`after_commit`) or just after (`before_end`). B takes the actor over and goes on with
+    the call, then the old server goes on, too. What does the client see, and how many jobs are there?"""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        more = dict(LAB_ALSO="at", LAB_ALSO_MS="600000", LAB_ALL="1")
+        a = await Server(l, "A", **more, LAB_HOLD=hold).ready()
+        name = (await a.envoy())["nodes"][0]["key"]
+        view = asyncio.create_task(l.viewer("k", "countChanged", "counter"))
+        try:
+            if not await l.h.until("viewing", 20): raise RuntimeError("the client did not get in")
+            await Server(l, "B", **more).ready()
+            await asyncio.sleep(0.5)
+            job = asyncio.create_task(l.action("k", "increment", {"amount": 1}, 60, actor="counter"))
+            if not await l.h.until("fault", 15, server="A"): raise RuntimeError("A never came there")
+            await asyncio.sleep(0.5)
+            await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
+            l.h.write("told", wrongly=True)
+            taken = bool(await l.h.until("ended", 8, server="B"))    # or A has connected again before anybody asked, and has the actor still
+            await asyncio.sleep(1)
+            a.fault("go")
+            try: heard = await job
+            except (asyncio.TimeoutError, OSError) as e: heard = type(e).__name__
+            await asyncio.sleep(8)
+            n, value = (await l.sql("k", "SELECT (SELECT COUNT(*) FROM _rivet_schedule_events WHERE action = 'lab_fire'), (SELECT value FROM counter)", "counter"))[0]
+        finally: view.cancel()
+        count = lambda e, **m: sum(x["event"] == e and all(x[k] == v for k, v in m.items()) for x in l.h.lines())
+        l.h.write("facts", taken_over=taken, sent_by_A=count("broadcast", server="A"), sent_by_B=count("broadcast", server="B"), events_seen=count("seen"), jobs=n, count=value, caller=str(heard)[:200])
+        l.h.write("numbered", accepted=1, stranded=0, bad=[] if value == 1 else [f"A3 the counter says {value}"])
+    return go
 
 
 # ---- requests that leave the actor: events and scheduled jobs
@@ -736,7 +911,7 @@ def numbered(lose="new", first=True, watcher=True, n=8, watch=50, quiet=0, hold=
         await asyncio.gather(*jobs)
         await asyncio.sleep(3)
         await l.judge_numbered(keys)
-        if watcher: l.h.write("watcher_rows", rows=await watcher_sql(l, "SELECT whom, nr, due FROM _watch"), self=await watcher_sql(l, "SELECT life, last, ready, job FROM _watch_self"))
+        if watcher: l.h.write("watcher_rows", rows=await watcher_sql(l, "SELECT whom, nr, due FROM _watch"), self=await watcher_sql(l, "SELECT life, last, ready FROM _watch_self"))
     return go
 
 
@@ -991,36 +1166,145 @@ async def watcher_sql(l, q):
     return b.get("output") if isinstance(b, dict) else b
 
 
-def proof(lose=True, watch=50):
-    """The watcher believes that the engine has its alarm if the first thing a life hears is its own job. Here the engine never gets an alarm.
-    A request starts the watcher; its job is confirmed; the server is killed. Six seconds later, when that job is overdue, another request
-    starts it. Rivet runs an overdue job at every start, and before the request. Does the watcher take actors, and what becomes of them after
-    one more kill? The control: the alarms arrive, so the engine itself starts the watcher."""
+def proof(after=None, stall=None, sent_away=False, snap=None, watch=50):
+    """Is it true that the engine has the watcher's alarm once the watcher says so? A stranger's request starts the watcher. The server is
+    killed `after` so many ms from the moment when its job is confirmed, or, without `after`, in the moment when "ready" is stored. Nobody
+    asks any more. If "ready" is stored, the engine has to start the watcher on the next server by itself.
+    `stall`: the alarm and everything that the server says after it is held on the way and gets lost with the server. 1: its first alarm. 2: the
+    first has arrived and has started the watcher again, so it is used up, and the one of this second life is held.
+    `sent_away`: the engine meanwhile sends the actor away by itself, which also puts it to sleep.
+    `snap`: the connection breaks with what was held; the server connects again and is killed so many ms later."""
+    async def go(l):
+        l.plan(end_s=0, expect=[], guard_gone=False)
+        w = await Wire().start(l, l.engine.port, frames=True)
+        me, more = f'["{l.name}"]', {"FROZEN_WATCHER": "1", "FROZEN_WAKE_MS": "5000"}
+        a = await Server(l, "A", port=w.port, **more, **({"LAB_HOLD": "watcher_ready:1:kill"} if after is None else {})).ready()
+        path = f"/gateway/_frozen_watcher/action/_store?rvt-namespace=default&rvt-method=getOrCreate&rvt-key={l.name}&rvt-pool={l.name}"
+        lives = lambda: [x for x in l.h.lines() if x["event"] == "starting" and x["key"] == me]
+        if stall: w.stall = lambda body: len(lives()) >= stall and lives()[0]["actor"].encode() in body
+        knock = asyncio.create_task(http(l.engine.port, "POST", path, {"args": ["nobody", 30000]}, 6))
+        up = await l.h.until("starting", 15, key=me)
+        if not up: raise RuntimeError("the watcher did not start")
+        await asyncio.gather(knock, return_exceptions=True)    # answered with an error
+        if not await l.h.until("arm_confirmed", 15, key=me): raise RuntimeError("the watcher did not set its job")
+        if stall and not await l.h.until("stalled", 12): raise RuntimeError("no alarm was held")
+        if sent_away: l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{up['actor']}/reschedule?namespace=default", {})); await asyncio.sleep(1)
+        if snap is not None:
+            n = len([x for x in l.h.lines() if x["event"] == "greeted"])
+            w.snap()
+            for _ in range(500):
+                if len([x for x in l.h.lines() if x["event"] == "greeted"]) > n: break
+                await asyncio.sleep(0.01)
+            else: raise RuntimeError("the server did not connect again")
+            await asyncio.sleep(snap / 1000)
+        if after is None: await asyncio.to_thread(a.p.wait, 40)
+        else: await asyncio.sleep(after / 1000); a.fault("stop")
+        said = [x for x in l.h.lines() if x["event"] == "watcher_ready" and not x["status"]]
+        await Server(l, "A2", **more).ready()
+        await asyncio.sleep(watch)
+        alone = any(x["event"] == "starting" and x["server"] == "A2" and x["key"] == me for x in l.h.lines())
+        ready = json.loads(await watcher_sql(l, "SELECT ready FROM _watch_self") or "[]")
+        stored = bool(said) or not alone and bool(ready and ready[0][0])    # a life that started by itself says "ready" anew, so its row proves nothing
+        l.h.write("facts", ready_said=bool(said), ready_stored=ready, started_by_itself=alone, put_to_sleep=sum(x["event"] == "put_to_sleep" and x["server"] == "A" for x in l.h.lines()), held=len(w.after))
+        l.h.write("numbered", accepted=1, stranded=int(stored and not alone), bad=["A1 the watcher is ready and the engine has no alarm of it"] if stored and not alone else [])
+    return go
+
+
+def proof_call(after, watch=30):
+    """The promise as a whole: the first server is killed while the watcher gets ready, its alarm on the way. On the next server a call is
+    accepted, that server is killed at once, and nobody asks. The call has to end."""
     async def go(l):
         l.plan(end_s=watch - 2, expect=[], guard_gone=False)
         w = await Wire().start(l, l.engine.port, frames=True)
-        w.lose, me, more = lose, f'["{l.name}"]', {"FROZEN_WATCHER": "1", "FROZEN_WAKE_MS": "5000"}
+        me, more = f'["{l.name}"]', {"FROZEN_WATCHER": "1", "FROZEN_WAKE_MS": "5000"}
         a = await Server(l, "A", port=w.port, **more).ready()
-        jobs = [asyncio.create_task(l.numbered("k0", "o-k0", 20000, limit=6))]
+        w.stall = lambda body: any(x["event"] == "starting" and x["key"] == me and x["actor"].encode() in body for x in l.h.lines())
+        first = asyncio.create_task(l.numbered("k0", "o-k0", 1000, limit=4))
+        up = await l.h.until("starting", 15, key=me)
+        if not up: raise RuntimeError("the watcher did not start")
         if not await l.h.until("arm_confirmed", 15, key=me): raise RuntimeError("the watcher did not set its job")
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(after / 1000)
         a.fault("stop")
-        b = await Server(l, "A2", port=w.port, **more).ready()
-        await asyncio.sleep(6)
-        jobs.append(asyncio.create_task(l.numbered("k1", "o-k1", 20000, limit=70)))
-        ready = await l.h.until("watcher_ready", 20)
-        l.h.write("proved", ready=bool(ready), alarms_at_the_engine=sum(x["event"] == "alarm_passes" and not x["lost"] for x in l.h.lines()))
-        if ready and lose and any(x["event"] == "alarm_passes" and not x["lost"] for x in l.h.lines()): raise RuntimeError("an alarm reached the engine")
-        if not ready: w.lose = False    # right so. From now on the alarms arrive, so that a call can be accepted at all
-        if not await l.h.until("row", 45, call="o-k1"): raise RuntimeError("the call was not accepted")
-        await asyncio.sleep(0.5)
+        b = await Server(l, "A2", **more).ready()
+        call = asyncio.create_task(l.numbered("k1", "o-k1", 6000, limit=60))
+        if not await l.h.until("row", 60, call="o-k1"): raise RuntimeError("the call was not accepted")
+        await asyncio.sleep(0.02)
         b.fault("stop")
         await Server(l, "A3", **more).ready()
         await asyncio.sleep(watch)
         l.h.write("watch_over", keys=["k1"], visited=None)
-        await asyncio.gather(*jobs)
-        await asyncio.sleep(1)
+        await asyncio.gather(first, call)
         await l.judge_numbered(["k1"])
+    return go
+
+
+def asks(who=None, hold=None, n=4, wait=1500, watch=45, deadline=0, on="1"):
+    """Calls that ask calls of other actors: n buyers on server A, two waiters on server B, all requests over the engine's gateway. The server
+    `who` is killed at `hold` (told-A, told-B: it lives, and the engine is told that it is dead); without `hold` in the moment when all requests are out ("both": both servers). A third server is there afterwards.
+    Every caller hears one outcome, and every order was done once at the buyer and once at the waiter."""
+    async def go(l):
+        l.plan(end_s=0, expect=[], guard_gone=False)
+        more = {"FROZEN_ASKS": on, "FROZEN_WAKE_MS": "5000"}
+        held = lambda x: {"LAB_HOLD": hold} if hold and who == x else {}
+        buyers, waiters = [f"b{i}" for i in range(n)], ["w0", "w1"]
+        a = await Server(l, "A", **more, **held("A")).ready()
+        for k in buyers: await l.sql(k, "SELECT 1", actor="buyer")
+        name = {x["key"] for x in (await a.envoy())["nodes"]}
+        b = await Server(l, "B", **more, **held("B")).ready()
+        name = {"A": name, "B": {x["key"] for x in (await b.envoy())["nodes"]} - name}
+        await asyncio.sleep(3)
+        for k in waiters: await l.sql(k, "SELECT 1")
+        on_ = lambda k: [x["server"] for x in l.h.lines() if x["event"] == "starting" and x["key"] == f'["{l.name}-{k}"]']
+        if {s for k in buyers for s in on_(k)} != {"A"} or {s for k in waiters for s in on_(k)} != {"B"}: raise RuntimeError("the actors are not where they should be")
+        async def caller(k, i):
+            args, end = [{"text": f"#o-{k}#", "wait_ms": wait, "key": f"{l.name}-{waiters[i % 2]}", "deadline_ms": deadline}, {"frozen_call": f"o-{k}", "frozen_reply": "value"}], time.time() + watch
+            q = f"/gateway/buyer/action/buy?rvt-namespace=default&rvt-method=getOrCreate&rvt-key={l.name}-{k}&rvt-pool={l.name}"
+            l.h.write("sent", key=k, call=f"o-{k}", action="buy", input=args)
+            while time.time() < end:
+                try:
+                    code, x = await http(l.engine.port, "POST", q, {"args": args}, 20)
+                    o = x.get("output") if isinstance(x, dict) else None
+                    l.h.write("heard", key=k, call=f"o-{k}", ok=isinstance(o, dict) and o.get("frozen_call") == "answered", http=code, value=x)
+                    if isinstance(o, dict) and o.get("frozen_call") in ("answered", "failed"): return o
+                except (asyncio.TimeoutError, OSError) as e: l.h.write("gave_up", key=k, call=f"o-{k}", why=type(e).__name__)
+                await asyncio.sleep(0.3)
+        jobs = [asyncio.create_task(caller(k, i)) for i, k in enumerate(buyers)]
+        victims = {"A": [a], "B": [b], "both": [a, b], None: [], "told-A": [a], "told-B": [b]}[who]
+        if hold: await asyncio.to_thread(victims[0].p.wait, 40)
+        elif victims:
+            end = time.time() + 20
+            while len({x["call"] for x in l.h.lines() if x["event"] == "row" and x["server"] == "B" and x["call"].startswith("ask:") and x["due_ns"]}) < n:
+                if time.time() > end: raise RuntimeError("not all orders reached their wait")
+                await asyncio.sleep(0.02)
+            for v in victims:
+                if not who.startswith("told"): v.fault("stop"); continue
+                await Server(l, "C", **more).ready()
+                await notice.gone(l.engine.port, *name[who[-1]], a.pool, token=lab.TOKEN); l.h.write("told", wrongly=True)
+        if victims and not who.startswith("told"): await Server(l, "C", **more).ready()
+        got = await asyncio.gather(*jobs)
+        await asyncio.sleep(3 if not deadline else wait / 1000 + 2)
+        l.h.write("watch_over", keys=[], visited=None)
+        bad, done = [], [r[0] for k in waiters for r in await l.sql(k, "SELECT name FROM finished")]
+        begun = [r[0] for k in waiters for r in await l.sql(k, "SELECT name FROM started")]
+        kept, places = [], []
+        for k in waiters: kept += [r[0] for r in await l.sql(k, "SELECT state FROM _calls WHERE number LIKE 'ask:%'")]
+        for i, k in enumerate(buyers):
+            one = lambda rows, x: sum(r.startswith(x) for r in rows)
+            mine = [r[0] for r in await l.sql(k, "SELECT name FROM finished", actor="buyer")], [r[0] for r in await l.sql(k, "SELECT name FROM started", actor="buyer")]
+            places += [r for r in await l.sql(k, "SELECT number, hex(place), hex(answer) FROM _calls", actor="buyer")]
+            order, o = f"for #o-{k}#", got[i]
+            said = o["value"]["text"] if o and o["frozen_call"] == "answered" else None
+            want = "call.deadline" if deadline else "wall.not_offered" if on == "0" else f"order {order} was number"
+            if not said: bad.append(f"A4 o-{k}: its caller never heard the outcome: {str(o)[:150]}"); continue
+            if not said.startswith(want): bad.append(f"A4 o-{k}: heard {said}")
+            if len(mine[0]) != 1 or mine[0][0] != f"#o-{k}#: {said}" or mine[1] != [f"#o-{k}#"]: bad.append(f"A3 o-{k}: at the buyer {mine}")
+            times = 0 if on == "0" else 1
+            if begun.count(order) != times or done.count(order) != times: bad.append(f"A3 o-{k}: the order was begun {begun.count(order)} and done {done.count(order)} times")
+        text = json.dumps(places) + "".join(open(f"{l.folder}/{f}", errors="replace").read() for f in os.listdir(l.folder) if f.startswith(l.name + ".") and f.endswith((".log", ".jsonl")))
+        for name, secret in (("token", lab.TOKEN), ("key", lab.KEY)):
+            if secret in text or secret.encode().hex().upper() in text: bad.append(f"A4 the {name} is in a row or a log")
+        l.h.write("facts", kept_answers=collections.Counter(map(str, kept)), attempts=sum(x["event"] == "asked" for x in l.h.lines()))
+        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
     return go
 
 
@@ -1029,7 +1313,7 @@ def route():
     async def go(l):
         l.plan(end_s=0, expect=[], guard_gone=False)
         a = await Server(l, "A", FROZEN_WATCHER="1").ready()
-        async def ask(what, path, args, limit=25, token="default"):
+        async def ask(what, path, args, limit=25, token=None):
             at = now()
             try: code, b = await http(l.engine.port, "POST", path, {"args": args}, limit)
             except (asyncio.TimeoutError, OSError) as e: code, b = 0, type(e).__name__
@@ -1145,24 +1429,40 @@ SCENARIOS = {
 }
 
 
-# `proof-lost`: A1 is what the watcher of f18e57e does; it passes with lab/patches/watcher-proof.patch.
 # Numbered calls with and without the server's own watcher; needs FROZEN_WATCHER in the server and lab/post.c.
 NUMBERED = {"numbered-arrives": (FAST, numbered(lose=None), "pass"), "numbered-lost-first": (FAST, numbered(), "pass"), "numbered-lost-first-off": (FAST, numbered(watcher=False), "A1"),
     "numbered-lost": (FAST, numbered(first=False), "pass"), "numbered-lost-off": (FAST, numbered(first=False, watcher=False), "A1"),
     "numbered-slept": (FAST, numbered(first=False, quiet=45), "pass"), "numbered-slept-off": (FAST, numbered(first=False, quiet=45, watcher=False), "A1"),
     **{f"numbered-kill{i}": (FAST, numbered(hold=f"row:{i}:kill", lose=None), "pass") for i in (8, 12, 20)},
-    **{f"proof-lost{i}": (FAST, proof(), "A1") for i in range(4)}, "proof-arrives": (FAST, proof(False), "pass"), "route": (FAST, route(), "pass"),
+    "route": (FAST, route(), "pass"),
     "numbered-leave": (FAST, numbered_leave(), "pass"), "numbered-leave-watcher": (FAST, numbered_leave(watcher=True), "pass"),
     **{f"numbered-pause{i}": (FAST, numbered_pause(i), "pass") for i in (3, 7, 13, 30)}}
+# How the watcher knows that the engine has its alarm. With a server that takes "ready" for granted (lab/planted.sh) proof-stall* must say A1.
+PROOF = {**{f"proof-ready{i}": (FAST, proof(), "pass") for i in range(6)}, **{f"proof-at{ms}": (FAST, proof(ms), "pass") for ms in (0, 5, 20, 60, 150, 400, 1000)},
+    **{f"proof-stall{ms}": (FAST, proof(ms, 1), "pass") for ms in (0, 50, 1500)}, **{f"proof-again{ms}": (FAST, proof(ms, 2), "pass") for ms in (0, 5, 50, 1500)}, "proof-away": (FAST, proof(500, 1, True), "pass"),
+    **{f"proof-snap{ms}": (FAST, proof(0, 1, True, ms), "pass") for ms in (0, 2, 5, 10, 30, 100, 300)},
+    **{f"proof-call{ms}": (FAST, proof_call(ms), "pass") for ms in (0, 50, 1500)}}
+# Calls that ask other actors. Needs a server with FROZEN_ASKS, libcurl and an image with a buyer (tests/calls/image.sh).
+NAMED = {"A": "asker", "B": "asked", "both": "both", "told-A": "told-asker", "told-B": "told-asked"}
+ASKS = {"asks": (FAST, asks(), "pass"), "asks-off": (FAST, asks(on="0"), "pass"), "asks-deadline": (FAST, asks(wait=6000, deadline=2000), "pass"),
+    **{f"asks-{NAMED[who]}": (FAST, asks(who), "pass") for who in ("A", "B", "both", "told-A", "told-B")}, **{f"asks-{NAMED[who]}{i}": (FAST, asks(who), "pass") for who in ("told-A", "told-B") for i in range(3)},
+    **{f"asks-{NAMED[who]}-{point.replace('_', '-')}{i}": (FAST, asks(who, f"{point}:{i}:kill"), "pass") for who, most in (("A", 20), ("B", 16)) for point in ("row_sent", "row") for i in range(1, most + 1)}}
 # Images of three builds, made by lab/variants.sh. `deploy-alone` is the control.
 DEPLOYS = {"deploy": (FAST, deploy(), "pass"), "deploy-killed": (FAST, deploy("stop"), "pass"), "deploy-low": (FAST, deploy(version=2), "pass"), "deploy-alone": (FAST, deploy(store=False), "A1")}
 FACTS = {"big": (FAST, big(), "pass"), "steer": (FAST, steer(), "pass")}    # measured; `big` has to run alone
 WRONG = {f"wrongly-told-{n}-{i}": (QUICK, told_wrongly(h), "pass") for i in range(3) for n, h in (("waiting", None), ("commit", "before_commit:2:stuck"))}
+WRONG |= {f"wrongly-told-{p.replace('_', '-').replace(':', '-')}-{i}": (QUICK, told_wrongly(f"{p}:stuck"), "pass") for i in range(2) for p in
+    ("before_wait:1", "waiting:1", "before_commit:1", "after_commit:1", "after_commit:2", "before_end:1", "before_reply:1")}
+WRONG |= {f"wrongly-told-sending-{n}-{i}": (QUICK, outward_wrongly(h), "pass") for i in range(4) for n, h in (("before", "after_commit:1:stuck"), ("after", "before_end:1:stuck"))}
+WRONG |= {f"told-quiet-{n}-{i}": (FAST, told_quiet(o), "pass") for i in range(3) for n, o in (("alone", False), ("two", True))}
+KEEPER = {**{f"kept-{i}": (QUICK, kept(i), "pass") for i in range(15)}, **{f"kept-among-{i}": (QUICK, kept(i, 2), "pass") for i in range(15)},
+    **{f"kept-both-{i}": (QUICK, kept(i, told=False, both=True), "pass") for i in range(3)}, "kept-leaves": (QUICK, kept_leaves(), "pass"),
+    **{f"told-often-{i}": (QUICK, told_often(), "pass") for i in range(5)}, **{f"replayed-{i}": (QUICK, replayed(), "pass") for i in range(3)}}
 OUTWARD = {f"outward-{n}-{i}": (FAST, s, "pass") for i in range(4) for n, s in {
     "quiet": outward("at", False, 1, 1, 1), "at": outward("at"), "named": outward("named", jobs=1), "before": outward("at", "before", 0, 1, 1)}.items()} | {
     "fires-lost": (FAST, fires("at"), "pass"), "fires-early": (FAST, fires("at", True, 8), "pass"), "fires-named": (FAST, fires("named", runs=8), "pass")}
 # Needs a server with FROZEN_IMAGES for numbered calls, and lab/variants.sh WAITER.a build/lab/variants-abc
-ABC = {"abc": (FAST, numbered_deploy(), "pass"), "abc-killed": (FAST, numbered_deploy("stop"), "pass"), "abc-alone": (FAST, numbered_deploy("stop", store=False), "any")}    # the last is the control: 8 of 12 calls must be stranded (A1, and A4)
+ABC = {"abc": (FAST, numbered_deploy(), "pass"), "abc-killed": (FAST, numbered_deploy("stop"), "pass"), "abc-alone": (FAST, numbered_deploy("stop", store=False), "A1+A4")}    # the last is the control: 8 of 12 calls must be stranded
 # Needs a server and images with frames: lab/variants.sh WAITER.a build/lab/variants-frames BRIDGE.c
 FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '').replace('_', '-') if hold else 'waiting'}": (FAST, frames(hold), "pass") for hold in
         (None, "before_wait:3:kill", "waiting:1:kill", "waiting:3:kill", "before_commit:6:kill", "after_commit:6:kill", "before_end:3:kill")},
@@ -1179,7 +1479,7 @@ PATCHED = {**{f"stored-order{i}": (FAST, safe_first("stored-order", 8, 24), "pas
     **{f"safe-stored-busy{i}": (FAST, safe_busy("stored", i), "pass") for i in range(4)},
     **{f"told-time{i // 1000}": (FAST, told_time(i), "A11" if i > 0 else "pass") for i in (0, 60000, -60000)},    # the server is told the right time and does not use it: its deadlines are a minute off
     "run-wake": (FAST, wake("run:5000"), "pass"), "run-wake-clear": (FAST, wake("run-clear:5000"), "A1"), "run-wake-clobber": (FAST, wake("run-clobber:5000"), "pass")}
-ALL = SCENARIOS | NUMBERED | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | ABC | FRAMES | PATCHED
+ALL = SCENARIOS | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
@@ -1187,7 +1487,7 @@ def report(folder, names):
     for n in names:
         said, why, known = judge.verdict(f"{folder}/{n}.jsonl")
         want = ALL[n][2]
-        ok = said == want or want == "any" and all(w.startswith("A1") for w in why) or (said == "broken" and all(w.startswith(want) for w in why))
+        ok = said == want or want == "any" and all(w.startswith("A1") for w in why) or said == "broken" and {w.split()[0] for w in why} == set(want.split("+"))
         fine &= ok; seen += known; ticks = judge.wakes(f"{folder}/{n}.jsonl")
         t = judge.times(f"{folder}/{n}.jsonl")
         print(f"{'ok ' if ok else 'BAD'} {n:24} {said:15} expected {want:5}" + (f" fault to start elsewhere {t[0]:.1f} to {t[-1]:.1f} s" if t else "") + ticks)
