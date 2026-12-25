@@ -2,7 +2,7 @@
 """Calls that ask calls of other actors: the real server once for each actor, against the stand-in for Rivet. A letter that one server
 sends is carried to the next one byte by byte, and so is the reply.
 
-usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large]
+usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys]
   stops     orders at one waiter by two actors under the same call number, two orders in a row, and a chain that comes back into the
             actor that waits. Each server of each story is stopped at every moment
   odd       a letter or its reply gets lost, or an error or half a reply comes back; the reply to a commit is lost at either side
@@ -14,6 +14,8 @@ usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [of
   secret    neither the engine's address nor its token nor the key is in any database, letter, history, log or message
   off       without a key, the setting or a number for the call nobody is asked, and the program and the log say why
   large     a request or an answer that does not fit is a failure that the asker hears
+  deploys   as stops, and from the stopped server on every server is of another build: a call that asks goes on on its own image from the
+            store. With `late` the next server does not find that image, and the one after it does
 The history of all actors together is judged by history/check.py. The stand-in itself breaks off when a request is sent before it is
 saved, when its body changes, and when thanks are said for a reply that is not saved.   JOBS=n (4), SHARD=i/n, SHOW=n"""
 import collections, hashlib, hmac, os, sqlite3, sys, tempfile, time
@@ -53,7 +55,8 @@ def opened(reply, args, to):
 
 class Town:
     def __init__(self, f, kinds):
-        self.f, self.s, self.letters, self.answers, self.given, self.bad, self.runs, self.asks, self.raw = f, {}, [], {}, set(), [], [], {}, {}
+        self.errors = []
+        self.f, self.s, self.letters, self.answers, self.given, self.bad, self.runs, self.asks, self.raw, self.more, self.deploy, self.late = f, {}, [], {}, set(), [], [], {}, {}, {}, 0, False
         for name, kind in kinds.items(): os.mkdir(f"{f}/{name}"); self.s[name] = Story(f"{f}/{name}", kind)
 
     def waiting_for(self, name): return [l for l in self.letters if l[1] == name and (l[0] not in self.answers if l[2][0] != "_" else l not in self.given)]
@@ -65,14 +68,14 @@ class Town:
         s.clock = max(x.clock for x in self.s.values())
         lines = [s.send(a) for a in asks] + ["\t".join(["0", "letter", c, "1", act, args, "-"]) for c, _, act, args in letters] + list(extra)
         if not env.get("SETTLE"): env.setdefault("FOR", 1500)
-        stopped = s.run(lines, kill, **dict(dict(ACTOR_ID=name, FROZEN_ASKS=1, POST=post, ANSWERS=ans, HEARD=heard, **SECRETS), **env)); self.runs.append((name, s.moments() if not stopped else 0, int(s.log.get("commits", 0)) if not stopped else 0))
+        stopped = s.run(lines, kill, **dict(dict(ACTOR_ID=name, FROZEN_ASKS=1, POST=post, ANSWERS=ans, HEARD=heard, **SECRETS, **self.more), **env)); self.runs.append((name, s.moments() if not stopped else 0, int(s.log.get("commits", 0)) if not stopped else 0))
         for l in open(post).read().splitlines():
             child, kind, key, act, args = l.split("\t")
             if key in self.s and kind not in ("-", self.s[key].actor): self.bad.append("a letter went to the wrong actor")
             b = bytes.fromhex(args)
             if not parts(b) or not good(b, act, by_id(key) if kind == "-" else by_name(kind, key)): self.bad.append("a letter is not sealed as docs/seal.md says"); continue
             if not any(l[:3] == (child, key, act) and l not in self.given and parts(bytes.fromhex(l[3]))[0] == parts(b)[0] for l in self.letters): self.letters.append((child, key, act, args))
-        self.heard = []; sent = [l.split("\t") for l in lines if "\tletter\t" in l]
+        self.errors.append(s.stderr); self.heard = []; sent = [l.split("\t") for l in lines if "\tletter\t" in l]
         for child, act, reply in (l.split("\t") for l in open(heard).read().splitlines()):
             mine = []
             if reply[0] != "-":  # a sealed message gets a sealed reply, and only that
@@ -99,6 +102,9 @@ class Town:
                 asks = [a for a in self.asks.get(name, []) if a.number not in self.told(name)]
                 if not asks and not self.waiting_for(name): continue
                 n += 1; busy = True; env = {}
+                if self.deploy and n > self.deploy: [setattr(s, "image", OTHER) for s in self.s.values()]
+                if self.late and n == self.deploy + 1: old = os.listdir(self.f + "/store"); [os.rename(f"{self.f}/store/{x}", f"{self.f}/{x}") for x in old]
+                if self.late and n == self.deploy + 2: [os.rename(f"{self.f}/{x}", f"{self.f}/store/{x}") for x in old]
                 if odd and odd[0] == n: env = {odd[1]: odd[2]}
                 self.run(name, asks, kill[1] if kill[0] == n else 0, **env)
             if not busy: break
@@ -209,6 +215,20 @@ def m_stops():
         _, runs = quiet(which); jobs += [(which, r + 1, k) for r, (_, n, _) in enumerate(runs) for k in range(1, n + 1)]
     def play(t, which, r, k): PLAYS[which](t); t.play((r, k)); return t.judge(["A10"]) + right(t, which)
     return jobs, play, ["a call between actors", "a reply that reached another life"]
+
+
+OTHER = os.environ.get("OTHER", run.ROOT + "/build/images/calls-other.elf")
+def m_deploys():
+    jobs = []
+    for which in PLAYS:
+        _, runs = quiet(which); jobs += [(which, r + 1, k, late) for r, (_, n, _) in enumerate(runs) for late in (0, 1) for k in range(1 + late, n + 1, 2 + late)]
+    def play(t, which, r, k, late):
+        PLAYS[which](t); t.late = late; t.more = dict(FROZEN_IMAGES=t.f + "/store"); t.deploy = r; t.play((r, k)); bad = t.judge(["A10"]) + right(t, which)
+        both = {b for n in t.s if t.q(n, "SELECT 1 FROM sqlite_master WHERE name = '_calls'") for b, in t.q(n, "SELECT build FROM _calls")}
+        if late and any("refused: build" in e for e in t.errors): t.moments = set(t.moments) | {"a call without its image"}
+        t.moments = set(t.moments) | ({"calls of two builds in one story"} if len(both) > 1 else set())
+        return bad
+    return jobs, play, ["a call between actors", "calls of two builds in one story", "a call without its image"]
 
 
 def m_odd():
@@ -375,7 +395,7 @@ def m_large():
     return [(h,) for h in ("answer", "error", "refused")], play, []
 
 
-MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large)
+MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys)
 
 
 def main(name):

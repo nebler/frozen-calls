@@ -14,6 +14,7 @@
 #include "post.h"
 #include "watch.h"
 #include "dispatch.h"
+#include "images.h"
 #include "life.h"
 #include "queue.h"
 #include "settings.h"
@@ -203,6 +204,7 @@ static struct call *computer(struct actor *a, struct kept *e) { // from its save
     if (e->k) return e->k;
     struct call *k = newcall(a, 0);
     k->kept = e, e->k = k, e->in.n = 0;
+    place_program(k, &e->row.text[C_BUILD]); // also of a call that has not saved anything yet: it starts on the image that accepted it
     rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
     if (!e->row.n[C_STEP]) raw(&e->in, e->row.text[C_PLACE].p, e->row.text[C_PLACE].n);
     else { struct buf p = place_of(&e->row); place_resume(k, &p, e->row.n[C_STEP], e->row.n[C_DUE], &e->in); }
@@ -230,7 +232,8 @@ static rk_sql_value cell(struct line *l, int i) {
 static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     struct line *l = &e->row;
     int64_t s = l->n[C_STATE];
-    int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, place_build(), 16);
+    int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), whole = line_whole(l);
+    int built = s == ROW_OPEN && mine && whole && place_runs(&l->text[C_BUILD]); // here, or its image is in the store
     const char *why = 0;
     int stays = 0;
     struct buf place = place_of(l);
@@ -241,12 +244,12 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
         child_number(&a->owner, e->number, l->n[C_STEP], e->child);
         if (!asked_read(&l->text[C_PLACE], &x) || memcmp(x.child.ptr, e->child, CHILD)) why = "request";
     }
-    if (!why && s == ROW_OPEN && mine && built && l->n[C_STEP] && (why = place_check(a, &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built = 0, why = 0; // a later runner's form of a place
+    if (!why && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built = 0, why = 0; // a later runner's form of a place
     struct entry r = {.call = e->number, .input = input, .step = l->n[C_STEP], .due = l->n[C_DUE], .mine = mine, .runnable = built, .payload = "p", .parent = from_actor(e->number) ? e->number : 0};
     *input = 0;
     if (l->text[C_INPUT].n == 32) hex((uint8_t *)l->text[C_INPUT].p, input);
     if (s == ROW_FORGOTTEN) r.state = FORGOTTEN;
-    else if (!line_whole(l) || why) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
+    else if (!whole || why) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
     else if (s == ROW_ANSWERED) r.state = ENDED, r.value = "v";
     else if (s == ROW_FAILED) r.state = ENDED, r.fault = "f";
     else if (asks) request_read(x.request, &q), to_text(&e->to, q.whom), r.state = ASKING, r.child = e->child, r.to = e->to.p, r.child_input = "i";
@@ -365,7 +368,29 @@ void calls_leave(struct actor *a) { // decide.c says when nothing computes and n
     for (struct want *w = t->late; w; w = w->next) late++;
     if (a->calls == a->resting + late) tell_late(t);
 }
-void calls_woken(struct actor *a) { if (a->table && a->table->phase == CLOSED && !a->stopping && !a->ended && !a->leaving) opening(a, 1); } // open calls must not wait for a visitor
+// Whether a call that was left for its image can go on now. It is checked like a row that was just read. If it turns out to be
+// damaged, the table is read once more: a start is where such calls end.
+static void images_back(struct actor *a) {
+    struct table *t = a->table;
+    int looked = 0, damaged = 0;
+    for (struct kept *e = t->kept, *n; e; e = n) {
+        struct entry *r = decide_find(t->d, e->number);
+        char input[65];
+        n = e->after;
+        if (!r || r->runnable || !r->mine || (r->state != OPEN && r->state != WAITING && r->state != ASKING)) continue;
+        if (!looked++) images_look_again();
+        struct entry new = known(a, e, input);
+        if (new.state == DAMAGED) damaged = 1;
+        else if (new.runnable) on_image_back(t->d, e->number);
+    }
+    if (damaged) shut(a), opening(a, 1);
+    else pump(a);
+}
+void calls_woken(struct actor *a) { // open calls must not wait for a visitor
+    if (!a->table || a->stopping || a->ended || a->leaving) return;
+    if (a->table->phase == CLOSED) opening(a, 1);
+    else if (a->table->phase == READY && !a->table->pumping) images_back(a);
+}
 static int sweep(struct actor *a) { // answers that were kept long enough go; their numbers stay. 0: not now. Those for other actors stay until these have said thanks: whoever has not is asked
     struct table *t = a->table;
     u w = wallclock();
@@ -666,6 +691,7 @@ static void looked(struct actor *a, struct want *w, const rk_completion *c) { //
 static void opened(struct actor *a, const rk_sql_result *q) {
     struct table *t = a->table;
     t->d = decide_new(), t->phase = READY;
+    images_look_again(); // an actor that sleeps between its jobs has no other moment for it
     for (size_t i = 0; i < q->row_count; i++) {
         const rk_sql_value *v = q->cells + i * C_ALL;
         char *number = strndup((const char *)v[C_NUMBER].bytes.ptr, v[C_NUMBER].bytes.len), input[65];

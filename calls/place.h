@@ -4,12 +4,14 @@
 #pragma once
 #include <stdbool.h>
 #include "call.h"
-const char *place_build(void); // 16 characters: which build can continue the places that this server writes
+const char *place_build(void); // 16 characters: the build of the calls that start here. Its program continues what they save, on any server that has the image
+bool place_runs(const struct buf *build); // whether this server has the program of that build, or finds it in the store (runner/images.c)
+void place_program(struct call *, const struct buf *build); // the call runs on that program
 // What a call starts with, before its first save. false: more than a call can take, and nothing may be recorded.
 bool place_start(struct actor *, rk_str action, rk_str args, int scheduled, struct buf *out);
 void place_save(struct call *, int64_t step, int64_t due, int answered, struct buf *out); // answered: `pend` holds what the call gets next
-// 0: this place of this step can be continued here. Otherwise why not; `stays`: another build could, so it is no damage.
-const char *place_check(struct actor *, const struct buf *place, int64_t step, int64_t due, int *stays);
+// 0: this place of this step can be continued here, by the program of `build`. Otherwise why not; `stays`: another build could, so it is no damage.
+const char *place_check(struct actor *, const struct buf *build, const struct buf *place, int64_t step, int64_t due, int *stays);
 void place_resume(struct call *, const struct buf *place, int64_t step, int64_t due, struct buf *in); // `in`: what the call gets first
 // Runs a copy of the call one turn on with the answer in `pend`; the call itself stays as it is.
 // 0: it has not ended then. 1: it has, and `out` is its answer. 2: it failed, and `out` holds the three texts.

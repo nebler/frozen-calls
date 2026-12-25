@@ -11,6 +11,16 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
+    "only a server's own image is taken": ("deploys", [(P, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
+    "an old call runs in the new image": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),
+    "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image};", " : 0};")]),
+    "nobody looks for a missing image again": ("deploys", [(C, "else if (a->table->phase == READY && !a->table->pumping) images_back(a);", ";")]),
+    "a missing image is remembered for ever": ("deploys", [(C, "if (!looked++) images_look_again();", ";")]),
+    "a place may name another program": ("deploys", [(P, "row_image(place->p, place->n) != wall_image_id(program(build))", "0")]),
+    "another program counts only when it is loaded": ("deploys", [(P, "(!why || !strcmp(why, \"other_build\")) && row_image", "!why && row_image")]),
+    "damage behind a missing image stays": ("deploys", [(C, "if (damaged) shut(a), opening(a, 1);\n    else pump(a);", "pump(a);")]),
+    "a start remembers that an image was missing": ("deploys", [(C, "    images_look_again(); // an actor that sleeps", "    // an actor that sleeps")]),
+    "the image is back and nobody is told": ("deploys", [(C, "on_image_back(t->d, e->number);", ";")]),
     "the input is not compared": ("other", [(D, "else if (r->input && r->state != DAMAGED && !same(r->input, input)) SAY(0, CONFLICT_FAULT);", "")]),
     "only the action's name is hashed": ("other", [(C, "txt(&h, v->name.ptr, v->name.len), raw(&h, arg[0], len[0]);", "txt(&h, v->name.ptr, v->name.len);")]),
     "an accept replaces the row that is there": ("again", [(C, "INSERT INTO _calls (", "INSERT OR REPLACE INTO _calls ("), (C, "ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING", "RETURNING")]),
@@ -46,7 +56,7 @@ FAULTS = {
     "a copy counts as the original": ("copy", [(C, "l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32)", "1")]),
     "the namespace is not part of the owner": ("copy", [("runner/owner.c", "            hash(space, o->space);", "            memset(o->space, 0, 16);")]),
     "the seal is not checked": ("damaged", [(C, "return l->text[C_SEAL].n == 32 && !memcmp(l->text[C_SEAL].p, s, 32);", "return 1;")]),
-    "a sealed place is not checked": ("damaged", [(C, "(why = place_check(a, &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built", "0) built")]),
+    "a sealed place is not checked": ("damaged", [(C, "(why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built", "0) built")]),
     "a damaged call stays open": ("damaged", [(D, "bool decide_ends_damaged = true;", "bool decide_ends_damaged = false;")]),
     "the table does not hear that the server stops": ("leaves", [(R, "        calls_leave(a), watching_leave(a);\n", "        ;\n")]),
     "an actor goes before the storage has answered": ("leaves", [(C, "if (w && a->leaving) want_add(&t->late, w);\n            else if (w)", "if (w)")]),
@@ -69,7 +79,7 @@ FAULTS = {
     "a visit counts nothing as open while the rows are read": ("watched", [(C, "    if (!t->visit || t->phase != READY) return;", "    if (!t->visit) return;"), (C, "{ return t->phase == READY && t->d->alarm == NO_ALARM; }", "{ return !t->d || t->d->alarm == NO_ALARM; }")]),
     "Rivet's own limit stands in front of the table's": ("large", [("runner/server.c", ".max_incoming_message_size = 4 * WALL_BOX", ".max_incoming_message_size = -1")]),
     "an input is not measured": ("large", [(C, "if (!fits)", "if (0)")]),
-    "the build is not checked": ("build", [(C, "built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, place_build(), 16)", "built = 1")]),
+    "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 
 

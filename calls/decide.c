@@ -147,12 +147,12 @@ static void go_on(struct decide *d) {
 
 // ---- the start of a life: every open call goes on from its row, asked for or not. T: Load, H: Start
 static void take_up(struct decide *d, struct entry *r) {
-    if (r->state == ASKING) {
+    if (r->state == ENDED) ACT(A_FORGET_AT, .call = r->call);
+    else if (!r->runnable) return; // the image of its build is gone: it stays, is listed, and keeps the alarm. It does not ask either: without its program no answer can be saved
+    else if (r->state == ASKING) {
         ACT(A_REQUEST, .call = r->call, .child = r->child, .to = r->to, .input = r->child_input);
         if (r->due) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
     }
-    else if (r->state == ENDED) ACT(A_FORGET_AT, .call = r->call);
-    else if (!r->runnable) return; // the image of its build is gone: it stays, is listed, and keeps the alarm
     else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
     else if (r->state == OPEN) add(&d->ready, 0, r->call, 0, 0);
 }
@@ -172,7 +172,7 @@ void on_image_back(struct decide *d, str call) {
     struct entry *r = decide_find(d, call);
     if (d->over || !r || r->runnable) return;
     r->runnable = true;
-    if ((r->state == OPEN || r->state == WAITING) && r->mine && !d->draining) take_up(d, r), go_on(d);
+    if ((r->state == OPEN || r->state == WAITING || r->state == ASKING) && r->mine && !d->draining) take_up(d, r), go_on(d);
 }
 
 // ---- requests

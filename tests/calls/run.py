@@ -25,6 +25,9 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   large    inputs just below, at and above the most that fits, up to far more than Rivet lets through by itself: each gets a final answer
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
+  deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
+           (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
+           place that names another program, or is damaged, ends its call, also when the image comes late
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
 server without call numbers save its calls. SHARD=i/n does a part of every mode, JOBS=n stories at once (4), SHOW=n stories to print (2)."""
 import collections, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
@@ -428,11 +431,11 @@ def counts(s):
     return dict(out)
 
 
-def forge(db, number):
-    """Breaks the place of a call and puts a right seal on it, as an actor could that writes to its own table."""
+def forge(db, number, image=None):
+    """Breaks the place of a call and puts a right seal on it, as an actor could that writes to its own table. With `image` it names that program instead."""
     cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended".split(", ")
     row = list(db.execute(f"SELECT {', '.join(cols)} FROM _calls WHERE number = ?", (number,)).fetchone())
-    place = bytearray(row[6]); place[104:108] = b"\xff\xff\xff\x7f"; row[6] = bytes(place)  # the first change now lies far outside the computer
+    place = bytearray(row[6]); place[104:108], place[40:48] = (b"\xff\xff\xff\x7f", place[40:48]) if image is None else (place[104:108], image.to_bytes(8, "little")); row[6] = bytes(place)  # the first change now lies far outside the computer
     h = len(place) - 8  # the sum at its end is right again (row_sum in runner/row.c)
     for i in range(0, h - h % 8, 8): h = (h ^ int.from_bytes(place[i:i + 8], "little")) * 0x9e3779b97f4a7c15 % 2**64; h ^= h >> 32
     rest = place[(len(place) - 8) // 8 * 8:-8]; h = (h ^ int.from_bytes(rest, "little")) * 0x9e3779b97f4a7c15 % 2**64
@@ -649,7 +652,60 @@ def m_build():
     return [(k,) for k in range(1, n + 1)], play, ["left"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build)
+def m_deploys():
+    n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
+    with tempfile.TemporaryDirectory() as f: s = Story(f); s.image = other; s.run([s.send(new)], SETTLE=1); theirs = int(sqlite3.connect(f + "/db").execute("SELECT build FROM _calls").fetchone()[0], 16)
+    def play(s, k, way, j=0):
+        store = s.f + "/store"; aside = s.f + "/aside"; bad = []; env = dict(FROZEN_IMAGES=store); s.run(again(s, ORDERS), k, **env)
+        def open_calls(what):
+            db = sqlite3.connect(s.f + "/db"); there = db.execute("SELECT 1 FROM sqlite_master WHERE name = '_calls'").fetchone()
+            return db.execute(f"SELECT {what} FROM _calls WHERE state = 0").fetchall() if there else []
+        def places():  # the program that a row names is the one that its saved place is for
+            for step, place, build in open_calls("step, place, build"):
+                if step and f"{int.from_bytes(place[40:48], 'little'):016x}" != build: bad.append("a call was saved for another program than its row says")
+        before = dict(open_calls("number, build"))
+        if not before: return list(s.wrong)
+        file, = os.listdir(store); s.image = other; more = [s.send(new)]
+        if way in ("names mine", "names none", "late damage"):  # a place that cannot be continued ends its call, whichever images are there, and also when the image comes late
+            saved = sorted(c for c, step in open_calls("number, step") if step); s.moment_names = set()
+            if not saved: return list(s.wrong)
+            hit = saved[k % len(saved)]; ask = next(a for a in ORDERS if a.number == hit); wrote = counts(s).get(ask.input["text"], 0)
+            db = sqlite3.connect(s.f + "/db"); forge(db, hit, {"names mine": theirs, "names none": 12345}.get(way)); db.commit(); db.close(); s.lines.append(dict(writer="driver", event="damaged", call=hit, wall_ns=s.clock))
+            if way == "late damage": os.rename(f"{store}/{file}", aside); env.update(ARRIVE=j, ARRIVE_FROM=aside, ARRIVE_AS=f"{store}/{file}")
+            s.run(more, SETTLE=1, **env)
+            if way == "late damage" and (os.path.exists(aside) or (hit, "build") not in [(c, w.split()[0]) for c, w in s.refused]): return list(s.wrong)  # the image came before the rows were read, or never
+            if open_calls("number"): bad.append("a damaged call was neither ended nor continued")
+            for e in ("ARRIVE", "ARRIVE_FROM", "ARRIVE_AS"): env.pop(e, None)
+            s.run([s.send(a, 0, "attach") for a in ORDERS if a.number in before], SETTLE=1, **env)
+            if not any((l.get("fault") or "").startswith("call.damaged") for l in s.heard(hit)): bad.append("the caller of a damaged call was not told")
+            if counts(s).get(ask.input["text"], 0) != wrote: bad.append("a damaged call went on, or its earlier writes are gone")
+            rest = [a for a in ORDERS if a.number in before and a.number != hit] + [new]; bad += s.judge(rest, plain={a.number: known[a.number] for a in rest[:-1]}); s.moment_names = s.moment_names | {"left " + way}; return bad
+        if way == "reopened":  # the image comes while the server runs, and the table is read once more before the repeating job fires
+            os.rename(f"{store}/{file}", aside); s.run(more, ARRIVE=j[0], ARRIVE_FROM=aside, ARRIVE_AS=f"{store}/{file}", LOSE=f"{j[1]}:lost", FOR=4000, **env); log = open(s.f + "/log").read(); s.moment_names = set()
+            if not [c for c, w in s.refused if w.startswith("build")]: return bad  # it was there before the rows were read
+            if sum(l["event"] == "woke" for l in s.lines if l.get("server") == f"s{s.servers}") > 1:
+                s.moment_names = {"left reopened"}
+                if "loaded image" not in s.stderr: bad.append("a table that is read again does not look for a missing image")
+            mine = s.moment_names; s.run([], SETTLE=1, **env); bad += s.judge([a for a in ORDERS if a.number in before], plain=known); s.moment_names = set(s.moment_names) | mine; return bad
+        if way == "late":
+            os.rename(f"{store}/{file}", aside); s.run(more, SETTLE=1, ARRIVE=j, ARRIVE_FROM=aside, ARRIVE_AS=f"{store}/{file}", **env)
+            named = sorted(c for c, w in s.refused if w.startswith("build"))  # none if the image came before the rows were read
+            if named not in ([], sorted(before)): bad.append("a call without its image was not named")
+            if not os.path.exists(aside) and open_calls("number"): bad.append("a call did not go on when its image had arrived")
+        elif way == "back": s.run(more, j, **env); places(); s.image = IMAGE
+        s.run([], SETTLE=1, **env); places()  # nobody asks for the old calls
+        if way == "there" and "loaded image" not in s.stderr: bad.append("the old image was not loaded")
+        asks = [a for a in ORDERS if a.number in [r[0] for r in rows(s)]]; builds = dict(sqlite3.connect(s.f + "/db").execute("SELECT number, build FROM _calls"))
+        if any(builds[c] != b for c, b in before.items()): bad.append("a call changed its build")
+        if builds.get("n-new") in before.values(): bad.append("a new call did not start on the server's own image")
+        bad += s.judge(asks + [new] * ("n-new" in [r[0] for r in rows(s)]), plain=known)
+        if way != "late" or named: s.moment_names = s.moment_names | {"left " + way}
+        return bad
+    ks = range(1, n + 1)
+    return [(k, "there") for k in ks] + [(k, "late", j) for k in ks[::2] for j in (4, 40)] + [(k, "back", j) for k in ks[::4] for j in range(3, 60, 6)] + [(k, w) for k in ks[::3] for w in ("names mine", "names none")] + [(k, "late damage", j) for k in ks[::3] for j in (20, 30, 40)] + [(k, "reopened", (at, n)) for k in ks[::8] for at in (8, 14, 20, 30) for n in (3, 4, 5)], play, ["left " + w for w in ("there", "late", "back", "names mine", "names none", "late damage", "reopened")]
+
+
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys)
 
 
 def main(name):

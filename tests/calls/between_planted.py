@@ -17,6 +17,10 @@ FAULTS = {
     "the number does not say whose it is": ("stops", [(O, "    raw(&b, o, sizeof *o), txt(&b, call", "    txt(&b, call")]),
     "a saved request may have any number": ("forged", [(C, "!asked_read(&l->text[C_PLACE], &x) || memcmp(x.child.ptr, e->child, CHILD)", "!asked_read(&l->text[C_PLACE], &x)")]),
     "after a start nobody sends the request again": ("stops", [(D, "        ACT(A_REQUEST, .call = r->call, .child = r->child, .to = r->to, .input = r->child_input);", "")]),
+    "after a deploy a call that asked goes on in the new program": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),
+    "a call asks although its program is not there": ("deploys", [(D, "    else if (!r->runnable) return; // the image", "    else if (!r->runnable && r->state != ASKING) return; // the image")]),
+    "the image of a call that asks is back and nobody is told": ("deploys", [(C, "r->state != WAITING && r->state != ASKING)) continue;", "r->state != WAITING)) continue;")]),
+    "after a deploy a call that asked waits for its old server": ("deploys", [("calls/place.c", "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
     # replies
     "a request that was lost is not sent again": ("odd", [(C, AGAIN, ";")]),
     "silence is a failure": ("odd", [(C, AGAIN, "else on_answer(a->table->d, e->number, e->row.text[C_PLACE].n ? e->child : \"\", 0, \"f\"), pump(a);")]),

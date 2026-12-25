@@ -58,7 +58,7 @@ A call without a number works as before and has none of these promises.
 | `due` | when a wait ends, or 0 |
 | `place` | the frozen computer and what it gets when it goes on, in the form of `runner/row.c`. Before the first save: the input. Empty once the call has ended |
 | `answer`, `fault_group`, `fault_code`, `fault_message` | the outcome |
-| `life`, `build` | who wrote the row; the program image that can continue it |
+| `life`, `build` | who wrote the row; the program image that continues it |
 | `accepted`, `saved`, `ended` | times of day |
 | `seal` | SHA-256 over all other columns: notices damage. An actor that writes to its own table can forge it, so the place is checked as well |
 
@@ -152,6 +152,14 @@ The key, the engine's address and its token stay in the server: `tests/calls/bet
 
 This is no failure of the call: its row is right, so nothing is recorded. A new computer goes on from the row after a pause (25 ms, then twice as long each time). After seven failures in a row without a save in between, the actor stops; row and job stay, and callers hear "unknown".
 
+## After a deploy
+
+A call belongs to the build that accepted it: its row names it, and only that program runs it, from its start to its end. With `FROZEN_IMAGES` ([runner/images.h](../runner/images.h)) a server of another build takes the image from the store and goes on with the call, also with one that asks another actor. A call that is new starts on the server's own image. Without the setting, open calls wait for a server of their own build.
+
+- **The row and its place name the same program.** If they do not, the row was written by hand. The call ends as `call.damaged`, whichever images are loaded.
+- **An image that is missing** is looked for at each start of the actor and each time its job fires. So after the image has arrived a call waits for at most one interval (`FROZEN_WAKE_MS`, 15 s).
+- Nothing checks whether an old program can live with tables that a newer one has changed.
+
 ## Stopping a server
 
 When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the table takes nothing new. What waits is in its row already. What computes goes on until its next save, at most for `FROZEN_FINISH_MS`; then it is thrown away and goes on elsewhere from its row. Callers hear "unknown" as soon as the storage owes the actor no answer. Until then their open requests keep the actor here.
@@ -160,7 +168,7 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
-- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet.
+- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Nothing here ends such a call yet. It is damage inside a place that only shows when the image is there: such a call ends then.
 - `cancel` exists in `decide.c`, but the shell does not offer it.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
