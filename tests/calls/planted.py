@@ -65,7 +65,7 @@ FAULTS = {
     "a call ends because the machine under its computer failed": ("wall", [(R, "            if (k->kept)\n                calls_broken(k);", "            if (0)\n                calls_broken(k);")]),
     "a machine that fails for ever is tried for ever": ("wall", [(C, "if (++e->broken >= MANY_DOUBTS)", "if (++e->broken > 40 ? (e->broken = 1, 0) : 0)")]),
     "failures long ago count too": ("wall", [(C, "e->broken = 0", "(void)0")]),
-    "an actor that sleeps takes the job of its open calls along": ("sleeps", [(R, " || calls_open(a)) {", ") {")]),
+    "an actor that sleeps takes the job of its open calls along": ("sleeps", [(R, " || calls_open(a)) {", ") {"), (R, "e == EV_NO_ROW && calls_open(k->a)", "0")]),
     "an actor with nothing open keeps its job when it sleeps": ("sleeps", [(R, "        no_wake_up(a, c->reply, 0);", "        rk_reply_unit(rt, c->reply, 0);")]),
     "an outcome asked for as a value comes as an error": ("fails", [(C, "    if (value) {\n", "    if (0) {\n")]),
     "a value does not say what it is": ("again", [(C, "    else if (w->value) {\n", "    else if (0) {\n")]),
