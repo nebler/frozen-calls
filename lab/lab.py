@@ -37,7 +37,7 @@ class History:
         with open(self.path, "a") as f: f.write(json.dumps(line) + "\n")
         return line
 
-    def lines(self): return [json.loads(l) for l in open(self.path)]
+    def lines(self): return [json.loads(l) for l in open(self.path) if l.endswith("\n")]    # the last one may still be on its way
 
     async def until(self, what, limit, /, **match):
         """Waits for a line where every given field has the given value. Returns it, or None after `limit` seconds."""

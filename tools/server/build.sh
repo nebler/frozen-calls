@@ -7,6 +7,7 @@
 # JOURNAL=1: with tools/pool/journal.c between the server and Rivet, which writes the history of a test.
 # LAB=1, on Linux, with RIVET: with lab/shim.c between the server and Rivet, for tests/real/run.py (LAB_BIN names the result,
 #   RIVET_ENGINE the engine). Default $OUT is then build/lab/server. RIVET_H=rivetkit.h: the header that belongs to that library.
+#   SHIM=file: a changed copy of lab/shim.c, as a demo makes it.
 # CC="gcc -fsanitize=address" builds with another compiler and its checks.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -35,7 +36,7 @@ FILES=$(for f in $(cat "$R/server.files"); do echo "$T/$f"; done)
 [ -z "$J" ] || { $C -c tools/pool/journal.c -o "$T/journal.o"; $C -c tools/pool/outcome.c -o "$T/outcome.o"; JO="$T/journal.o $T/outcome.o"; }
 if [ -n "${LAB:-}" ]; then
     [ -n "$RIVET" ] && [ "$(uname -s)" = Linux ] || { echo "LAB=1 needs RIVET, and Linux (on a Mac: lab/build.sh)"; exit 1; }
-    $C -Ilab -c lab/shim.c -o "$T/shim.o"; $C -c tools/server/lab-clock.c -o "$T/lab-clock.o"
+    $C -I. -Ilab -c "${SHIM:-lab/shim.c}" -o "$T/shim.o"; $C -c tools/server/lab-clock.c -o "$T/lab-clock.o"
     J="-Ilab -include lab/shim.h"; JO="lab/peek.c $T/shim.o $T/lab-clock.o"
 fi
 if [ -n "$RIVET" ]; then
