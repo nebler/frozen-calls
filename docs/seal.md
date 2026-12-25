@@ -110,6 +110,8 @@ If the secret was stolen, take it away at once. Calls sealed with it then wait, 
 
 ## Switching it on
 
+This order and "Changing the secret" ran on Rivet's engine as they are written: every call ran once, 2 of 2 runs each, on Linux behind the process wall ([tests/real/RESULTS.md](../tests/real/RESULTS.md), section 24, bb43c74). With step 3 taken while old rows were left, those stood still, 9 of 9, named as `no_seal`.
+
 1. Every server gets a version that knows format 6 and sealed lines in the table of calls, still without a key. A version that does not know sealed lines ends such calls as damaged.
 2. Every server gets `FROZEN_KEY` and `FROZEN_UNSEALED=1`. It seals what it writes, and still reads format 5 and lines with a plain SHA-256.
 3. When no old rows are left: `FROZEN_UNSEALED=0`, the default. From now on format 5 is refused as `no_seal` and stays.
