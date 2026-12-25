@@ -2,11 +2,12 @@
 """Calls that ask calls of other actors: the real server once for each actor, against the stand-in for Rivet. A letter that one server
 sends is carried to the next one byte by byte, and so is the reply.
 
-usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone] [recreated] [cancel]
+usage: between.py [stops] [odd] [late] [released] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone] [recreated] [cancel]
   stops     orders at one waiter by two actors under the same call number, two orders in a row, and a chain that comes back into the
             actor that waits. Each server of each story is stopped at every moment
   odd       a letter or its reply gets lost, or an error or half a reply comes back; the reply to a commit is lost at either side
   late      the asker is away for a year before it hears the reply, and the other side is started again and again: the answer is kept
+  released  the thanks for an answer got lost: at its next start after ten minutes the other actor asks, and lets go of the answer
   deadline  nobody answers in time: the asker goes on with that. The reply that comes later changes nothing
   thanks    a reply is dropped once the asker has it, and only then; its number stays, and a late copy of the request runs nothing. Thanks
             that got lost are asked for later (A20), so no answer stays for ever: this is checked at the end of every story
@@ -315,6 +316,20 @@ def m_odd():
     return jobs, play, ["a call between actors"]
 
 
+def m_released():
+    """The asker's thanks got lost. The other actor asks at its next start whether the answer is still needed, once ten minutes are over, without any new call."""
+    def play(t, which, minutes):
+        PLAYS[which](t); t.run("a1", t.asks["a1"]); t.run("w1")
+        for _ in range(6): t.run("a1", [a for a in t.asks["a1"] if a.number not in t.told("a1")]); t.letters = [l for l in t.letters if l[2] != "_thanks"]; t.run("w1") if t.waiting_for("w1") else 0
+        if "w1" not in t.kept(): return t.bad + ["the test does not meet an answer that is kept"]
+        t.s["w1"].clock += minutes * 60 * 10**9; look = "\t".join(["0", "peek", "n-none", "1", "order", cbor({"text": "x"}).hex(), "n-none"])
+        t.run("w1", extra=[look], letters=False); asked = any(l[2] == "_needed" for l in t.letters)
+        if asked != (minutes > 10): t.bad.append("nobody asks at the next start whether an old answer is needed" if minutes > 10 else "it is asked too early")
+        if asked: t.run("a1"); t.run("w1"); t.bad += ["an old answer that nobody needs stays"] * ("w1" in t.kept()); t.moments = {"released at a start"}
+        return t.bad
+    return [(w, m) for w in ("orders", "twice") for m in (5, 11, 60, 3000)], play, ["released at a start"]
+
+
 def m_late():
     def play(t, which, starts):
         PLAYS[which](t); t.run("a1", t.asks["a1"]); t.run("w1"); t.answers.clear()
@@ -331,10 +346,17 @@ def m_late():
 
 
 def m_deadline():
-    def first(t, wait=150): t.first("a1", [wish("n-a", "buy", "a", "w1", deadline=900, wait=wait)])
+    def first(t, wait=150, deadline=900): t.first("a1", [wish("n-a", "buy", "a", "w1", deadline=deadline, wait=wait)])
+    def none(t, hour):  # the program names no time: the setting counts, or one hour. The one that is asked never answers
+        if not hour: t.more = dict(FROZEN_ASK_MS=900)
+        first(t, deadline=0); t.run("a1", t.asks["a1"], letters=False, FOR=5000 if not hour else 3_605_000); rows = t.q("a1", "SELECT wall_ns, due_ns FROM _sim_journal WHERE event = 'outgoing'"); bad = t.bad + t.judge(["A10"])
+        if len(rows) != 1 or not 0 <= (rows[0][1] or 0) - rows[0][0] - (3_600_000 if hour else 900) * 10**6 < 10**8: bad.append("a request without a deadline has not the one of the setting")
+        if t.data()["a1"].get("finished") != ["a: call.deadline"]: bad.append("an asker waits for ever")
+        t.moments = {"no deadline was named"}; return bad
     def before(t): first(t); t.run("a1", t.asks["a1"], letters=False, FOR=5000); return []
     _, _, t0 = town(before); n = t0.runs[0][1]
     def play(t, k, late):
+        if late in ("none", "hour"): return none(t, late == "hour")
         first(t, 4000 if late == 2 else 150); t.run("a1", t.asks["a1"], k, FOR=5000)
         if late == 1 and t.letters: t.run("w1")  # it arrives, and is answered after the time
         if late == 2 and t.letters:  # it arrives, and is still at work when the asker has given up and says thanks
@@ -353,7 +375,7 @@ def m_deadline():
         if got == ok[0] and over > max(due or 0, woke) + 5 * 10**8: bad.append("the deadline came late")
         t.moments = set(t.moments) | {"too late" if got == ok[0] else "in time"}
         return bad
-    return [(k, late) for k in range(0, n + 1) for late in (0, 1, 2)], play, ["too late"]
+    return [(k, late) for k in range(0, n + 1) for late in (0, 1, 2)] + [(0, "none"), (0, "hour")], play, ["too late", "no deadline was named"]
 
 
 def m_thanks():
@@ -471,7 +493,7 @@ def m_large():
     return [(h,) for h in ("answer", "error", "refused")], play, []
 
 
-MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone, recreated=m_recreated, cancel=m_cancel)
+MODES = dict(stops=m_stops, odd=m_odd, late=m_late, released=m_released, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone, recreated=m_recreated, cancel=m_cancel)
 
 
 def main(name):

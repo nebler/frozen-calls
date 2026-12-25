@@ -50,7 +50,9 @@ FAULTS = {
     "a late copy leaves an asker behind": ("thanks", [(C, "\"AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT", "\"AND ? <> '' ON CONFLICT")]),
     "an actor may sleep while it asks": ("forged", [(C, "rk_actor_ctx_keep_awake_begin(rt, a->h, &e->sending->awake, 0), send_request", "send_request")]),
     # the deadline
-    "a deadline is not kept": ("deadline", [(C, ".dated = q.deadline_ms > 0,", ".dated = 0,")]),
+    "a deadline is not kept": ("deadline", [(C, ".dated = 1,", ".dated = 0,")]),
+    "a request without a deadline waits for ever": ("deadline", [(C, ".dated = 1,", ".dated = q.deadline_ms > 0,")]),
+    "a request without a deadline has one minute": ("deadline", [("runner/settings.c", "number(\"FROZEN_ASK_MS\", 3600000,", "number(\"FROZEN_ASK_MS\", 60000,")]),
     "a deadline is a second longer": ("deadline", [(C, "n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;", "n->n[C_DUE] = c->dated ? wallclock() + c->wait + 1000000000 : 0;")]),
     "a deadline begins again after a start": ("deadline", [(C, "r.child_input = \"i\";", "r.child_input = \"i\", r.due = l->n[C_DUE] ? wallclock() + 900000000 : 0;")]),
     # seals
@@ -59,6 +61,7 @@ FAULTS = {
     "a message may do anything": ("forged", [(S, "{&n, 8}, {action, n}", "{&n, 0}, {action, 0}"), (S, "{&n, 8}, {action.ptr, n}", "{&n, 0}, {action.ptr, 0}")]),
     "a message may say anything": ("forged", [(S, "{action, n}, {body->p, body->n}", "{action, n}, {body->p, 0}"), (S, "{action.ptr, n}, {body->ptr, body->len}", "{action.ptr, n}, {body->ptr, 0}")]),
     "only the first key is accepted": ("forged", [(S, "    unsetenv(\"FROZEN_KEY\");", "    keys.n = keys.n > 1 ? 1 : keys.n, unsetenv(\"FROZEN_KEY\");")]),
+    "a start does not ask about old answers": ("released", [(C, "if (!sweep(a)) read_rows(a);", "read_rows(a);")]),
     "messages of the servers need no seal": ("forged", [(C, "(!sealed && (visit || cbor_is(v->name, \"_thanks\") || cbor_is(v->name, \"_needed\")))", "0")]),
     "a caller may use the numbers of servers": ("forged", [(C, "|| (between && !sealed))", ")")]),
     "a sealed request may have any number": ("forged", [(C, "if (sealed && (!between || child.len != CHILD || ", "if (sealed && (")]),
