@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """A machine with a hypervisor is told to leave while many calls saved as memory are open on it. Where do they go, and how long does it take?
 
-  sim/leaving_full.py [--calls 1000] [--jobs 2] [--only TEXT]
+  sim/leaving_full.py [--calls 1000] [--start 120] [--jobs 2] [--only TEXT]
 
 Every call waits, one in each actor, and is due at some moment of the ten minutes after the order to leave. "Awake": all actors are
 loaded on the machine at that moment, the worst case. The machine has 30 s of notice. A new one of its kind is ordered at once and
 joins after 30 s, if the row says so. "Full": all 64 places of a machine are taken by calls that compute, and as many
 more wait for a place: about five minutes of work for each machine.
 
-Assumed, not measured here: an actor's start takes 120 ms (on the real engine 81 to 151 ms for one that sleeps, tests/real/RESULTS.md),
+Assumed, not measured here: an actor's start takes 120 ms, or --start (on the real engine 81 to 151 ms for one that sleeps, tests/real/RESULTS.md),
 64 at once on a machine. All times are simulated and follow from that. Runs of up to 10,000 calls are judged by history/check.py. Larger
 ones keep no history, so there only the calls are counted."""
 import argparse
@@ -35,7 +35,7 @@ class Uncounted(collections.Counter):
 
 class Machine(scale.Worker):
     """Starting an actor takes a while, and only 64 are started at once."""
-    sleep_first = False
+    sleep_first, start = False, START
 
     def __init__(self, *args):
         self.coming, self.line_up, self.starting = {}, collections.deque(), 0
@@ -53,7 +53,7 @@ class Machine(scale.Worker):
     def next_start(self):
         while self.line_up and self.starting < scale.LOADED:
             self.starting += 1
-            self.after(START, self.begin, self.line_up.popleft())
+            self.after(self.start, self.begin, self.line_up.popleft())
 
     def begin(self, actor):
         self.starting -= 1
@@ -151,9 +151,10 @@ def ask_until_saved(w, call, actor):
 
 
 def story(job):
-    name, calls = job
+    name, calls, start = job
     others, full, new, knows, sleep_first, awake, kind = CASES[name]
     decisions.Actor.most = 1000
+    Machine.start = start * MS
     World.kind, Machine.sleep_first, Scheduler.informed = kind, sleep_first, knows
     w = World(1, decisions, servers=1, server=Machine, full=100 if kind == "memory" else 0, placement=Scheduler,
               limits={"beat": S, "lost_after": 46 * S, "keep": 10**6 * S, "commit": 30 * S, "patience": 3 * S, "rest_after": 10**6 * S if awake else 2 * S, "open_again": 60 * S, "skew": 0})
@@ -204,14 +205,15 @@ def story(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--calls", type=int, default=1000)
+    p.add_argument("--start", type=int, default=START // MS, help="what the start of an actor takes, in ms")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--only", default="")
     a = p.parse_args()
     names, bad = [n for n in CASES if a.only in n], 0
-    print("%d open calls on the machine. All of them read anew: %s" % (a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
+    print("An actor starts in %d ms. %d open calls on the machine. All of them read anew: %s" % (a.start, a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
     print("| %d calls | actors on it | empty after | all started elsewhere after | a due call is late: median | 99 of 100 | most | never ended |\n|" % a.calls + "---|" * 8)
     with multiprocessing.Pool(a.jobs) as pool:
-        for name, r in pool.imap(story, [(n, a.calls) for n in names]):
+        for name, r in pool.imap(story, [(n, a.calls, a.start) for n in names]):
             print("| %s | %d | %s | %s | %.1f s | %.1f s | %.1f s | %d |" % (name, r["here"], "%.1f s" % r["empty"] if r["empty"] is not None else "not in time",
                   "%.0f s" % r["back"], *r["late"], r["missing"]), flush=True)
             bad += bool(r["rules"]) or r["waiting"] != a.calls
