@@ -321,6 +321,23 @@ In the third row one call had still not ended more than an hour after the faults
 - With the placement service's time, every wait is exact to 3 s, whatever the machines' clocks do. This is the rule in [INTERFACE.md](INTERFACE.md).
 - Answers are kept for a time that each server counts itself, so no clock can shorten it. The price: every new life starts counting again, so an answer may be kept longer.
 
+## A notice that comes just after the beat
+
+`sim/told_gap.py`, a calculation and no story. It takes as given what was read in the source of engine 3.1.4 and not run: at an actor's alarm or at a request the engine looks at the actor's server once, and again only after the threshold and 5 s. A notice starts no look.
+
+An actor that nobody asks for beats every P. The notice arrives d after the death. **In d of P kills the beat falls before the notice**, and the actor moves only after the threshold, 5 s and at most d. Otherwise it moves at its next beat, at most P after the death. The start of the actor comes on top.
+
+| told after (P = 5 s) | wait for the threshold | with 7 s | with 40 s |
+|---|---|---|---|
+| 100 ms | 2.0% | 12.0 to 12.1 s | 45.0 to 45.1 s |
+| 170 ms | 3.4% | 12.0 to 12.2 s | 45.0 to 45.2 s |
+| 429 ms | 8.6% | 12.0 to 12.4 s | 45.0 to 45.4 s |
+| 1170 ms: the keeper watches the name for 1 s | 23.4% | 12.0 to 13.2 s | 45.0 to 46.2 s |
+
+- **This is per actor.** Of 100 actors on a server that is told gone after 100 ms, at least one waits in 87% of the kills, if their beats are independent.
+- **One request after the notice closes it.** One before the notice does not: it is a look like the beat's. So whoever asks has to ask again until an answer comes.
+- **Against runs on the engine in which nobody asked:** 2 of 20 kills waited (0.8 to 1.1 expected; two or more in 18 to 29% of such series), and 0 of 48 actors in one other kill (1.6 expected; none in 19%). Together 2 of 68, 2.4 to 2.7 expected. That fits and proves nothing: so few kills would also fit half or twice the share.
+
 ## What this does not show
 
 - Whether Rivet behaves like the stand-in. That needs the same scenarios on the real engine.

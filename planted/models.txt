@@ -145,6 +145,7 @@ notice AnswersBeforeItsCommit
 notice SendsBeforeSaving
 notice GoesOnAfterRefusal
 notice NoThreshold
+notice NoticeInsteadOfThreshold
 notice NoAlarm
 notice GoneForGood
 notice OldMemoryIsInTheWay

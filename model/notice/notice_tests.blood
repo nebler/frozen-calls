@@ -14,6 +14,9 @@
 ///   `replaces` a server that still has the actor of an earlier time in memory can be given it again, and begins from the row,
 ///   `fenced`   an alarm message of a server that lost the actor changes nothing.
 ///   `restarts` another process starts for one that ended.
+///   `once`     when the alarm of a lost actor comes due, the engine looks at its server once, and after that only at the threshold. A
+///              notice that arrives in between starts no second look (read in the engine's source, version 3.1.4).
+/// And from outside: `asks` somebody asks for the actor again and again, and each request makes the engine look. `tells` every end is told.
 /// Not needed, so switched off in one proof: `learns`, the old server is asked to stop its actor.
 /// Ours: `life` (each start raises a number, each commit names it), `place` (a commit names the place that it began at),
 /// `fresh` (every process has a name that was never used).
@@ -23,7 +26,7 @@ namespace notice.tests
 priv enum Bug { None, AnswersBeforeItsCommit, SendsBeforeSaving, GoesOnAfterRefusal, OldIsIdle }
 @derive(Copy)
 priv struct Way {
-    priv session: bool, priv life: bool, priv place: bool, priv threshold: bool, priv alarm: bool, priv returns: bool, priv replaces: bool, priv fenced: bool, priv learns: bool, priv restarts: bool, priv fresh: bool,
+    priv session: bool, priv life: bool, priv place: bool, priv threshold: bool, priv alarm: bool, priv returns: bool, priv replaces: bool, priv fenced: bool, priv learns: bool, priv restarts: bool, priv fresh: bool, priv once: bool, priv asks: bool, priv tells: bool,
     priv keeps: bool, priv bug: Bug, priv goal: u8, priv kills: u8, priv wrongs: u8,
 }
 @derive(Eq, Ord, Hash, Copy)
@@ -42,7 +45,8 @@ priv struct State {
     priv life: u8, priv at: u8, priv content: u8, priv value: u8,
     // The engine: the newest session, the name of the server that has the actor (0: nobody), names that were told gone (bits).
     // `loose`: the owner was told gone and has not come back yet. `alarm`: the engine will start a lost actor by itself.
-    priv session: u8, priv owner: u8, priv gone: u8, priv loose: bool, priv alarm: bool,
+    // `spent`: the alarm came due after the owner's death and before its notice, so the engine has already looked.
+    priv session: u8, priv owner: u8, priv gone: u8, priv loose: bool, priv alarm: bool, priv spent: bool,
     // Notices on their way: names.
     priv n1: u8, priv n2: u8,
     priv p0: Proc, priv p1: Proc, priv names: u8,
@@ -53,7 +57,7 @@ priv struct State {
 @derive(Eq, Ord, Hash, Copy, std.Show)
 priv enum Act {
     Start { i: u8 }, Give { i: u8 }, Load { i: u8 }, Send { i: u8 }, Save { i: u8 }, Land { i: u8 }, Hear { i: u8 }, Answer { i: u8 }, Kill { i: u8 },
-    Tell { i: u8 }, TellTwice { i: u8 }, NeverTell { i: u8 }, TellWrongly { i: u8 }, Arrive1, Arrive2, GiveUp, Return { i: u8 }, Learn { i: u8 }, OldAlarm { i: u8 }, Rest,
+    Tell { i: u8 }, TellTwice { i: u8 }, NeverTell { i: u8 }, TellWrongly { i: u8 }, Arrive1, Arrive2, Due, GiveUp, Return { i: u8 }, Learn { i: u8 }, OldAlarm { i: u8 }, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Pred { Open, Over }
@@ -95,7 +99,10 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
             let p = proc(s, i)
             if !(s.owner == 0 || s.loose) || !p.up || s.gone & bit(p.name) != 0 || p.flight != Sent.No { return .None }
             if (s.session != 0 && !(c.alarm && s.alarm)) || (p.session != 0 && !c.replaces) { return .None }
+            // Told gone, but nobody looks before the threshold.
+            if s.spent && s.owner != 0 { return .None }
             p = drop_actor(p)
+            n.spent = false
             n.loose = false
             n.session += 1
             n.owner = p.name
@@ -189,10 +196,16 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
             match notice(put(n, i, p), p.name) { .Some(x) => .Some(x), .None => .None }
         },
         .TellTwice { i } => { let p = proc(s, i); if !p.debt || s.copies == 0 { return .None }; n.copies -= 1; notice(n, p.name) },
-        .NeverTell { i } => { let p = proc(s, i); if !p.debt { return .None }; p.debt = false; .Some(put(n, i, p)) },
+        .NeverTell { i } => { let p = proc(s, i); if !p.debt || c.tells { return .None }; p.debt = false; .Some(put(n, i, p)) },
         .TellWrongly { i } => { let p = proc(s, i); if !p.up || s.wrongs == 0 { return .None }; n.wrongs -= 1; notice(n, p.name) },
         .Arrive1 => { if s.n1 == 0 { return .None }; n.n1 = 0; .Some(arrives(n, s.n1)) },
         .Arrive2 => { if s.n2 == 0 { return .None }; n.n2 = 0; .Some(arrives(n, s.n2)) },
+        // The alarm of a lost actor comes due and the engine does not know yet that its server is dead.
+        .Due => {
+            if !c.once || c.asks || !s.alarm || s.session == 0 || s.owner == 0 || s.loose || s.spent || held(s) { return .None }
+            n.spent = true
+            .Some(n)
+        },
         // The threshold, and a server that says itself that it no longer has the actor.
         .GiveUp => { if s.owner == 0 || held(s) || !c.threshold { return .None }; n.owner = 0; n.loose = false; .Some(n) },
         // Told gone and alive: it connects again. What was not given away meanwhile is still its own.
@@ -226,7 +239,7 @@ priv fn all(c: Way, s: State, mut out: Vec<Act>) {
             if next(c, s, a) is .Some(_) { out.push(a) }
         }
     }
-    for a in [Act.Arrive1, .Arrive2, .GiveUp] { if next(c, s, a) is .Some(_) { out.push(a) } }
+    for a in [Act.Arrive1, .Arrive2, .Due, .GiveUp] { if next(c, s, a) is .Some(_) { out.push(a) } }
     if out.len() == 0 { out.push(.Rest) }
 }
 priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("notice", verify.FailureKind.Custom(what.clone())) }
@@ -243,7 +256,7 @@ impl verify.Model<State, Act> for Way {
         let other = off
         other.name = 2
         out.push(State {
-            life: 0, at: 0, content: 0, value: 0, session: 0, owner: 0, gone: 0, loose: false, alarm: true, n1: 0, n2: 0, p0: off, p1: other, names: 2, kills: c.kills, wrongs: c.wrongs, copies: 1,
+            life: 0, at: 0, content: 0, value: 0, session: 0, owner: 0, gone: 0, loose: false, alarm: true, spent: false, n1: 0, n2: 0, p0: off, p1: other, names: 2, kills: c.kills, wrongs: c.wrongs, copies: 1,
             heard: 0, ended: 0, effects: 0, sent: 0, mixed: false, split: false, unsaved: false, old_sent: false, sent_after_end: false,
         })
     }
@@ -274,7 +287,7 @@ impl verify.Temporal<State, Act, Pred, Law> for Way {
     }
 }
 priv fn way(kills: u8, wrongs: u8) -> Way {
-    Way { session: true, life: true, place: true, threshold: true, alarm: true, returns: true, replaces: true, fenced: true, learns: true, restarts: true, fresh: true, keeps: true, bug: .None, goal: 0, kills, wrongs }
+    Way { session: true, life: true, place: true, threshold: true, alarm: true, returns: true, replaces: true, fenced: true, learns: true, restarts: true, fresh: true, once: true, asks: false, tells: false, keeps: true, bug: .None, goal: 0, kills, wrongs }
 }
 priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
     let sp = verify.spec<Way, State, Act>(c)
@@ -300,6 +313,9 @@ test "proof: no other server starts" { let c = way(1, 1); c.restarts = false; c.
 test "proof: the old server is idle" { let c = way(1, 1); c.restarts = false; c.learns = false; c.bug = .OldIsIdle; holds(c, "old server idle") }
 /// A name in use again: a late notice hits the living server that has it now. It is then a wrong one.
 test "proof: names used again" { let c = way(1, 0); c.fresh = false; holds(c, "names used again") }
+/// The engine looks once at the alarm. Somebody who keeps asking closes the gap: then a notice alone is enough, even without a threshold.
+priv fn told(kills: u8, wrongs: u8, asks: bool) -> Way { let c = way(kills, wrongs); c.threshold = false; c.tells = true; c.asks = asks; c }
+test "proof: every end is told and somebody asks" { holds(told(2, 0, true), "told and asked") }
 
 priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
     let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
@@ -312,6 +328,8 @@ test "planted: AnswersBeforeItsCommit" { caught(mistake(.AnswersBeforeItsCommit)
 test "planted: SendsBeforeSaving" { caught(mistake(.SendsBeforeSaving), "SendsBeforeSaving", UNSAVED) }
 test "planted: GoesOnAfterRefusal" { caught(mistake(.GoesOnAfterRefusal), "GoesOnAfterRefusal", UNSAVED) }
 test "planted: NoThreshold" { let c = way(1, 0); c.threshold = false; caught(c, "NoThreshold", STRANDED) }
+/// Every end is told and nobody asks: the alarm came due just before the notice, and only the threshold is left.
+test "planted: NoticeInsteadOfThreshold" { caught(told(1, 0, false), "NoticeInsteadOfThreshold", STRANDED) }
 test "planted: NoAlarm" { let c = way(1, 0); c.alarm = false; caught(c, "NoAlarm", STRANDED) }
 /// "Gone" sticks to the name: every server that was told gone is there and gets nothing.
 test "planted: GoneForGood" { let c = way(0, 2); c.returns = false; caught(c, "GoneForGood", STRANDED) }
