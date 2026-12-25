@@ -116,6 +116,8 @@ FAULTS = {
     "the table does not hear of a call that was planned": ("later", [(C, "    if (what == O_COMMIT && r && k) planned_now(k);", "    ;")]),
     "a planned row and its step are two transactions": ("later", [(C, "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n", "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n    if (k->plan && e == EV_DONE) { rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0); }\n")]),
     "a refused plan counts as planned": ("later", [(C, "k->at = AT_STATEMENT, k->plan = 0;", "k->at = AT_STATEMENT;")]),
+    "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
+    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
     "a call with a number cannot plan": ("later", [(R, "if (set.plans && k->kept)", "if (0)")]),
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),

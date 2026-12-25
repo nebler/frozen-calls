@@ -860,6 +860,14 @@ def m_later():
             want = ["P0"] + (["told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] if k == 9 else [no if k == 1 else "P1", no if k == 2 else "P2"])
             table = {r[0] for r in rows(s) if r[0].startswith("due:")}; numbers = {w[3:] for w in said if w[:2] in ("P1", "P2")}
             return s.wrong + ["a refusal is not heard, or not as one"] * ([w if w[0] == "t" else w[:2] for w in said] != want) + ["the program has another number than the table"] * (table != numbers)
+        if how == "just due":  # others are planned at the moment when the first becomes due. Each starts in time by the table's own timer, wherever the job has gone
+            s.actor = "careless"; s.used = (); s.loose = tuple(f"n-{i}" for i in range(4)) if plain else (); start = {}
+            a = [Ask(f"n-{i}", "remind", f"p{i}", wait_ms=ms if i == 0 else 60_000 * i, after=3, how="fine") for i in range(4)]
+            s.run([s.send(x, "+0" if i == 0 else f"+{max(0, ms + k + (i - 1) * k2)}", numbered=not plain) for i, x in enumerate(a)], SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {}))
+            first = sorted((l["wall_ns"] - START) / 1e6 for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")); s.moment_names = {"planned just as another is due"}
+            want = sorted([ms] + [max(0, ms + k + (i - 1) * k2) + 60_000 * i for i in (1, 2, 3)])
+            if len(first) != 4: return s.wrong + [f"{len(first)} of 4 planned calls started"]
+            return s.wrong + ["a planned call started before its time"] * any(f < w - 1 for f, w in zip(first, want)) + [f"a due call waited while others were planned"] * any(f > w + 200 for f, w in zip(first, want))
         bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
         def note():
             db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
@@ -900,14 +908,15 @@ def m_later():
                 if late > most: bad.append(f"a planned call started more than {most} s late")
         if not plain: bad += s.judge(asks(ms, plain) + [Ask(planned_number(a.number, 2), "work", a.input["text"] + " later", after=3, how="fine") for a in begun])
         s.moment_names = set(getattr(s, "moment_names", ())) | mine; return bad + s.wrong
-    jobs = [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
+    jobs = [("just due", ms, plain, k, gap) for plain in (0, 1) for ms in (400, 9_000, 20_000) for k in (-20, -3, -2, -1, 0, 1, 2, 3, 20) for gap in (0, 1, 5000)]
+    jobs += [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
     for plain in (0, 1):
         for ms in WAITS:
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain, SETTLE=3600); n, c = s.moments(), int(s.log["commits"])
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain); n1 = s.moments()
             jobs += [("live", ms, plain, 0)] + [("stop", ms, plain, k) for k in range(1, n1 + 1, 3 if ms in (30_000, 900_000) else 1)]
             if ms in (400, 100_000): jobs += [(h, ms, plain, k) for h in ("lost", "refused") for k in range(1, c + 1)] + [(h, ms, plain, k) for h in ("leave", "sleep") for k in range(1, n1 + 1)] + [("sleep", ms, plain, "idle")] + [("twice", ms, plain, k, j) for k in range(1, n1 + 1, 7) for j in range(1 + k % 5, 60, 5)]
-    return jobs, play, ["a plan that is refused", "stopped while a call waits", "a job for much later"]
+    return jobs, play, ["planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
 
 
 COLUMNS = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"
