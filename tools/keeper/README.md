@@ -4,7 +4,7 @@ It runs one server, starts it again whenever it ends, and tells Rivet's engine w
 
 ```sh
 RIVET_ENDPOINT=... RIVET_TOKEN=... RIVET_POOL=... python3 tools/keeper/keeper.py build/bin/waiter-server ...
-python3 tools/keeper/test.py      # twelve stories with a pretended engine, then seven mistakes planted in the keeper; about 15 s
+python3 tools/keeper/test.py      # sixteen stories with a pretended engine, then nine mistakes planted in the keeper; about 15 s
 ```
 
 It takes the server's own settings and needs Python 3 and nothing else. Set `actor_stop_resend_ms` and the two `gateway_start_poll` times on the engine as in [SETTINGS.md](../../tests/real/SETTINGS.md), or the notice saves less time.
@@ -39,13 +39,29 @@ It stays Python while it is a tool of this repository. It is on no call's path, 
 - `fork`, `exec`, `waitpid` and signals: start, pass on SIGTERM, wait longer after each quick death
 - two HTTP requests with a small JSON reader: the version, and the pool's servers page by page
 - a WebSocket client that sends one binary message, with TLS. libcurl has both only if it is built with `ws` and `wss`; the one that macOS brings (8.7.1) is not
-- the same twelve stories and seven planted mistakes of `test.py`, run against the C program
+- the same sixteen stories and nine planted mistakes of `test.py`, run against the C program
 
 If Rivet's library returned the server's name, the search for the name, its page reader and the case "two went at once" would fall away. That is worth waiting for before writing the C version.
 
 ## Limits
 
-- **A living server that loses its connection when ours dies.** If other servers have come after ours, the keeper waits 1 s after the first name has gone. If a second one goes in that time, nothing is told. So the wrong one is named only if the engine takes more than 1 s to notice that our dead server's connection is closed, for example behind a slow tunnel. Until 25 December it waited 0.03 s; with a pretended engine that was too short (2 of 2). If ours is the only new one it still tells after 0.03 s.
+- **A living server that loses its connection when ours dies.** If other servers have come after ours, the keeper waits a moment after the first name has gone. If a second one goes in that time, nothing is told. The wait is three times what its last request to the engine took, at least 0.1 s and at most 1 s: the closing of our server's connection normally takes the same way as the keeper's requests and leaves before them. If ours is the only new one, the wait is 0.03 s.
+- **A proxy or a tunnel that holds the closing back longer than it holds requests** breaks that reasoning. Then the living server can be named, and our dead one is not told: the engine's own wait applies to it. The same is true if the closing needs more than 1 s. What a wrong notice does is described above.
+- **An actor whose alarm comes due between the death and the notice, and for which nobody asks,** waits as long as without a keeper: the engine's `node_lost_threshold` and 5 s, counted from that alarm, and then the engine's own time to start the actor again (about 46 to 48 s with the engine's defaults, *computed* from the 1.1 to 2.7 s of restart seen with a shorter threshold; nobody has run it at the default). The engine looks for the actor's server once when the alarm is due, and then not again for that time (*read* in the engine's source). *Seen* by another team on the engine with a shorter threshold: such stops take as long as those without any notice (14.5 and 14.7 s after the alarm, 2 stops); with the notice before the alarm it is 1.7 to 2.6 s (3 stops).
+  - **How often:** the time until the notice divided by the time between two alarms. With an alarm every 5 s and a notice after 0.17 s that is 3.4 % of the deaths for one actor. It counts for each actor: with 100 actors and 0.1 s, 87 % of the deaths leave at least one waiting (*computed*).
+  - **What helps:** the caller that got an error asks again, with the same call number, and keeps asking until it is answered. A request that is open when the notice comes, or comes after it, makes the engine look at once. One that was given up before the notice does not.
+
+  *Seen* by the same team, with the alarm due between the death and the notice in every stop (Linux, both servers on one machine, `node_lost_threshold` 7 s). Each call ended once. Quick settings are those of [SETTINGS.md](../../tests/real/SETTINGS.md): a waiting request looks every 100 ms.
+
+  | | The actor is back, quick settings | With the engine's own polling times |
+  |---|---|---|
+  | nobody asks | 13.1 to 14.4 s after the alarm (6 stops) | 14.8 s after the alarm (1) |
+  | one request before the notice, given up after 0.5 s | 13.4 to 14.8 s after the alarm (5) | not run |
+  | one request right after the notice | 0.1 to 0.2 s after the notice (5) | 1.7 to 2.1 s after the notice (3) |
+  | the caller asks again at once and keeps waiting | 0.4 to 0.5 s after the notice (5) | 1.3 to 2.4 s after the notice (5) |
+  | the caller asks again every 2 s, with the same call number | 0.2 to 0.5 s after the notice (5) | not run |
+
+  Not run: the engine's default threshold, and this case made on purpose between two machines. Where the time beyond the threshold and the 5 s goes when nobody asks (1 to 3 s) is not known.
 - If the keeper dies alone, its server goes on without one (*seen*, 3 of 3). A new keeper does not adopt it: it starts a second server beside it, and when the old one dies the engine's own wait applies. If both die, nothing is told and the old wait applies.
 - A server that splits itself into several processes has several names, and the keeper knows one process. Run one keeper for each server.
 - A machine that loses power or its network tells nobody anything. This is for processes that die.

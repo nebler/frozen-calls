@@ -1,0 +1,34 @@
+/// Each call draws a short zigzag, changing its height with the sample.
+namespace waiter
+
+@derive(std.Json)
+pub struct Stroke { pub call: str, pub slot: u64, pub depth: u64, pub delay: i64 }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    fn draw(input: Stroke) -> u64 fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS ink (n INTEGER PRIMARY KEY, x INTEGER, y INTEGER)"]
+    }
+}
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
+    fn draw(input: Stroke) -> u64 fails { rivet.Error } {
+        let x = input.slot % 50 * 24 + 1
+        let baseline = input.slot / 50 * 22 + 11
+        let i: u64 = 0
+        while i < 4 {
+            let n = input.slot * 4 + i
+            let y = if i % 2 == 0 { baseline - input.depth } else { baseline + input.depth }
+            rivet.sql"INSERT INTO ink (n,x,y) VALUES (${n},${x},${y})".exec()?
+            if i == 1 { std.sys.Clock.sleep(std.time.millis(input.delay)) }
+            x += 7
+            i += 1
+        }
+        input.slot
+    }
+}
