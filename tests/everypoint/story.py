@@ -60,7 +60,7 @@ def commits(trace):
 
 def collect(folder, call, plain=None, name="everypoint"):
     """Returns (first line, lines, final, undisturbed). `plain`: `undisturbed` of a run without faults."""
-    db = sqlite3.connect(folder + "/db"); trace = db.execute("SELECT seq, what, key, row, due, wall FROM _trace ORDER BY seq").fetchall()
+    db = sqlite3.connect(folder + "/db"); db.text_factory = lambda b: b.decode(errors="replace"); trace = db.execute("SELECT seq, what, key, row, due, wall FROM _trace ORDER BY seq").fetchall()
     todo = commits(trace); known = []; rec = history.Recorder(name, 1); life = step = 0; heard = False; steps, effects, data = {}, {}, []
     def driver(what, **f): rec.add("driver", what, mono_ns=len(rec.lines), **f) # nobody measures time here: only the order counts
     driver("sent", call=call, attempt=1, input_hash="i", **AT); wall = 0

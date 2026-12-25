@@ -932,21 +932,27 @@ def an_event_has_one_number(a):
 @test
 def the_history_of_requests_that_leave(a):
     # history/check.py judges what the server really did (story.py), rule A22 among the others. Killed at every moment and once more.
-    wrong = []; checked = 0; reached = collections.Counter()
+    wrong = []; checked = 0; reached = collections.Counter(); parts = []
+    def part(i, call, action, env, plain, again):
+        os.makedirs(f"{a.folder}/part{i}"); b = Actor(f"{a.folder}/part{i}"); bad = []; n = 0; seen = collections.Counter()
+        for kill in range(1, 300):
+            b.clean(); code = first = b.run(action, KILL=kill, SEED=1, **env); wall = 0
+            begun = b.rows("SELECT 1 FROM sqlite_master WHERE name = '_trace'") and b.rows("SELECT 1 FROM _trace")
+            if code and begun and again: wall += 1000; code = b.run(KILL=again + kill % 7, SEED=2, WALL_S=wall, **env)
+            if code: b.run(SEED=3, WALL_S=wall + 1000, **env)
+            if not first: break
+            if not b.rows("SELECT 1 FROM _trace"): continue # it was never saved: nothing of it happened
+            why, v, _ = story.judge(b.folder, call, plain); n += v.checked["A22"]; seen.update(set(v.moments))
+            if why: bad.append(f"{action}, {env}, killed at {kill}, then {again}: {why[:3]}")
+        return bad, n, seen
     for call, action, sets in (("tells", "tells:1", dict(FROZEN_EFFECTS=1)), ("tells", "tells:1", dict(FROZEN_EFFECTS=1, FROZEN_FRAMES=1)), ("soon", "soon:9000000", dict(FROZEN_PLANS=1)), ("plan", "plan:9000000", dict(FROZEN_PLANS=1, FROZEN_EFFECTS=1))):
-        env = dict(image="probe", STORY=1, **sets); a.clean(); code = a.run(action, SEED=1, **env); bad, _, (_, _, _, plain) = story.judge(a.folder, call)
-        if code or bad: wrong.append(f"{action} undisturbed: exit {code}, {bad}"); continue
-        for again in (0, 5, 19):
-            for kill in range(1, 300):
-                a.clean(); code = first = a.run(action, KILL=kill, SEED=1, **env); wall = 0
-                begun = a.rows("SELECT 1 FROM sqlite_master WHERE name = '_trace'") and a.rows("SELECT 1 FROM _trace")
-                if code and begun and again: wall += 1000; code = a.run(KILL=again + kill % 7, SEED=2, WALL_S=wall, **env)
-                if code: a.run(SEED=3, WALL_S=wall + 1000, **env)
-                if not first: break
-                if not a.rows("SELECT 1 FROM _trace"): continue # it was never saved: nothing of it happened
-                bad, v, _ = story.judge(a.folder, call, plain); checked += v.checked["A22"]; reached.update(set(v.moments))
-                if bad: wrong.append(f"{action}, {sets}, killed at {kill}, then {again}: {bad[:3]}")
+        env = dict(image="probe", STORY=1, **sets); a.clean(); code = a.run(action, SEED=1, **env); why, _, (_, _, _, plain) = story.judge(a.folder, call)
+        if code or why: wrong.append(f"{action} undisturbed: exit {code}, {why}")
+        else: parts += [(call, action, env, plain, again) for again in (0, 5, 19)]
+    with ThreadPoolExecutor(4) as pool:
+        for bad, n, seen in pool.map(lambda x: part(x[0], *x[1]), enumerate(parts)): wrong += bad; checked += n; reached += seen
     if checked < 1000 or not reached["a broadcast sent by two lives"]: wrong.append(f"{checked} requests checked, reached {dict(reached)}")
+    print("     ", checked, "requests checked,", reached["a broadcast sent by two lives"], "stories with one sent by two lives")
     return wrong
 
 
