@@ -16,13 +16,15 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | File | What it is |
 |---|---|
 | `shim.c`, `shim.h` | sit between the server (`runner/server.files`), which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
+| `post.c` | carries requests between actors over the engine's gateway, for the server's watcher (`FROZEN_WATCHER=1`, `calls/post.h`). For the lab only: no TLS, 127.0.0.1, one thread per request. Linked only if the server has `calls/post.h`; the scenarios `numbered-*` with a watcher, `proof-*` and `route` need such a server |
+| `variants.sh` | three builds of the waiter that name themselves in their answers, for `deploy*` |
 | `peek.c` | reads the outcome of a call from the server's memory, for the journal |
 | `clock.c` | gives the server and Rivet's library in it a wrong time of day (`LAB_CLOCK`); the history keeps the right one |
 | `lab.py` | engine, servers, callers, faults and the history file |
 | `export.py` | turns the lab's raw notes into the shared history format |
 | `judge.py` | gives that history to `history/check.py`; adds the few checks that format cannot carry, and 16 planted mistakes |
 | `wake-up.md` | the design by which a saved call continues without a visit |
-| `patches/` | small additions to Rivet's library and C header for commit `cfa0e60`, sent to nobody: `rivet-alarm-stored` (wait until the engine has an actor's alarm), `rivet-engine-time` (the engine's time), `rivet-run-wake`. Each applies by itself; the first two also together; the first and the last add a function at the same place and need a merge by hand. Test: `cargo test -p rivet-envoy-client --lib events::`, then the scenarios `safe-stored*`, `stored-order*`, `told-time*` with a server built from the patched library (`RIVETKIT_FFI`) |
+| `patches/` | `watcher-proof` is for `calls/watching.c`, the rest are small additions to Rivet's library and C header for commit `cfa0e60`, sent to nobody: `rivet-alarm-stored` (wait until the engine has an actor's alarm), `rivet-engine-time` (the engine's time), `rivet-run-wake`. Each applies by itself; the first two also together; the first and the last add a function at the same place and need a merge by hand. Test: `cargo test -p rivet-envoy-client --lib events::`, then the scenarios `safe-stored*`, `stored-order*`, `told-time*` with a server built from the patched library (`RIVETKIT_FFI`) |
 | `../tests/real/SETTINGS.md` | the engine settings that matter for tests |
 | `show.py` | prints a history |
 | `../tests/real/run.py` | the scenarios, a few lines each |
@@ -33,7 +35,7 @@ A scenario is an async function that gets a `Lab`: start servers with `Server(l,
 
 ## Limits
 
-- The runner has no call numbers yet, and keeps the outcomes only of calls that failed. The driver puts a number in the text of each order. A6, A8, A10, A13 and A14 have nothing to check, and every run breaks A2 (no kept outcome of a call that succeeded). `judge.py` counts that as a known gap and shows how often.
+- Calls with a number (`l.numbered`, scenarios `numbered-*`, `proof-*`, `route`) are not in the journal; `judge_numbered` in `lab.py` judges them from the server's own table. For all other scenarios: calls have no number, and the runner keeps the outcomes only of calls that failed. The driver puts a number in the text of each order. A6, A8, A10, A13 and A14 have nothing to check, and every run breaks A2 (no kept outcome of a call that succeeded). `judge.py` counts that as a known gap and shows how often.
 - What the shared format cannot carry, and `judge.py` checks from the raw notes: an old owner that can still **read** (it writes no line), a repeating job left behind, how often an actor was woken for nothing, and times.
 - The journal makes every saved step one row longer, and the server slower. Do not measure speed here.
 - One Mac: all clocks are the same clock, except in the `clock-*` scenarios.
