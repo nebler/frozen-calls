@@ -64,7 +64,7 @@ def parts(full):
     day = datetime.date.today().toordinal()
     seeds = {s: "250" if full else "8" if s == "releases" else "15" if s == "leaving" else "25" for s in run.SCENARIOS}
     out = [
-        Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
+        Part("gate-itself", 60, gate_proof(no_limit()), PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
         Part("watcher", 60, r"^[1-9]\d* stories of the watcher: all as the table says", PY, sim + "/test_watcher.py", "20000" if full else "3000"),
         Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", *(["2"] if full else ["1", "", "releases"])),
@@ -111,6 +111,11 @@ def no_limit():
     """macOS refuses this limit. The parts run there without it."""
     if subprocess.run(["sh", "-c", LIMIT], stderr=subprocess.DEVNULL).returncode:
         return "this system does not let a process limit its memory (`ulimit -v`)"
+
+
+def gate_proof(reason):
+    """Where memory has no limit, the test of the limit must be skipped for exactly this reason. No other test may be skipped anywhere."""
+    return r"(?s)\.\.\. skipped '%s'$.*^OK \(skipped=1\)$" % re.escape(reason) if reason else r"^OK$"
 
 
 def run_part(p, logs=LOGS):
