@@ -289,7 +289,7 @@ void wall_ready(void), wall_ask(void);
 // was started to go on from a frame, and wants the answer to its request. hvc 6: it cannot go on from that frame, because
 // that is another program's (mail.len 1) or damaged (0).
 static const void *record;
-static u record_n, record_op, bound, again;
+static u record_n, record_op, again;
 // The record goes out with the next request and not before: a request that is answered in here takes its record along.
 void wall_frame(const void *p, size_t n) {
     record = p, record_n = n, record_op = 0;
@@ -333,10 +333,6 @@ static void offer(const char *ask, u size) {
     mail.len = n + 8;
     __asm__ volatile("hvc #4" ::: "memory");
 }
-u wall_late_answer(void) {
-    __asm__ volatile("hvc #5" ::: "memory");
-    return mail.len;
-}
 static void refuse(u why) {
     mail.len = why;
     for (;;)
@@ -350,15 +346,16 @@ void wall_refuse_other(void) {
 }
 // The program has accepted its frame and makes the frame's request once more, to get to the place that reads the answer.
 // The request is not sent again: it gets the answer that was saved with it. It has to be the next one, and the same.
+// There is no other way to the answer: the server ends a call that asks for something else first, or for nothing.
 void wall_again(void) {
     again = 1;
 }
 u wall_door(const char *ask, size_t n) {
     if (again) {
-        if (meaning(ask, n) != bound)
-            wall_refuse();
         again = 0;
-        return wall_late_answer();
+        mail.len = meaning(ask, n); // the server compares it with the frame, and gives nothing for another request
+        __asm__ volatile("hvc #5" ::: "memory");
+        return mail.len;
     }
     if (n > BOX) { // answered in here: the outside never sees it
         record = 0, record_n = 0;
@@ -401,7 +398,7 @@ void kmain(void) {
     if (kind == 6) {
         if (n < 16)
             wall_refuse();
-        memcpy(&bound, in + (n -= 8), 8);
+        n -= 8; // the number of the request: not the program's business
     }
     u r = cell_call(in, n, (char *)mail.box, BOX);
     mail.trap = blood_cdylib_last_trap();

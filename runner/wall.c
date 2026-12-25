@@ -343,6 +343,9 @@ static int run_on(struct comp *c, struct mail *m) {
                 c->nframe = m->len;
                 c->frame = copy(m->box, m->len);
             }
+        } else if (c->late && (e == 5 && m->len != c->bound || e == 2 || e == 3 && !m->trap)) {
+            m->len = 0; // it names another request than its frame's, or goes on without the answer: the frame is not used rightly
+            return 6;
         } else if (e == 5 && c->late) {
             memcpy(m->box, c->late, c->nlate);
             m->len = c->nlate;
@@ -379,6 +382,9 @@ void wall_step(struct comp *c, const char *in, size_t n) {
             memcpy(m->box, &go_on, 8);
             memcpy(m->box + 8, c->frame, c->nframe);
             m->len = 8 + c->nframe;
+            c->bound = 0;
+            if (c->nframe >= 8)
+                memcpy(&c->bound, c->frame + c->nframe - 8, 8);
             forget_frame(c);
             c->late = copy(in, n);
             c->nlate = n;
