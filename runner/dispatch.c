@@ -23,6 +23,7 @@ static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     k->reply = 0;
 }
 static void submit(struct call *k, enum place p);
+static void wait_until(struct call *k, u when, int again);
 static int can_wake(struct actor *a);
 static void ask_wake_up(struct call *k);
 // The call has its outcome, in `pend`. Whoever waits hears it once it is recorded.
@@ -35,6 +36,18 @@ static void tell_outcome(struct call *k) {
         rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0);
     count.done++;
     drop(k);
+}
+// Its end was committed together with its last write. The caller hears it when the waits after that are over.
+static void ended(struct call *k) {
+    struct buf b = k->pend;
+    k->pend = k->end;
+    k->end = b;
+    k->saved = 0;
+    wall_drop(&k->c);
+    if (k->end_wait)
+        wait_until(k, wallclock() + k->end_wait, 0);
+    else
+        tell_outcome(k);
 }
 static void conclude(struct call *k) {
     wall_drop(&k->c);
@@ -215,10 +228,10 @@ static enum served serve(struct call *k) {
             return WAITING;
         }
         k->due = wallclock() + ns;
-        if (k->kept && ns > 100000000) {
+        if (k->kept && ns > SHORT_WAIT) {
             frozen(k, 1);
             calls_wait(k);
-        } else if (k->id && ns > 100000000)
+        } else if (k->id && ns > SHORT_WAIT)
             submit(k, AT_SAVE_WAIT);
         else
             wait_until(k, k->due, 0);
@@ -544,11 +557,14 @@ static void ask_wake_up(struct call *k) {
 }
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
-    struct next x = next_step(k->at, e, k->failures, k->saved);
+    if (k->at == AT_SAVE && e != EV_DONE) // not in a commit that may have happened
+        k->ends = 0;
+    struct next x = next_step(k->at, e, k->failures, k->ends ? ENDS : k->saved);
     struct actor *a = k->a;
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK)) // the second: it is planned, or planned again
+    // After a commit in doubt it is planned, or will be again. With the end in that commit there is no row to read.
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) || k->at == AT_READ_BACK && x.act == DO_END)
         planned_now(k);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
@@ -621,7 +637,10 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         drop(k);
         return;
     case DO_END:
-        tell_outcome(k);
+        if (k->ends)
+            ended(k);
+        else
+            tell_outcome(k);
         return;
     case TELL_NOTHING_SAVED:
         tell_error(k, S("wall"), S("not_saved"), S("the call could not be saved: nothing of it was written"));
@@ -892,6 +911,10 @@ static void run_due(struct call *k) {
     if (k->again) {
         if (!too_late(k))
             submit(k, k->at);
+        return;
+    }
+    if (k->ends) {
+        tell_outcome(k);
         return;
     }
     ans.n = 0;

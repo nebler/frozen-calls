@@ -431,6 +431,14 @@ u cell_call(const char *in, u n, char *out, u cap) {
                 line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
         }
         v = 8;
+    } else if (is(act, alen, "lastplan")) { // the last thing it writes is a call planned for v ms from now
+        note("P0", 0);
+        o = ask, at = 0;
+        num(10), str("later"), num(2), o[at++] = 0x81, o[at++] = 0, num(1), num(v);
+        door();
+        if (gotnum(0))
+            note_error();
+        v = 8;
     } else if (is(act, alen, "badtell")) { // these arguments are no array
         note("before", 0);
         o = ask, at = 0;
@@ -439,6 +447,23 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (gotnum(0))
             note_error();
         v = 8;
+    } else if (is(act, alen, "rounds")) { // three times a write and a wait of v ms
+        for (int i = 0; i < 3; i++)
+            note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(v * 1000000);
+        v = 8;
+    } else if (is(act, alen, "timed")) { // the same, and the length of its answer says whether v ms went by at the end
+        note("round 1", 0), note("round 2", 0);
+        u t = ask_clock(23);
+        note("round 3", 0), wait_(v * 1000000);
+        v = ask_clock(23) - t >= v * 1000000 ? 16 : 24;
+    } else if (is(act, alen, "event")) { // the last thing it does is an event
+        note("round 1", 0), note("round 2", 0), note("round 3", 0), tell(1, 0);
+        v = 8;
+    } else if (is(act, alen, "refuses")) { // it ends with an error after its last write
+        note("round 1", 0), note("round 2", 0), note("round 3", 0);
+        o = out, at = 0;
+        num(1), str("shop"), str("sold_out"), str("nothing left");
+        return at;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

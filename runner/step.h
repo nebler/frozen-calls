@@ -37,7 +37,7 @@ enum act {
     DO_SLEEP,           // wait for the call's time
     DO_CONTINUE,        // go on from the row that was read
     DO_START,           // the actor is ready; continue its saved calls
-    DO_END,             // tell the caller the outcome, which is recorded now
+    DO_END,             // the end is committed: tell the caller the outcome
     TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
     TELL_LOST,          // something was saved, and is gone or damaged
     DO_FORGET,          // the wake-up is gone, or may be, or has another period
@@ -50,5 +50,6 @@ struct next {
     int pause_ms;
 };
 enum { MAX_FAILURES = 7 }; // about 3 seconds
-// `saved`: something about this call has been committed before.
+// `saved`: whether something about this call has been committed before.
+enum { ENDS = 2 }; // it has, and the commit in doubt deletes that, because the call ends with it
 struct next next_step(enum place, enum event, int failures, int saved);
