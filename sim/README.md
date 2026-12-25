@@ -130,6 +130,33 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - Giving up on a silent machine after 13 s instead of 46 s shows no clear gain in the ranges, except at 3.3 minutes of life: the median call is 50 s later instead of 67 s. At 1.7 minutes and less, where nothing keeps up, it is worse: more is redone.
 - **Rules:** none was broken in any of the 180 runs. A1, "every accepted call ends", is not judged here, because the clock stops while calls are still open.
 
+### Frames that any machine can continue, and some memory images
+
+**In one sentence:** if nine of ten calls are frames and the rest memory images, and each kind gets its own machines, the same work needs about as many machines as with memory images only, but just 2 or 3 of them need a hypervisor instead of 17 to 26.
+
+`sim/frames_economics.py`, Python 3.14.4, three seeds, 1,200 simulated seconds each, 1,338 runs; no rule was broken (A1 is not judged). The work keeps 12 machines busy; calls as above. A machine that is taken is replaced by one of its kind, which joins 30 s later. The table gives the **smallest fleet that was enough**: in every seed the queue did not grow, and the median call of each kind ended at most 30 s later than on a machine of its own. Sizes were tried upwards, from one machine less than the row above needed. "2 + 16" means 2 machines with a hypervisor and 16 without. "Redone" is the median, in brackets the smallest and the largest.
+
+- *One pool:* a frame goes to any machine, also to one with a hypervisor. Tried with 2, 3, 4, 5, 6, 8, 10 and 12 of these (the first five in an earlier run of the same program, in which 23 or more machines were always needed).
+- *Two pools:* a frame goes to a machine without a hypervisor as long as there is one. Tried with 2 to 6.
+
+| a machine lives | notice | all memory images | redone | one pool | redone | two pools | redone | two pools, those with a hypervisor are never taken | redone |
+|---|---|---|---|---|---|---|---|---|---|
+| for ever | none | 17 | 0.0% | 10 + 8 | 0.0% | 2 + 16 | 0.0% | 2 + 16 | 0.0% |
+| 1 h | 30 s | 17 | 0.0 (0.0 to 0.1)% | 12 + 7 | 0.2 (0.0 to 0.6)% | 2 + 17 | 0.5 (0.2 to 0.8)% | 2 + 16 | 0.0% |
+| 1 h | none | 18 | 0.5 (0.2 to 0.9)% | 12 + 6 | 0.3 (0.2 to 0.3)% | 2 + 16 | 0.3 (0.3 to 0.6)% | 2 + 16 | 0.1 (0.1 to 0.4)% |
+| 20 min | 30 s | 17 | 0.0 (0.0 to 0.4)% | 12 + 6 | 0.6 (0.4 to 0.7)% | 3 + 16 | 0.2 (0.1 to 0.2)% | 2 + 16 | 0.5 (0.1 to 0.5)% |
+| 20 min | none | 18 | 1.3 (1.1 to 1.9)% | 10 + 10 | 1.3 (1.2 to 1.6)% | 2 + 17 | 1.5 (1.4 to 1.8)% | 2 + 17 | 1.6 (1.1 to 1.9)% |
+| 6.67 min | 30 s | 19 | 1.5 (1.3 to 2.1)% | 10 + 10 | 1.2 (0.5 to 1.8)% | 2 + 17 | 2.0 (1.2 to 2.0)% | 2 + 18 | 0.8 (0.8 to 0.8)% |
+| 6.67 min | none | 21 | 4.0 (3.6 to 4.9)% | 12 + 13 | 3.2 (2.3 to 3.7)% | 3 + 19 | 3.7 (3.3 to 4.0)% | 3 + 19 | 2.8 (2.6 to 3.6)% |
+| 3.33 min | 30 s | 20 | 4.1 (1.3 to 4.2)% | 12 + 10 | 2.8 (1.9 to 3.8)% | 2 + 20 | 2.0 (1.4 to 2.7)% | 2 + 19 | 2.3 (1.9 to 2.5)% |
+| 3.33 min | none | 26 | 6.1 (5.5 to 8.6)% | 12 + 22 | 6.4 (5.1 to 7.2)% | 3 + 26 | 6.3 (5.4 to 7.3)% | 3 + 26 | 7.2 (6.3 to 7.7)% |
+
+- **Separate the two kinds.** In one pool, frames fill the machines with a hypervisor, and the memory images, which can go nowhere else, wait. That needs 10 to 12 of these machines (12 was the most that was tried), or many more machines in all.
+- **When machines are taken without notice, more are needed:** at 6.67 minutes of life 21 or 22 instead of 17 or 18, at 3.33 minutes 26 to 29 (in one pool 25 and 34). With 30 s of notice 17 to 22 are enough in every row.
+- **Redone work hardly depends on the kind of call here:** without notice 1 to 2% at 20 minutes, 3 to 4% at 6.67 minutes, 6 to 7% at 3.33 minutes. It cannot, because both kinds save equally often and read and write equally fast in this simulation. What a smaller save gains beyond that is not in this table.
+- **Keeping the few machines with a hypervisor** saves at most one machine and shows no clear gain in redone work.
+- Three seeds and whole machines: a difference of one or two machines, or of one percent, means nothing. Shares of redone work in one row belong to fleets of different sizes.
+
 ## Many calls, many actors (A15 to A17)
 
 `sim/scale.py`, simulator 4. A server here has one processor, slices of 10 ms, at most 64 saved calls in memory and at most 64 actors starting.

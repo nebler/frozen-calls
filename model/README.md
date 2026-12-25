@@ -265,7 +265,7 @@ What must hold so that a newer server can continue a numbered call on the image 
 
 Nobody hears which image a call runs on, or that a deploy happened.
 
-*Read in `calls/calls.c`, not run:* four places follow from this. `known` calls a row runnable only if `build` is this server's own (rule 1). `computer` begins a call of step 0 without setting the image (rule 2). It also leaves out the image of the place it has read, and `place_write` gives none to the row, so a save on an old image would be written under this server's name (rule 3). `update` does not write `build`, which is right until there are takeovers.
+*Read in `calls/calls.c` of the branch for numbered deploys (20e19d6), not run:* it follows rules 1 to 3. `known` asks whether the image the row names can be had and compares it with the one in the place; `computer` sets the image of the row also at step 0; `place_write` names the image that ran. `update` does not write `build`, which is right until there are takeovers.
 
 ## Replaying recorded histories (C12)
 
