@@ -8,6 +8,14 @@ u plan_period(u due, u now, u longest) {
     u ms = due > now ? (due - now + 999999) / 1000000 : 0;
     return ms > longest ? longest : ms < 5000 ? 5000 : ms; // 5 s is the least that Rivet takes
 }
+// Another period counts from the moment it is set. So the job may not simply get its usual one back: that would push it
+// past a call that is due sooner.
+u plan_beat(const struct actor *a) {
+    u now = wallclock();
+    if (!a->earliest || a->up && a->earliest <= now) // the second: it has started here, and the next one is asked for
+        return set.wake_ms;
+    return plan_period(a->earliest, now, set.wake_ms);
+}
 #ifndef PLANNED // calls/ has no table for them yet
 const int plans_known = 0;
 enum event plan_send(struct call *k) {
@@ -67,17 +75,24 @@ int plan_saved(struct call *k) {
     if (!k->plan)
         return 0;
     planned_saved(k->a, k->plan);
+    k->a->planned++;
+    if (!k->a->earliest || k->plan < k->a->earliest)
+        k->a->earliest = k->plan;
     k->plan = 0;
     return 1;
 }
 enum event plan_earliest(struct call *k) {
+    k->planned = k->a->planned;
     return planned_page(k->a, 0, (rk_str){"", 0}, 1, (u)k) ? EV_DONE : EV_BROKEN;
 }
 enum event plan_earliest_is(struct call *k, const rk_completion *c) {
     const rk_sql_result *q = ((const rk_op_result *)c->payload)->sql;
+    if (k->planned != k->a->planned) // a call was planned since: this answer may not know it
+        return EV_BROKEN;
+    k->a->earliest = q->row_count ? q->cells[1].integer : 0;
     if (!q->row_count)
         return EV_NO_ROW;
-    k->due = q->cells[1].integer;
+    k->due = k->a->earliest;
     return EV_DONE;
 }
 #endif

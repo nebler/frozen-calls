@@ -693,7 +693,7 @@ static int fire(rk_completion *c) { // a job is due: its action
     snprintf(q, sizeof q, "UPDATE _sim_jobs SET next = next + every * ((%llu - next) / every + 1) WHERE %s AND next <= %llu", sim_clock(0) / 1000000, fires(), sim_clock(0) / 1000000);
     must(!sqlite3_exec(db, q, 0, 0, 0), "jobs");
     static uint8_t none[] = {0x80};
-    c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {action, strlen(action)}, .args = {none, 1}}, c->payload = &ev_act;
+    c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {action, strlen(action)}, .args = {none, 1}, .has_scheduled_fire = true}, c->payload = &ev_act;
     fresh_job = said = 1, fprintf(lg, "tick\n"), fflush(lg);
     return 1;
 }

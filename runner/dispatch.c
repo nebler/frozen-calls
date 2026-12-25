@@ -397,38 +397,47 @@ static void read_again(struct actor *a) {
     a->last = 0;
     submit(newcall(a, 0), AT_LOAD);
 }
+static void beat_over(struct call *k) {
+    k->a->beats--;
+    k->beat = 0;
+    if (k->reply) // a start
+        submit(k, AT_WAKE_UP);
+    else
+        drop(k);
+}
 // While a call is open the job keeps its usual period, and an actor that dies or sleeps now would be started for a call
 // that waits only at the next beat. So the next beat moves to the earliest of them, if that is sooner. Nothing depends
 // on it: if it fails, the job is as it was.
-static void beat(struct actor *a) {
-    if (!plans_known || a->ended || a->stopping || a->leaving)
+// With `start` it is the first thing a start asks, and the start goes on after it: setting the job without knowing them
+// could push it past one that is due.
+static void beat(struct actor *a, u start) {
+    if (!start && (!plans_known || a->ended || a->stopping || a->leaving))
         return;
-    struct call *k = newcall(a, 0);
+    struct call *k = newcall(a, start);
+    if (!plans_known) {
+        submit(k, AT_WAKE_UP);
+        return;
+    }
     k->beat = 1;
     a->beats++;
     k->at = AT_EARLIEST;
     if (store_send(k, AT_EARLIEST) == EV_DONE)
         k->sent = 1;
-    else {
-        a->beats--;
-        drop(k);
-    }
+    else
+        beat_over(k);
 }
 static void beat_at(struct call *k, const rk_completion *c) {
     struct actor *a = k->a;
-    a->beats--;
     if (!c->status && plan_earliest_is(k, c) == EV_DONE) {
         a->plans = 1;
         u ms = plan_period(k->due, wallclock(), set.wake_ms);
-        if (ms < set.wake_ms && a->wake_up == THERE && !a->stopping && !a->ended)
+        if (!k->reply && ms < set.wake_ms && a->wake_up == THERE && !a->stopping && !a->ended)
             rk_cron_every(rt, a->h, S(WAKE_UP), (int64_t)ms, S(WAKE_UP), (rk_bytes){0}, true, 0, 0, 0);
     }
-    drop(k);
+    beat_over(k);
 }
 // The computers that were frozen when this actor last ran, continued where they were.
 void started(struct actor *a) {
-    if (!a->up)
-        beat(a);
     a->up = 1;
     for (struct call *k = a->all, *n; k; k = n) {
         n = k->sister;
@@ -465,8 +474,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
-    if (e == EV_DONE && k->at == AT_COMMIT && plan_saved(k))
-        beat(a);
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) &&
+        plan_saved(k)) // the second: it is planned, or planned again
+        beat(a, 0);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
         if (!over)
@@ -477,6 +487,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     k->failures = x.failures;
     if (e == EV_DONE && (k->at == AT_WAKE_UP || k->at == AT_WAKE_UP_AGAIN))
         a->wake_up = THERE, a->alarm_stored = 0;
+    if (e == EV_DONE && k->at == AT_WAKE_UP_AGAIN && a->plans) // the one known may have started since
+        beat(a, 0);
     if (e == EV_DONE && k->at == AT_ALARM_STORED)
         a->alarm_stored = 1;
     if (e == EV_DONE && k->at == AT_WAKE_UP_AGAIN && !can_wake(a)) { // this call waits a little longer
@@ -641,7 +653,7 @@ static void woken(struct actor *a, const rk_completion *c) {
     else
         no_wake_up(a, 0, 1);
     if (a->plans && a->wake_up == THERE)
-        beat(a);
+        beat(a, 0);
 }
 void need_job(struct actor *a) {
     if (a->ended || a->stopping || can_wake(a)) {
@@ -690,7 +702,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             watching_action(c, a, v);
             return;
         }
-        if (v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
+        // Only the job itself: from outside the name is an action like any other, which the program does not have.
+        if (v->has_scheduled_fire && v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
             woken(a, c);
             return;
         }
@@ -731,7 +744,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"), (rk_str){0},
                            0);
         } else if (durable) // ready when its saved calls are known
-            submit(newcall(a, c->reply), AT_WAKE_UP);
+            beat(a, c->reply);
         else
             calls_opening(a, c->reply);
         return;

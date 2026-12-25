@@ -112,14 +112,17 @@ enum event store_send(struct call *k, enum place p) {
         s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
     else if (p == AT_SAVE || p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
         s = save(k, p == AT_SAVE ? 1 : p == AT_SAVE_SEND ? 2 : 0);
-    else if (p == AT_COMMIT)
+    else if (p == AT_COMMIT) {
+        if (k->plan)
+            k->a->planned++;
         s = rk_sql_tx_commit(rt, k->tx, (u)k, 0);
-    else if (p == AT_READ_BACK)
+    } else if (p == AT_READ_BACK)
         s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
     else if (p == AT_RECORD)
         s = record(k);
     else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN)
-        s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)set.wake_ms, S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k, 0);
+        s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)plan_beat(k->a), S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k,
+                          0);
     else if (p == AT_ALARM_STORED)
         s = rk_actor_ctx_wait_alarm_stored(rt, k->a->h, (u)k, 0);
     else if (p == AT_EARLIEST)

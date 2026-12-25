@@ -23,19 +23,21 @@ struct actor {
     int busy;    // this actor is being worked on: it may not go away yet
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
-    int plans;                 // a call that waits for its time has been seen here
-    int beats;                 // how many of `calls` are none, but only ask when the job has to fire next
-    int alarm_stored;          // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
-    int up;                    // it has started: its saved calls are known
-    int waiting, room;         // how many saved calls are in `left`, and how many fit
-    struct left *left;         // those that could not be continued here
-    int nwas, at;              // while they are read once more: how many there were, and the next one
-    struct left *was;          // and which
-    long bytes;                // of its frozen calls
-    u last;                    // the last saved call that was read while it starts
-    struct watching *watching; // only in the watcher of the pool (calls/)
-    struct table *table;       // its calls with a number of their caller (calls/)
-    struct call *all;          // its calls, linked by `sister`
+    int plans;         // a call that waits for its time has been seen here
+    int beats;         // how many of `calls` are none, but only ask when the job has to fire next
+    u earliest;        // when the first call that waits for its time is due, as far as this server knows. 0: none
+    u planned;         // counts what this server writes about them: an answer from before is not used
+    int alarm_stored;  // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
+    int up;            // it has started: its saved calls are known
+    int waiting, room; // how many saved calls are in `left`, and how many fit
+    struct left *left; // those that could not be continued here
+    int nwas, at;      // while they are read once more: how many there were, and the next one
+    struct left *was;  // and which
+    long bytes;        // of its frozen calls
+    u last;            // the last saved call that was read while it starts
+    struct watching *watching;             // only in the watcher of the pool (calls/)
+    struct table *table;                   // its calls with a number of their caller (calls/)
+    struct call *all;                      // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`
     struct actor *after;                   // the actor whose turn is after this one
     struct actor *next;
@@ -60,6 +62,7 @@ struct call {
     struct kept *kept; // a call of the table of calls (calls/)
     int planning;      // it waits for the repeating job, and then plans a call
     int beat;          // no call: it only moves the repeating job to the earliest call that waits for its time
+    u planned;         // the actor's `planned` when the earliest call was asked for
     int job;           // no call: it only sees to the repeating job, for the table of calls
     size_t mig, slot;  // slot: its place in the heap, counted from 1
     long counted;      // bytes in frozen_bytes
