@@ -1,4 +1,4 @@
-// The server's own reader (runner/row.c) for tests/rows/test4.py. row4 IMAGE: prints how many words of data memory and which
+// The server's own reader (runner/row.c) for tests/rows/test5.py. row5 IMAGE: prints how many words of data memory and which
 // build, then for each record on stdin a verdict. A record: length (4 bytes), namespace and actor (32), id, due, the row.
 #include <stdio.h>
 #include <stdlib.h>

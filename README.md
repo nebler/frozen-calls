@@ -51,7 +51,7 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 Still open:
 
 - **Not safe for code you don't trust.** The isolation has had no security review. An actor can write to its own database, so also to its saved calls. A forged one is checked and cannot name memory outside the call's computer, but nobody has attacked this yet.
-- **A repeated request runs again.** Calls have no number that a caller could send twice. A caller that repeats an order after a crash gets a second order in 84 of 111 cases (`run.py retry`).
+- **A repeated request runs again unless the caller gives the call a number.** With a number chosen by the caller (`calls/`, `tests/calls/`), the same number sent again gets the first answer, and the answer can be fetched after a restart; on Rivet's engine, callers whose server was killed each got their one outcome in 42 of 42 scenarios (`tools/pool/`). A call without a number still runs again: 84 of 111 cases in `run.py retry`. Requests to other actors and to outside services are not covered yet.
 - **A saved call waits for its own build.** With another build of the program the call stays saved and its actor is woken again and again, but there is no list of such calls and no way to end one.
 - **Continuing can take a while.** After a server dies, Rivet first has to give up on it (46 s by default in our runs), and then an actor that nobody visits is woken within `FROZEN_WAKE_MS`, 15 s unless set.
 - **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.
@@ -80,7 +80,7 @@ Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named 
 
 - Saved calls as files: 2,000 each way, all continued with the right result (`tools/move/`).
 - The server's database, stopped at every moment: 166 saved calls each way, none wrong (`tools/server/`).
-- Through Rivet's engine, with one server on each machine: in one run all 50 calls that were open when their server was stopped or paused continued on the other machine (`tools/pool/`). One run, on busy machines, with a short setting for how fast Rivet gives up on a lost server.
+- Through Rivet's engine, with one server on each machine (`tools/pool/`): four scenarios (a server stopped while calls wait, stopped right after a commit, there and back, paused and resumed), each in both directions. With Rivet set to give up on a lost server after 7 s: 20 rounds, 279 of 280 runs passed and one did not count. With Rivet's default of 40 s: 10 rounds so far, 139 of 140 passed and one did not count. No call was lost or stranded. Busy machines; the times are not benchmarks.
 
 ## Run it
 
