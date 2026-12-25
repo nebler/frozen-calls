@@ -1045,7 +1045,9 @@ def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=Non
             hands = [w[:2] for _, w in t["log"]]
             if (hands.count("H0"), hands.count("H3")) != (2 * len(steps),) * 2: bad.append(f"A3 {k}: {hands.count('H0')} calls with frames began and {hands.count('H3')} went on, of {2 * len(steps)}")
             names = {x[2]: x[3] for x in j if x[1] == "accepted"}
-            opened = {(x[3] or names.get(x[2])): x[6][0] for x in j if x[1] == "accepted" or x[1] == "effect" and str(x[3]).startswith("due:")}
+            opened = {}    # where did each call come in? A planned one with the commit that plans it
+            for x in j:
+                if x[1] in ("accepted", "row accepted") or x[1] == "effect" and str(x[3]).startswith("due:"): opened.setdefault(x[3] or names.get(x[2]), x[6][0])
             where = {c: at for c, at in ended if c}
             for c, at in opened.items():
                 if c[:2] in ("s-", "v-") and where.get(c) != at: bad.append(f"A1 the short call {c} began on {at} and ended on {where.get(c)}")
@@ -2419,7 +2421,7 @@ SEALS = {f"seal-{n}-{how}": (FAST, stages(x, how, held=held), want) for how in (
 _F = {"FROZEN_FRAMES": "1"}; _K = {"FROZEN_KEY": K1, "FROZEN_UNSEALED": "1"}
 def rule(older, newer, how, a, b, **more): o, w = (older, a), (newer, _P | _F | b); return stages([o, w, o, w], how, older=older, **more)
 RULES = {f"rule-{n}-{keys}-{how}": (FAST, rule("older", n, how, a, b), "pass") for how in ("stop", "drain") for n in ("newer", "next") for keys, a, b in (("nokey", NO_KEY, NO_KEY), ("key", _K, _K), ("newkey", NO_KEY, _K))}    # an older build that leaves alone what it cannot judge
-RULES |= {f"rule-planted-{keys}": (FAST, rule("before", "newer", "stop", a, b), "A8+A3") for keys, a, b in (("key", _K, _K), ("newkey", NO_KEY, _K))}    # one that does not
+RULES |= {f"rule-planted-{keys}": (FAST, rule("before", "newer", "stop", a, b), "A8+A3+A11") for keys, a, b in (("key", _K, _K), ("newkey", NO_KEY, _K))}    # one that does not
 ENDING_ = f"{ROOT}/build/lab/servers/ending"    # lab/ending.sh: a call's last write can hold its end (docs/ending.md)
 ending = lambda hold, on, binary="server", frame="0": frames(hold, frame, binary=f"{ENDING_}/{binary}", FROZEN_JOIN_END=str(on))
 ENDING = {f"ending-{on}-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill", on), "pass") for on in (0, 1)

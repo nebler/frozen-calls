@@ -70,7 +70,7 @@ def convert(raw):
 
     actors, lives, knows, begun, ends, undisturbed = [], {}, {}, {}, {}, {}    # knows: (server's life, number, step in the table) -> the lines of that commit
     for key, t in finals.items():
-        steps, names, waits, late, wrote, own, where = {}, {}, [], set(), [], {}, {}
+        steps, names, waits, late, wrote, own, where, empty = {}, {}, [], set(), [], {}, {}, []
         for pos, event, row, number, step, life, server, val, due, wall, more in t["journal"]:
             if event == "woke": lives[server] = life
             if event == "accepted" and row is not None: names[row] = number if number and number != "visit" else f"row-{row}"
@@ -102,6 +102,7 @@ def convert(raw):
             if wrote_ or not parts: parts.insert(0, ("saved", dict(value_hash=hashed([v for _, v in wrote] + [x["effect"] for x in waits]))))
             for x in waits: add("journal", "effect", call=call, step=at + 1, **x, **f)    # planned in the same commit
             for i in wrote_: where[i] = call, at + 1
+            if not wrote_ and parts[0][0] == "saved": empty.append((call, at + 1))    # a commit without a write, as after a statement that the database refused
             for word, g in parts:
                 steps[call] = n = steps.get(call, 0) + 1
                 add("journal", word, call=call, step=n, **g, **f)
@@ -112,7 +113,7 @@ def convert(raw):
             if call.startswith("due:"): u["steps"] = plan.get("planned_steps", {})
             waits, wrote = [], []
         if waits or wrote: problems.append(("L7", None, f"{key}: writes that belong to no commit: {waits} {wrote}", []))
-        data = {}
+        data = {x: [] for x in empty}
         for i, what in t["log"]:
             if ("log", i) in late: continue
             data.setdefault(where.get(i, ("nobody", 0)), []).append(what)
