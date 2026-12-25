@@ -571,7 +571,7 @@ static void visited(struct actor *a) { // once the rows are read it is known whe
     t->visit = 0, seen_do(a, watched_visit(&t->seen, nr, nothing_open(t)));
 }
 // ---- requests to other actors. What is sent is read from the committed row, each time
-struct sending { struct actor *a; struct kept *e; int tries; u awake; struct letter letter; }; // awake: the actor may not sleep while it asks. letter: of the last attempt; a reply to an earlier one does not count
+struct sending { struct actor *a; struct kept *e; int tries; struct letter letter; }; // the actor may not sleep meanwhile: every request has a deadline, so the call has a computer that waits for it. letter: of the last attempt; a reply to an earlier one does not count
 static void heard(void *, int, const uint8_t *, size_t);
 static const char *whom_of(struct kept *e, const char *child) { return e->whom && !memcmp(e->whose, child, CHILD) ? e->whom : 0; }
 static void know(struct kept *e, rk_str child, rk_str id) {
@@ -601,7 +601,7 @@ static void send_request(struct sending *s, u after_ms) {
     const char *id = whom_of(s->e, x.child.ptr);
     letter_send(&s->a->owner, id ? TO_ACTOR : TO_NAMED, id ? S(id) : q.whom, action, &b, after_ms, heard, s, &s->letter), free(action);
 }
-static void stop_sending(struct kept *e) { if (e->sending) post_drop(e->sending), rk_region_end(rt, e->sending->awake, 0), free(e->sending), e->sending = 0; }
+static void stop_sending(struct kept *e) { if (e->sending) post_drop(e->sending), free(e->sending), e->sending = 0; }
 static void heard(void *me, int ok, const uint8_t *p, size_t n) {
     struct sending *s = me;
     struct actor *a = s->a;
@@ -754,7 +754,7 @@ static void pump(struct actor *a) {
             break;
         }
         case A_REQUEST:
-            if (e && !e->sending) *(e->sending = malloc(sizeof *e->sending)) = (struct sending){a, e}, rk_actor_ctx_keep_awake_begin(rt, a->h, &e->sending->awake, 0), send_request(e->sending, 0);
+            if (e && !e->sending) *(e->sending = malloc(sizeof *e->sending)) = (struct sending){a, e}, send_request(e->sending, 0);
             break;
         case A_REQUEST_DONE:
             for (struct kept *i = t->kept; i; i = i->after) {
