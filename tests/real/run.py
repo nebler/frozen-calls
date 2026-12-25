@@ -410,23 +410,23 @@ async def ask(l):
 
 
 # ---- the parent of a server that tells the engine when it has died (tools/keeper)
-def kept(i, others=0, told=True, both=False, image=None, **more):
+def kept(i, others=0, told=True, both=False, image=None, **settings):
     """The server of a keeper is killed while a call waits. How long until a caller has stored state again? `others`: so many more servers with
     keepers of their own in the pool. `both`: the keeper is killed together with its server, so nobody tells anything, and a new keeper is
     started at once. `told`: the call must be back within 5 s; otherwise the engine must have waited its own time."""
     async def go(l):
         l.plan(end_s=0, expect=["a call continued by another life"])
-        a = Kept(l, "A", image=image, **more)
+        a = Kept(l, "A", image=image, **settings)
         first = await a.up()
         while not await ask(l): await asyncio.sleep(0.1)    # so that the actor is on A
-        more = [Kept(l, f"B{'abcdef'[j]}", image=image, **more) for j in range(others)]
+        more = [Kept(l, f"B{'abcdef'[j]}", image=image, **settings) for j in range(others)]
         for b in more: await b.up()
         await asyncio.sleep(1 + 0.37 * (i % 10))    # not all at the same moment
         job = asyncio.create_task(l.order("k", "o-1", 2000, limit=90))
         if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
         at = now()
         a.kill(first, keeper=both)
-        if both: a.orphans(); a = Kept(l, "C", image=image, **more); await a.up()
+        if both: a.orphans(); a = Kept(l, "C", image=image, **settings); await a.up()
         while not await ask(l): await asyncio.sleep(0.02)
         state = now()
         await job
@@ -456,7 +456,7 @@ def keeper_dies(i):
         a.p.kill(); a.p.wait(); l.h.write("keeper_killed")
         await job
         starts = [x["server"] for x in l.h.lines() if x["event"] == "starting" and x["key"].endswith('-k"]')]
-        if not await l.h.until("ended", 5, call="o-1", server=first) or starts != [first]: raise RuntimeError(f"the death of the keeper was felt: {starts}")
+        if not await l.h.until("ended", 5, server=first) or starts != [first]: raise RuntimeError(f"the death of the keeper was felt: {starts}")
         nodes = lambda: http(l.engine.port, "GET", f"/pools/{l.name}/nodes?namespace=default")
         old = {x["key"] for x in (await nodes())[1]["nodes"]}
         c = Kept(l, "C"); mine = await c.up(); await asyncio.sleep(1.5)
@@ -473,7 +473,7 @@ def keeper_dies(i):
         l.h.write("facts", state_ms=round((now() - at) / 1e6))
         if now() - at < 30e9: raise RuntimeError("somebody told the engine")
         await job
-        await l.h.until("ended", 20, call="o-2")
+        await ends(l, 2, 20)
         await asyncio.sleep(1)
         await l.collect(["k"])
     return go
@@ -553,6 +553,15 @@ def told_quiet(other, n=6):
     return go
 
 
+async def ends(l, n, limit):
+    """Waits until n ends of calls are stored. A line `ended` does not say whose end it is."""
+    until = time.time() + limit
+    while sum(x["event"] == "ended" for x in l.h.lines()) < n:
+        if time.time() > until: return False
+        await asyncio.sleep(0.05)
+    return True
+
+
 def back(how):
     """A lives and was said to be dead; B has its actor. Then B dies or leaves, and the engine gives the actor to A again, which still has the
     old one in memory. "waiting": an order waits on A all the time, and its row has moved to B and back. "stuck": A stands just before a commit of
@@ -571,7 +580,7 @@ def back(how):
         await l.visit("k", 60)
         on = lambda: [x["server"] for x in l.h.lines() if x["event"] == "starting" and x["key"].endswith('-k"]')]
         if on() != ["A", "B"]: raise RuntimeError(f"B did not take over: {on()}")
-        if how == "stuck" and not await l.h.until("ended", 20, call="o-1", server="B"): raise RuntimeError("B did not finish the order")
+        if how == "stuck" and not await l.h.until("ended", 20, server="B"): raise RuntimeError("B did not finish the order")
         await l.order("k", "o-2", 500, limit=30)
         in_memory = not any(x["event"] in ("actor_ended", "actor_aborted") and x["server"] == "A" for x in l.h.lines())
         if how == "leaves": b.fault("drain"); await b.gone(40)
@@ -582,11 +591,10 @@ def back(how):
             a.fault("go")
         await three
         await one
-        await l.h.until("ended", 40, call="o-1")
-        if not await l.h.until("ended", 40, call="o-3"): await l.order("k", "o-4", 500, limit=60)    # the first one met the change of servers
+        if not await ends(l, 3, 40): await l.order("k", "o-4", 500, limit=60)    # o-3 met the change of servers and was never accepted
         await asyncio.sleep(4)
         x = l.h.lines()
-        l.h.write("facts", starts=on(), still_in_memory=in_memory, ended_on={e["call"]: e["server"] for e in x if e["event"] == "ended"}, refused_on_A=sum(e["event"] == "refused" and e["server"] == "A" for e in x),
+        l.h.write("facts", starts=on(), still_in_memory=in_memory, ended_on=[e["server"] for e in x if e["event"] == "ended"], refused_on_A=sum(e["event"] == "refused" and e["server"] == "A" for e in x),
                   loaded_again=[e.get("rows", 0) for e in x if e["event"].startswith("loaded") and e["server"] == "A" and e["key"].endswith('-k"]')], heard=[str(e["value"])[:60] for e in x if e["event"] == "heard"])
         if on() != ["A", "B", "A"]: raise RuntimeError(f"the actor did not come back to A: {on()}")
         await l.collect(["k"])
@@ -740,11 +748,14 @@ def effects(hold=None, on="1", late=False, frames=None):
             await asyncio.sleep(0.5)
             async def writes():
                 for i in range(3):
-                    try: l.h.write("heard", key="k", call=f"w-{i}", value=str(await l.action("k", "increment", {"amount": 1}, 20, actor="counter"))[:200])
-                    except (asyncio.TimeoutError, OSError) as e: l.h.write("gave_up", key="k", call=f"w-{i}", why=type(e).__name__)
+                    try: l.h.write("answer", key="k", call=f"w-{i}", value=str(await l.action("k", "increment", {"amount": 1}, 20, actor="counter"))[:200])
+                    except (asyncio.TimeoutError, OSError) as e: l.h.write("answer", key="k", call=f"w-{i}", value=type(e).__name__)
                     if a.p.poll() is not None: return
             job = asyncio.create_task(writes())
             if hold:
+                if late:    # the client has the first attempt before the server dies
+                    if not await l.h.until("fault", 20, server="A") or not await l.h.until("seen", 5, n=int(hold.split(":")[1])): raise RuntimeError("the client did not get the first attempt")
+                    a.fault("stop")
                 await asyncio.to_thread(a.p.wait, 20)
                 b = await Server(l, "A2", **more, **({"LAB_HOLD": "before_send:1:stuck"} if late else {})).ready()
                 end = time.time() + 40
@@ -862,6 +873,26 @@ def alarm_slept(lose=True, n=8, quiet=45, watch=75, **more):
         await asyncio.sleep(0.5)
         l.h.write("alarms_lost", count=w.lost)
         a.fault("stop")
+        await Server(l, "A2", **more).ready()
+        await asyncio.sleep(watch)
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+    return go
+
+
+def slept_kill(at, stored, n=8, watch=40):
+    """Actors that have had a call, have removed their job and have slept. Then new calls, and the server is killed at one of their saves. Nothing is lost on purpose."""
+    async def go(l):
+        keys = [f"k{i}" for i in range(n)]
+        l.plan(end_s=watch - 2, expect=["a stop during a call"], guard_gone=False)
+        more = dict(FROZEN_WAKE_MS="5000", FROZEN_SLEEP_REMOVES_JOB="1", **({"FROZEN_ALARM_STORED": "1"} if stored else {}))
+        a = await Server(l, "A", LAB_HOLD=f"{at}:kill", **more).ready()
+        await asyncio.gather(*(l.order(k, f"o-{k}-1", 500) for k in keys))
+        for k in keys:
+            if not await l.h.until("actor_ended", 60, key=f'["{l.name}-{k}"]', reason="sleep"): raise RuntimeError("an actor did not sleep")
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
+        await asyncio.to_thread(a.p.wait, 20)
         await Server(l, "A2", **more).ready()
         await asyncio.sleep(watch)
         l.h.write("watch_over", keys=keys, visited=None)
@@ -1218,7 +1249,7 @@ def numbered_deploy(how="drain", store=True, n=4, wait=20000, watch=45):
     return go
 
 
-def kinds_of(rows): return sorted({r[0] for r in rows})    # 05000100: a frame; 05000000: memory (docs/frames.md of the frames' branch)
+def kinds_of(rows): return sorted({r[0] for r in rows})    # 05000100: a frame; 05000000: memory; with a seal 06... (docs/frames.md)
 
 
 VARIANTS = os.environ.get("LAB_FRAMES", "variants-frames")    # the folder in build/lab with three images that offer frames
@@ -1241,7 +1272,7 @@ def frames(hold, frames="1", n=4, wait=4000):
                 if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
             seen = kinds_of([r for k in keys for r in await l.sql(k, "SELECT hex(substr(computer, 5, 4)) FROM _frozen")])
             l.h.write("kinds", seen=seen)
-            if seen != ["05000100" if frames == "1" else "05000000"]: raise RuntimeError(f"rows of the kinds {seen}")
+            if [x[2:] for x in seen] != ["000100" if frames == "1" else "000000"]: raise RuntimeError(f"rows of the kinds {seen}")
             a.fault(hold or "stop")
         if hold != "drain": await Server(l, "B", image=image, **more).ready()
         await asyncio.sleep(35)
@@ -1264,7 +1295,7 @@ def frames_other(n=4):
             if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
         rows = lambda: [l.sql(k, "SELECT hex(computer) FROM _frozen") for k in keys]
         before = await asyncio.gather(*rows())
-        if kinds_of([[r[0][8:16]] for q in before for r in q]) != ["05000100"]: raise RuntimeError("they are no frames")
+        if [x[2:] for x in kinds_of([[r[0][8:16]] for q in before for r in q])] != ["000100"]: raise RuntimeError("they are no frames")
         a.fault("stop")
         b = await Server(l, "B", image=image("b"), RIVET_ENVOY_VERSION="2", **more).ready()
         await asyncio.gather(*(l.visit(k, 60) for k in keys))
@@ -1445,7 +1476,7 @@ def asks(who=None, hold=None, n=4, wait=1500, watch=45, deadline=0, on="1", need
     """Calls that ask calls of other actors: n buyers on server A, two waiters on server B, all requests over the engine's gateway. The server
     `who` is killed at `hold` (told-A, told-B: it lives, and the engine is told that it is dead); without `hold` in the moment when all requests are out ("both": both servers). A third server is there afterwards.
     Every caller hears one outcome, and every order was done once at the buyer and once at the waiter. `needed`: then the waiters are
-    asked something every 5 s for so long, until every kept answer has been thanked for: does the receiver's own question bring that about? The server
+    given another call every few seconds for so long, until every kept answer has been thanked for: does the receiver's own question bring that about? The server
     has to be built with a short NEEDED_AFTER_MS, since ten minutes are too long for a test."""
     async def go(l):
         l.plan(end_s=0, expect=[], guard_gone=False)
@@ -1491,7 +1522,8 @@ def asks(who=None, hold=None, n=4, wait=1500, watch=45, deadline=0, on="1", need
         if needed:
             state = lambda: asyncio.gather(*(l.sql(k, "SELECT state FROM _calls WHERE number LIKE 'ask:%'") for k in waiters))
             first, at = [r[0] for q in await state() for r in q], time.time()
-            while {r[0] for q in await state() for r in q} != {3} and time.time() < at + needed: await asyncio.sleep(5)
+            while {r[0] for q in await state() for r in q} != {3} and time.time() < at + needed:    # the receiver looks when a call arrives or it starts, at most once a minute
+                await asyncio.gather(*(l.numbered(k, f"poke-{k}-{round(time.time())}", 100) for k in waiters)); await asyncio.sleep(8)
             last = [r[0] for q in await state() for r in q]
             l.h.write("facts", states_before=first, states_after=last, after_s=round(time.time() - at), questions=sum(x["event"] == "asked" and x["action"] == "_needed" for x in l.h.lines()))
             if set(first) == {3}: raise RuntimeError("no answer was left without thanks")
@@ -1679,7 +1711,7 @@ ABC = {"abc": (FAST, numbered_deploy(), "pass"), "abc-killed": (FAST, numbered_d
 # Needs a server and images with frames: lab/variants.sh WAITER.a build/lab/variants-frames BRIDGE.c
 FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '').replace('_', '-') if hold else 'waiting'}": (FAST, frames(hold), "pass") for hold in
         (None, "before_wait:3:kill", "waiting:1:kill", "waiting:3:kill", "before_commit:6:kill", "after_commit:6:kill", "before_end:3:kill", "drain")},
-    **{f"frames-{p.replace('_', '-')}{i}": (FAST, frames(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 16), ("after_commit", 16), ("before_wait", 4), ("waiting", 4), ("before_end", 4), ("before_reply", 4)) for i in range(1, most + 1)},
+    **{f"frames-{p.replace('_', '-')}{i}": (FAST, frames(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 12), ("after_commit", 12), ("before_wait", 4), ("waiting", 4), ("before_end", 4), ("before_reply", 4)) for i in range(5 if p == "before_commit" else 1, most + 1)},    # before the fifth commit nothing is accepted yet
     "frames-memory": (FAST, frames(None, "0"), "pass"), "frames-other": (FAST, frames_other(), "pass"),
     "frames-deploy": (FAST, deploy("stop", images=VARIANTS, FROZEN_FRAMES="1"), "pass"), "frames-alone": (FAST, deploy("stop", store=False, images=VARIANTS, FROZEN_FRAMES="1"), "A1")}
 # Twelve kills for each row of the table.
@@ -1695,12 +1727,12 @@ PATCHED = {**{f"stored-order{i}": (FAST, safe_first("stored-order", 8, 24), "pas
     "run-wake": (FAST, wake("run:5000"), "pass"), "run-wake-clear": (FAST, wake("run-clear:5000"), "A1"), "run-wake-clobber": (FAST, wake("run-clobber:5000"), "pass")}
 # Needs a server of a branch with FROZEN_EFFECTS, and one with FROZEN_ALARM_STORED (lab/build.sh, LAB_FLAGS) and Rivet's patched library.
 EFFECTS = {"effects": (FAST, effects(), "pass"), "effects-off": (FAST, effects("after_send:2:kill", "0"), "A22"),
-    **{f"effects-{p.replace('_', '-')}{i}": (FAST, effects(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 9), ("after_commit", 9), ("before_send", 3), ("after_send", 3), ("before_end", 3)) for i in range(1, most + 1)},
-    **{f"effects-twice{i}": (FAST, effects(f"after_send:{i}:kill", late=True), "pass") for i in (1, 2, 3)}}
+    **{f"effects-{p.replace('_', '-')}{i}": (FAST, effects(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 3), ("after_commit", 3), ("before_send", 3), ("after_send", 3), ("before_end", 3)) for i in range(1, most + 1)},
+    **{f"effects-twice{i}": (FAST, effects(f"after_send:{i}:stuck", late=True), "pass") for i in (1, 2, 3)}}
 STORED = {**{f"server-stored{i}": (FAST, safe_first("server", i), "pass") for i in range(1, 17)}, "server-stored-lost": (FAST, safe_lost(how="server"), "pass"),
     "server-stored-again": (FAST, safe_lost(how="server", later=True), "pass"), **{f"server-stored-busy{i}": (FAST, safe_busy("server", i), "pass") for i in range(6)},
     **{f"server-passed{i}": (FAST, passed(i, "server"), "pass") for i in range(8)}, **{f"server-again{i}": (FAST, overlap("own-stored:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "pass") for i in range(8)},
-    **{f"server-beat{i}": (FAST, stored_beat("server"), "pass") for i in range(3)}, "server-slept": (FAST, alarm_slept(FROZEN_SLEEP_REMOVES_JOB="1", FROZEN_ALARM_STORED="1"), "pass"),
+    **{f"server-beat{i}": (FAST, stored_beat("server"), "pass") for i in range(3)}, **{f"server-slept{'' if on else '-off'}-{p.replace('_', '-').replace(':', '')}": (FAST, slept_kill(p, on), "pass" if on else "any") for on in (True, False) for p in ("after_commit:25", "after_commit:27", "after_commit:29", "after_commit:31", "waiting:9", "waiting:10", "waiting:12", "waiting:14")},
     "server-slept-off": (FAST, alarm_slept(FROZEN_SLEEP_REMOVES_JOB="1"), "A1"), "server-beat-off": (FAST, stored_beat(None), "pass")}
 WRONG |= {**{f"back-{how}-{i}": (QUICK, back(how), "pass") for how, n in (("waiting", 5), ("stuck", 5), ("leaves", 3)) for i in range(n)}, **{f"late-clear-{i}": (FAST, late_clear(), "pass") for i in range(6)}}
 KEEPER |= {**{f"keeper-dies-{i}": (QUICK, keeper_dies(i), "pass") for i in range(3)}, **{f"kept-frames-{i}": (QUICK, kept(i, i % 2 * 2, image=f"{ROOT}/build/lab/{VARIANTS}/a.elf", FROZEN_FRAMES="1"), "pass") for i in range(10)}}

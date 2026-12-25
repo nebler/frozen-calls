@@ -383,14 +383,15 @@ class Lab:
 
     async def viewer(self, key, event, actor):
         """A client that wants every event of this name. When the connection is lost it comes back. Each event is a line `seen`."""
-        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": self.name})
+        q, seen = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": self.name}), 0
         while True:
             try:
                 s = await ws.Socket().open(self.engine.port, f"/gateway/{actor}/connect?{q}", ["rivet", "rivet_token." + TOKEN, "rivet_encoding.json"])
                 s.send(json.dumps({"body": {"tag": "SubscriptionRequest", "val": {"eventName": event, "subscribe": True}}}).encode(), 1)
                 while True:
                     b = json.loads(await s.next())["body"]
-                    self.h.write({"Init": "viewing", "Event": "seen"}.get(b["tag"], "viewer_told"), key=key, value=b["val"])
+                    seen += b["tag"] == "Event"
+                    self.h.write({"Init": "viewing", "Event": "seen"}.get(b["tag"], "viewer_told"), key=key, value=b["val"], n=seen)
             except (OSError, EOFError) as e: self.h.write("view_lost", key=key, why=str(e)[:200])
             await asyncio.sleep(0.2)
 
