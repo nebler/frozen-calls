@@ -716,7 +716,7 @@ def m_frames():
     def play(s, k, k2, then):
         begin(s); bad = []; s.run(again(s, asks), k, FROZEN_FRAMES=1)
         saved = [bytes(r[3]) for r in rows(s) if r[1] == 0 and r[2] > 0]
-        if any(p[2] != 1 for p in saved): bad.append("a place that could be a frame is memory")
+        if any(p[6] != 1 for p in saved): bad.append("a place that could be a frame is memory")
         if any(len(p) > 400 for p in saved): bad.append("a frame is not small")
         if k2: s.run([], k2, FROZEN_FRAMES=then)
         s.run(again(s, asks), FROZEN_FRAMES=then); s.run(again(s, asks), SETTLE=1, FROZEN_FRAMES=then)

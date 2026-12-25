@@ -244,10 +244,10 @@ def m_frames():
         if got != {"started": ["q"], "finished": ["q"], "steps": []}: bad.append(f"the waiter's data is wrong: {got}")
         if not heard or any(l.get("fault") for l in heard): bad.append("the caller heard no answer, or a failure")
         return bad
-    def saved(t):  # behind the request stands the place, here a row of runner/row.c. Its third byte is 1 in a frame
+    def saved(t):  # behind the request stands the place, here a row of runner/row.c. After four letters stands its format, whose third byte is 1 in a frame
         if not t.q("a1", "SELECT 1 FROM sqlite_master WHERE name = '_calls'"): return
         for p, in t.q("a1", "SELECT place FROM _calls WHERE state NOT IN (1, 2, 3) AND step > 0"):
-            if p[:4] == b"FRZN":
+            if int.from_bytes(p[4:8], "little") == 1000:  # calls/other.c
                 at = 8
                 for _ in range(2): at += 8 + int.from_bytes(p[at:at + 8], "little")
                 yield p[at:]
@@ -262,8 +262,8 @@ def m_frames():
             if stopped: t.more["FROZEN_FRAMES"] = then
             return stopped
         t.run = watched; t.play((r, k)); bad = end(t)
-        if then and any(p[2] != 1 or len(p) > 400 for p in seen): bad.append("a call that asks is saved as memory")
-        if any(p[2] == 1 for p in seen): t.moments = set(t.moments) | {"a call asks as a frame"}
+        if then and any(p[6] != 1 or len(p) > 400 for p in seen): bad.append("a call that asks is saved as memory")
+        if any(p[6] == 1 for p in seen): t.moments = set(t.moments) | {"a call asks as a frame"}
         return bad
     return jobs, play, ["a call between actors", "a reply that reached another life", "a call asks as a frame"]
 
