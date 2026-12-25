@@ -4,7 +4,7 @@
 usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; needs lab/build.sh first
        run.py --judge FOLDER    judges the histories of an earlier run again
 """
-import asyncio, collections, fnmatch, json, os, random, signal, sys, time
+import asyncio, collections, fnmatch, json, os, random, signal, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
 from lab import ROOT, Engine, Kept, Lab, Server, Wire, http, now
 import judge, lab
@@ -918,11 +918,54 @@ def every_killed(ms, due, gap=0, n=8, limit=80):
     return go
 
 
+# ---- calls that are planned for later, from the save to their one run (FROZEN_PLANS with the table of calls/). The image is tests/everypoint/guest.c with one more word: its action `later`
+#      writes "before" and "after" into the table `log`, so a call that ran twice is seen there. build/lab/servers/later: server, probe.elf
+def later(ms=9000, numbered=False, hold=None, sleep=False, n=4, over=25):
+    """Each of `n` actors plans one call. `hold`: the first server dies there, and a second one goes on. `sleep`: it dies when all actors sleep, before the call is due. Nobody asks for the actors."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False)
+        L, keys, bad = f"{ROOT}/build/lab/servers/later", [f"k{i}" for i in range(n)], []
+        s = lambda name, **more: Server(l, name, image=f"{L}/probe.elf", binary=f"{L}/server", FROZEN_PLANS="1", **more).ready()
+        a = await s("A", **({"LAB_HOLD": hold, "LAB_ALL": "1"} if hold else {}))
+        q = lambda k: urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
+        async def ask(k):
+            args = [str(ms)] + ([{"frozen_call": f"n-{k}", "frozen_reply": "value"}] if numbered else [])
+            for _ in range(2 if numbered and not hold else 1):    # the same number twice plans once
+                try: l.h.write("asked", key=k, value=str((await http(l.engine.port, "POST", f"/gateway/probe/action/soon?{q(k)}", {"args": args}, 20))[1])[:300])
+                except (asyncio.TimeoutError, OSError) as e: l.h.write("gave_up", key=k, why=type(e).__name__)
+        start = time.time()
+        await asyncio.gather(*(ask(k) for k in keys))
+        if sleep:
+            asleep = lambda: {x["key"] for x in l.h.lines() if x["event"] == "actor_ended" and x.get("reason") == "sleep"}
+            while len(asleep()) < n and time.time() < start + ms / 1000 - 12: await asyncio.sleep(0.5)
+            l.h.write("facts", asleep=len(asleep()), before_due_s=round(start + ms / 1000 - time.time(), 1))
+            if len(asleep()) < n: bad.append(f"C only {len(asleep())} of {n} actors sleep")
+            a.fault("stop")
+        if hold:
+            await asyncio.to_thread(a.p.wait, 20); l.h.write("fault", fault="stop", server="A", at=hold)
+        if hold or sleep: await s("B")
+        await asyncio.sleep(max(0, start + ms / 1000 + over - time.time()))
+        l.h.write("watch_over", keys=keys, visited=None)
+        for k in keys:
+            rows = await l.sql(k, "SELECT number, state, due / 1000000, accepted / 1000000, ended / 1000000 FROM _calls", actor="probe")
+            log = [x[0] for x in await l.sql(k, "SELECT what FROM log ORDER BY id", actor="probe")]
+            plans = [r for r in rows if str(r[0]).startswith("due:")]
+            told = [w.partition("due:")[2] for w in log if "due:" in w]
+            ran = [x["wall_ns"] // 10**6 for x in l.h.lines() if x["event"] == "row" and x["key"].strip('[]"').endswith(f"-{k}")]
+            l.h.write("facts", key=k, rows=rows, log=[w[:12] for w in log], row_lines=len(ran))
+            if len(plans) != 1 or plans[0][1] != 1: bad.append(f"A1 {k}: planned calls and their states: {[r[:2] for r in plans]}")
+            if log.count("before") != 1 or log.count("after") != 1: bad.append(f"A3 {k}: the planned call wrote {[w for w in log if w in ('before', 'after')]}")
+            if len(plans) == 1 and [t for t in told if "due:" + t != plans[0][0]]: bad.append(f"A3 {k}: the program was told another number")
+        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+    return go
+
+
 # ---- how long does it take to give back the actors of a server that leaves?
-def give_back(n, asked=False, running=0, setup=None, wait=20, **more):
+def give_back(n, asked=False, running=0, setup=None, wait=None, **more):
     """`n` actors with one waiting call each, on a server that is told to leave; another one is there. `asked`: every actor is asked for at that moment. `running`: so many more actors
     have a call that ends in 3 s and stay until then: do the others wait for them? To be run alone on the machine. All calls are due at the same time, long after the move."""
-    setup = setup or 15 + n // 40    # s
+    setup, wait = setup or 15 + n // 40, wait or 20 + n // 25    # s
+    short = 3000 + 9 * max(0, n - 100)    # ms: with 1,000 actors it takes 10 s until the last one is told to leave
     async def go(l):
         l.plan(end_s=0, guard_gone=False)
         f, seen = open(l.h.path), {}    # seen: (server, event) -> actor -> time in ms
@@ -951,8 +994,8 @@ def give_back(n, asked=False, running=0, setup=None, wait=20, **more):
         if n_ < 0.9 * n: raise RuntimeError(f"only {n_} of {n} calls wait")
         mine = lambda d: sum(k in d for k in keys)
         ready_s = time.time() - begun
-        for i in range(running): jobs.append(asyncio.create_task(l.order(f"r{i}", f"o-r{i}", 3000, limit=40)))
-        if running and not await until(lambda: sum(k[0] == "r" for k in at("A", "waiting")) == running, 2.5): bad.append("T the running calls did not start in time")
+        for i in range(running): jobs.append(asyncio.create_task(l.order(f"r{i}", f"o-r{i}", short, limit=60)))
+        if running and not await until(lambda: sum(k[0] == "r" for k in at("A", "waiting")) == running, short / 1000 - 0.5): bad.append("T the running calls did not start in time")
         await Server(l, "B", **more).ready()
         t0 = l.h.write("fault", fault="drain", server="A")["wall_ns"] / 1e6; a.p.send_signal(signal.SIGTERM)
         visits = [asyncio.create_task(l.visit(k, 40, 30)) for k in keys] if asked else []
@@ -2221,7 +2264,9 @@ PLANNED = {"plan-stages": (FAST, plan_stages(), "pass"), "plan-stages-stored": (
     "plan-planted-outside": (FAST, outside("old"), "T"), "plan-planted-stages": (FAST, plan_stages(binary="planted-beat"), "T"),
     "plan-planted-killed": (FAST, plan_killed("sooner", binary="planted-beat"), "T"), **{f"plan-planted-line-{i}": (FAST, plan_busy(i, binary="planted-line"), "L") for i in range(4)}}
 GIVE = {f"give-{n}{'-asked' if q else ''}{'-mixed' if r else ''}-{i}": ({}, give_back(n, q, r), "pass") for n in (100, 1000) for i in range(3) for q, r in ((False, 0), (True, 0), (False, n // 10))}    # one at a time, with Rivet's own times
-ALL = GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+LATER = {"later-runs": (FAST, later(), "pass"), "later-numbered": (FAST, later(numbered=True), "pass"), "later-asleep": (FAST, later(75000, sleep=True), "pass"),
+    **{f"later-commit{i}{'-numbered' if q else ''}": (FAST, later(numbered=q, hold=f"{'row' if q else 'after_commit'}:{i}:kill", n=1), "pass") for q in (False, True) for i in range(1, 6 if q else 4)}}    # without a number the program saves three times
+ALL = LATER | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
