@@ -1030,6 +1030,44 @@ def the_job_of_calls_that_wait_for_later(a):
 
 
 @test
+def the_next_beat_never_moves_past_a_call_that_is_due(a):
+    # Another period counts from the moment it is set, so every change could push the job back. Stopped at every moment of a story in
+    # which the job becomes slower, faster and is set at a start: once it fires in time for the call that waits, it stays so.
+    wrong = []; seen = 0; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SEED=1)
+    late = lambda: a.rows("SELECT at - (SELECT min(due) FROM _planned) / 1000000 FROM _job")[0][0] # ms; the time of day rounds
+    has = lambda: a.rows("SELECT 1 FROM sqlite_master WHERE name = '_planned'") and a.rows("SELECT 1 FROM _planned") and jobs(a)
+    for calls in ("plan:9000,sleep:idle,hand:5", "plan:9000,sleep:idle,hand:5,sleep:idle,hand:6"):
+        good = 0
+        for kill in range(1, 300):
+            a.clean(); code = a.run(calls, KILL=kill, **env)
+            if has():
+                if late() <= 5: good = 1; seen += 1
+                elif good: wrong.append(f"{calls}, stopped at {kill}: {late()} ms late, {jobs(a)}")
+            if not code: break
+        if code or not good or late() > 5: wrong.append(f"{calls}: exit {code}, {late()} ms late")
+    # The same at a start: the job of the last life is right, and this one dies at every moment.
+    a.clean(); a.run("plan:9000,sleep:idle", **env); before = open(a.folder + "/db", "rb").read()
+    if late() > 5: wrong.append(f"before the start: {late()} ms late")
+    for kill in range(1, 100):
+        a.clean(); open(a.folder + "/db", "wb").write(before); code = a.run(KILL=kill, **env)
+        if late() > 5: wrong.append(f"a start, stopped at {kill}: {late()} ms late, {jobs(a)}")
+        if not code: break
+    if seen < 20: wrong.append(f"only {seen} stops with the job in time")
+    return wrong
+
+
+@test
+def only_the_job_wakes_the_actor_by_its_action(a):
+    # The same action from outside is an action that the program does not have. It touches neither the job nor a row.
+    wrong = []; asks = dict(FROZEN_SLEEP_REMOVES_JOB=1)
+    a.clean(); code = a.run("order:a"); kept = jobs(a); code = a.run("_frozen:outside")
+    if code or kept != FAST or jobs(a) != FAST or a.heard == ["ok outside"]: wrong.append(f"exit {code}, {kept}, then {jobs(a)}, heard {a.heard}")
+    a.run("_frozen:x")
+    if jobs(a) or a.heard != ["ok x"]: wrong.append(f"the job itself: {jobs(a)}, heard {a.heard}")
+    return wrong
+
+
+@test
 def a_call_that_cannot_be_planned(a):
     wrong = []; env = dict(image="probe", FROZEN_PLANS=1); full = ["P0", "P1", "P2"]; short = lambda: [w[:2] for w in told(a)]
     a.run("badplan:1", **env)

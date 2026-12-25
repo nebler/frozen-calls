@@ -392,6 +392,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             }
             c->kind = RK_EV_ACTION, c->reply = 100 + asked++, open_replies++, waits[asked - 1] = 1;
             ev_act = (rk_ev_action){.name = {s, strlen(s)}, .args = {args, k}};
+            ev_act.has_scheduled_fire = !strcmp(s, "_frozen") && strcmp(text, "outside");
             c->payload = &ev_act;
             point();
             return 0;
@@ -537,11 +538,15 @@ rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement
 // Repeating jobs, as a table. They never fire by themselves here: a test sends the action.
 rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool h,
                         int64_t history, uint64_t u, rk_error **e) {
-    rk_sql_value v[3] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
+    rk_sql_value v[4] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
                          {.kind = RK_SQL_INTEGER, .integer = ms},
-                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}}};
-    const char *q = "INSERT OR REPLACE INTO _job (name, every_ms, action) VALUES (?, ?, ?)";
-    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 3, u);
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}},
+                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)(sim_clock(CLOCK_REALTIME) / 1000000)}};
+    // `at` is when it fires next. As in Rivet: the same period keeps it, another one counts from now.
+    const char *q = "INSERT INTO _job (name, every_ms, action, at) VALUES (?1, ?2, ?3, ?4 + ?2) ON CONFLICT (name) DO "
+                    "UPDATE SET at = CASE WHEN every_ms = excluded.every_ms THEN at ELSE excluded.at END, every_ms = "
+                    "excluded.every_ms, action = excluded.action";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 4, u);
 }
 rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
     rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}};
@@ -585,7 +590,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     must(!sqlite3_open(getenv("DB"), &db), "no DB");
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
     sqlite3_exec(db,
-                 "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action);"
+                 "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"
                  "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure);"
                  "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
                  "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",
