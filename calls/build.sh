@@ -8,7 +8,7 @@ OUT=${OUT:-build/bin/calls}; SRC=${SRC:-.}; STANDIN=${STANDIN:-tests/calls/stand
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 H=build/include/rivetkit.h
 [ -e $H ] || cp build/rivet/rivetkit-blood/rivet/native/rivetkit.h $H 2>/dev/null || { echo "no $H: run ./setup.sh or tools/server/build.sh"; exit 1; }
-FILES=$(cat "$SRC/runner/server.files"); C="clang -O2 -w -I$SRC/runner -Ibuild/include"
+FILES=$(cat "$SRC/runner/server.files"); C="clang -O2 -w -DALARM_STORED -I$SRC/runner -Ibuild/include"
 if [ "$(uname -s)" = Darwin ]; then
     $C -Dserver_time=sim_clock "$STANDIN" $(for f in $FILES; do echo "$SRC/$f"; done) -lsqlite3 -framework Hypervisor -o "$OUT.new"
     codesign -s - --entitlements runner/ent.plist -f "$OUT.new" 2>/dev/null; mv "$OUT.new" "$OUT"

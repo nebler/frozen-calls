@@ -24,6 +24,13 @@ void settings_read(void) {
     set.max_wait_ns = number("FROZEN_MAX_WAIT_MS", 3600000, 1, 10ull * 365 * 86400000) * 1000000;
     set.actor_calls = number("FROZEN_ACTOR_CALLS", 10000, 1, 100000000);
     set.actor_bytes = number("FROZEN_ACTOR_BYTES", 256ull << 20, 1, 1ull << 40);
+    set.alarm_stored = number("FROZEN_ALARM_STORED", 0, 0, 1);
+#ifndef ALARM_STORED
+    if (set.alarm_stored) {
+        fprintf(stderr, "FROZEN_ALARM_STORED needs a server built with lab/patches/rivet-alarm-stored.patch\n");
+        exit(1);
+    }
+#endif
     set.wake_ms = number("FROZEN_WAKE_MS", 15000, 5000, 86400000); // 5 s is the least that Rivet takes
     set.sleep_removes_job = number("FROZEN_SLEEP_REMOVES_JOB", 0, 0, 1);
     set.frames = number("FROZEN_FRAMES", 0, 0, 1);

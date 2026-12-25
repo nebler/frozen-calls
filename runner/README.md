@@ -29,6 +29,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
 | `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
 | `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
+| `FROZEN_ALARM_STORED` | 0 | 1: no new call starts before the engine has said that it has the alarm of the repeating job. Without it a server that dies right after an actor's first save can leave the call stranded (`lab/wake-up.md`, "The gap that is left"). Needs Rivet's library with `lab/patches/rivet-alarm-stored.patch` |
 | `FROZEN_WAKE_MS` | 15000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |
 | `FROZEN_SLEEP_REMOVES_JOB` | 0 | 1: an actor that goes to sleep with nothing saved removes its wake-up job, so it is not started once more for nothing. Off, because Rivet confirms a new job before its engine has the alarm: a server that dies in between strands the call, and each removal opens that gap once more (`lab/wake-up.md`) |
 | `FROZEN_FINISH_MS` | 6000 | when an actor has to leave this server, calls that are busy, or whose wait ends in that time, may go on for so long. A longer time gives more callers their answer, a shorter one empties the server sooner. Then each is handed on after its next save, and its caller hears `wall.unknown` |

@@ -22,7 +22,8 @@ int main(void) {
                     MUST(!(send && n.place == AT_SAVE) || p == AT_STATEMENT && e == EV_DONE,
                          "a save without the statement");
                     MUST(n.act != DO_ANSWER ||
-                             e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO || p == AT_WAKE_UP_AGAIN),
+                             e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO || p == AT_WAKE_UP_AGAIN ||
+                                              p == AT_ALARM_STORED),
                          "the actor hears of a step that is not settled");
                     MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE, "an outcome that is not recorded");
                     MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
@@ -37,7 +38,8 @@ int main(void) {
                          "a failure that is not counted");
                     MUST(e != EV_BROKEN || f + 1 < MAX_FAILURES || n.act == GIVE_UP, "it never gives up");
                     MUST(n.failures >= f || e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT ||
-                                                             p == AT_WAKE_UP_AGAIN || p == AT_RECORD || p == AT_LOAD),
+                                                             p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED ||
+                                                             p == AT_RECORD || p == AT_LOAD),
                          "failures forgotten without progress");
                 }
     printf("%d steps, %d wrong\n", tried, wrong);

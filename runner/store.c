@@ -57,6 +57,11 @@ static rk_status record(struct call *k) {
         {gone, &id, 1}};
     return rk_sql_execute_batch(rt, k->a->h, s, 2, (u)k, 0);
 }
+#ifdef ALARM_STORED // Rivet's library with lab/patches/rivet-alarm-stored.patch
+rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *, uint64_t, uint64_t, rk_error **);
+#else
+#define rk_actor_ctx_wait_alarm_stored(...) RK_STATUS_ERROR
+#endif
 // The statement in the box, in the transaction of this step if there is one. An event other than EV_DONE means that it
 // was not sent, and `ans` says why.
 enum event send_statement(struct call *k) {
@@ -112,6 +117,8 @@ enum event store_send(struct call *k, enum place p) {
         s = record(k);
     else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN)
         s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)set.wake_ms, S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k, 0);
+    else if (p == AT_ALARM_STORED)
+        s = rk_actor_ctx_wait_alarm_stored(rt, k->a->h, (u)k, 0);
     else if (p == AT_NO_WAKE_UP)
         s = rk_cron_delete(rt, k->a->h, S(WAKE_UP), (u)k, 0);
     else if (p == AT_LOAD) {
