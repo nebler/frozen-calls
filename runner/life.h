@@ -6,3 +6,4 @@ void actor_gone(struct actor *); // lets go of an actor that has ended, once it 
 struct call *newcall(struct actor *, u reply);
 void drop(struct call *);
 void frozen(struct call *, int yes);
+void rests(struct call *, int yes);

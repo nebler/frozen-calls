@@ -43,12 +43,33 @@ A state is known only for one life of the actor. A new life starts with `OFF`, w
 
 "Confirmed" in the rule above means: stored in the actor's database. The engine wakes the actor by an alarm of its own, and the message for it leaves the server a little later. A server that dies in between leaves a job that nobody looks at. Ran, with exactly that message lost: every call is stranded, both after a removal (`alarm-lost`) and with an actor's first job (`alarm-lost-first`). It also happens without help (`again`).
 
-A beat of a running job does not have this gap (read, not run): the engine repeats an alarm until the actor acknowledges it, and the acknowledgement is sent after the new alarm.
+A beat of a running job does not have this gap: the engine repeats an alarm until the actor answers it, and the answer is sent after the new alarm.
 
-1. **Move the job, do not remove it.** Calling `rk_cron_every` again with the same name and a longer interval leaves the engine an alarm at every moment, so a lost message costs time, not the call (`alarm-lost-keep`). The price: an idle actor is started once per long interval. It does not help an actor's first job, nor the first one after a removal. Do not remove the job soon after the last call; each removal opens the gap once.
-2. **Wait until the engine has the alarm.** This closes it, for the first job too (inferred, not run). The engine acknowledges each event of an actor after it has stored it, and Rivet's library can wait for that: `wait_for_events_acked` in `envoy-client`. The C header does not have it. As it is, it waits until no event of any actor on the server is open, which on a busy server may take long; the wait should be for one actor's events.
+**Removing the job when the actor falls asleep makes the gap wider.** `alarm-slept`: an order, 45 s of silence, a second order whose alarm is lost, kill. The server that leaves the job in place (`main` 6ec0229) still has the first order's alarm: 0 of 8 stranded, three times. The one that removes it (00af4c1): 8 of 8, three times. How many orders need a new alarm (`alarm-use`, no fault): with one order every 20 s, 3 of 18 with the first and 18 of 18 with the second; every 40 s, 6 of 9 and 9 of 9.
 
-Until 2 exists: 1, and say openly that the first call of an actor can be stranded until somebody asks, if its server dies within a fraction of a second.
+### Ways to close it
+
+| | An actor's first call | Cost | Needs from Rivet |
+|---|---|---|---|
+| (a) The job is never removed, only moved to a long interval | **not closed**: 8 of 8 stranded (`alarm-lost-first-keep`) | one start of every idle actor per interval, for ever | nothing |
+| (b) No step begins before the engine has the alarm | **closed**: with all alarms lost nothing is saved (`safe-stored-lost`); killed at the 1st, 3rd and 8th confirmed save and four times at a random moment, no call stranded (`safe-stored*`) | one wait for each new alarm, together with the first step; none while the job stays | `patches/rivet-alarm-stored.patch` |
+| (c) No step begins before a watcher actor has stored the actor's name; it visits every actor it knows | **closed**, with no job on the actors at all and the watcher dying with them (`safe-watcher*`, the same seven kills). Registering without waiting strands calls (`safe-watcher-late`) | one request with a commit for each idle actor that gets a call, one to forget it, one visit per round while a call is open. If the watcher's server dies, no idle actor can begin a call until the watcher is back | nothing |
+
+**(b) is the recommendation, (c) until Rivet has it.** The wait took 16 to 38 ms in the middle and at most 87 ms for (b), 15 to 78 ms and at most 138 ms for (c), on a busy Mac with a library built without optimisation: sizes, not benchmarks. They do not show that one is faster than the other.
+
+**How to use (b).** `rk_actor_ctx_wait_alarm_stored` completes when the engine has stored every alarm that this actor set before. Call it after `rk_cron_every` has completed and before the first step begins; hold back the actor's steps until then; do it again after each removal and in each new life. Do not wait for it before the actor's start is answered: the alarm leaves after that. It looks at one actor's messages only, unlike `wait_for_events_acked`, which waits for all actors of the server.
+
+**What the watcher needs to be right**, found while building the one in `shim.c`:
+
+- A number for each registration. The watcher forgets an actor only under the number it has seen. Otherwise an actor that says "nothing open" and gets a call a moment later is forgotten after it has registered again.
+- "Nothing open" has to come from the actor's server, which counts calls that wait for their registration too, not only rows.
+- The watcher's own job must never be removed. Its first alarm has the gap as well, once in its life (inferred); every registration starts it, so it matters only if nobody registers again.
+
+### What Rivet guarantees, run on the engine
+
+- **An alarm that nobody answers is repeated.** `beat-unanswered`: an awake actor's job beats, the next alarm and the answer to this one are lost, the server is killed: 6 of 6 actors came back. The control `beat-answered`, where only the next alarm is lost and the answer arrives: 6 of 6 stranded. So a job that stays has no gap at its beats.
+- **An actor's own messages keep their order.** `stored-order*`: twenty alarms at once, in turn an hour and 5 s ahead, the last one in 5 s, then the wait of (b) and a kill: 42 of 42 actors with a saved call came back. With the last one an hour ahead (`stored-order-wrong`): 8 of 8 stranded. So the acknowledgement of the last alarm covers those before it.
+- **A save and an alarm are not one order.** In an earlier run (`again3`) a call was stranded although its save, begun after the job was confirmed, was itself confirmed 14 ms before the kill. (Read, `pegboard-envoy/src/connection.rs`:) storage and events of an actor have separate queues in the engine. In `passed*`, made to see it again, it did not happen: 0 of 138 saves in six runs without the wait. So a confirmed save says nothing about the alarm; only its acknowledgement does.
 
 ## What it costs
 
