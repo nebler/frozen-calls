@@ -9,6 +9,7 @@ enum { WALL_BOX = 65536 - 64 }; // the most bytes that cross at once, in either 
 struct chg {
     uint32_t i, v0, v1;
 } __attribute__((packed));
+struct image; // a program that computers can start from
 // A computer that is not running: what differs from the freshly started one, and what it said last.
 struct comp {
     struct chg *c;
@@ -17,6 +18,7 @@ struct comp {
     u cpu;
     char *box;
     uint32_t len;
+    struct image *image; // its program. 0: the one of wall_boot
 };
 void wall_boot(const char *elf); // on the thread that will run the computers
 void wall_step(struct comp *, const char *in,
@@ -25,5 +27,13 @@ void wall_drop(struct comp *);
 // Whether `n` changes that were read from outside can be continued: only words of the computer's own memory, none in the
 // box, in rising order. A computer in W_DOOR has no others: its registers lie in its memory. `changes` may lie anywhere.
 int wall_check(const void *changes, uint32_t n);
+int wall_fits(const struct image *, const void *changes, uint32_t n); // the same for a computer of that image
+// Loads one more image beside the others, on the same thread. `at`: where it lies, where its data starts, where it ends.
+// An image that is loaded already is not loaded twice. Returns 0 and says why when it cannot be used.
+struct image *wall_image_load(const void *elf, size_t n, const u at[3], const char **why);
+struct image *wall_image_find(u id); // 0: not loaded
+u wall_image_id(const struct image *);
+void wall_image_place(const struct image *, u at[3]);
 u wall_private_bytes(void), wall_code_bytes(void);
-extern u wall_image, wall_slice_ns, wall_boot_ns, wall_heap_used;
+extern u wall_image, // the number of the image of wall_boot
+    wall_slice_ns, wall_boot_ns, wall_heap_used;

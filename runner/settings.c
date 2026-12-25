@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "settings.h"
 struct settings set;
 static u number(const char *name, u usual, u least, u most) {
@@ -27,5 +28,10 @@ void settings_read(void) {
     set.finish_ns = number("FROZEN_FINISH_MS", 6000, 0, 86400000) * 1000000;
     set.leave_ns = number("FROZEN_LEAVE_MS", 60000, 1, 86400000) * 1000000;
     set.processes = number("FROZEN_PROCESSES", 1, 1, MOST_PROCESSES);
+    set.images = getenv("FROZEN_IMAGES");
+    if (set.images && (!*set.images || strlen(set.images) > 1000)) {
+        fprintf(stderr, "FROZEN_IMAGES has to name a folder\n");
+        exit(1);
+    }
     set.page = number("FROZEN_PAGE", 500, 1, 100000);
 }
