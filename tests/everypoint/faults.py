@@ -1066,11 +1066,11 @@ def one_change_of_the_job_at_a_time(a):
             a.clean(); code = a.run(calls, SEED=seed, **env)
             if "two changes of the job" in a.log: wrong.append(f"{calls}, seed {seed}: two at a time")
             if code or late() > 5: wrong.append(f"{calls}, seed {seed}: exit {code}, {late()} ms late, {jobs(a)}")
-    # One that fails is tried again, and is never passed over in silence. The first one is the start's.
+    # One that fails is tried again, and is never passed over in silence. The first one is the start's; `wait` keeps the server there.
     for how in ("refuse", "before", "after"):
-        a.clean(); code = a.run("plan:9000", FAIL=f"job:2:{how}", **env)
+        a.clean(); code = a.run("plan:9000,wait:6000", FAIL=f"job:2:{how}", **env)
         if code or late() > 5 or "the repeating job" not in a.err: wrong.append(f"{how}: exit {code}, {late()} ms late, {a.err[-200:]}")
-        a.clean(); code = a.run("plan:9000", FAIL=f"job:2:{how}:99", **env)
+        a.clean(); code = a.run("plan:9000,wait:6000", FAIL=f"job:2:{how}:99", **env)
         if code or len(jobs(a)) != 1 or "stays as it was" not in a.err: wrong.append(f"{how}, for ever: exit {code}, {jobs(a)}, {a.err[-200:]}")
     return wrong
 
