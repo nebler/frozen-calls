@@ -104,7 +104,7 @@ u cell_call(const char *in, u n, char *out, u cap) {
     case G_SPLIT_GO: {
         struct split *s = malloc(n);
         for (u i = 0; i < n; i++) ((char *)s)[i] = in[i];
-        if (s->note != 0xfeed) DOOR(6);
+        if (s->note != 0xfeed) mail.len = 0, ({ DOOR(6); });
         r = split(s, n, late());
         break;
     }
@@ -127,12 +127,17 @@ u cell_call(const char *in, u n, char *out, u cap) {
     case G_LATE: // a guest that was started to go on
         if (arg == 0) r = late(), r += late();
         if (arg == 1) r = ask(9), r += late();
-        if (arg == 2) DOOR(6);
+        if (arg == 2) mail.len = 0, ({ DOOR(6); });
+        if (arg == 7) mail.len = 1, ({ DOOR(6); }); // the record is another program's
+        if (arg == 8) mail.len = 2, ({ DOOR(6); }); // a reason that does not exist
+        if (arg == 9) regs_turn(30000000), mail.len = 1, ({ DOOR(6); });
+        if (arg == 10) ask(9), mail.len = 1, ({ DOOR(6); }); // it has gone on already
         if (arg == 3) regs_turn(30000000), r = late();
         if (arg == 4) late(), r = hash(mail.box, mail.len);
         if (arg == 6) r = late(), regs_turn(30000000), r += late();
         if (arg == 5) {
             r = late();
+            mail.len = 0;
             DOOR(6);
         }
         break;

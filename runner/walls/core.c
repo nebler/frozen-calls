@@ -45,7 +45,7 @@ struct wall_call {
     size_t record_n;
     char *late; // the answer that a guest which goes on from a record has not taken yet
     size_t late_n;
-    int from_record;
+    int from_record; // 1: goes on from a record; 2: and has asked for something since, so it cannot refuse the record any more
 };
 struct wall *wall_open(const char *file, struct wall_limits lim, char err[256]) {
     struct wall *w = calloc(1, sizeof *w);
@@ -226,8 +226,8 @@ static enum wall_result run(struct wall *w, struct wall_call **pc, const void *t
             state = WALL_TRAPPED, why = b->trap < 0x7fffffff ? (int)b->trap : 0x7fffffff;
         else if (b->len > WALL_BOX)
             state = WALL_TRAPPED, why = WHY_BAD_LENGTH;
-    } else if (bad || (e == 6 && c->from_record))
-        state = WALL_TRAPPED, why = bad ? WHY_BAD_FRAME : WHY_FRAME_REFUSED;
+    } else if (bad || (e == 6 && c->from_record == 1))
+        state = WALL_TRAPPED, why = bad ? WHY_BAD_FRAME : b->len == 1 ? WHY_FRAME_OTHER : WHY_FRAME_REFUSED;
     else
         state = WALL_TRAPPED, why = e == M_FAULT || e == 9 ? WHY_FAULT : e == 7 ? WHY_EXIT : WHY_UNKNOWN_DOOR;
     if (w->lim.cpu_ns && (state == WALL_TURN_OVER || state == WALL_ASKS) && c->cpu + used >= w->lim.cpu_ns)
@@ -262,6 +262,7 @@ static enum wall_result run(struct wall *w, struct wall_call **pc, const void *t
     c->r = r;
     c->cpu += used;
     c->state = state;
+    if (c->from_record && state == WALL_ASKS) c->from_record = 2;
     c->why = why;
     *pc = c;
     return state;
