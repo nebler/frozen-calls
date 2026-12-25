@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -166,8 +167,10 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
     results = {}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         futures = {pool.submit(run_part, p, logs): p for p in todo}
-        try:
-            for f in concurrent.futures.as_completed(futures):
+        left = set(futures)
+        while left and not TOLD.is_set():
+            done, left = concurrent.futures.wait(left, 0.1, concurrent.futures.FIRST_COMPLETED)
+            for f in done:
                 p = futures[f]
                 try:
                     results[p.name] = f.result()
@@ -175,16 +178,8 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
                     results[p.name] = ("FAILED", 0, "%s: %s" % (type(e).__name__, e))
                 word, took, text = results[p.name]
                 say("%-7s %-34s %5.0f s  %s" % (word, p.name, took, text))
-        except KeyboardInterrupt:
-            pool.shutdown(wait=False, cancel_futures=True)
-            for process, (name, since, command) in list(RUNNING.items()):
-                stop(process)
-                drop_store(command)
-                say("FAILED  %-34s %5.0f s  still ran when the gate was stopped from outside" % (name, time.time() - since))
-            missing = [p.name for p in todo if p.name not in results and p.name not in {n for n, _, _ in RUNNING.values()}]
-            say("RED: stopped from outside. Not run: %s" % (", ".join(missing) or "none"))
-            clean()
-            os._exit(1)
+        if left:
+            stopped(todo, futures, pool, results, say)
     for p in todo:
         if p.name not in results:
             results[p.name] = ("FAILED", 0, "no result")
@@ -196,12 +191,35 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
     return good
 
 
+TOLD = threading.Event()
+
+
 def stop_when_told():
-    """`timeout 300 ./check.sh` ends with the names of the parts that were still running."""
-    def told(*_):
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # `timeout` sends it twice, and the second one must not end the cleaning
-        signal.raise_signal(signal.SIGINT)
-    signal.signal(signal.SIGTERM, told)
+    """`timeout 300 ./check.sh` ends with the names of the parts that were still running. The signal only leaves a note: it can come at
+    any moment, also while a part is being started, and more than once."""
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: TOLD.set())
+
+
+def stopped(todo, futures, pool, results, say):
+    pool.shutdown(wait=False, cancel_futures=True)
+    ran, until = {}, time.time() + 10
+    while time.time() < until and not all(f.done() for f in futures):  # a part that is just starting comes into the list later
+        for process, about in list(RUNNING.items()):
+            if process not in ran:
+                ran[process] = about
+                stop(process)
+                drop_store(about[2])
+        time.sleep(0.02)
+    clean()  # first this, then the words: nobody may be listening any more
+    names = {name for name, _, _ in ran.values()}
+    try:
+        for name, since, _ in ran.values():
+            say("FAILED  %-34s %5.0f s  still ran when the gate was stopped from outside" % (name, time.time() - since))
+        say("RED: stopped from outside. Not run: %s" % (", ".join(p.name for p in todo if p.name not in results and p.name not in names) or "none"))
+    except BrokenPipeError:
+        pass
+    os._exit(1)
 
 
 def main():

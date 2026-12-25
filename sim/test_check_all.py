@@ -59,16 +59,19 @@ class Gate(unittest.TestCase):
         self.assertRegex(text, "FAILED +greedy .*exit 1")
 
     def test_a_gate_that_is_stopped_names_the_part(self):
-        used = os.path.join(ROOT, "model", ".blood", "in-use-by-another-run")
-        os.makedirs(used, exist_ok=True)
+        os.makedirs(os.path.join(ROOT, "model", ".blood"), exist_ok=True)
+        used = tempfile.mkdtemp(prefix="in-use-", dir=os.path.join(ROOT, "model", ".blood"))
         self.addCleanup(os.rmdir, used)
         code = "import sys; sys.path.insert(0, %r)\nfrom check_all import *\nstop_when_told()\nown_folder()\nprint(MADE[0], flush=True)\nrun_all([Part('slow', 60, 'x', 'sleep', '60'), Part('later', 60, 'x', 'sleep', '60')], 1, sys.argv[1])"
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.Popen([sys.executable, "-c", code % os.path.dirname(os.path.abspath(__file__)), d], stdout=subprocess.PIPE, text=True)
-            time.sleep(1)
+            text = p.stdout.readline()  # from here on it listens
+            while not os.path.exists(os.path.join(d, "slow.log")):
+                time.sleep(0.05)
+            time.sleep(0.3)
             p.terminate()
             p.terminate()
-            text = p.communicate(timeout=10)[0]
+            text += p.communicate(timeout=20)[0]
         self.assertEqual(p.returncode, 1)
         self.assertRegex(text, "FAILED +slow .*still ran")
         self.assertRegex(text, "RED: .*Not run: later")
