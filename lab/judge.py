@@ -61,6 +61,10 @@ def verdict(path):
     raw = export.read(path)
     bad, void = only_here(raw)
     if any(l["event"] == "broken_run" for l in raw): return "does not count", void, {}
+    for l in raw:    # numbered calls are judged by lab.py from the server's own table; check.py has nothing to look at
+        if l["event"] == "numbered":
+            void += [] if l["accepted"] else ["no call was accepted"]
+            return "broken" if l["bad"] else "does not count" if void else "pass", l["bad"] + void, {}
     v = check.judge(*export.convert(raw))
     strict = next((l.get("strict", []) for l in raw if l["event"] == "plan"), [])
     new, known = split(v, strict)
