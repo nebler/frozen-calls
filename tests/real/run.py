@@ -667,7 +667,7 @@ def deploy(how="drain", store=True, version=4, n=4, wait=25000, watch=60):
     when the next one is there. All go on, on the last server, each in its own build. `version`: of the rollback; the engine gives actors to the
     highest version that is connected. Without a `store` the servers cannot get each other's images."""
     async def go(l):
-        l.plan(end_s=watch - 2, expect=["a planned move" if how == "drain" else "a stop during a call"], guard_gone=False)
+        l.plan(end_s=watch - 2, limit_s=8, expect=["a planned move" if how == "drain" else "a stop during a call"], guard_gone=False)
         more = {"FROZEN_WAKE_MS": "5000"} | ({"FROZEN_IMAGES": f"{l.folder}/{l.name}.images"} if store else {})
         words, jobs, old = {}, [], None
         for build, image, v, word in (("A", "a", 1, " was number "), ("B", "b", 2, " wasB number"), ("C", "c", 3, " wasC number"), ("D", "b", version, " wasB number")):
@@ -708,19 +708,22 @@ def big():
             l.h.write("big", what=what, size=arg, http=code, whole_ms=round((now() - at) / 1e6, 1), **note, **b)
             return b
         MB = 1 << 20
-        for size, parts in ((700000, 1), (MB, 1), (4 * MB, 1), (12 * MB, 1), (15 * MB, 1), (17 * MB, 1), (23 * MB, 1), (25 * MB, 1), (MB, 14), (MB, 32), (8 * MB, 8)):
+        for size, parts in ((700000, 1), (25 * MB, 1), (8 * MB, 8), (127 * MB, 1), (128 * MB, 1)):
             k = f"s{size}x{parts}"
             await ask(k, "put", f"PUT:{size},{parts};;", mb=round(size * parts / MB, 2)); await ask(k, "get", mb=round(size * parts / MB, 2))
         keys = [f"image{i}" for i in range(8)]
+        small = [f"small{i}" for i in range(8)]    # the control: what a start costs without a large value
         for k in keys: await ask(k, "put", "PUT:700000,1;;", kind="write")
+        for k in small: await ask(k, "put", "PUT:100,1;;", kind="write small")
         for k in keys: await ask(k, "get", kind="warm")
         s.fault("stop"); s = await Server(l, "A2").ready(); await asyncio.sleep(9)
-        for k in keys: await ask(k, "get", kind="new server"); await ask(k, "get", kind="new server, again")
+        for k, s1 in zip(keys, small): await ask(k, "get", kind="new server"); await ask(s1, "get", kind="new server, small"); await ask(k, "get", kind="new server, again")
         s.fault("stop")
         if [x for x in l.engine.labs if x is not l]: raise RuntimeError("run it alone: it restarts the engine")
         await asyncio.to_thread(l.engine.restart); await l.engine.healthy()
         await Server(l, "A3").ready()
-        for k in keys: await ask(k, "get", kind="new engine")
+        await ask("wake", "get", kind="first after the engine")
+        for k, s1 in zip(keys, small): await ask(k, "get", kind="new engine"); await ask(s1, "get", kind="new engine, small")
         l.h.write("numbered", accepted=1, stranded=0, bad=[])
     return go
 
@@ -739,13 +742,23 @@ def steer():
         await asyncio.gather(*(ask(k, l.name + "-x") for k in keys))
         l.h.write("steer", what="created in x", on=sorted({s for k in keys for s in where(k)}))
         await asyncio.gather(*(ask(k, l.name + "-y") for k in keys))
-        l.h.write("steer", what="then asked for under y", on=sorted({s for k in keys for s in where(k)}))
+        l.h.write("steer", what="then asked for under y, awake", on=sorted({s for k in keys for s in where(k)}))
+        for k in ("s-name", "s-id"): await ask(k, l.name + "-x")
+        for k in ("s-name", "s-id"):
+            if not await l.h.until("actor_ended", 70, key=f'["{l.name}-{k}"]', reason="sleep"): raise RuntimeError("an actor did not sleep")
+        await asyncio.sleep(1)
+        me = next(l1["actor"] for l1 in l.h.lines() if l1["event"] == "starting" and l1["key"].endswith('s-id"]'))
+        await ask("s-name", l.name + "-y"); await http(l.engine.port, "POST", f"/gateway/{me}/action/lab_sql", {"args": ["SQL:SELECT 1;;"]})
+        l.h.write("steer", what="asleep, asked for by key under y", on=where("s-name")); l.h.write("steer", what="asleep, asked for by ID", on=where("s-id"))
+        if where("s-name") != ["X", "Y"] or where("s-id") != ["X", "X"]: bad.append("A1 asleep: not as described")
+        keys = [f"w{i}" for i in range(6)]    # awake when their server dies
+        await asyncio.gather(*(ask(k, l.name + "-x") for k in keys))
         x.fault("stop"); at = now()
         said = await asyncio.gather(*(ask(k, l.name + "-y", 60) for k in keys))
         l.h.write("steer", what="server of x killed, asked for under y", on=sorted({s for k in keys for s in where(k)}), after_s=round((now() - at) / 1e9, 1), said=sorted(set(said)))
         if {s for k in keys for s in where(k)} != {"X"}: bad.append("A1 an actor of pool x ran in pool y")
         await Server(l, "X2", pool=l.name + "-x").ready()
-        l.h.write("steer", what="a new server in x", said=await ask("x0", l.name + "-y", 40), on=where("x0"))
+        l.h.write("steer", what="a new server in x", said=await ask("w0", l.name + "-x", 40), on=where("w0"))
         await Server(l, "P", pool=l.name + "-p", LAB_ONLY="counter").ready(); await Server(l, "Q", pool=l.name + "-p").ready()
         await asyncio.sleep(1)
         keys = [f"p{i}" for i in range(16)]

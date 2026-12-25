@@ -88,6 +88,38 @@ The calls ended 31 to 32 s after the kill: the watcher visits after 30 s. The wa
 | A visit before the first save | harmless as far as run: `numbered-kill*` ends with every call done and no row left |
 | Encoding | `_store` and `_visit` need `x-rivet-encoding: cbor`, body `{"args": [...]}`, answer `{"output": ...}` |
 
+**Deploys and a rollback** (`main` 2698eae with `FROZEN_IMAGES`; `lab/variants.sh`, then `run.py 'deploy*'`; three judged rounds). Builds A, B, C and then B again, one server each. Every server gets four orders that wait 25 s, and goes when the next one is there. Nobody asks again. The answer of an order names the build that wrote it, and `history/check.py` compares it. C has more memory than A and B, so nothing lies where it was.
+
+| | Calls that ended as in their own build |
+|---|---|
+| `deploy`: old servers told to leave | 16 of 16, three times |
+| `deploy-killed`: old servers killed | 16 of 16, three times |
+| `deploy-low`: the rollback has B's old version number, 2, not 4 | 16 of 16, three times. But its four new orders went to **C**, as long as C was connected |
+| `deploy-alone`, the control: no shared folder | 8 of 16, twice: those of build B. The others stand still |
+
+All 16 ended on the last server, so calls of C went on after the rollback to B. Planted: a history in which one call should have ended in another build is refused for exactly that call. **A rollback needs a higher `RIVET_ENVOY_VERSION` than the build it replaces**: the engine gives new and waking actors to the highest version that is connected. Not run: calls with a number, which wait for their own build (see the main README).
+
+**Large values** (`big`, two complete rounds and one broken off, server and engine on one Mac, values that cannot be compressed):
+
+| | |
+|---|---|
+| Largest transaction | 32,768 changed pages of 4 KiB, 128 MiB (read, and it is the limit that was met). 127 MiB were saved and came back the same; 128 MiB of data were refused as a whole. Rivet's C interface says only `core.internal_error`; the reason is in the server's log |
+| Largest value | no smaller limit was met: one value of 127 MiB was saved. (Rivet's own key-value store takes 128 KiB, read) |
+| Large is not safe | one transaction of 120 MiB failed with `QuorumUnavailable` in the engine, right after another of that size. Nothing of it was there afterwards |
+| Write 0.7 MB | 93 to 362 ms as its caller sees it |
+| Read 0.7 MB, actor awake | 3 to 50 ms |
+| The same, the actor has to start on a new server | 7 to 279 ms, the query itself 4 to 60 ms |
+| The same, the engine is new too | 1.3 to 2.7 s. **An actor with 100 bytes takes as long** (median 2.1 against 2.0 s). The query itself takes 5 to 26 ms, against 1 to 3 ms. A brand-new actor started in 60 ms then, so the 2 s belong to actors whose server was killed; why was not looked into |
+
+The first actor after a kill waited 6 to 9 s, for the engine to give up the old server. What this cannot say: a read from object storage over a network. Here all files lie on the Mac, and its own file cache was not emptied.
+
+**Binding an actor to a kind of machine** (`steer`):
+
+- **By name: yes.** A server gets only actors whose names it has registered. Two servers in one pool, one without the name: 16 of 16 actors went to the other. Control, both have it: 8 and 8.
+- **By pool: only if every request names the right pool.** A start that a request causes by key uses the pool in that request; a request by ID, an alarm or a repeated try uses the pool the actor was created in (ran for key and ID; alarm and repeated try read, `actor_machine/executor.rs`). Ran: an actor of pool `x` slept, was asked for by key under pool `y`, and **the same actor started on the server of `y`**. While it was awake in `x`, such a request reached it there. When its server was killed while it was awake, and `x` had no other, requests under `y` got `actor.no_nodes` (503) after 45 s, although `y` had a server; with a new server in `x` it went on there.
+- So: separate names for separate kinds of machines, and pools beside them where all callers are ours.
+- Regions: `rvt-region` is accepted and ignored (read).
+
 Three ways to close that gap were built and run; two of them do: [lab/wake-up.md](../../lab/wake-up.md).
 
 **Stopped again just after the second server wrote `woke`** (`second-stop1` to `3` killed, `second-pause` paused): the calls go on in the next life without a visit.

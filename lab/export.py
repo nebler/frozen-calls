@@ -175,6 +175,7 @@ def convert(raw):
     # and answers with it and with the number of its row in `finished`.
     first = {n.strip("#"): i for t in finals.values() for i, n in t["started"]}
     last = {n.strip("#"): i for t in finals.values() for i, n, _ in t["finished"]}
+    words = next((l["words"] for l in raw if l["event"] == "builds"), {})    # after a deploy: the text of the call's own build (lab/variants.sh)
     calls = {}
     for l in raw:
         if l["event"] == "sent":
@@ -182,7 +183,7 @@ def convert(raw):
             u["steps"]["1"] = hashed(n)
             if l["call"] in first:
                 u["steps"]["3"] = hashed(f"{n}|{first[l['call']]}")
-                if l["call"] in last: u["outcome"] = [hashed(dict(text=f"order {n} was number {first[l['call']]}", asked=last[l["call"]])), None]
+                if l["call"] in last: u["outcome"] = [hashed(dict(text=f"order {n}{words.get(l['call'], ' was number ')}{first[l['call']]}", asked=last[l["call"]])), None]
             calls[l["call"]] = u
     undisturbed = dict(calls=calls, moves=list(moves.values()))
     h = H.header(lines, run, plan.get("seed", 0), versions, plan.get("expect", ()), int(plan.get("end_s", 0) * 10**9))
