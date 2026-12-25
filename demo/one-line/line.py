@@ -3,6 +3,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
+from contextlib import suppress
 from pathlib import Path
 import random
 import subprocess
@@ -17,13 +19,16 @@ sys.path[:0] = [str(ROOT/'lab'), str(HERE.parent/'still-here')]
 import lab
 import collect
 import page
+import restart
 
 
 def path(shades):
+    width = len(shades)//48
     points = []
     for i, digit in enumerate(shades):
-        row, x = divmod(i, 64)
-        points.append([63-x if row%2 else x, 20*row+10+int(digit)*(1 if i%2 else -1)])
+        row, x = divmod(i, width)
+        stride = 1280//width
+        points.append([(width-1-x if row%2 else x)*stride+stride//2, 20*row+10+int(digit)*(1 if i%2 else -1)])
     return points
 
 
@@ -62,14 +67,19 @@ async def draw(l, shades):
         l.h.write('gave_up', key='pen', call='1', why=type(exc).__name__)
 
 
-async def follow(log, state, server, event):
+async def follow(log, state, server, event, colour):
+    pending = ''
     while True:
         for line in log:
-            row = json.loads(line)
+            pending += line
+            if not pending.endswith('\n'):
+                continue
+            row = json.loads(pending)
+            pending = ''
             if row.get('server') != server.name:
                 continue
             if row['event'] == 'ink':
-                state['points'].append([*row['point'], server.name])
+                state['points'].append([*row['point'], colour])
             if row['event'] == event and (event != 'tick' or row.get('own')):
                 return row
         if server.p.poll() is not None:
@@ -77,13 +87,62 @@ async def follow(log, state, server, event):
         await asyncio.sleep(.03)
 
 
-async def scenario(l, state, result, shades, expected):
+def placement(keeper):
+    name = os.getenv('FAR')
+    port = int(os.getenv('LINE_PORT', '27870'))
+    remote = int(os.getenv('FAR_PORT', '7610'))
+    if name not in (None, 'A', 'B') or not 1 <= port <= 65531:
+        raise ValueError('use FAR=A or FAR=B and LINE_PORT in 1..65531')
+    if name and (not 1 <= remote <= 65535 or port <= remote <= port+4):
+        raise ValueError('FAR_PORT must be a separate TCP port')
+    if keeper and os.getenv('TOLD') in ('off','settings'):
+        raise ValueError('--keeper conflicts with TOLD=off or settings')
+    return name, port, remote
+
+
+def require_notice(lines, src):
+    said = [r['said'] for r in lines if r['event']=='keeper' and r['server']==src]
+    if len(said)!=1 or not said[0].startswith('told the engine'):
+        raise ValueError(f'expected one death notice for {src}, got {said}')
+    return said[0]
+
+
+class Routed(restart.Restart):
+    """The driver chooses the successor. Only the source's parent reports its exit."""
+    def __init__(self, l, opts, away):
+        super().__init__(l, False, opts['from'], opts['to'])
+        self.away, self.remote = away, opts['far']
+        self.notice = opts['told']=='on' and opts['cut'] is not None
+
+    def server(self, name, **hold):
+        config = self.cfg | hold
+        notify = self.notice and name==self.src
+        if name==self.remote:
+            if notify:
+                config['told'] = True
+            return self.away.server(self.l, name, **config)
+        if notify:
+            import told
+            return told.near(self.l, name, **config)
+        return lab.Server(self.l, name, **config)
+
+    async def start(self, **hold):
+        self.first = await self.server(self.src, **hold).ready()
+        return self.first
+
+    async def replacement(self):
+        self.second = await self.server(self.dst).ready()
+        return self.second
+
+
+async def scenario(l, state, result, shades, expected, away):
     opt = result['settings']
     cut, src, dst = opt['cut'], opt['from'], opt['to']
     off = opt['saving'] == 'off'
-    cfg = dict(FROZEN_WAKE_MS='5000')
+    routed = away is not None or opt['told']=='on'
+    pair = Routed(l, opt, away) if routed else restart.Restart(l, opt['keeper'], src, dst)
     hold = dict(LAB_HOLD=f'after_commit:{cut}:stuck') if cut else {}
-    first = await lab.Server(l, src, **cfg, **hold).ready()
+    first = await pair.start(**hold)
     if off:
         # Erase the checkpoint in the same transaction as the planted stop.
         for op in ('INSERT','UPDATE'):
@@ -96,27 +155,36 @@ async def scenario(l, state, result, shades, expected):
         with open(l.h.path) as log:
             server = first
             if cut:
-                fault = await follow(log, state, first, 'fault')
+                fault = await follow(log, state, first, 'fault', src)
                 if fault['fault'] != 'stuck' or len(state['points']) != cut:
                     raise ValueError('missed stop')
-                first.fault('stop')
-                if first.p.returncode != -9:
-                    raise ValueError('expected SIGKILL')
+                pair.stop()
                 print(f'SIGKILL {src} at {cut}')
                 state['phase'] = f'{src} stopped'
-                server = await lab.Server(l, dst, **cfg).ready()
+                server = await pair.replacement()
                 state['phase'] = dst
-            await follow(log, state, server, 'tick' if off else 'ended')
+            await follow(log, state, server, 'tick' if off else 'ended', dst if cut else src)
             if off:
                 await asyncio.sleep(1)
         await task
         tables = await collect.collect(l)
         rows = collect.history(Path(l.folder), l, tables, expected, result, off)
+        owners = {first.name:src}
+        if cut:
+            owners[server.name] = dst
+            if opt['told']=='on':
+                result['notice'] = require_notice(l.h.lines(), first.name)
+            if not off:
+                result['restart'] = pair.measure('ink')
+                if routed:
+                    result['restart']['keeper'] = pair.notice
+        for row in rows:
+            row[-1] = owners[row[-1]]
         validate(rows, expected[:cut] if off else expected,
                  [src,dst] if cut and not off else [src], [cut] if cut and not off else [])
         if rows != state['points']:
             raise ValueError('display differs from SQL')
-        loaded = sum(r['event']=='loaded' and r.get('server')==dst for r in l.h.lines())
+        loaded = sum(r['event']=='loaded' and r.get('server')!=first.name for r in l.h.lines())
         if loaded != int(bool(cut and not off)):
             raise ValueError(f'unexpected loads {loaded}')
         result['counts'] = dict(points=len(rows), loaded=loaded, segments=len(rows)-1)
@@ -130,25 +198,38 @@ async def scenario(l, state, result, shades, expected):
 
 
 async def run(opt):
+    remote, port, far_port = placement(opt.keeper)
+    mode = os.getenv('TOLD', 'on' if remote and opt.keeper else 'settings')
+    if mode not in ('off', 'settings', 'on'):
+        raise ValueError('use TOLD=on, settings or off')
+    if mode=='on' and not (ROOT/'lab/told.py').exists():
+        raise ValueError('TOLD=on needs the lab with told.py on both machines')
     pixels = subprocess.check_output([BUILD/'image', opt.image])
     if len(pixels) != 3072:
         raise ValueError('need 64 by 48 samples')
     shades = ''.join(str((255-p)*9//229) for i in range(0,len(pixels),64)
                      for p in (pixels[i:i+64][::-1] if i//64%2 else pixels[i:i+64]))
+    if opt.style == 'hatch':
+        shades = ''.join(v*2 for v in shades)
     expected = path(shades)
     seed = random.getrandbits(32) if opt.seed is None else opt.seed
     cut = None if opt.control else random.Random(seed).randrange(2,len(expected)-1)
     folder = Path(tempfile.mkdtemp(dir=BUILD, prefix='run-'))
     print(folder)
-    engine = lab.Engine(str(folder),27870,node_lost_threshold=7000,actor_stop_threshold=7000)
+    engine = lab.Engine(str(folder),port,node_lost_threshold=7000,actor_stop_threshold=7000,**({} if mode=='off' else restart.QUICK))
     state = dict(points=[], phase=opt.src)
     result = dict(run=folder.name, started=time.time(), status='incomplete', seed=seed,
-                  timing='busy Mac, not publishable',
+                  timing='shared machine, not publishable',
                   photo_sha256=hashlib.sha256(opt.image.read_bytes()).hexdigest(),
-                  settings={'from':opt.src,'to':opt.dst,'cut':cut,'saving':opt.saving,
+                  settings={'keeper':opt.keeper or mode=='on','told':mode,'far':remote,'style':opt.style,'from':opt.src,'to':opt.dst,'cut':cut,'saving':opt.saving,
                             'engine':engine.pegboard,'pause_ns':1000000,'wake_ms':5000})
-    web = None
+    web = away = None
     try:
+        if remote:
+            import far
+            away = far.Far(far_port)
+            await away.machine(120)
+            result['far'] = dict(away.hello, runs=remote, clock_known_to_ns=away.known_ns)
         await engine.start()
         l = lab.Lab(str(folder),'line',engine)
         try:
@@ -162,13 +243,18 @@ async def run(opt):
                 result['control_run'] = other['run']
             l.plan(seed=seed)
             if not opt.auto:
-                web = await page.serve(state,27874,HERE/'index.html')
-            await asyncio.wait_for(scenario(l,state,result,shades,expected),900)
+                web = await page.serve(state,port+4,HERE/'index.html')
+            await asyncio.wait_for(scenario(l,state,result,shades,expected,away),900)
+            if away:
+                result['far']['clock_known_to_ns'] = away.known_ns
             if web:
                 await asyncio.sleep(10)
         finally:
             l.close()
     finally:
+        if away:
+            with suppress(OSError):
+                away.close()
         if web:
             web.close()
         if hasattr(engine,'p'):
@@ -183,10 +269,12 @@ if __name__ == '__main__':
     parser.add_argument('image', type=Path)
     parser.add_argument('--from', dest='src', choices='AB', default='A')
     parser.add_argument('--to', dest='dst', choices='AB', default='B')
+    parser.add_argument('--keeper',action='store_true')
     parser.add_argument('--auto', action='store_true')
     parser.add_argument('--control', action='store_true')
     parser.add_argument('--against', type=Path)
     parser.add_argument('--saving', choices=['on','off'], default='on')
+    parser.add_argument('--style',choices=['pen','hatch'],default='hatch')
     parser.add_argument('--seed', type=int)
     args = parser.parse_args()
     if args.src == args.dst or args.control and (args.against or args.saving=='off'):

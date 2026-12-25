@@ -31,12 +31,14 @@ pub layer WaiterLive: Waiter needs { inside.Door } {
         let out = std.bytes.Bytes.with_capacity(160)
         let reply: Vec<u8> = []
         reply.resize_u8(8, 0)
-        let x: u64 = 0
+        let width = input.shades.len() / 48
+        let stride: u64 = if width == 128 { 10 } else { 20 }
+        let x = stride / 2
         let baseline: u64 = 10
         let east = true
         let up = true
         let i: u64 = 0
-        while i < input.shades.len() {
+        while width > 0 && i < input.shades.len() {
             let depth = input.shades.byte(i).to_u64() - 48
             let y = if up { baseline - depth } else { baseline + depth }
             out.clear()
@@ -56,10 +58,10 @@ pub layer WaiterLive: Waiter needs { inside.Door } {
             inside.num(mut out, 27)
             inside.num(mut out, input.pause)
             exchange(out, mut reply)?
-            if i % 64 == 0 {
+            if i % width == 0 {
                 east = !east
                 baseline += 20
-            } else if east { x += 1 } else { x -= 1 }
+            } else if east { x += stride } else { x -= stride }
             up = !up
         }
         i

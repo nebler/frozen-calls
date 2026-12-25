@@ -14,7 +14,7 @@ def start(opt,folder,engine,counts):
                  arch=platform.machine(),memory=lab.out(['sysctl','-n','hw.memsize']))
     return dict(run=folder.name,versions=versions,machine=machine,counts=counts,
                 photo_sha256=hashlib.sha256(Path(opt.image).read_bytes()).hexdigest(),
-                settings=dict(rows=opt.rows,width=64,wait_ms=opt.wait_ms,wake_ms=5000,
+                settings=dict(keeper=opt.keeper,rows=opt.rows,width=64,wait_ms=opt.wait_ms,wake_ms=5000,
                               engine=engine.pegboard,saving=opt.saving,control=opt.control,auto=opt.auto),
                 started=time.time(),status='incomplete',timing='busy Mac, not publishable')
 
