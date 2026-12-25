@@ -80,16 +80,18 @@ The author of an image may declare how it takes over frames of an older one. One
 
 ## Outward requests (A22, proposed; the checker does not know it yet)
 
-- **A22** Every outward request of a call (broadcast, schedule, request to another actor) has one number, saved before it is first sent. Every sending of a number has the same receiver and content. A receiver that keeps numbers does it once. A call that has ended has had each of its requests done at least once.
+- **A22** Every outward request of a call (broadcast, schedule, request to another actor) has one number, saved before it is first sent. Every attempt to send a number has the same receiver and the same bytes. A receiver that keeps numbers does it at most once. A call that has ended has tried each of its requests at least once. Where the receiver confirms, each was also done.
+
+**A broadcast is tried, not promised.** Nobody confirms it, and a client that is not connected at that moment does not see it. Ran on the real engine, killed between sending and recording (9 runs): two attempts each time, with the same number and bytes; the connected client saw the number not at all in 4 runs, once in 2, twice in 3. So the checker must accept "attempted, not delivered" for a broadcast, and a client that comes back reads the state.
 
 | Writer | Event | Fields |
 |---|---|---|
 | journal | `effect` | The commit that saves the request: `call`, `step`, `effect` (its number), `kind` (`broadcast`, `schedule`, `request`), `to`, `input_hash` (of the content) |
-| server | `sending` | Before each sending: `call`, `effect`, `input_hash` |
+| server | `sending` | Before each attempt: `call`, `effect`, `to`, `input_hash` (of the bytes that go out) |
 | receiver | `performed` | Each time that the effect happens: `effect`, `input_hash`. A new writer, numbered for each receiver |
-| journal | `effect_done` | The commit that records the confirmation: `call`, `step`, `effect` |
+| journal | `effect_done` | The commit after which the request is not sent again: `call`, `step`, `effect`. With a receiver that confirms, it records the confirmation; for a broadcast, only that it was handed to the engine |
 
-`final.json` needs `keeps_numbers`: for each receiver, true or false. For one that does not, two `performed` are allowed and only counted. The checker compares: no `sending` before its `effect`; equal hashes; one `effect` line for each number and no number twice; at most one `performed` where numbers are kept; at least one before `effect_done`. A request between actors has these lines already: `outgoing`, `accepted` and `incoming` are its `effect`, `performed` and `effect_done`, and A10 is A22 for it.
+`final.json` needs `keeps_numbers`: for each receiver, true or false. For one that does not, more than one `performed` is allowed and only counted. For a broadcast each client is a receiver of its own; it keeps numbers if its library drops repeats. The checker compares: no `sending` before its `effect`; equal receivers and hashes on every attempt; one `effect` line for each number and no number twice; at least one `sending` before `effect_done`; at most one `performed` where numbers are kept. At least one `performed` before `effect_done` is demanded for `schedule` and `request`, **never for `broadcast`**. A request between actors has these lines already: `outgoing`, `accepted` and `incoming` are its `effect`, `performed` and `effect_done`, and A10 is A22 for it.
 
 ## Verdicts
 

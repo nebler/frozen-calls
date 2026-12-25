@@ -225,7 +225,7 @@ A broadcast, a schedule, a request to another actor: whatever a call asks for ou
 
 1. **The number is the call's identity and a counter of the call, and the counter is saved with the call.** A number that contains the life or the server is a new one after each stop, and the receiver does the effect again (planted `NumberPerLife`). A counter in memory begins again after a stop: the second effect gets the first one's number, the receiver thinks that it knows it, and it is never done (planted `CounterInMemory`).
 2. **Save number, receiver and content before the first sending**, and send what is saved. The code before the effect can run again and find another time or another answer. Then one number has two contents (planted `SendsBeforeSaving`).
-3. **Go on only when the receiver has confirmed.** Otherwise the effect can be lost with the message (planted `RecordsUnconfirmed`).
+3. **Go on only when the receiver has confirmed.** Otherwise the effect can be lost with the message (planted `RecordsUnconfirmed`). A broadcast has nobody who confirms: it is tried at least once and may reach no client (seen on the engine in 4 of 9 runs). The proof is not about broadcasts in this point.
 4. With that, a receiver that keeps numbers does each effect once in every order.
 5. **The receiver may drop its answer, but not the number.** A message of a dead server can arrive after everything is recorded (planted `ReceiverForgets`: nine steps, no stop needed). If numbers must go some day, messages need a time after which nobody accepts them.
 6. **With a receiver that keeps nothing, nobody can prevent two.** The shortest story: accept, compute, save, send, send again, both arrive. No crash is needed, only a sender that does not hear in time. If it never repeats before a stop: accept, compute, save, send, arrives, stop, start, send, arrives. *Which means:* a broadcast to connected clients carries its number, and the client's library drops the second one.
@@ -247,10 +247,10 @@ Whoever started a server sees its process end and tells the engine, so that nobo
 | A silent server is given up some time, also without a notice | `NoThreshold` | ran, `tests/real/RESULTS.md`, 3 |
 | Its alarm starts a lost actor without a visitor | `NoAlarm` | ran, the same, 1 |
 | Whoever connects again counts as alive | `GoneForGood`: every server was told gone, all are there, none gets anything | ran, `tools/keeper/` |
-| A server that lost an actor and still has it in memory can get it again, and begins from the row | `OldMemoryIsInTheWay`: the other server is killed, and only the old one is left | **ask the engine** |
-| An alarm message of the server that lost the actor changes nothing | `OldAlarmCounts`: its late "no alarm any more" takes away the alarm that the new server has set, then the new server is killed: stranded | **ask the engine** |
+| A server that lost an actor and still has it in memory can get it again, and begins from the row | `OldMemoryIsInTheWay`: the other server is killed, and only the old one is left | ran by the Real engine team: 13 of 13 began afresh from the database; a late commit of the old copy fails, because its database is closed |
+| An alarm message of the server that lost the actor changes nothing | `OldAlarmCounts`: its late "no alarm any more" takes away the alarm that the new server has set, then the new server is killed: stranded | ran by the Real engine team: the new owner's alarm survived 6 of 6 |
 
-It does **not** rest on the old server getting to know that it lost the actor, nor on another process starting (each switched off in proofs). The feared story, the next request moves the actor while the old server keeps the call and its alarm in memory, strands nothing as long as the last two rows hold.
+It does **not** rest on the old server getting to know that it lost the actor, nor on another process starting (each switched off in proofs). The feared story, the next request moves the actor while the old server keeps the call and its alarm in memory, strands nothing, because the last two rows hold.
 
 1. **The notice only makes things faster.** It must never replace a check, and the threshold stays.
 2. **Each process gets a name that was never used.** Then twice and late are harmless. With a name used again, a late notice is a wrong one.
