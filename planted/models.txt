@@ -123,3 +123,6 @@ seal RepeatRunsAgain
 seal StoresSeal
 wake SaveIsForgotten
 frames ProgramIsEnough
+seal KeepsOldKey
+seal OtherKeyIsDamage
+seal DropsKeyEarly
