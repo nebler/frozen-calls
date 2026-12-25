@@ -232,9 +232,9 @@ A broadcast, a schedule, a request to another actor: whatever a call asks for ou
 
 *Not modelled:* a copy of an actor (its identity must differ from the original's, or its new effects are taken for known ones), and a call that is started again on new code: its successor is another call and has numbers of its own. A takeover keeps the call and its counter.
 
-**Telling the engine that a server is gone** (`notice`, up to 307,512 states)
+**Telling the engine that a server is gone** (`notice`, up to 380,552 states)
 
-Whoever started a server sees its process end and tells the engine, so that nobody waits for the threshold (46 s by default). Nine proofs with 12 planted cases. In all of them each accepted call ends (A1), has one outcome, and the caller hears that one. Up to one kill and one wrong notice, two of either, each true notice once, twice, late or never.
+Whoever started a server sees its process end and tells the engine, so that nobody waits for the threshold (46 s by default). Ten proofs with 13 planted cases. In all of them each accepted call ends (A1), has one outcome, and the caller hears that one. Up to one kill and one wrong notice, two of either, each true notice once, twice, late or never.
 
 **A living server that was told gone stays a working server** (ran by the Real engine team, `tools/keeper/`): nobody tells it, it connects again under its name after about 0.5 s and gets actors as before. Only in between can its actors be given away; if nobody asks, it keeps them. The first draft let it end and be replaced; that was wrong, and A1 does not need it.
 
@@ -246,13 +246,14 @@ Whoever started a server sees its process end and tells the engine, so that nobo
 |---|---|---|
 | A silent server is given up some time, also without a notice | `NoThreshold` | ran, `tests/real/RESULTS.md`, 3 |
 | Its alarm starts a lost actor without a visitor | `NoAlarm` | ran, the same, 1 |
+| The threshold also applies after a notice, because the engine looks only once at the alarm of a lost actor | `NoticeInsteadOfThreshold`: the server is killed, the alarm comes due, the notice arrives, and nobody asks. Nothing looks again before the threshold | read in the engine's source; ran by the machines team: 7 of 7 such stops waited for the threshold ([sim/README.md](../sim/README.md)) |
 | Whoever connects again counts as alive | `GoneForGood`: every server was told gone, all are there, none gets anything | ran, `tools/keeper/` |
 | A server that lost an actor and still has it in memory can get it again, and begins from the row | `OldMemoryIsInTheWay`: the other server is killed, and only the old one is left | ran by the Real engine team: 13 of 13 began afresh from the database; a late commit of the old copy fails, because its database is closed |
 | An alarm message of the server that lost the actor changes nothing | `OldAlarmCounts`: its late "no alarm any more" takes away the alarm that the new server has set, then the new server is killed: stranded | ran by the Real engine team: the new owner's alarm survived 6 of 6 |
 
 It does **not** rest on the old server getting to know that it lost the actor, nor on another process starting (each switched off in proofs). The feared story, the next request moves the actor while the old server keeps the call and its alarm in memory, strands nothing, because the last two rows hold.
 
-1. **The notice only makes things faster.** It must never replace a check, and the threshold stays.
+1. **The notice only makes things faster, and not always.** It must never replace a check, and the threshold stays. If the alarm came due just before the notice, only a request or the threshold moves the actor. With a caller who keeps asking until answered, every told end is enough even without a threshold (proof `told and asked`). How often and how long: `sim/told_gap.py`, in [sim/README.md](../sim/README.md).
 2. **Each process gets a name that was never used.** Then twice and late are harmless. With a name used again, a late notice is a wrong one.
 3. **What a living server that was told gone can still do to the outside:** send again the one request that it had saved, until a commit of its own is refused; also after the call has ended elsewhere (13 steps, `OldServerSendsAfterTheEnd`). It can send nothing that is not saved, and no second new request, because that needs a save. A receiver that keeps numbers does it once; any other may do it twice (11 steps, `ReceiverKeepsNothing`; seen on the engine: an event twice in 6 of 8 runs, two jobs in 3). This holds only if everything is saved before it is sent (`SendsBeforeSaving`) and a refused commit ends the work for that actor (`GoesOnAfterRefusal`). Broadcasts and schedules of today's code are not saved first.
 

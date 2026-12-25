@@ -69,6 +69,7 @@ def parts(full):
         Part("watcher", 60, r"^[1-9]\d* stories of the watcher: all as the table says", PY, sim + "/test_watcher.py", "20000" if full else "3000"),
         Part("sim-repeating-job", 120, r"^[1-9]\d* stories, .*: all rows began on time$", PY, sim + "/test_plan.py", "30000" if full else "6000"),
         Part("sim-planned-on-time", 60, r"^40 stories: every scheduled call began on time$", PY, sim + "/test_rows.py"),
+        Part("sim-told-gap", 30, r"^[1-9]\d* kills as by hand, [1-9]\d* planted mistakes, all found$", PY, sim + "/told_gap.py", "--test"),
         Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", *(["2"] if full else ["1", "", "releases"])),
         Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", *(["2"] if full else ["1", "releases"])),
     ]
