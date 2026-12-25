@@ -135,6 +135,9 @@ static int is_kind(const struct op *o, const char *w) {
                                                                      : "statement";
     return !strcmp(w, "any") ? strcmp(k, "table") != 0 : !strcmp(w, k);
 }
+static int is_job(const struct op *o) {
+    return is_kind(o, "job") || is_kind(o, "unjob");
+}
 // Takes a request. Returns the status of a request that is refused at once.
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
     struct op *o = calloc(1, sizeof *o), **e = &ops;
@@ -403,6 +406,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         struct op *o = *p;
         if (open_tx && o->tx != open_tx)
             continue;
+        // Rivet gives two changes of the job no order if the second is sent before the first is answered. With SWAP the
+        // later one is carried out first.
+        for (struct op **q = &o->next; is_job(o) && *q; q = &(*q)->next)
+            if (is_job(*q)) {
+                fprintf(lg, "two changes of the job\n"), fflush(lg);
+                if (getenv("SWAP")) {
+                    p = q, o = *q;
+                    break;
+                }
+            }
         *p = o->next;
         memset(&out, 0, sizeof out);
         point();

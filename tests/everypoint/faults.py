@@ -1019,8 +1019,8 @@ def the_job_of_calls_that_wait_for_later(a):
     for ms, least, most in ((9000, 8000, 9000), (3000, 5000, 5000), (100000, 15000, 15000)):
         due(ms); code = a.run(**env); job = jobs(a)
         if code or not least <= job[0][1] <= most: wrong.append(f"at a start, due in {ms} ms: exit {code}, {job}")
-    due(9000); code = a.run(FAIL="earliest:1:before", **env)
-    if code or jobs(a) != FAST: wrong.append(f"at a start, nobody knows: exit {code}, {jobs(a)}")
+    due(9000); code = a.run(FAIL="earliest:1:before", **env); job = jobs(a) # asked once more after the start
+    if code or not 8000 <= job[0][1] <= 9000: wrong.append(f"at a start, no answer at first: exit {code}, {job}")
     # The storage fails while it is asked or the job is changed: a job stays, whatever it is.
     for what in ("earliest:1", "earliest:2", "earliest:3", "earliest:4", "job:2", "job:3"):
         for how in ("refuse", "before", "after"):
@@ -1053,6 +1053,25 @@ def the_next_beat_never_moves_past_a_call_that_is_due(a):
         if late() > 5: wrong.append(f"a start, stopped at {kill}: {late()} ms late, {jobs(a)}")
         if not code: break
     if seen < 20: wrong.append(f"only {seen} stops with the job in time")
+    return wrong
+
+
+@test
+def one_change_of_the_job_at_a_time(a):
+    # Two that are on their way together have no order in Rivet, so the older time could win. The stand-in turns them round.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SWAP=1)
+    late = lambda: a.rows("SELECT at - (SELECT min(due) FROM _planned) / 1000000 FROM _job")[0][0]
+    for calls in ("plan:14000,plan:9000", "plan:14000,plan:11000,plan:8000", "plan:13000,sleep:idle,hand:5,hand:6,plan:8000", "plan:9000,plan:14000,sleep:idle,plan:7000"):
+        for seed in range(1, 9):
+            a.clean(); code = a.run(calls, SEED=seed, **env)
+            if "two changes of the job" in a.log: wrong.append(f"{calls}, seed {seed}: two at a time")
+            if code or late() > 5: wrong.append(f"{calls}, seed {seed}: exit {code}, {late()} ms late, {jobs(a)}")
+    # One that fails is tried again, and is never passed over in silence. The first one is the start's.
+    for how in ("refuse", "before", "after"):
+        a.clean(); code = a.run("plan:9000", FAIL=f"job:2:{how}", **env)
+        if code or late() > 5 or "the repeating job" not in a.err: wrong.append(f"{how}: exit {code}, {late()} ms late, {a.err[-200:]}")
+        a.clean(); code = a.run("plan:9000", FAIL=f"job:2:{how}:99", **env)
+        if code or len(jobs(a)) != 1 or "stays as it was" not in a.err: wrong.append(f"{how}, for ever: exit {code}, {jobs(a)}, {a.err[-200:]}")
     return wrong
 
 
