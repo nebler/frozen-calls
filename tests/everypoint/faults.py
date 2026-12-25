@@ -852,6 +852,12 @@ def a_frame_belongs_to_one_request(a):
     if told(a) != HAND[:1] or why != [("wall.damaged", "frame")]: wrong.append(f"astray: {told(a)}, {why}")
     a.clean(); a.run("astray:5", image="probe") # as memory it never goes on from a frame, so it never goes astray
     if told(a) != HAND or a.recorded(): wrong.append(f"astray as memory: {told(a)}, {a.recorded()}")
+    # The server insists on it, not the program: whoever fetches the answer without naming the request, or sends the request again, is ended.
+    for act in ("oldway", "resends"):
+        a.clean(); a.run(act + ":5", image="probe", FROZEN_FRAMES=1); why = a.rows("SELECT code, message FROM _frozen_failed")
+        if told(a) != HAND[:1] or why != [("wall.damaged", "frame")]: wrong.append(f"{act}: {told(a)}, {why}")
+        a.clean(); a.run(act + ":5", image="probe")
+        if told(a) != HAND or a.recorded(): wrong.append(f"{act} as memory: {told(a)}, {a.recorded()}")
     # Another request between the offer and its own: the frame says too little, so the call is saved as memory.
     kinds = set()
     for kill in range(1, 200):
