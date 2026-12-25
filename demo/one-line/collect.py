@@ -4,8 +4,8 @@ import export,check,judge
 from export import H,hashed
 
 def write_step(n):
-    # Every pair of writes has one waiting step between them.
-    return 2*n-1
+    # dispatch.c keeps waits up to 100 ms in memory. Only the insert commits.
+    return n
 
 async def collect(l):
     l.h.write('end')

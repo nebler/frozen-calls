@@ -14,7 +14,7 @@ class TestLine(unittest.TestCase):
 
     def test_journal(self):
         from collect import write_step
-        self.assertEqual([write_step(i) for i in [1,2,3072]], [1,3,6143])
+        self.assertEqual([write_step(i) for i in [1,2,3072]], [1,2,3072])
 
     def test_page(self):
         import asyncio
