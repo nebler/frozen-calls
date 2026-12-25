@@ -465,6 +465,32 @@ So a call that is a frame does not survive this change of server, and its caller
 
 Planted damage in six of these histories: 96 of 96 noticed. Not run: frames under a pause or a network split.
 
+## 17. The job that wakes an actor for planned calls
+
+Server of commit cd25f6b with `FROZEN_PLANS=1` and `FROZEN_WAKE_MS=15000`, engine 3.1.4. The table of planned calls is the stand-in of `tests/everypoint`, which starts none of them, so only the job is looked at: no planned call was run. `run.py 'plan-*'`; the servers are in `build/lab/servers/plans` (the comment at `planner` says how they differ).
+
+| | Seen |
+|---|---|
+| The job at each stage: a call is open; a planned one waits; its time comes while a call is open; none is left; only one in 2030 is left | as it should be, in 10 of 10 actors, 5 of them with `FROZEN_ALARM_STORED=1`. When a call ends the job changes only at its next beat |
+| Killed while a call is open, while only a planned one waits, and with a planned one sooner than the usual beat; nobody asks | 48 of 48 actors started elsewhere, 1.1 to 3.3 s after the time that counts |
+| Many calls and plans at once, every message to and from the engine 40 ms late | 1,965 changes in 50 actors, never two at the same time; the last one asked for is the one that stays |
+| Rivet refuses a period: at the start once and three times, for a planned call once, at a beat once | 24 of 24 refusals are in the log; every call was answered; the job is right again before the planned time |
+| A caller from outside asks for the action `_frozen` | 30 of 30 times "no action named", as for any unknown name; the job stays |
+
+**A planned call whose time has come can be passed over, again and again.** When the job is set again, the server looks for the earliest call that is not yet due. One that is due and has not had its beat is not among them, and the job can move later. 5 of 5 actors each:
+
+| Rounds of two further plans, 3 s before a planned time and 0.7 s after it | First beat after the first planned time |
+|---|---|
+| 0 | 0.0 to 0.1 s |
+| 1 | 9.8 s |
+| 3 | 29.4 s |
+
+In the runs with many calls, 59 of 1,280 planned calls got their beat more than 5.5 s late, at worst 11.9 s. `plan-pushed-1` and `-3` expect this failure; they have to pass when it is repaired.
+
+After the last planned time has passed with a call still open, the job keeps its short period (9 s instead of 15 s in these runs) until that call ends. That costs beats and nothing else.
+
+Planted: a server that sends two changes of the job at once (seen in 31 of 40 actors), one whose job does not know what is planned (it started the actors 27.0 to 28.6 s late), and the server of cf6064b, which carries out the outside call. All fail, as they should.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
