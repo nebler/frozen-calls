@@ -13,6 +13,7 @@ root = os.path.dirname(os.path.dirname(here))
 sys.path.insert(0, root + "/tools/row")
 sys.dont_write_bytecode = True
 import row
+sys.path.insert(1, root + "/tools"); import atmost; atmost.programs(60)    # a limit that refuses
 
 VERDICTS = "ok not_a_row format length door_rules processor key seal stage changes registers".split()
 U32 = [0, 1, 2, 7, 8, 16, 8191, 8192, 8193, 65472, 65473, 1 << 20, 8388608, 8388609, 0x7fffffff, 0x80000000, 0xfffffff8, 0xffffffff]

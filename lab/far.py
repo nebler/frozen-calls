@@ -49,6 +49,7 @@ def one_driver(name, where):
                     env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_", "FROZEN_"))} | {k: str(v) for k, v in m["env"].items() if k.startswith(ALLOWED)}
                     env |= dict(LAB_LOG=log, LAB_GO=f"{d}/{n}.go")
                     notice = told.Told(env) if m.get("told") else None
+                    if len(mine) == 20: raise ValueError("a driver that wants more than 20 servers")
                     mine[n] = p = subprocess.Popen([lab.SERVER, lab.IMAGE], env=env, cwd=d, stdout=open(f"far-{name}.log", "a"), stderr=subprocess.STDOUT)
                     c.tell(id=n, pid=p.pid); threading.Thread(target=follow, args=(n, p, log, notice), daemon=True).start()
                 elif m.get("signal") in SIGNALS and m.get("id") in mine and mine[m["id"]].poll() is None: mine[m["id"]].send_signal(SIGNALS[m["signal"]])

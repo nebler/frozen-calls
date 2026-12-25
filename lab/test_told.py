@@ -4,6 +4,7 @@ other machine is dead? About ten seconds. At the same time the same with four pl
 import asyncio, json, os, subprocess, sys, tempfile, threading, time, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.dont_write_bytecode = True
 import lab
+sys.path.insert(1, os.path.join(os.path.dirname(HERE), "tools")); import atmost; atmost.programs(60)    # five checks, each a few git and engine questions and four servers: a limit that refuses
 PORT = int(os.environ.get("PORT", 7619)); FAR, TOLD = open(HERE + "/far.py").read(), open(HERE + "/told.py").read()
 MISTAKES = {    # file, what is there, what takes its place
     "tells when it sends the signal": ("far", "mine[m[\"id\"]].send_signal(SIGNALS[m[\"signal\"]])", "mine[m[\"id\"]].send_signal(SIGNALS[m[\"signal\"]]), threading.Thread(target=lambda: asyncio.run(keeper_now(mine[m[\"id\"]].pid))).start()"),
