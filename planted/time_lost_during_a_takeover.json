@@ -6,13 +6,13 @@
   {
    "file": "sim/decisions.py",
    "old": [
-    "        elif row[\"due\"] is not None:",
-    "            self.out.append((\"wake_at\", call, row[\"due\"], row[\"step\"]))",
-    "",
+    "            self.ask_child(call, row)",
+    "        if row[\"due\"] is not None:",
     ""
    ],
    "new": [
-    "",
+    "            self.ask_child(call, row)",
+    "        if False:",
     ""
    ]
   }
