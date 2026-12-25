@@ -1162,7 +1162,7 @@ OUTWARD = {f"outward-{n}-{i}": (FAST, s, "pass") for i in range(4) for n, s in {
     "quiet": outward("at", False, 1, 1, 1), "at": outward("at"), "named": outward("named", jobs=1), "before": outward("at", "before", 0, 1, 1)}.items()} | {
     "fires-lost": (FAST, fires("at"), "pass"), "fires-early": (FAST, fires("at", True, 8), "pass"), "fires-named": (FAST, fires("named", runs=8), "pass")}
 # Needs a server with FROZEN_IMAGES for numbered calls, and lab/variants.sh WAITER.a build/lab/variants-abc
-ABC = {"abc": (FAST, numbered_deploy(), "pass"), "abc-killed": (FAST, numbered_deploy("stop"), "pass"), "abc-alone": (FAST, numbered_deploy("stop", store=False), "A1")}
+ABC = {"abc": (FAST, numbered_deploy(), "pass"), "abc-killed": (FAST, numbered_deploy("stop"), "pass"), "abc-alone": (FAST, numbered_deploy("stop", store=False), "any")}    # the last is the control: 8 of 12 calls must be stranded (A1, and A4)
 # Needs a server and images with frames: lab/variants.sh WAITER.a build/lab/variants-frames BRIDGE.c
 FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '').replace('_', '-') if hold else 'waiting'}": (FAST, frames(hold), "pass") for hold in
         (None, "before_wait:3:kill", "waiting:1:kill", "waiting:3:kill", "before_commit:6:kill", "after_commit:6:kill", "before_end:3:kill")},

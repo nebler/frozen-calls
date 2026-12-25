@@ -97,7 +97,7 @@ The calls ended 31 to 32 s after the kill: the watcher visits after 30 s. The wa
 | `deploy-low`: the rollback has B's old version number, 2, not 4 | 16 of 16, three times. But its four new orders went to **C**, as long as C was connected |
 | `deploy-alone`, the control: no shared folder | 8 of 16, twice: those of build B. The others stand still |
 
-All 16 ended on the last server, so calls of C went on after the rollback to B. Planted: a history in which one call should have ended in another build is refused for exactly that call. **A rollback needs a higher `RIVET_ENVOY_VERSION` than the build it replaces**: the engine gives new and waking actors to the highest version that is connected. Not run: calls with a number, which wait for their own build (see the main README).
+All 16 ended on the last server, so calls of C went on after the rollback to B. Planted: a history in which one call should have ended in another build is refused for exactly that call. **A rollback needs a higher `RIVET_ENVOY_VERSION` than the build it replaces**: the engine gives new and waking actors to the highest version that is connected. Calls with a number are in section 7.
 
 **Large values** (`big`, two complete rounds and one broken off, server and engine on one Mac, values that cannot be compressed):
 
@@ -236,7 +236,44 @@ Ten actors, orders arriving, seven actors with short waits and three with waits 
 
 Eight runs with seeds 0 to 7 (`random0` to `random7`): a kill, a pause and a network split in random order, at random moments and for 1 to 15 s, while eight actors get orders; servers with the guard, no visits. 150 calls were accepted, 40 of them went on in another life, and all ended once. Four more seeds (`guard-random`) kill the server around the moment when the guard is removed.
 
-## 6. Planted mistakes
+## 6. What the engine does not keep: requests to the outside, and jobs
+
+`run.py 'outward-*' 'fires-*'`, lab's server of main 2698eae, engine 3.1.4 with the 7 s threshold. A call sends one event to a connected client and asks for one scheduled job; the server is killed around that moment, and another server continues the call. Four runs per row, all four the same.
+
+| The kill | Event sent | Client saw it | Scheduled jobs in the table |
+|---|---|---|---|
+| none | 1 | 1 | 1 |
+| after sending, before the step is recorded | **2** | 1 | **2** |
+| the same, job under a fixed name (`rk_cron_every`) | 2 | 1 | 1 |
+| after the step is recorded, before sending | 1 | **0** | 1 |
+
+- **Both kinds of request repeat.** That the client saw the event once is luck: the second one went out about 11 ms before the client was connected again. A call that takes longer to send again can show it twice (inferred). In the last row the client was not there when the event went out, and nobody sends it later. So an event is a hint: a client that comes back has to read the state, and a number in the event lets it drop a repeat.
+- **No request number** (read): `rk_schedule_after` and `rk_schedule_at` make a random id for every request. A repeating job with a fixed name replaces the one before. The smallest change would be `rk_schedule_at` with an id from the caller and "insert, or ignore". That would not help once the first job has fired, because its row is gone by then.
+- **A one-time job can be lost.** Rivet deletes the job and only then starts its action (read: `take_due_schedule_dispatches`).
+
+| `fires-*`, 8 actors each | The action ran | Jobs left in the table |
+|---|---|---|
+| server killed after Rivet handed the job over, before the action (two rounds) | **0 of 8, 0 of 8** | 0 |
+| server killed before the job is due (two rounds) | 8 of 8, 8 of 8 | 0 |
+| as in the first row, but a repeating job with a name (two rounds) | 8 of 8, 8 of 8 | 8, it repeats |
+
+- So a scheduled call belongs in a row of our own with its due time, written in the transaction of the step that asks for it, and the job only wakes the actor.
+- `has_scheduled_fire` was false for a request from outside (one such call per scenario; also read) and true for a job's action. It tells the two apart.
+- The runner has no operation for schedules yet. In these runs the lab's shim made the request at the moment of the broadcast.
+
+## 7. Numbered calls across three builds, and two machines
+
+**A to B to C** (`abc*`, server of 578d92e, images that answer with the name of their build): calls that wait while two deploys happen. Each accepted call has to end once, with the answer of the build that began it, and its caller has to hear it.
+
+| | Ended with the answer of their own build |
+|---|---|
+| servers told to leave | 12 of 12 |
+| servers killed | 12 of 12 |
+| control: killed, without the image store | 4 of 12, the other 8 stranded |
+
+**Two machines** (a Mac and a Linux server, recorded by the team that runs them, judged here with `history/check.py`): of 602 complete histories 601 pass, and 1 does not count, because the moment it was meant to test never came. 3,571 of the 4,873 calls ran on both machines. Five mistakes planted in the passing histories (a lost row, a double row, a changed answer, a call that never ended, a wrong answer heard) were noticed 2,767 of 2,767 times. Another 22 recordings broke off and cannot be judged: 14 times a server had not registered with the engine, 3 times an actor could not be read, and 5 never got to the moment they were made for. They are no passes. 22 of the 602 were made with a build that had uncommitted changes.
+
+## 8. Planted mistakes
 
 `python3 lab/judge.py --planted` damages a passing history in 16 ways; `history/check.py` notices each of them. Two mistakes are planted in the server itself: `guard-early` and `guard-late` strand calls, and A1 says so. Of the 11 damages that the lab's own old judge knew, all have a counterpart there. What the shared format cannot carry is listed in [lab/README.md](../../lab/README.md).
 
