@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One line</title>
+<style>
+body{background:#121618;color:#f6f1e7;margin:0;display:grid;place-items:center;min-height:100dvh;
+  font:500 clamp(14px,2vmin,22px)/1.4 system-ui;font-variant-numeric:tabular-nums}
+main{width:min(94vw,112dvh)}
+header,footer{display:flex;justify-content:space-between;padding:1.6vmin 0}
+canvas{display:block;width:100%;background:#faf6ec}
+.a{color:#8fcbef}.b{color:#fea186}
+</style>
+<main>
+<header><strong>One line</strong><output aria-live="polite">Connecting</output></header>
+<canvas width="1280" height="960" aria-label="One continuous line of stored points"></canvas>
+<footer><span><span class="a">Server A</span> &nbsp; <span class="b">Server B</span></span><span id="count"></span></footer>
+</main>
+<script>
+const g=document.querySelector('canvas').getContext('2d')
+const label=document.querySelector('output')
+g.lineWidth=3
+g.lineCap='round'
+async function refresh(){
+  try{
+    const {points,phase}=await (await fetch('/state',{cache:'no-store'})).json()
+    g.clearRect(0,0,1280,960)
+    let previous
+    for(const [,x,y,server] of points){
+      const next=[10+x*20,y]
+      g.strokeStyle=server==='A'?'#14567b':'#ba4020'
+      g.beginPath()
+      g.moveTo(...(previous||next))
+      g.lineTo(...next)
+      g.stroke()
+      previous=next
+    }
+    label.textContent=phase
+    document.querySelector('#count').textContent=points.length.toLocaleString('en-US')+' points'
+    if(['matched','unfinished'].includes(phase))return
+  }catch{label.textContent='Offline'}
+  setTimeout(refresh,200)
+}
+refresh()
+</script>
+</html>

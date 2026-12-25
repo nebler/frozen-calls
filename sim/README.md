@@ -130,6 +130,41 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - Giving up on a silent machine after 13 s instead of 46 s shows no clear gain in the ranges, except at 3.3 minutes of life: the median call is 50 s later instead of 67 s. At 1.7 minutes and less, where nothing keeps up, it is worse: more is redone.
 - **Rules:** none was broken in any of the 180 runs. A1, "every accepted call ends", is not judged here, because the clock stops while calls are still open.
 
+### How much does the time until a call continues matter?
+
+**In one sentence:** for the whole cluster it decides little: machines that live 20 minutes or longer show no clear difference between 0.4 s and 45 s, and at 1.67 minutes and less, without notice, no recovery time helps; it matters to the calls that were on the lost machine.
+
+`sim/economics.py --recovery --seeds 5`, 330 runs of 1,200 simulated seconds, no rule broken; 20 machines, the work and the replacement as above. "Recovery" is the time from the loss of a machine until its saved calls may compute elsewhere. Measured on the real engine (`tests/real/RESULTS.md`, section 3) are about 0.4 s, when the parent of a killed process tells the engine, 6.4 s with the engine's lowest settings, and 45 s with its default. When a whole machine is lost nobody can tell, and the threshold of the engine's settings counts. The other times are there for the shape.
+
+**Taken without notice.** Each cell: the median call is later by (smallest and largest of five seeds); redone, median. In bold: how many of the five runs kept up, if not all.
+
+| a machine lives | 0.2 s | 0.4 s | 2 s | 6.4 s | 15 s | 45 s | 1 min |
+|---|---|---|---|---|---|---|---|
+| 1 h | 17 (16 to 19) s; 0.2% | 18 (15 to 21) s; 0.2% | 17 (16 to 19) s; 0.3% | 18 (16 to 21) s; 0.4% | 17 (15 to 22) s; 0.4% | 19 (17 to 21) s; 0.4% | 18 (16 to 18) s; 0.2% |
+| 20 min | 18 (17 to 20) s; 1.3% | 20 (16 to 22) s; 1.6% | 17 (17 to 19) s; 1.2% | 19 (19 to 22) s; 1.0% | 18 (16 to 20) s; 1.0% | 20 (19 to 22) s; 1.1% | 20 (19 to 21) s; 0.8% |
+| 6.67 min | 25 (23 to 27) s; 3.9% | 26 (23 to 28) s; 4.5% | 26 (23 to 34) s; 4.1% | 25 (22 to 31) s; 4.2% | 28 (23 to 31) s; 4.2% | 32 (28 to 33) s; 4.7% | 33 (27 to 36) s; 4.2% |
+| 3.33 min | 62 (45 to 65) s; 13.6% | 50 (41 to 58) s; 11.0% | 54 (48 to 66) s; 14.1% | 56 (36 to 63) s; 11.6% **4 of 5** | 63 (57 to 66) s; 16.2% **4 of 5** | 70 (55 to 90) s; 12.5% | 71 (66 to 80) s; 11.8% |
+| 1.67 min | 359 (321 to 373) s; 67.3% **0 of 5** | 356 (328 to 405) s; 68.4% **0 of 5** | 362 (335 to 402) s; 66.0% **0 of 5** | 340 (303 to 370) s; 64.4% **0 of 5** | 355 (332 to 401) s; 64.1% **0 of 5** | 277 (247 to 287) s; 50.9% **0 of 5** | 250 (246 to 273) s; 45.5% **0 of 5** |
+| 1 min | 550 (542 to 562) s; 89.7% **0 of 5** | 545 (542 to 553) s; 88.8% **0 of 5** | 555 (540 to 562) s; 89.4% **0 of 5** | 558 (532 to 560) s; 88.7% **0 of 5** | 545 (523 to 558) s; 87.2% **0 of 5** | 502 (493 to 508) s; 75.8% **0 of 5** | 473 (455 to 488) s; 69.5% **0 of 5** |
+
+**With 30 s of notice.** Nobody has to notice a loss; the same time is taken as the start of an actor on its new machine.
+
+| a machine lives | 0.2 s | 2 s | 15 s | 1 min |
+|---|---|---|---|---|
+| 1 h | 18 (16 to 18) s; 0.0% | 16 (14 to 18) s; 0.1% | 16 (14 to 18) s; 0.0% | 16 (14 to 17) s; 0.0% |
+| 20 min | 16 (16 to 18) s; 0.3% | 17 (15 to 18) s; 0.3% | 18 (17 to 19) s; 0.2% | 18 (17 to 20) s; 0.1% |
+| 6.67 min | 20 (18 to 23) s; 1.5% | 19 (17 to 23) s; 0.6% | 22 (18 to 24) s; 0.8% | 21 (18 to 27) s; 1.5% |
+| 3.33 min | 26 (23 to 27) s; 2.8% | 27 (23 to 29) s; 2.7% | 28 (25 to 31) s; 3.3% | 29 (24 to 34) s; 3.7% |
+| 1.67 min | 60 (49 to 71) s; 19.0% **3 of 5** | 80 (52 to 108) s; 27.1% **1 of 5** | 110 (71 to 115) s; 32.6% **0 of 5** | 79 (71 to 82) s; 19.3% **0 of 5** |
+| 1 min | 290 (262 to 322) s; 69.1% **0 of 5** | 317 (308 to 353) s; 70.0% **0 of 5** | 350 (315 to 372) s; 63.1% **0 of 5** | 243 (215 to 258) s; 22.9% **0 of 5** |
+
+- **20 minutes and longer: no clear difference** in the median call, in the slowest one of 100, or in redone work. Few calls are hit, and the queue hides the rest.
+- **3 to 7 minutes: some seconds.** Without notice the median call is about 25 s late with 6.4 s or less and 32 s with 45 s, at 6.67 minutes of life; 50 to 62 s against 70 s at 3.33 minutes. Whether the cluster keeps up does not depend on it.
+- **At 1.67 minutes and less without notice it never kept up,** whatever the recovery. There a long one even looks better, because a call that is not started is not lost again; that is no gain.
+- **The one place where it seems to decide:** 1.67 minutes of life with 30 s of notice. With 0.2 s three of five runs kept up, with 2 s one, with 15 s or more none.
+- So the notice of a killed process is worth building for the caller who waits (0.4 s instead of 45 s), not for the number of machines. How often machines are taken, and whether they say so, counts for much more.
+- Five seeds: a few seconds or one percent between neighbouring cells mean nothing.
+
 ### Frames that any machine can continue, and some memory images
 
 **In one sentence:** if nine of ten calls are frames and the rest memory images, and each kind gets its own machines, the same work needs about as many machines as with memory images only, but just 2 or 3 of them need a hypervisor instead of 17 to 26.

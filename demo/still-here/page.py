@@ -2,7 +2,7 @@
 import asyncio, json
 from pathlib import Path
 
-async def serve(state,port):
+async def serve(state,port,index=Path(__file__).with_name('index.html')):
     host=f'127.0.0.1:{port}'
     async def request(r,w):
         try:
@@ -12,10 +12,10 @@ async def serve(state,port):
             h={k.lower():v.strip() for k,v in (f.split(':',1) for f in fields if ':' in f)}
             if h.get('host')!=host: return
             if (method,path)==('GET','/'):
-                data=Path(__file__).with_name('index.html').read_bytes()
+                data=index.read_bytes()
                 mime='text/html'
             else:
-                if method=='POST' and path.startswith('/click/') and h.get('origin')=='http://'+host:
+                if 'pixels' in state and method=='POST' and path.startswith('/click/') and h.get('origin')=='http://'+host:
                     i=int(path.split('/')[-1])
                     if state['phase']=='click' and 0<=i<len(state['pixels']):
                         state.setdefault('clicked',i)

@@ -1,0 +1,2 @@
+/// Model 15: a scheduled call is a row with a due time; Rivet's jobs only wake the actor.
+Package { name: "due", caps: [], deps: [Dep { name: "verify" }] }

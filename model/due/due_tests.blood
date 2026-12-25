@@ -1,0 +1,193 @@
+/// A call for later is a row with a due time, written in the transaction of the step that asks for it. Rivet's jobs only wake the actor.
+///
+/// One actor. A caller asks once; the call sets its jobs, and its last step writes the row. Then nobody asks again, and no watcher visits.
+/// Time has four marks: 0 the row is not due, 1 it is due, 2 the second job is due too, 3 later.
+///
+/// How Rivet's jobs behave here (measured or read, see tests/real/RESULTS.md and lab/wake-up.md):
+///   A job is confirmed when it is in the actor's database. The engine wakes the actor by one alarm, the earliest of its jobs. The message
+///   that tells it is only in the server's memory and dies with it. Messages of one actor keep their order.
+///   A one-time job is deleted before its action runs. If the server dies then, it never runs. Two attempts make two jobs.
+///   An alarm that is due starts the actor again and again until a message of the started actor has replaced it.
+///   The repeating job (`beat`) stays in the database when it runs.
+///
+/// `jobs`: one-time jobs for each row. `keeps`: the repeating job stays as long as a row waits, also one that is not due yet; otherwise it
+/// goes at its next beat. `ack`: nothing is accepted and nothing runs before the engine has the alarm of the repeating job.
+namespace due.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, JobCarriesTheCall, RowBesideTheStep, RowAfterTheStep, BeatGoesWhenRead }
+@derive(Copy)
+priv struct Way { priv jobs: u8, priv keeps: bool, priv ack: bool, priv bug: Bug, priv kills: u8 }
+
+/// The engine's alarm, and messages: NO nothing; 1 and 2 at that time; SOON the repeating job; CLEAR takes the alarm away.
+priv const NO: u8 = 0
+priv const SOON: u8 = 8
+priv const CLEAR: u8 = 9
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // The actor's database. `call`: 0 not accepted, 1 open, 2 over. `rows` that wait. Jobs of the first and the second time.
+    priv call: u8, priv rows: u8, priv beat: bool, priv j1: u8, priv j2: u8,
+    priv engine: u8, priv time: u8,
+    // The server's memory. `look`: the rows must be read. `ready`: a due row was found. `handed`: Rivet has handed a job over.
+    priv up: bool, priv request: bool, priv set1: bool, priv set2: bool, priv look: bool, priv ready: bool, priv handed: bool, priv later: bool,
+    priv told: u8, priv q1: u8, priv q2: u8,
+    priv asks: u8, priv kills: u8, priv ran: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Ask, SetBeat, Accept, SetJob1, SetJob2, Write, WriteLater, RemoveBeat, Tell, Deliver, Take1, Take2, Beat, Look, Run, Sleep, Alarm, Kill, Time, Rest }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Asked, Ran }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+
+/// What the engine should have: the earliest job.
+priv fn earliest(s: State) -> u8 { if s.beat { SOON } else if s.j1 > 0 { 1 } else if s.j2 > 0 { 2 } else { CLEAR } }
+/// Must the repeating job be there? A row counts as open when it is due, or always.
+priv fn wanted(c: Way, s: State) -> bool { s.request || s.call == 1 || s.later || (s.rows > 0 && (s.time >= 1 || c.keeps)) }
+priv fn start(s: State) -> State { let n = s; n.up = true; n.look = true; n.told = NO; n }
+/// Everything that was only in memory is gone.
+priv fn down(s: State) -> State {
+    let n = s
+    n.up = false; n.request = false; n.set1 = false; n.set2 = false; n.look = false; n.ready = false; n.handed = false; n.later = false
+    n.told = NO; n.q1 = NO; n.q2 = NO
+    n
+}
+/// Has the engine what the repeating job needs?
+priv fn safe(c: Way, s: State) -> bool { s.beat && (!c.ack || (s.told == SOON && s.q1 == NO)) }
+
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Ask => { if s.asks == 0 { return .None }; n.asks -= 1; if !s.up { n = start(n) }; n.request = true },
+        .SetBeat => { if !s.up || s.beat || !(s.request || s.call == 1 || s.ready) { return .None }; n.beat = true },
+        .Accept => { if !s.up || !s.request || !safe(c, s) { return .None }; n.request = false; n.call = 1 },
+        // The call computes and asks for its jobs. After a stop it does so again, and the old jobs are still there.
+        .SetJob1 => {
+            if !s.up || s.call != 1 || s.set1 || c.jobs < 1 { return .None }
+            n.set1 = true
+            if s.j1 < 2 { n.j1 += 1 }
+            if c.bug == Bug.RowBesideTheStep { n.rows += 1 }
+        },
+        .SetJob2 => { if !s.up || s.call != 1 || s.set2 || c.jobs < 2 { return .None }; n.set2 = true; if s.j2 < 2 { n.j2 += 1 } },
+        // One commit: the row, and the end of the call that asked for it.
+        .Write => {
+            if !s.up || s.call != 1 || (c.jobs >= 1 && !s.set1) || (c.jobs >= 2 && !s.set2) || !safe(c, s) { return .None }
+            n.call = 2
+            if c.bug == Bug.RowAfterTheStep { n.later = true } else if c.bug != Bug.RowBesideTheStep { n.rows += 1 }
+        },
+        .WriteLater => { if !s.up || !s.later { return .None }; n.later = false; n.rows += 1 },
+        // At a beat that finds nothing open. (Beats of a job that find nothing to do are left out.)
+        .RemoveBeat => {
+            if !s.up || !s.beat || s.look || s.ready { return .None }
+            if wanted(c, s) && !(c.bug == Bug.BeatGoesWhenRead && s.call == 2 && !s.request && !s.later) { return .None }
+            n.beat = false
+        },
+        // Rivet's own part: a changed list of jobs, or a new start, is told to the engine by a message.
+        .Tell => {
+            if !s.up || s.told == earliest(s) { return .None }
+            if s.q1 == NO { n.q1 = earliest(s) } else if s.q2 == NO { n.q2 = earliest(s) } else { return .None }
+            n.told = earliest(s)
+        },
+        .Deliver => { if s.q1 == NO { return .None }; n.engine = if s.q1 == CLEAR { NO } else { s.q1 }; n.q1 = s.q2; n.q2 = NO },
+        // Rivet deletes a job that is due and then starts its action.
+        .Take1 => { if !s.up || s.j1 == 0 || s.time < 1 { return .None }; n.j1 -= 1; n.look = true; n.handed = true },
+        .Take2 => { if !s.up || s.j2 == 0 || s.time < 2 { return .None }; n.j2 -= 1; n.look = true; n.handed = true },
+        // The repeating job runs while the actor is awake: it reads the rows, too.
+        .Beat => { if !s.up || !s.beat || s.look || s.ready || s.rows == 0 || s.time < 1 || c.bug == Bug.JobCarriesTheCall { return .None }; n.look = true },
+        // At each start and for each job: is a row due?
+        .Look => {
+            if !s.up || !s.look { return .None }
+            n.look = false
+            if s.rows > 0 && s.time >= 1 && (s.handed || c.bug != Bug.JobCarriesTheCall) { n.ready = true }
+            n.handed = false
+        },
+        // The row becomes an ordinary open call, and that ends. In between it is protected like every other call.
+        .Run => { if !s.up || !s.ready || s.rows == 0 || !safe(c, s) { return .None }; n.rows -= 1; if s.ran < 2 { n.ran += 1 }; n.ready = n.rows > 0 },
+        .Sleep => {
+            if !s.up || s.request || s.call == 1 || s.look || s.ready || s.later || s.q1 != NO || s.told != earliest(s) || (s.beat && !wanted(c, s)) { return .None }
+            if (s.j1 > 0 && s.time >= 1) || (s.j2 > 0 && s.time >= 2) || s.time == 3 { return .None }
+            n = down(s)
+        },
+        .Alarm => {
+            if s.up || s.engine == NO || (s.engine != SOON && s.time < s.engine) { return .None }
+            if s.engine == SOON && s.beat && s.call == 2 && s.rows > 0 && s.time < 1 { return .None }
+            n = start(s)
+        },
+        .Kill => { if !s.up || s.kills == 0 { return .None }; n = down(s); n.kills -= 1 },
+        .Time => { if s.time == 3 { return .None }; n.time += 1 },
+        .Rest => {},
+    }
+    .Some(n)
+}
+priv fn all(c: Way, s: State, mut out: Vec<Act>) {
+    for a in [Act.Ask, .SetBeat, .Accept, .SetJob1, .SetJob2, .Write, .WriteLater, .RemoveBeat, .Tell, .Deliver, .Take1, .Take2, .Beat, .Look, .Run, .Sleep, .Alarm, .Kill, .Time] {
+        if next(c, s, a) is .Some(_) { out.push(a) }
+    }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv const STRANDED: str = "an open call or a due row waits, and nothing will wake its actor"
+priv const TWICE: str = "one scheduled call ran twice"
+priv const LOST: str = "the call ended, and what it scheduled does not exist"
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("due", verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        out.push(State {
+            call: 0, rows: 0, beat: false, j1: 0, j2: 0, engine: NO, time: 0, up: false, request: false, set1: false, set2: false, look: false, ready: false,
+            handed: false, later: false, told: NO, q1: NO, q2: NO, asks: 1, kills: c.kills, ran: 0,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) { all(c, s, mut out) }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.ran > 1 { broken.push(bad(TWICE)) }
+        if s.call == 2 && s.rows == 0 && s.ran == 0 && !s.later { broken.push(bad(LOST)) }
+        // Nothing but a caller could go on.
+        if s.call == 1 || s.rows > 0 {
+            let acts: Vec<Act> = []
+            all(c, s, mut acts)
+            let moves = false
+            for a in acts { if !(a is .Ask | .Kill | .Rest) { moves = true } }
+            if !moves { broken.push(bad(STRANDED)) }
+        }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Way {
+    fn holds(_c: Self, p: Pred, s: State) -> bool { match p { .Asked => s.call >= 1, .Ran => s.ran == 1 && s.rows == 0 } }
+    fn law(_c: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_c: Self, _l: Law) -> u8 { 0 }
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Asked, response: .Ran })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn way(jobs: u8, keeps: bool, ack: bool, bug: Bug, kills: u8) -> Way { Way { jobs, keeps, ack, bug, kills } }
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(3_000_000) })
+    dbg(match space.verdict {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: name.clone() }).assert_proved()
+}
+test "proof: the repeating job stays while a row waits, no other job" { holds(way(0, true, true, .None, 3), "repeating job alone") }
+test "proof: the repeating job stays, and two jobs for each row" { holds(way(2, true, true, .None, 3), "repeating job and two jobs") }
+test "proof: two jobs for each row, and no server ever dies" { holds(way(2, false, false, .None, 0), "two jobs, no stop") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(3_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("due".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+/// The agreed way: two jobs for each row, and a row that is not due does not count as open. One stop is enough each time.
+test "planted: TwoJobs" { caught(way(2, false, false, .None, 1), "TwoJobs", STRANDED) }
+test "planted: TwoJobsAndTheEngineAnswers" { caught(way(2, false, true, .None, 1), "TwoJobsAndTheEngineAnswers", STRANDED) }
+test "planted: OneJobAndTheEngineAnswers" { caught(way(1, false, true, .None, 1), "OneJobAndTheEngineAnswers", STRANDED) }
+/// The repeating job stays, but nobody waits until the engine has it: the known gap of an actor's first job.
+test "planted: KeptButOnlyConfirmed" { caught(way(2, true, false, .None, 1), "KeptButOnlyConfirmed", STRANDED) }
+test "planted: JobCarriesTheCall" { caught(way(2, true, true, .JobCarriesTheCall, 2), "JobCarriesTheCall", STRANDED) }
+test "planted: RowBesideTheStep" { caught(way(2, true, true, .RowBesideTheStep, 1), "RowBesideTheStep", TWICE) }
+test "planted: RowAfterTheStep" { caught(way(2, true, true, .RowAfterTheStep, 1), "RowAfterTheStep", LOST) }
+test "planted: BeatGoesWhenRead" { caught(way(0, true, true, .BeatGoesWhenRead, 1), "BeatGoesWhenRead", STRANDED) }

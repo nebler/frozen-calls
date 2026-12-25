@@ -39,6 +39,8 @@ Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time
 
 [demo/still-here/](demo/still-here/) turns a picture into 3,072 dots. Each dot is one Blood call that waits in the middle of its function, with its brightness and its place only in local variables; the calls run as 48 actors on Rivet's engine. The actor server is killed with SIGKILL and a fresh one started. In three runs all 3,072 saved calls came back each time and 3,071 dots matched the picture; the one dot that was clicked had been marked to divide by zero, and only that call crashed. With the saved calls deleted before the kill, none came back and the picture stayed noise. Every original caller got an error after the kill. Measured on 2026-12-25 with a generated test picture on one Mac (Rivet 3.1.4, Blood 0.0.19); the page was not yet checked in a browser.
 
+[demo/one-line/](demo/one-line/) is one Blood function that draws one unbroken line of 3,072 points through a picture, with its position only in local variables. It starts on one server process; that process is killed somewhere in the line, and a second server continues the same call from the same point in another colour. In 20 runs, ten in each direction, with the kill between point 67 and point 2,587, the finished line matched an uninterrupted control point for point, and the saved call was loaded once each time. With the saved call deleted at point 947 the line stayed at 947 points. Both servers ran on one Mac against one engine (Rivet 3.1.4, Blood 0.0.19).
+
 ## Limits
 
 - After a crash, or when its server is told to stop, the caller gets an error, even though the call finishes later. There is no way to fetch the answer yet.

@@ -1,0 +1,269 @@
+/// Calls for later, as the Calls team builds it: the row is the truth, and one repeating job wakes the actor. No one-time jobs, no watcher.
+/// Nothing is saved before the engine has the alarm.
+///
+/// One actor, up to two calls that each write one row. Rivet's jobs behave as in the model `due`; here jobs and the engine's alarm have times.
+/// The least period is 1. The job is `fast` while a call is open or a row is due. Otherwise its period is the time to the earliest
+/// row, at most `slow`, at least 1. Without rows and calls it is deleted.
+///   Start: the job is set to fast first. A new call treats a slow job like a missing one.
+///   Fast to slow, or away: only at a beat, when nothing is open.
+///   The change is one statement (read in Rivet's source, not run), so the job is there at every moment. Planted: in two steps.
+/// `ask`: how the table is asked at the beat. One question for all rows that are not over; or two, "which row waits for later?" and
+/// "is anything open or due?", in this order or in the other one. Time can pass between the two.
+/// `nearer`: as soon as the rows are read or written, a beat that would come after the earliest row is set to that row.
+/// `once`: also a one-time job at the due time, as planned before.
+/// `urgent`: the server's own steps, messages and starts take no time; only then is "late" a number, and the caller comes at time 0.
+/// Otherwise time passes at any moment, for example while no server is there. The clock ends at `last`; there everything counts as due.
+/// `backs`: a server program from before all this comes back: it does not know rows that wait, and deletes the job when no call is open.
+namespace later.tests
+
+@derive(Eq, Copy)
+priv enum Asked { AllRows, LaterFirst, OpenFirst }
+@derive(Eq, Copy)
+priv enum Bug { None, OnlyConfirmed, ChangesInTwoSteps, OnlyDueRowsCount, SlowWithoutLimit, OnceCarriesTheCall, OldAnswerCounts }
+@derive(Copy)
+priv struct Way { priv once: bool, priv ask: Asked, priv nearer: bool, priv fast: u8, priv urgent: bool, priv bug: Bug, priv kills: u8, priv asks: u8, priv backs: u8, priv due1: u8, priv due2: u8, priv slow: u8, priv last: u8, priv most: u8 }
+
+/// Times are stored plus one. 0: there is none. In messages CLEAR: no alarm any more.
+priv const NO: u8 = 0
+priv const CLEAR: u8 = 99
+priv const ANY: u8 = 100
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // The actor's database. `open`: the call that is open, 1 or 2. Rows: 0 not there, 1 waits, 2 done. One-time jobs of each row, 0 to 2.
+    priv open: u8, priv r1: u8, priv r2: u8, priv o1: u8, priv o2: u8,
+    // The repeating job: its next beat and its period. 0: there is none.
+    priv beat: u8, priv period: u8,
+    priv engine: u8, priv time: u8,
+    // The server's memory. `starting`: the job was not set in this life yet. `look`: the rows must be read, `rest`: because of a beat.
+    // `half`: the first of two questions was answered with "none". `answer`: what the table said at that beat: 1 no row waits, 2 some wait. `due`: rows seen to be due (bits).
+    priv up: bool, priv request: bool, priv set: bool, priv starting: bool, priv look: bool, priv rest: bool, priv answer: u8, priv half: bool, priv due: u8, priv handed: bool,
+    priv told: u8, priv q1: u8, priv q2: u8,
+    priv old: bool, priv asks: u8, priv kills: u8, priv backs: u8,
+    priv late: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Ask, SetFast, Accept, SetOnce, Write, Nearer, Look, Second, Rest, Tell, Deliver, Take1, Take2, Beat, Run1, Run2, Sleep, Alarm, Kill, Time, OldProgram, NewProgram, Nothing }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Waits, Free }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+
+priv fn least(a: u8, b: u8) -> u8 { if a < b { a } else { b } }
+priv fn after(c: Way, s: State, n: u8) -> u8 { least(s.time + n, c.last) + 1 }
+priv fn passed(c: Way, s: State, t: u8) -> bool { t != NO && t != CLEAR && (s.time + 1 >= t || s.time == c.last) }
+priv fn or_any(t: u8) -> u8 { if t == NO { ANY } else { t } }
+priv fn waits(s: State) -> bool { s.r1 == 1 || s.r2 == 1 }
+priv fn earliest_row(c: Way, s: State) -> u8 { least(if s.r1 == 1 { c.due1 } else { ANY }, if s.r2 == 1 { c.due2 } else { ANY }) }
+priv fn later_rows(c: Way, s: State) -> bool { (s.r1 == 1 && s.time < c.due1) || (s.r2 == 1 && s.time < c.due2) }
+priv fn due_rows(c: Way, s: State) -> u8 { (if s.r1 == 1 && s.time >= c.due1 { 1 } else { 0 }) + (if s.r2 == 1 && s.time >= c.due2 { 2 } else { 0 }) }
+/// The time of the earliest job, plus one.
+priv fn earliest(c: Way, s: State) -> u8 {
+    let t = least(or_any(s.beat), least(if s.o1 > 0 { c.due1 + 1 } else { ANY }, if s.o2 > 0 { c.due2 + 1 } else { ANY }))
+    if t == ANY { CLEAR } else { t }
+}
+priv fn start(s: State) -> State { let n = s; n.up = true; n.starting = true; n.look = true; n.told = NO; n }
+priv fn down(s: State) -> State {
+    let n = s
+    n.up = false; n.request = false; n.set = false; n.starting = false; n.look = false; n.rest = false; n.answer = 0; n.half = false; n.due = 0; n.handed = false
+    n.told = NO; n.q1 = NO; n.q2 = NO
+    n
+}
+priv fn fast(c: Way, s: State) -> bool { s.beat != NO && !s.starting && s.period <= c.fast }
+priv fn safe(c: Way, s: State) -> bool { fast(c, s) && (c.bug == Bug.OnlyConfirmed || (s.told == earliest(c, s) && s.q1 == NO)) }
+priv fn busy(s: State) -> bool { s.request || s.open != 0 || s.due != 0 }
+priv fn slow_period(c: Way, s: State) -> u8 {
+    let row = earliest_row(c, s)
+    let left = if row > s.time { row - s.time } else { 1 }
+    if c.bug == Bug.SlowWithoutLimit { left } else { least(left, c.slow) }
+}
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Ask => { if s.asks == 0 || s.request || s.open != 0 || s.old || (c.urgent && s.time > 0) { return .None }; n.asks -= 1; if !s.up { n = start(n) }; n.request = true },
+        .SetFast => {
+            if !s.up || !(s.starting || busy(s)) || fast(c, s) { return .None }
+            n.starting = false
+            n.period = c.fast
+            n.beat = after(c, s, c.fast)
+            n.half = false
+        },
+        .Accept => { if !s.up || !s.request || !safe(c, s) { return .None }; n.request = false; n.open = c.asks - s.asks },
+        // The call asks for its one-time job. After a stop it does so again, and the old job is still there.
+        .SetOnce => {
+            if !s.up || s.open == 0 || s.set || !c.once { return .None }
+            n.set = true
+            if s.open == 1 { if s.o1 < 2 { n.o1 += 1 } } else { if s.o2 < 2 { n.o2 += 1 } }
+        },
+        // One commit: the row, and the end of the call that asked for it. What the table said before counts no more.
+        .Write => {
+            if !s.up || s.open == 0 || (c.once && !s.set) || !safe(c, s) { return .None }
+            if s.open == 1 { n.r1 = 1 } else { n.r2 = 1 }
+            n.open = 0
+            n.set = false
+            if c.bug != Bug.OldAnswerCounts { n.answer = 0; n.half = false }
+        },
+        .Nearer => {
+            let row = earliest_row(c, s)
+            if !c.nearer || s.old || !s.up || s.look || s.starting || s.beat == NO || row == ANY || row <= s.time || row + 1 >= s.beat { return .None }
+            n.period = row - s.time
+            n.beat = after(c, s, n.period)
+        },
+        .Look => {
+            if !s.up || !s.look { return .None }
+            n.look = false
+            n.rest = false
+            n.handed = false
+            if s.old { if s.rest { n.answer = 1 }; return .Some(n) }
+            if s.rest && c.ask != Asked.AllRows {
+                if c.ask == Asked.LaterFirst { if later_rows(c, s) { n.answer = 2 } else { n.half = true } }
+                if c.ask == Asked.OpenFirst { n.due = due_rows(c, s); n.half = n.due == 0 }
+                return .Some(n)
+            }
+            n.due = if c.bug == Bug.OnceCarriesTheCall && !s.handed { 0 } else { due_rows(c, s) }
+            if s.rest { n.answer = if waits(s) && c.bug != Bug.OnlyDueRowsCount { 2 } else { 1 } }
+        },
+        .Second => {
+            if !s.up || !s.half || s.look || busy(s) { return .None }
+            n.half = false
+            if c.ask == Asked.LaterFirst { n.due = due_rows(c, s); if n.due == 0 { n.answer = 1 } } else { n.answer = if later_rows(c, s) { 2 } else { 1 } }
+        },
+        // Nothing is open at a beat: slow, or away.
+        .Rest => {
+            if !s.up || s.answer == 0 || s.starting || busy(s) { return .None }
+            if s.answer == 1 { n.beat = NO; n.period = 0; n.answer = 0; return .Some(n) }
+            if s.beat != NO && c.bug == Bug.ChangesInTwoSteps { n.beat = NO; n.period = 0; return .Some(n) }
+            n.period = slow_period(c, s)
+            n.beat = after(c, s, n.period)
+            n.answer = 0
+        },
+        .Tell => {
+            if !s.up || s.told == earliest(c, s) { return .None }
+            if s.q1 == NO { n.q1 = earliest(c, s) } else if s.q2 == NO { n.q2 = earliest(c, s) } else { return .None }
+            n.told = earliest(c, s)
+        },
+        .Deliver => { if s.q1 == NO { return .None }; n.engine = if s.q1 == CLEAR { NO } else { s.q1 }; n.q1 = s.q2; n.q2 = NO },
+        // Rivet deletes a one-time job and then starts its action. The repeating one gets its next time first and stays.
+        .Take1 => { if !s.up || s.o1 == 0 || !passed(c, s, c.due1 + 1) { return .None }; n.o1 -= 1; n.look = true; n.handed = true },
+        .Take2 => { if !s.up || s.o2 == 0 || !passed(c, s, c.due2 + 1) { return .None }; n.o2 -= 1; n.look = true; n.handed = true },
+        .Beat => {
+            if !s.up || !passed(c, s, s.beat) || s.look || s.half || s.answer != 0 || (s.time == c.last && busy(s)) { return .None }
+            n.beat = after(c, s, s.period)
+            n.look = true
+            n.rest = true
+        },
+        // The row becomes an open call and that ends, protected like every other call.
+        .Run1 => { if !s.up || s.due % 2 == 0 || !safe(c, s) { return .None }; n.r1 = 2; n.due -= 1; n.late = late(s, c.due1) },
+        .Run2 => { if !s.up || s.due < 2 || !safe(c, s) { return .None }; n.r2 = 2; n.due -= 2; n.late = late(s, c.due2) },
+        .Sleep => {
+            if !s.up || busy(s) || s.look || s.starting || s.half || s.answer != 0 || s.q1 != NO || s.told != earliest(c, s) || passed(c, s, s.told) || next(c, s, .Nearer) is .Some(_) { return .None }
+            n = down(s)
+        },
+        .Alarm => { if s.up || !passed(c, s, s.engine) { return .None }; n = start(s) },
+        .Kill => { if !s.up || s.kills == 0 { return .None }; n = down(s); n.kills -= 1 },
+        .Time => { if s.time == c.last || (c.urgent && urgent(c, s)) { return .None }; n.time += 1 },
+        .OldProgram => { if s.up || s.old || s.backs == 0 || s.open != 0 { return .None }; n.backs -= 1; n.old = true },
+        .NewProgram => { if s.up || !s.old { return .None }; n.old = false },
+        .Nothing => {},
+    }
+    .Some(n)
+}
+priv fn late(s: State, due: u8) -> u8 { let l = if s.time > due { s.time - due } else { 0 }; if l > s.late { l } else { s.late } }
+priv const OWN: [Act; 16] = [Act.SetFast, .Accept, .SetOnce, .Write, .Nearer, .Look, .Second, .Rest, .Tell, .Deliver, .Take1, .Take2, .Beat, .Run1, .Run2, .Alarm]
+/// Has a server or a message something to do right now?
+priv fn urgent(c: Way, s: State) -> bool {
+    for a in OWN { if next(c, s, a) is .Some(_) { return true } }
+    false
+}
+priv fn all(c: Way, s: State, mut out: Vec<Act>) {
+    for a in OWN { if next(c, s, a) is .Some(_) { out.push(a) } }
+    for a in [Act.Ask, .Sleep, .Kill, .Time, .OldProgram, .NewProgram] { if next(c, s, a) is .Some(_) { out.push(a) } }
+    if out.len() == 0 { out.push(.Nothing) }
+}
+priv const STRANDED: str = "an open call or a row waits, and nothing will wake its actor"
+priv const GAP: str = "a row waits or a call is open, and there is no repeating job"
+priv const LATE: str = "a call for later ran later than allowed"
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("later", verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        out.push(State {
+            open: 0, r1: 0, r2: 0, o1: 0, o2: 0, beat: NO, period: 0, engine: NO, time: 0, up: false, request: false, set: false, starting: false, look: false, rest: false,
+            answer: 0, half: false, due: 0, handed: false, told: NO, q1: NO, q2: NO, old: false, asks: c.asks, kills: c.kills, backs: c.backs, late: 0,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) { all(c, s, mut out) }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        // With an old program, and if waiting rows do not count, the question is what follows from the gap.
+        if (s.open != 0 || waits(s)) && s.beat == NO && c.backs == 0 && c.bug != Bug.OnlyDueRowsCount { broken.push(bad(GAP)) }
+        if c.urgent && s.late > c.most { broken.push(bad(LATE)) }
+        if (s.open != 0 || waits(s)) && !s.old && !urgent(c, s) && next(c, s, .Time) is .None && next(c, s, .Sleep) is .None { broken.push(bad(STRANDED)) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Way {
+    fn holds(_c: Self, p: Pred, s: State) -> bool { match p { .Waits => s.open != 0 || waits(s), .Free => s.open == 0 && !waits(s) } }
+    fn law(_c: Self, a: Act) -> Option<Law> { if a is .Nothing { .None } else { .Some(.Go) } }
+    fn law_bit(_c: Self, _l: Law) -> u8 { 0 }
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Waits, response: .Free })
+        fair.push(.Weak { law: .Go })
+    }
+}
+/// At any speed: rows due at 4 and at 3.
+priv fn any(bug: Bug, kills: u8, asks: u8) -> Way {
+    Way { once: false, ask: .AllRows, nearer: false, fast: 1, urgent: false, bug, kills, asks, backs: 0, due1: 4, due2: 3, slow: 2, last: 6, most: 0 }
+}
+/// One row, due at `due`, late by `most` at most.
+priv fn timed(kills: u8, due: u8, fast: u8, slow: u8, most: u8) -> Way {
+    Way { once: false, ask: .AllRows, nearer: false, fast, urgent: true, bug: .None, kills, asks: 1, backs: 0, due1: due, due2: due, slow, last: due + 3 * slow + 2, most }
+}
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) })
+    dbg(match space.verdict {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: name.clone() }).assert_proved()
+}
+test "proof: two rows, one stop, at any speed" { holds(any(.None, 1, 2), "two rows") }
+test "proof: one row, three stops, at any speed" { holds(any(.None, 3, 1), "one row") }
+test "proof: two questions, first for later rows, then for open ones" { let c = any(.None, 1, 2); c.ask = .LaterFirst; holds(c, "later first") }
+test "proof: the beat is moved to the earliest row, at any speed" { let c = any(.None, 1, 2); c.nearer = true; holds(c, "nearer") }
+/// The fast period is 2 and the slow one 4 here. Rows that are due soon, and rows that are due after several beats.
+priv fn dues(kills: u8, nearer: bool, once: bool, most: u8, name: str) needs { std.test.Asserts } {
+    for due in [1u8, 2, 3, 5, 7, 8, 9, 10] { let c = timed(kills, due, 2, 4, most); c.nearer = nearer; c.once = once; holds(c, "$name, due at $due") }
+}
+test "proof: no stop, less than one fast period late" { dues(0, false, false, 1, "no stop") }
+test "proof: no stop, on time if the beat is moved to the earliest row" { dues(0, true, false, 0, "no stop, nearer") }
+test "proof: no stop, on time with a one-time job" { dues(0, false, true, 0, "no stop, one-time job") }
+test "proof: one stop, one slow period late at most" { dues(1, false, false, 4, "one stop") }
+test "proof: two stops, two slow periods late at most" { dues(2, false, false, 8, "two stops") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("later".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+test "planted: OnlyConfirmed" { caught(any(.OnlyConfirmed, 1, 1), "OnlyConfirmed", STRANDED) }
+test "planted: ChangesInTwoSteps" { caught(any(.ChangesInTwoSteps, 0, 1), "ChangesInTwoSteps", GAP) }
+test "planted: OnlyDueRowsCount" { caught(any(.OnlyDueRowsCount, 0, 1), "OnlyDueRowsCount", STRANDED) }
+/// Two questions in the wrong order: nothing is open or due; the row becomes due; no row waits for later.
+test "planted: AsksForOpenOnesFirst" { let c = any(.None, 0, 1); c.ask = .OpenFirst; caught(c, "AsksForOpenOnesFirst", GAP) }
+test "planted: OldAnswerCounts" { caught(any(.OldAnswerCounts, 0, 1), "OldAnswerCounts", GAP) }
+test "planted: SlowWithoutLimit" { let c = timed(1, 10, 2, 4, 4); c.bug = .SlowWithoutLimit; caught(c, "SlowWithoutLimit", LATE) }
+/// The plan before this one. The beats go on and nobody reads the rows, so this one breaks only the property of time.
+test "planted: OnceCarriesTheCall" {
+    let c = any(.OnceCarriesTheCall, 1, 1)
+    c.once = true
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: "OnceCarriesTheCall", deadlock: true })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: "OnceCarriesTheCall" }).assert_violated()
+}
+/// Not mistakes: the shortest stories in which a call is late at all, without a stop and with one.
+test "planted: LateWithoutAStop" { caught(timed(0, 1, 2, 4, 0), "LateWithoutAStop", LATE) }
+test "planted: OneStopMakesItLate" { let c = timed(1, 8, 2, 4, 3); c.nearer = true; caught(c, "OneStopMakesItLate", LATE) }
+/// A program from before all this comes back for a while. No server dies.
+test "planted: OldProgramDeletesTheJob" { let c = any(.None, 0, 1); c.backs = 1; caught(c, "OldProgramDeletesTheJob", STRANDED) }

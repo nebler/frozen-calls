@@ -1,0 +1,2 @@
+/// Model 14: somebody tells the engine that a server is gone, rightly or not.
+Package { name: "notice", caps: [], deps: [Dep { name: "verify" }] }
