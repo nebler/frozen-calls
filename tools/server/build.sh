@@ -17,6 +17,7 @@ for p; do patch -s -d "$T" -p1 <"$p"; done
 tools/server/header.sh
 C="${CC:-clang} -O2 -w -Ibuild/include"; J=""; JO=""
 [ -z "${JOURNAL:-}" ] || J="-include tools/pool/journal.h"
+if [ -z "$RIVET" ] || { [ -n "${RIVET_H:-}" ] && grep -q rk_actor_ctx_wait_alarm_stored "$RIVET_H"; }; then C="$C -DALARM_STORED"; fi # for FROZEN_ALARM_STORED
 [ ! -d calls ] || C="$C -DNUMBERS" # calls with numbers of their callers
 [ -n "$RIVET" ] && CLOCK="" || CLOCK=-Dserver_time=sim_clock
 if [ "$(uname -s)" = Darwin ]; then

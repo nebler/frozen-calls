@@ -16,6 +16,7 @@ enum place {
     AT_LOAD,          // the actor starts: reads its saved calls
     AT_WAKE_UP,       // the actor starts: makes sure that something wakes it if this server dies
     AT_WAKE_UP_AGAIN, // the same before a call starts, because it had been removed
+    AT_ALARM_STORED,  // the job is there; before a call starts, the engine has to have its alarm too
     AT_NO_WAKE_UP,    // nothing is saved: removes it
 };
 enum event {

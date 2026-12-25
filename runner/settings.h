@@ -7,6 +7,7 @@ struct settings {
     u max_wait_ns;       // FROZEN_MAX_WAIT_MS: the longest single wait
     u actor_calls;       // FROZEN_ACTOR_CALLS: calls of one actor at the same time
     u actor_bytes;       // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
+    u alarm_stored;      // FROZEN_ALARM_STORED: 1: no call starts before the engine has the alarm that would wake its actor
     u wake_ms;           // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
     u sleep_removes_job; // FROZEN_SLEEP_REMOVES_JOB: 1 if an actor that sleeps with nothing saved takes its job along
     u finish_ns;         // FROZEN_FINISH_MS: how long calls may go on when their actor has to leave this server

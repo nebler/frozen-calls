@@ -32,6 +32,7 @@ import check, history as H
 from lab import http
 WAIT = 6000                    # ms an order waits between its two writes
 SCENARIOS = ["calm", "wait", "commit", "there-and-back", "pause", "paused-commit", "leave"]
+FIRST = {"first": 1, "first-third": 3, "first-sixth": 6}  # only by name: every actor is new, so each of the first six commits is an actor's first save
 # What Rivet or the server answers when they do not know how a call ends, and when nothing of it ran.
 UNKNOWN = {"request_outcome_unknown", "shutdown_timeout", "remote_indeterminate_result", "request_timeout", "unknown"}
 TURNED_AWAY = {"actor_stopped_while_waiting", "not_saved"}
@@ -272,7 +273,7 @@ async def scenario(r, undisturbed):
     kinds = {k: "tour" if k[0] == "t" else "order" for k in keys}; number = {k: f"{kinds[k]}-{k}" for k in keys}
     orders = [k for k in keys if kinds[k] == "order"]
     expect = ["A1", "A3", "A4", "A9", "A11", "A12"]
-    a = await r.start(r.x, **{"commit": {"POOL_KILL": 7}, "paused-commit": {"POOL_STOP": 8}}.get(r.name, {}))
+    a = await r.start(r.x, **{"commit": {"POOL_KILL": 7}, **{n: {"POOL_KILL": k} for n, k in FIRST.items()}, "paused-commit": {"POOL_STOP": 8}}.get(r.name, {}))
     if r.name == "calm": b = await r.start(r.y)
     # When X leaves, half of the orders wait longer than it may stay: those have to move. X may finish the others itself.
     wait = {k: r.t.stop * 1000 + 6000 if r.name == "leave" and k in ("a0", "a1") else WAIT for k in keys}
@@ -281,7 +282,7 @@ async def scenario(r, undisturbed):
     jobs = [asyncio.create_task(r.call(k, kinds[k], wait=wait[k])) for k in keys]
     waits = lambda s=None, again="": all(r.seen("waiting", f"order-{k}{again}", s) for k in orders)
     if r.name != "calm": expect += ["a call continued by another life"]
-    if r.name == "commit":
+    if r.name == "commit" or r.name in FIRST:
         await r.until("X stopped itself", lambda: a in r.t.gone, 90); r.write("stop", server=a)
         expect += ["a stop during a call"]; b = await r.start(r.y)
     elif r.name == "paused-commit":
@@ -452,7 +453,7 @@ def look(f):
     for l in lines:
         if l["writer"] == "journal" and l["event"] != "woke" and l["server"] not in lives[l["call"]]: lives[l["call"]].append(l["server"])
     moved = sum(len({x.rsplit("-", 1)[1].rstrip("0123456789") for x in ss}) > 1 for ss in lives.values())
-    lies = broken_promises(lines); left = sum(a["saved"] for a in final["actors"]); base = os.path.basename(f).split("-", 1)[1]; name = next(x for x in SCENARIOS if base.startswith(x + "-"))
+    lies = broken_promises(lines); left = sum(a["saved"] for a in final["actors"]); base = os.path.basename(f).split("-", 1)[1]; name = next(x for x in SCENARIOS + sorted(FIRST, reverse=True) if base.startswith(x + "-"))
     ok = not v.why and set(v.rules) <= KNOWN and not lies and not left and not n["stranded"]
     x = dict(name=name, way=base[len(name) + 1:], ok=ok, rules=list(v.rules), void=v.why, calls=len(lives), moved=moved, stranded=n["stranded"], refused_but_written=lies, told=n["told"], unknown=n["unknown"], emptied=n["emptied"], again=n.get("asked_again", 0), fetched=n.get("fetched", 0), errors=n.get("errors", {}),
              back=[t["woke_s"] for t in n["times"]], on=[t["went_on_s"] for t in n["times"] if t["went_on_s"]], folder=os.path.basename(f))
@@ -500,6 +501,6 @@ if __name__ == "__main__":
     if a.sum: r = [json.loads(l) for f in a.what for l in open(f)]; summary(r); sys.exit(finish(r))
     if a.judge: sys.exit(judge(a.what))
     if a.wait: sys.exit(asyncio.run(wait(a.p, a.m)))
-    if set(a.what) - set(SCENARIOS): sys.exit(f"scenarios: {' '.join(SCENARIOS)}")
+    if set(a.what) - set(SCENARIOS) - set(FIRST): sys.exit(f"scenarios: {' '.join(SCENARIOS)}")
     out = a.o or f"{ROOT}/build/pool/{time.strftime('%m%dT%H%M%S')}"
     sys.exit(finish(asyncio.run(Test(a.e, out, a.deadline, a.numbers).all(a.p, a.what or SCENARIOS, a.n))))

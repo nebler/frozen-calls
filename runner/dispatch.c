@@ -348,6 +348,21 @@ void started(struct actor *a) {
         go_on(k);
     }
 }
+// Whether something outside this server will start the actor again if the server dies now. The job is in the actor's
+// database, but its alarm goes to the engine by itself, a little later. At a start nobody can wait for that: the alarm
+// leaves only when the start is answered.
+static int can_wake(struct actor *a) {
+    return a->wake_up == THERE && (a->alarm_stored || !set.alarm_stored);
+}
+// Makes sure of it, for a call that may not start before.
+static void ask_wake_up(struct call *k) {
+    if (k->a->wake_up == THERE)
+        submit(k, AT_ALARM_STORED);
+    else if (k->a->wake_up == REMOVED)
+        submit(k, AT_WAKE_UP_AGAIN);
+    else
+        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+}
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
     struct next x = next_step(k->at, e, k->failures, k->saved);
@@ -363,7 +378,13 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     }
     k->failures = x.failures;
     if (e == EV_DONE && (k->at == AT_WAKE_UP || k->at == AT_WAKE_UP_AGAIN))
-        a->wake_up = THERE;
+        a->wake_up = THERE, a->alarm_stored = 0;
+    if (e == EV_DONE && k->at == AT_ALARM_STORED)
+        a->alarm_stored = 1;
+    if (e == EV_DONE && k->at == AT_WAKE_UP_AGAIN && !can_wake(a)) { // this call waits a little longer
+        submit(k, AT_ALARM_STORED);
+        return;
+    }
     switch (x.act) {
     case DO_SEND:
         k->at = x.place;
@@ -502,16 +523,13 @@ static void woken(struct actor *a, const rk_completion *c) {
         no_wake_up(a, 0, 1);
 }
 void need_job(struct actor *a) {
-    if (a->ended || a->stopping || a->wake_up == THERE) {
-        calls_job(a, a->wake_up == THERE);
+    if (a->ended || a->stopping || can_wake(a)) {
+        calls_job(a, can_wake(a));
         return;
     }
     struct call *k = newcall(a, 0);
     k->job = 1;
-    if (a->wake_up == REMOVED)
-        submit(k, AT_WAKE_UP_AGAIN);
-    else
-        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+    ask_wake_up(k);
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
@@ -567,12 +585,9 @@ static void handle(const rk_completion *c, struct actor *a) {
             fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
         else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
-        else if (durable && a->wake_up != THERE) {
+        else if (durable && !can_wake(a)) {
             raw(&k->pend, in.p, in.n);
-            if (a->wake_up == REMOVED)
-                submit(k, AT_WAKE_UP_AGAIN);
-            else
-                k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+            ask_wake_up(k);
         } else
             go(k, in.p, in.n);
         free(in.p);
