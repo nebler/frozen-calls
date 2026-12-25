@@ -7,16 +7,18 @@
   move.py inspect FILE                          print the labels in FILE; needs no provider
 
 import ends with 0 only if every call was accepted, ended once and gave the right answer.
+MOVE_KEY=FILE (32 bytes or more, the same on every machine): export seals with this key, import refuses every other seal.
 """
-import hashlib, os, struct, subprocess, sys, tempfile
+import hashlib, hmac, os, struct, subprocess, sys, tempfile
 
 LABEL = struct.Struct("<4sHHHHBBHI32s32s32s32sQQ")  # 164 bytes, then the payload, then SHA-256 of both
 FORMAT, SEAL, LIMIT = 1, 32, 1 << 28
+KEYED = 1  # flag: the last 32 bytes are HMAC-SHA-256 with a key that the database does not hold
 FAMILIES = {"arm64": 1, "x86-64": 2}
 KINDS = {1: "wall", 2: "blood-frame", 3: "toy"}
 FIELDS = ("magic format size kind payload_format family flags features spare program start binary maker number length").split()
 # The order is part of the format: damage first, then what does not fit here.
-REFUSALS = ("not_a_saved_call", "envelope_format", "length", "checksum", "payload_kind", "payload_format",
+REFUSALS = ("not_a_saved_call", "envelope_format", "length", "checksum", "seal", "payload_kind", "payload_format",
             "processor_family", "processor_features", "build", "start_state")
 
 
@@ -26,10 +28,25 @@ class Refused(Exception):
         self.reason = reason
 
 
+def key():
+    if not os.environ.get("MOVE_KEY"):
+        return None
+    with open(os.environ["MOVE_KEY"], "rb") as f:
+        k = f.read()
+    if len(k) < 32:
+        sys.exit("the key must have at least 32 bytes")
+    return k
+
+
+def closing(k, b):
+    return hmac.digest(k, b, "sha256") if k else hashlib.sha256(b).digest()
+
+
 def seal(side, number, payload):
-    head = LABEL.pack(b"FRZX", FORMAT, LABEL.size, side["kind"], side["payload_format"], side["family"], 0, side["features"], 0,
+    k = key()
+    head = LABEL.pack(b"FRZX", FORMAT, LABEL.size, side["kind"], side["payload_format"], side["family"], KEYED if k else 0, side["features"], 0,
                       side["program"], side["start"], side["binary"], side["maker"], number, len(payload))
-    return head + payload + hashlib.sha256(head + payload).digest()
+    return head + payload + closing(k, head + payload)
 
 
 def read(b):
@@ -44,10 +61,18 @@ def read(b):
     d = dict(zip(FIELDS, LABEL.unpack_from(b)))
     if len(b) != LABEL.size + d["length"] + SEAL:
         raise Refused("length", f"it says {d['length']} bytes and has {len(b) - LABEL.size - SEAL}")
-    if hashlib.sha256(b[:-SEAL]).digest() != b[-SEAL:]:
+    k = key()
+    if d["flags"] == KEYED:
+        if not k:
+            raise Refused("seal", "it is sealed with a key and this side has none")
+        if not hmac.compare_digest(closing(k, b[:-SEAL]), b[-SEAL:]):
+            raise Refused("seal", "it was changed, or sealed with another key")
+    elif closing(None, b[:-SEAL]) != b[-SEAL:]:
         raise Refused("checksum", "its bytes changed since it was saved")
-    if d["flags"] or d["spare"]:
+    if d["flags"] & ~KEYED or d["spare"]:
         raise Refused("envelope_format", "it uses a flag this side does not know")
+    if k and not d["flags"]:
+        raise Refused("seal", "it has no keyed seal and this side asks for one")
     return d, b[LABEL.size:-SEAL]
 
 
@@ -165,6 +190,12 @@ def do_import(provider, program, path):
         if len(w) < 2 or not w[0].isdigit():
             continue
         n = int(w[0])
+        if w[1] == "refused" and n in given and n not in ended:  # the provider's own checks of the payload
+            name = w[2].split(" ", 1)[0] if len(w) > 2 and w[2] else "payload"
+            refused[name] = refused.get(name, 0) + 1
+            given.discard(n)
+            print(f"call {n} refused by the provider, {name}")
+            continue
         good = w[1] == "ok" and n in given and n not in ended
         ended[n] = ended.get(n, True) and good
         if not good and sum(not g for g in ended.values()) <= 3:

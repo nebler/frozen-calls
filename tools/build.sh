@@ -14,6 +14,7 @@ Darwin-arm64) WALL="runner/walls/apple.c -framework Hypervisor"; sign() { codesi
 esac
 $CC tools/move/provider-wall.c $COMMON $WALL -o "$OUT/provider-wall"; sign "$OUT/provider-wall"
 $CC tools/move/provider-toy.c -o "$OUT/provider-toy"
-$CC tools/move/provider-frame.c -o "$OUT/provider-frame"
+# Paused Blood functions need the generated code of one, see tools/move/FRAMES.md.
+[ -z "${FRAME_CODE:-}" ] || tools/move/frame.py build "$FRAME_CODE" "$OUT/frames"
 $CC tools/row/row.c runner/walls/row.c runner/walls/sha256.c -o "$OUT/row"
 echo "built in $OUT"
