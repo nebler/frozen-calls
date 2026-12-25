@@ -132,7 +132,7 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 ### How much does the time until a call continues matter?
 
-**In one sentence:** for the whole cluster it decides little: machines that live 20 minutes or longer show no clear difference between 0.4 s and 45 s, and below 3 minutes without notice nothing helps; it matters to the calls that were on the lost machine.
+**In one sentence:** for the whole cluster it decides little: machines that live 20 minutes or longer show no clear difference between 0.4 s and 45 s, and at 1.67 minutes and less, without notice, no recovery time helps; it matters to the calls that were on the lost machine.
 
 `sim/economics.py --recovery --seeds 5`, 330 runs of 1,200 simulated seconds, no rule broken; 20 machines, the work and the replacement as above. "Recovery" is the time from the loss of a machine until its saved calls may compute elsewhere. Measured on the real engine (`tests/real/RESULTS.md`, section 3) are about 0.4 s, when the parent of a killed process tells the engine, 6.4 s with the engine's lowest settings, and 45 s with its default. When a whole machine is lost nobody can tell, and the threshold of the engine's settings counts. The other times are there for the shape.
 
@@ -160,8 +160,8 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 - **20 minutes and longer: no clear difference** in the median call, in the slowest one of 100, or in redone work. Few calls are hit, and the queue hides the rest.
 - **3 to 7 minutes: some seconds.** Without notice the median call is about 25 s late with 6.4 s or less and 32 s with 45 s, at 6.67 minutes of life; 50 to 62 s against 70 s at 3.33 minutes. Whether the cluster keeps up does not depend on it.
-- **Below 2 minutes without notice it never keeps up,** whatever the recovery. There a long one even looks better, because a call that is not started is not lost again; that is no gain.
-- **The one place where it decides:** 1.67 minutes of life with 30 s of notice. With 0.2 s three of five runs kept up, with 2 s one, with 15 s or more none.
+- **At 1.67 minutes and less without notice it never kept up,** whatever the recovery. There a long one even looks better, because a call that is not started is not lost again; that is no gain.
+- **The one place where it seems to decide:** 1.67 minutes of life with 30 s of notice. With 0.2 s three of five runs kept up, with 2 s one, with 15 s or more none.
 - So the notice of a killed process is worth building for the caller who waits (0.4 s instead of 45 s), not for the number of machines. How often machines are taken, and whether they say so, counts for much more.
 - Five seeds: a few seconds or one percent between neighbouring cells mean nothing.
 
