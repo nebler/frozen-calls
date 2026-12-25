@@ -417,7 +417,7 @@ def kept(i, others=0, told=True, both=False):
         more = [Kept(l, f"B{'abcdef'[j]}") for j in range(others)]
         for b in more: await b.up()
         await asyncio.sleep(1 + 0.37 * (i % 10))    # not all at the same moment
-        job = asyncio.create_task(l.order("k", "o-1", 250, limit=90))
+        job = asyncio.create_task(l.order("k", "o-1", 2000, limit=90))
         if not await l.h.until("waiting", 15, call="o-1"): raise RuntimeError("the order never waited")
         at = now()
         a.kill(first, keeper=both)

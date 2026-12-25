@@ -16,9 +16,10 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | File | What it is |
 |---|---|
 | `shim.c`, `shim.h` | sit between the server (`runner/server.files`), which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
-| `post.c` | carries requests between actors over the engine's gateway, for the server's watcher (`FROZEN_WATCHER=1`, `calls/post.h`). For the lab only: no TLS, 127.0.0.1, one thread per request. Linked only if the server has `calls/post.h`; the scenarios `numbered-*` with a watcher, `proof-*` and `route` need such a server |
+| `post.c` | carries requests between actors over the engine's gateway, for the server's watcher (`FROZEN_WATCHER=1`, `calls/post.h`). For the lab only: no TLS, 127.0.0.1, one thread per request. Linked only if the server has `calls/post.h` and no `calls/post.c` of its own; the scenarios `numbered-*` with a watcher, `proof-*` and `route` need such a server |
 | `variants.sh` | three builds of the waiter that name themselves in their answers, for `deploy*`; with other arguments also for `abc*` and `frames-*` (see `ABC` and `FRAMES` in `run.py`) |
-| `notice.py`, `ws.py` | tell the engine that a server is dead, so that it does not wait for the threshold; what this can and cannot do is in [RESULTS.md](../tests/real/RESULTS.md) |
+| [`../tools/keeper/`](../tools/keeper/README.md) | tells the engine that a server is dead, so that it does not wait for the threshold. `Kept` in `lab.py` runs a server under it |
+| `planted.sh` | builds a server with one mistake in it: `ready` (the watcher says that it is ready as soon as it sets its alarm; `proof-stall*` must notice), `attempt` (each attempt of a request between actors has another number; `asks-asker` and `asks-asked` must notice) |
 | `steps.py` | the table of the times after a kill, from the runs `steps-*` |
 | `peek.c` | reads the outcome of a call from the server's memory, for the journal |
 | `clock.c` | gives the server and Rivet's library in it a wrong time of day (`LAB_CLOCK`); the history keeps the right one |
