@@ -20,6 +20,9 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `images` | Two machines, two actors, two images. New default, rollback, retiring and deleting the old image, a machine that was lost and comes back, a server program that only starts on its newest version | See "Many images" |
 | `tables` | One actor whose tables change with a deploy while a call of the old image is open; cancel, and "start again on new code" | See "Tables" |
 | `wake` | Rivet confirms a wake-up before its engine has it: one actor with up to two calls, its messages to the engine, a watcher that may be lost, replaced or late, repeated and late messages between the two | See "The wake-up is confirmed too early" |
+| `store` | Two machines, one actor, three releases of which two have equal content. Images in a store beside the actors, or in the actor's own database; uploads that break off, a store that is away, a machine that never reaches it, damaged copies | See "Images across machines" |
+| `frames` | A call saved as a frame, a new program with or without a declaration for its place, a rollback, a late commit, one open request | See "Frames" below |
+| `seal` | One request between two actors, the watcher's row, and a stranger who makes up, changes and repeats system messages; the key changes once | See "Messages that only the system may send" below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -63,6 +66,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 6. A damaged row ends as a recorded failure, `damaged`, and the asker hears it like any other outcome.
 7. A deadline is the asker's own outcome. It is recorded once, and a reply that comes later changes nothing. It says nothing about the receiver: that call goes on, and its number must stay known, or a late copy of the request runs again.
 8. A waiting call gives the turn away. Otherwise a callback into the waiting actor never ends. (Two calls that wait for each other's *answers* still never end; only a deadline helps.)
+9. The thanks is said once. It can be lost, and after a deadline it comes before the answer exists. So the receiver asks from time to time whether an old answer is still needed. The asker says thanks again **only if its own call is over**. "I do not wait for this" is not enough: a server that has lost the actor without knowing it remembers an earlier place, and its thanks would delete an answer that the newer server still needs. With this every answer goes in the end (proved, up to 49,141 states; planted: `ThanksOnlyOnce`, `ThanksWhileOpen`). Without it, 473 of 2,159 answers stayed for ever in 30 simulated stories (`between`, seeds 1 to 30, simulator version 6); with it none of 2,149 (version 7).
 
 **Deploys and forks**
 1. A call goes on in the image its row names. Without that image it stays, is listed, and a person brings the image back or ends the call.
@@ -98,7 +102,7 @@ Nothing else depends on whether a saved call is a memory image or a frame made b
 3. Alarm messages carry life and number. The newest counts, not the last to arrive.
 4. The engine must keep an alarm that has rung until the started server has set a new one (planted `GoneAfterRinging`). Whether Rivet does is not known.
 
-**The wake-up is confirmed too early** (`wake`, up to 33,801 states)
+**The wake-up is confirmed too early** (`wake`, up to 35,983 states)
 
 A confirmed job is only in the actor's database. The engine hears of it by a message that dies with the server. The model strands a saved call after four steps: ask, set the job, save, stop. In all other models the alarm is confirmed when the *engine* has it.
 
@@ -120,7 +124,79 @@ Rules for the watcher, each with a planted mistake:
 5. A visit removes nothing. Only the visited actor may say that nothing is open.
 6. With (a) and (c), an actor is no longer new when its own alarm has *started* it, not when its job is confirmed. And the watcher must visit it later than that alarm is due: a visit moves the job on, and the actor would stay new for ever (found in the simulator).
 
-*Taken from Rivet's source, not proved here:* the engine carries out an actor's messages in order, and repeats an alarm until the started actor has set the next one.
+*What this takes from the engine, and what it does not.* Alarms of one actor keep their order, and an alarm that nobody answers is repeated. The Real engine team ran both (42 of 42 and 6 of 6, `lab/wake-up.md`). **A save and an alarm have no order**: a confirmed save says nothing about an alarm that was sent before it, and one call was stranded that way. This page said "an actor's messages in order" and was too broad. The model never let a save vouch for an alarm (`ConfirmedIsEnough` is that very case). But it made each save at once, so it could not show the other direction. Now a save lands at any time, also after later alarms and after the stop, until the next life starts. **All three proofs still hold**, with one more rule: say "nothing is open" only when no save is on its way (planted `SaveIsForgotten`: the alarm is cleared, then the save lands).
+
+**Images across machines** (`store`, up to 57,534 states)
+
+A saved call names its image. Its actor can start on a machine that has never seen that image.
+
+*Rules wherever images live*
+1. **Not here is not gone.** While the image is missing, the call stays as it is, is listed and keeps its wake-up. Other calls of the actor go on. Only a person ends it (planted `MissingImageEndsTheCall`).
+2. **Compare each copy with the image's hash before the first use**, also one from the machine's own disk after a restart. A copy that does not match is thrown away and fetched again (planted `RunsUnchecked`).
+3. **A machine that cannot get the image gives the actor back** after some tries (planted `KeepsTheActor`). Copies on machines are only a cache: they may be deleted at any time, and one that is too many does no harm.
+4. A server accepts a call only for an image that it holds. Otherwise it fetches first and the caller waits. This is not needed for safety; it keeps a missing image a problem of the caller who can still ask again.
+
+*More rules for a store beside the actors* (a shared object store, or an actor of its own for each image)
+
+5. **Upload, read back, compare, and only then make the image the default.** The machine that built it has it already, so everything seems to work until that machine is gone (planted `DefaultBeforeTheUploadEnds`).
+6. **The key is the release and the hash, not the hash alone.** If an old release comes back with equal content while its first image is being deleted, both would be one object, and the deletion takes the new default away (planted `OneKeyForEqualContent`).
+7. Delete only by the four steps of "Many images", and after the last backup that names the image.
+8. **Giving back helps only if the actor then starts on another machine** (planted `SameMachineAgain`). A server cannot tell Rivet where not to start an actor, and an engine that picks the least busy server may well pick this one again. So a store is needed that every server reaches which can hold an actor.
+
+*More rules for the actor's own database*
+
+9. **The image is written in the same transaction as the first call that names it** (planted `ImageAfterTheCall`). It goes when the last call that names it has ended, in that commit.
+
+| | Shared object store | An actor for each image, in Rivet's storage | The actor's own database |
+|---|---|---|---|
+| Size, with images of about 0.7 MB | Once for each image that is kept | Once for each image | Once for each actor and image with open calls: a million waiting actors are 700 GB |
+| A machine reaches the actor but not the image (rule 8) | Possible | Only while the image's actor has no server | Not possible |
+| Deleting (rule 7) | All actors must be asked | All actors must be asked | Nobody must be asked |
+| Copies and backups of an actor | The image must outlive them | The same | They carry the image |
+
+**Proposal: an actor for each image in Rivet's storage, and a cache on each machine's disk.** It needs no second system, and whoever can hold an actor can reach it. An image in the actor's own database is the simplest to get right and fits a few long waits; it could be added for calls that wait longer than images are kept. *Not known:* how large one value and one transaction may be in Rivet, and how long a cold start takes with 0.7 MB in pieces. The sizes are calculated, not measured.
+
+*Not modelled:* machines with different processors. A memory image runs only where its processor and the runner's interface fit. A frame can cross, but its program must exist for each kind of machine: upload all of them before the program becomes the default (rule 5).
+
+**Frames: calls saved by the compiler** (`frames`, up to 1,530 states)
+
+A frame is a position and the values that are live there. It is small and holds no addresses. It is tied to its program all the same.
+
+*Who may continue a frame*
+1. **Equal layout is necessary, not enough.** If a wait is put in front of another, position 1 of the new program can have the same fields and be another place. No comparison of numbers, types or offsets sees that (planted `LayoutIsEnough`; without any check: `NoCheck`). So: the **same program** goes on with it. Another program only by a declaration that its author wrote.
+2. **Identity in the row: the program's revision and the hash of its layout description. Both must match; neither is enough alone.** The hash alone: rule 1. The revision alone: two builds of one program, for two kinds of machines, may lay a frame out differently (planted `ProgramIsEnough`). Then the actor goes to a machine that can continue it. The description is the one that the Scouts' compiler and script write: root, byte order, and for each function its places, whom it resumes, and each field's type, ownership, offset, size and alignment, as sorted compact JSON with its last newline, SHA-256. Their six pairs of builds for two systems had equal hashes. So: publish a program with the list of its builds and one description, and make it the default only when every kind of machine has its build.
+   Before the first use also check what a hash of the description cannot show: exact length, legal places along the whole chain, zero in unused bytes, a checksum of the frame's bytes (a changed value went on and gave a wrong result), and that the open request belongs to it. A frame with a pointer or an unknown type is not saved as a frame.
+3. **A frame that does not fit ends nothing.** The call stays, is listed and keeps its program (planted `MismatchEndsCall`).
+
+*A new program takes a frame over*
+
+4. The function that makes the new frame only reads the old one. It writes nothing, asks nobody, and may refuse. A refusal changes nothing.
+5. **One commit** ends the old call and makes its one successor, under the newest life and only if the old call is still at the place that was read (A19; planted `TwoCommits`, `LateCommit`).
+6. **The open request or wait goes along, with its number and its time.** Otherwise its reply finds nobody (planted `LosesRequest`), or the other actor works twice (planted `AsksAgain`).
+7. What was written stays written: the successor goes on at the declared place, not at the start (planted `FromTheStart`).
+8. There is no way back: after a rollback the new frame still needs the new program (planted `RunsOldAfterwards`).
+9. **The old program goes only when no open call names it.** A declaration is no reason, because its function can refuse a frame (planted `DeletesOnDeclaration`).
+
+*An input here, not a result:* that the function computes the right values. Only tests with real frames show that. *Open:* under which number the call goes on. With a new number, whoever asked under the old one must be sent on, and an asking actor must not record "cancelled". Keeping the number, and making the takeover one more step of the same call, avoids both; it needs a rule of its own beside A19.
+
+*Machines without a hypervisor* (simulator only, scenario `kinds`; no model)
+
+10. Such a machine continues frames, but no memory images. Rivet places actors, not calls. So an actor with one open memory call needs a machine with a hypervisor, and its frame calls wait with it.
+11. **The placement must know this before the call is accepted**, as with the wake-up. Otherwise a stop right after the accept brings the actor to a machine where the call stands still (planted `kind_told_after_the_accept`).
+12. "Any machine will do again" is said only when nothing is open, and carries a number: a late one must not hide a newer call (planted `late_all_clear_counts`).
+
+**Messages that only the system may send** (`seal`, up to 452 states)
+
+Requests between actors, their answers and thanks, and a watcher's visits and removals carry a seal: a keyed hash, with one key for each namespace. The servers hold the key; no database does. The stranger in the model knows all names and numbers and has seen genuine messages. It makes messages up, changes them, and repeats them.
+
+1. **A message without a right seal is dropped, as if it had been lost.** It is never recorded as an outcome or told as a failure (planted `NoSeal`, `RefusalIsAnswer`).
+2. **The seal covers everything that gives the message its meaning:** the kind, the namespace, the receiver, the call's or row's number, and the content. With the content alone, a genuine message works as another one (planted `SealsContentOnly`).
+3. **Every kind needs it**, also the harmless-looking removal: without it a stranger takes the wake-up of an open call away (planted `OpenRemoval`). Answers and thanks belong to the list too. A forged answer is recorded for good.
+4. **A seal does not stop a repeat.** The numbers do: a request runs once also after its answer was dropped (planted `RepeatRunsAgain`), a removal names the number of its row.
+5. **The numbers of requests are closed to ordinary callers.** Otherwise a stranger needs no seal: a normal call under the number that a request will have makes the true request a "conflict" (planted `OpenNumbers`).
+6. **Seal when sending; never save a seal.** A request that is saved with its seal is refused for ever after the key has changed (planted `StoresSeal`).
+
+*Inputs here, not results:* that nobody can guess a seal or learn the key. *Not modelled:* a stranger who can stop messages, two keys at the same time during a change, and a copied namespace. Its servers need a key of their own, because the copy holds the same call numbers.
 
 ## Replaying recorded histories (C12)
 

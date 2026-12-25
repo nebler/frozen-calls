@@ -1,0 +1,201 @@
+/// A saved call names its image, and its actor can move to a machine that has never seen that image. Two machines, one actor with up
+/// to two calls, three releases: 1 is there, 2 is published during the story, 3 has the same content as 1 and comes back later.
+///
+/// `shared`: the images are in a store beside the actors (a shared object store, or an actor of its own in Rivet's storage).
+/// Uploads can break off, the store can be away, one machine may never reach it, and a copy can arrive damaged.
+/// `own`: the image is a row in the actor's own database, written with the first call that names it. It moves with the actor.
+namespace store.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, DefaultBeforeTheUploadEnds, RunsUnchecked, KeepsTheActor, MissingImageEndsTheCall, OneKeyForEqualContent, SameMachineAgain,
+    ImageAfterTheCall,
+}
+@derive(Copy)
+priv struct Way { priv own: bool, priv bug: Bug }
+/// A copy: not there, broken off or damaged, whole.
+priv const NO: u8 = 0
+priv const BAD: u8 = 1
+priv const GOOD: u8 = 2
+@derive(Eq, Ord, Hash, Copy)
+priv struct Images { priv one: u8, priv two: u8, priv three: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Call { Absent, Open, Done }
+/// `holder`: the machine that has the actor, or NONE. `avoid`: where it was given back; the next start is somewhere else.
+priv const NONE: u8 = 9
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv store: Images, priv m0: Images, priv m1: Images, priv rows: Images, priv default: u8, priv holder: u8, priv avoid: u8,
+    priv call: Call, priv image: u8, priv late: bool, priv closed: bool, priv deleted: bool, priv away: bool, priv blind: bool, priv uploader: bool,
+    priv asks: u8, priv stops: u8, priv outages: u8, priv damages: u8, priv wrong: bool, priv lost: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Build, Upload, UploadEnds, UploaderDies, SetDefault, ComesBack, Close, Delete, Place { m: u8 }, Fetch, FetchDamaged, GiveBack, Accept, LateRow, Run,
+    Stop, StoreAway, StoreBack, Blind, End,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Open, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go, Heal }
+
+priv fn get(x: Images, i: u8) -> u8 { if i == 1 { x.one } else if i == 2 { x.two } else { x.three } }
+priv fn put(x: Images, i: u8, v: u8) -> Images { let n = x; if i == 1 { n.one = v } else if i == 2 { n.two = v } else { n.three = v }; n }
+priv fn nothing() -> Images { Images { one: NO, two: NO, three: NO } }
+priv fn here(s: State) -> Images { if s.holder == 0 { s.m0 } else { s.m1 } }
+priv fn keep(s: State, i: u8, v: u8) -> State { let n = s; if s.holder == 0 { n.m0 = put(s.m0, i, v) } else { n.m1 = put(s.m1, i, v) }; n }
+priv fn open(s: State) -> bool { s.call is .Open }
+/// The image that this machine needs next: that of the open call, or the default for a caller who waits.
+priv fn wanted(s: State) -> u8 { if open(s) { s.image } else if s.asks > 0 { s.default } else { NO } }
+/// Machine 1 may be the one that never reaches the store.
+priv fn reaches(s: State) -> bool { !s.away && !(s.blind && s.holder == 1) }
+/// What the source has of an image, or NO if nobody answers.
+priv fn source(c: Way, s: State, i: u8) -> u8 {
+    if c.own && get(s.rows, i) != NO { return get(s.rows, i) }
+    if reaches(s) { get(s.store, i) } else { NO }
+}
+
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        // Release 2: built on machine 0, which so has it without a store.
+        .Build => { if s.m0.two != NO || s.store.two != NO || s.default != 1 { return .None }; n.m0.two = GOOD },
+        .Upload => { if s.m0.two != GOOD || s.store.two != NO || !s.uploader || s.away { return .None }; n.store.two = BAD },
+        .UploadEnds => { if s.store.two != BAD || !s.uploader || s.away { return .None }; n.store.two = GOOD },
+        .UploaderDies => { if s.store.two != BAD || !s.uploader { return .None }; n.uploader = false },
+        .SetDefault => {
+            if s.default != 1 || (s.store.two != GOOD && !(c.bug is .DefaultBeforeTheUploadEnds && s.m0.two == GOOD)) { return .None }
+            n.default = 2
+        },
+        // Release 3 has the bytes of release 1. A store that names images by content alone finds them there already.
+        .ComesBack => {
+            if s.default != 2 || s.away { return .None }
+            if c.bug is .OneKeyForEqualContent && !s.deleted { n.store.three = s.store.one } else { n.store.three = GOOD }
+            n.default = 3
+        },
+        .Close => { if s.holder == NONE || s.default == 1 || s.closed || (open(s) && s.image == 1) { return .None }; n.closed = true },
+        .Delete => {
+            // With images in the actors' databases nobody has to ask the actors: the store only publishes.
+            if (if c.own { s.default == 1 } else { !s.closed }) || s.deleted || s.away { return .None }
+            n.deleted = true
+            n.store.one = NO
+            if c.bug is .OneKeyForEqualContent { n.store.three = NO }
+        },
+
+        .Place { m } => { if s.holder != NONE || s.avoid == m || wanted(s) == NO { return .None }; n.holder = m; n.avoid = NONE },
+        // The copy is compared with the image's name before it is used. A damaged one is thrown away.
+        .Fetch => {
+            let i = wanted(s)
+            if s.holder == NONE || i == NO || get(here(s), i) != NO { return .None }
+            let v = source(c, s, i)
+            if v == GOOD { return .Some(keep(n, i, GOOD)) }
+            if v == BAD && c.bug is .RunsUnchecked { return .Some(keep(n, i, BAD)) }
+            return .None
+        },
+        .FetchDamaged => {
+            let i = wanted(s)
+            if s.damages == 0 || s.holder == NONE || i == NO || get(here(s), i) != NO || source(c, s, i) == NO { return .None }
+            n.damages -= 1
+            if c.bug is .RunsUnchecked { return .Some(keep(n, i, BAD)) }
+        },
+        // This machine cannot get the image now. The call stays as it is, and the actor may start somewhere else.
+        .GiveBack => {
+            if s.holder == NONE || !open(s) || get(here(s), s.image) != NO || source(c, s, s.image) == GOOD { return .None }
+            if c.bug is .KeepsTheActor { return .None }
+            if c.bug is .MissingImageEndsTheCall { n.call = .Done; n.lost = true; return .Some(n) }
+            n.avoid = if c.bug is .SameMachineAgain { NONE } else { s.holder }
+            n.holder = NONE
+        },
+        // Only an image that this machine holds may be named by a new call.
+        .Accept => {
+            if s.holder == NONE || open(s) || s.asks == 0 || (s.default == 1 && s.closed) { return .None }
+            if get(here(s), s.default) != GOOD { return .None }
+            n.asks -= 1
+            n.call = .Open
+            n.image = s.default
+            if c.own { if c.bug is .ImageAfterTheCall { n.late = get(s.rows, s.default) == NO } else { n.rows = put(s.rows, s.default, GOOD) } }
+        },
+        .LateRow => { if !s.late || s.holder == NONE || !open(s) || get(here(s), s.image) != GOOD { return .None }; n.late = false; n.rows = put(s.rows, s.image, GOOD) },
+        .Run => {
+            if s.holder == NONE || !open(s) || get(here(s), s.image) == NO { return .None }
+            if get(here(s), s.image) == BAD { n.wrong = true }
+            n.call = .Done
+            n.late = false
+        },
+        // The machine is replaced by an empty one.
+        .Stop => {
+            if s.holder == NONE || s.stops == 0 { return .None }
+            n.stops -= 1
+            if s.holder == 0 { n.m0 = nothing() } else { n.m1 = nothing() }
+            n.holder = NONE
+            n.avoid = NONE
+        },
+        .StoreAway => { if s.outages == 0 || s.away { return .None }; n.outages -= 1; n.away = true },
+        .StoreBack => { if !s.away { return .None }; n.away = false },
+        .Blind => { if s.blind || s.damages == 0 { return .None }; n.damages -= 1; n.blind = true },
+        .End => {},
+    }
+    .Some(n)
+}
+priv const ALL: [Act; 20] = [
+    Act.Build, .Upload, .UploadEnds, .UploaderDies, .SetDefault, .ComesBack, .Close, .Delete, .Place { m: 0 }, .Place { m: 1 }, .Fetch, .FetchDamaged, .GiveBack,
+    .Accept, .LateRow, .Run, .Stop, .StoreAway, .StoreBack, .Blind,
+]
+impl verify.Model<State, Act> for Way {
+    fn init(_c: Self, mut out: Vec<State>) {
+        out.push(State {
+            store: Images { one: GOOD, two: NO, three: NO }, m0: nothing(), m1: nothing(), rows: nothing(), default: 1, holder: NONE, avoid: NONE,
+            call: .Absent, image: NO, late: false, closed: false, deleted: false, away: false, blind: false, uploader: true,
+            asks: 2, stops: 2, outages: 1, damages: 2, wrong: false, lost: false,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) {
+        for a in ALL { if next(c, s, a) is .Some(_) { out.push(a) } }
+        if out.len() == 0 { out.push(.End) }
+    }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(_c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("store", verify.FailureKind.Custom("a call ran in a damaged image"))) }
+        if s.lost { broken.push(verify.FailureId.invariant("store", verify.FailureKind.Custom("a call was ended because its image was not there"))) }
+        // Whatever happens next, a whole copy of an open call's image exists where another machine can get it.
+        if open(s) && get(s.rows, s.image) != GOOD && get(s.store, s.image) != GOOD {
+            broken.push(verify.FailureId.invariant("store", verify.FailureKind.Custom("the image of an open call can be lost")))
+        }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Way {
+    fn holds(_c: Self, p: Pred, s: State) -> bool { match p { .Open => open(s), .Over => !open(s) } }
+    fn law(_c: Self, a: Act) -> Option<Law> { match a { .Place { m: _ } | .Fetch | .GiveBack | .Run => .Some(.Go), .StoreBack => .Some(.Heal), _ => .None } }
+    fn law_bit(_c: Self, l: Law) -> u8 { match l { .Go => 0, .Heal => 1 } }
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Open, response: .Over })
+        fair.push(.Weak { law: .Go })
+        fair.push(.Weak { law: .Heal })
+    }
+}
+
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: "store", deadlock: true, max_states: .Some(5_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line }, _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: "store" }).assert_proved()
+}
+test "proof: images in a store beside the actors" { holds(Way { own: false, bug: .None }, "shared store") }
+test "proof: images in the actor's own database" { holds(Way { own: true, bug: .None }, "own database") }
+
+priv fn planted(own: bool, b: Bug, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(Way { own: own, bug: b })
+    let space = sp.try_explore(.{ name: "store", deadlock: true, max_states: .Some(5_000_000) })
+    match space.verdict {
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { dbg("$name: $detail"); space.verdict.assert_violated() },
+        _ => { let v = sp.try_liveness(space.space, .{ name: "store" }); dbg("$name: a call never ends"); v.assert_violated() },
+    }
+}
+test "planted: DefaultBeforeTheUploadEnds" { planted(false, .DefaultBeforeTheUploadEnds, "DefaultBeforeTheUploadEnds") }
+test "planted: RunsUnchecked" { planted(false, .RunsUnchecked, "RunsUnchecked") }
+test "planted: KeepsTheActor" { planted(false, .KeepsTheActor, "KeepsTheActor") }
+test "planted: MissingImageEndsTheCall" { planted(false, .MissingImageEndsTheCall, "MissingImageEndsTheCall") }
+test "planted: OneKeyForEqualContent" { planted(false, .OneKeyForEqualContent, "OneKeyForEqualContent") }
+test "planted: SameMachineAgain" { planted(false, .SameMachineAgain, "SameMachineAgain") }
+test "planted: ImageAfterTheCall" { planted(true, .ImageAfterTheCall, "ImageAfterTheCall") }

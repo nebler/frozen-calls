@@ -1,0 +1,17 @@
+{
+ "what": "The asker's thanks is said once, and nobody asks again. It can be lost, or come before the answer, and then the answer stays for ever.",
+ "breaks": "A20",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "                self.out.append((\"ask_needed\", call, row[\"parent\"]))",
+    ""
+   ],
+   "new": [
+    ""
+   ]
+  }
+ ]
+}

@@ -1,0 +1,26 @@
+{
+ "what": "The placement takes the last message that arrives. An old \"nothing is open\" then hides a call that needs a machine with a hypervisor. This message is slow here.",
+ "breaks": "A21",
+ "scenario": "kinds",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if token > self.full.get(actor, ((0, 0),))[0]:",
+    "            self.full[actor] = token, full"
+   ],
+   "new": [
+    "        self.full[actor] = token, full"
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            self.w.send(self.name, \"placement\", \"full\", self.name, actor, (slot[\"life\"], self.serial), False)"
+   ],
+   "new": [
+    "            self.after(800 * MS, self.w.send, self.name, \"placement\", \"full\", self.name, actor, (slot[\"life\"], self.serial), False)"
+   ]
+  }
+ ]
+}

@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 
 import history as H
 
-RULES = ["A%d" % i for i in range(1, 20)]
+RULES = ["A%d" % i for i in range(1, 22)]
 
 
 class Verdict:
@@ -70,6 +70,7 @@ class Judge:
         self.v, self.head, self.lines, self.undisturbed = v, head, lines, undisturbed.get("calls", {})
         self.damaged = {(x["namespace"], x["actor"], x["call"]) for x in lines if x["event"] == "damaged"}
         self.moves = undisturbed.get("moves", [])
+        self.all_final = final
         self.builds, self.lives = set(final["builds"]), final.get("lives_with", {})
         self.final = {(a["namespace"], a["actor"]): a for a in final["actors"]}
         self.driver = [x for x in lines if x["writer"] == "driver"]
@@ -443,6 +444,38 @@ class Judge:
                     before = rows[i - 1] if i else {}
                     if before.get("successor") != x["call"] or before.get("call") != x["restart_of"]:
                         self.bad("A19", x["restart_of"], "a successor of a call that this commit did not end", x)
+
+    def A20(self):
+        """An answer for another actor goes when the asker is over. Whoever made the history has measured this: the lines do not show it."""
+        if "answers_left" in self.all_final:
+            asked = {x["call"] for rows in self.journal.values() for x in rows if x["event"] == "accepted" and x.get("parent_call")}
+            self.v.checked["A20"] += len(asked)
+            for call in self.all_final["answers_left"]:
+                self.bad("A20", call, "its asker is long over, and the answer is still kept")
+
+    def A21(self):
+        """An actor is started only on a machine that can continue all its open calls."""
+        cannot, memory = set(self.all_final.get("frame_machines", ())), set(self.all_final.get("memory_calls", ()))
+        if not cannot:
+            return
+        for where, rows in self.journal.items():
+            open_calls = set()
+            started = {x["life"]: x["server"] for rows_ in self.servers.values() for x in rows_ if x["event"] == "woke" and (x["namespace"], x["actor"]) == where}
+            for i, x in enumerate(rows):
+                server = x.get("server") or started.get(x["life"])
+                if x["event"] == "woke":
+                    self.v.checked["A21"] += 1
+                    if server in cannot and open_calls:
+                        self.bad("A21", sorted(open_calls)[0], "its actor was started on a machine that cannot continue it", x)
+                elif x["event"] == "accepted" and x["call"] in memory:
+                    after = rows[i + 1] if i + 1 < len(rows) else {}
+                    if (after.get("event"), after.get("call"), after.get("fault")) == ("ended", x["call"], "cancelled"):
+                        continue  # cancelled before anybody asked: the row is over from the start
+                    open_calls.add(x["call"])
+                    if server in cannot:
+                        self.bad("A21", x["call"], "accepted on a machine that cannot continue it", x)
+                elif x["event"] == "ended":
+                    open_calls.discard(x["call"])
 
     def reached(self):
         m = self.v.moments

@@ -13,5 +13,6 @@
     "                del self.rows[actor]"
    ]
   }
- ]
+ ],
+ "first": 43
 }

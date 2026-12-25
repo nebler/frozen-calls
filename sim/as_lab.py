@@ -412,7 +412,7 @@ class Lab:
         self.world = types.SimpleNamespace(now=0)
         self.world = LabWorld("%s %d" % (name, Lab.seed), self, engine.pegboard)
         Engine.labs[engine.port] = self
-        self.h.write("run", versions={"simulator": 6, "seed": Lab.seed})
+        self.h.write("run", versions={"simulator": 7, "seed": Lab.seed})
         self.h.write("engine", settings=engine.pegboard)
 
     async def order(self, key, number, wait_ms, action="order", limit=30):

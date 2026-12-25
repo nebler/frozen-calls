@@ -1,0 +1,241 @@
+/// One actor with call K. Program 1 makes K's first write, asks another actor something (one request) and pauses at that place. The
+/// row holds the frame, the program that made it and the request that is open. Later the reply comes, and the second write ends K.
+///
+/// The identity of a frame is its program's revision and the hash of its layout description, which the compiler writes. A program is built
+/// for two kinds of machines. `differs`: the two builds of program 1 lay this frame out differently. Then only machine 1 can continue it.
+///
+/// Program 2 is deployed at any moment, and may be taken back. `declared`: its author says how a frame of that place becomes one of
+/// its own. `refuses`: that function finds a frame that it cannot take. `alike`: program 2 has another place with the same number and
+/// the same fields, for example because a new wait was put in front. A comparison of layouts cannot see that.
+///
+/// Taking over ends K and makes its successor R, which goes on at the declared place. What the function computes is the author's work:
+/// that it is right is an input here, not a result.
+namespace frames.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, NoCheck, LayoutIsEnough, ProgramIsEnough, MismatchEndsCall, DeletesOnDeclaration, TwoCommits, LateCommit, LosesRequest, AsksAgain, FromTheStart, RunsOldAfterwards,
+}
+/// Paused: waits for the reply. Ready: the reply is in the row. Moved: ended, its successor goes on.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Place { No, Paused, Ready, Ended, Failed, Moved }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Row { priv at: Place, priv program: u8, priv asks: bool }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // Saved: both rows, what was written, and the request at the other actor (how many times it was made there).
+    priv k: Row, priv r: Row, priv first: u8, priv second: u8, priv made: u8,
+    // The programs that machines can still get, and the one that new calls and takeovers use.
+    priv one: bool, priv two: bool, priv default: u8,
+    // The server: a frame converted in memory; a commit of an older life that may still arrive; the reply on its way.
+    priv up: bool, priv on: u8, priv converted: bool, priv late: bool, priv half: bool, priv reply: bool,
+    priv stops: u8, priv backs: u8, priv losses: u8,
+    priv successors: u8, priv misread: bool, priv late_end: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Accept, Reply, LoseReply, SaveReply, Go, GoNew, GoSuccessor, Deploy, Back, Delete, Convert, TakeOver, Second, Late, Refuse, Stop, Start, StartOther, GiveBack, Rest }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Accepted, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Kind { priv bug: Bug, priv declared: bool, priv refuses: bool, priv alike: bool, priv differs: bool, priv start: State }
+
+priv fn open(r: Row) -> bool { r.at is .Paused | .Ready }
+priv fn fits_here(m: Kind, s: State) -> bool { !m.differs || s.on == 1 }
+priv fn more(n: u8) -> u8 { if n >= 2 { 2 } else { n + 1 } }
+/// The one commit of a takeover. The successor gets the open request with its number, and what was written stays written.
+priv fn take(m: Kind, s: State) -> State {
+    let n = s
+    n.k = Row { at: .Moved, program: s.k.program, asks: false }
+    n.successors = more(s.successors)
+    n.r = Row { at: s.k.at, program: 2, asks: s.k.asks }
+    if m.bug == Bug.LosesRequest { n.r.asks = false }
+    if m.bug == Bug.AsksAgain && s.k.asks { n.made = more(s.made) }
+    if m.bug == Bug.FromTheStart { n.first = more(s.first) }
+    if m.bug == Bug.TwoCommits { n.r = s.r; n.successors = s.successors; n.half = true }
+    n
+}
+priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        // The first write, the frame and the request in one commit.
+        .Accept => {
+            if !s.up || s.on != 1 || !(s.k.at is .No) || s.default != 1 || !s.one { return .None }
+            n.k = Row { at: .Paused, program: 1, asks: true }
+            n.first = 1
+            n.made = 1
+            .Some(n)
+        },
+        // The request is sent again until its reply is saved, so a lost reply comes again.
+        .Reply => { if !s.up || s.reply || !(s.k.asks || s.r.asks) { return .None }; n.reply = true; .Some(n) },
+        .LoseReply => { if !s.reply || s.losses == 0 { return .None }; n.losses -= 1; n.reply = false; .Some(n) },
+        // The reply names the request. It goes to the row that holds this request now.
+        .SaveReply => {
+            if !s.up || !s.reply { return .None }
+            n.reply = false
+            if s.k.asks { n.k.at = .Ready; n.k.asks = false } else if s.r.asks { n.r.at = .Ready; n.r.asks = false }
+            n.converted = false
+            .Some(n)
+        },
+        // K goes on in the program that its row names, if this program is there. Nothing else fits without a declaration.
+        .Go => {
+            if !s.up || !(s.k.at is .Ready) || s.converted || !s.one { return .None }
+            if !fits_here(m, s) { if m.bug == Bug.ProgramIsEnough { n.misread = true } else { return .None } }
+            n.k.at = .Ended
+            n.second = more(s.second)
+            .Some(n)
+        },
+        // The planted mistakes: the new program continues the frame as it is.
+        .GoNew => {
+            let fits = m.bug == Bug.NoCheck || (m.bug == Bug.LayoutIsEnough && m.alike)
+            if !fits || !s.up || !(s.k.at is .Ready) || !s.two || s.default != 2 { return .None }
+            n.k.at = .Ended
+            n.second = more(s.second)
+            n.misread = true
+            .Some(n)
+        },
+        .GoSuccessor => {
+            if !s.up || !(s.r.at is .Ready) { return .None }
+            if m.bug == Bug.RunsOldAfterwards && s.one && s.default == 1 { n.misread = true } else if !s.two { return .None }
+            n.r.at = .Ended
+            n.second = more(s.second)
+            .Some(n)
+        },
+        .Deploy => { if s.default != 1 || s.two { return .None }; n.two = true; n.default = 2; .Some(n) },
+        .Back => { if s.default != 2 || !s.one || s.backs == 0 { return .None }; n.backs -= 1; n.default = 1; .Some(n) },
+        // A program goes when no open row names it and no new call can get it. That there is a declaration is not enough.
+        .Delete => {
+            if !s.one || s.default != 2 { return .None }
+            if open(s.k) && !(m.bug == Bug.DeletesOnDeclaration && m.declared) { return .None }
+            n.one = false
+            .Some(n)
+        },
+        // The function only reads the frame. It can refuse; then nothing has happened and K stays with its own program.
+        .Convert => {
+            if !s.up || !open(s.k) || s.converted || s.default != 2 || !s.two || !m.declared || m.refuses || !fits_here(m, s) { return .None }
+            n.converted = true
+            .Some(n)
+        },
+        // The commit: this life is the newest and K's place is still the one that was read.
+        .TakeOver => {
+            if !s.up || !s.converted { return .None }
+            n = take(m, s)
+            n.converted = false
+            .Some(n)
+        },
+        // Only a planted mistake makes the successor in a commit of its own.
+        .Second => {
+            if !s.up || !s.half { return .None }
+            n.r = Row { at: .Ready, program: 2, asks: false }
+            n.successors = 1
+            n.half = false
+            .Some(n)
+        },
+        // The commit of a life that is over arrives now. It is refused, because its life is old.
+        .Late => {
+            if !s.late { return .None }
+            n.late = false
+            if m.bug == Bug.LateCommit { if !open(s.k) { n.late_end = true }; n = take(m, n) }
+            .Some(n)
+        },
+        // Only a planted mistake ends a call because its frame does not fit the newest program.
+        .Refuse => {
+            if m.bug != Bug.MismatchEndsCall || !s.up || !open(s.k) || s.default != 2 { return .None }
+            n.k = Row { at: .Failed, program: 1, asks: false }
+            .Some(n)
+        },
+        .Stop => {
+            if !s.up || s.stops == 0 { return .None }
+            n.stops -= 1
+            n.up = false
+            n.reply = false
+            n.late = s.converted
+            n.converted = false
+            n.half = false
+            .Some(n)
+        },
+        .Start => { if s.up { return .None }; n.up = true; n.on = 1; .Some(n) },
+        .StartOther => { if s.up { return .None }; n.up = true; n.on = 2; .Some(n) },
+        // This machine's build does not know the layout. The call stays as it is, and the actor goes to a machine that can continue it.
+        .GiveBack => { if !s.up || s.on != 2 || !(open(s.k) && !fits_here(m, s) || s.k.at is .No) { return .None }; n.on = 1; n.reply = false; .Some(n) },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(m: Kind, s: State, mut out: Vec<Act>) {
+    for a in [Act.Accept, .Reply, .LoseReply, .SaveReply, .Go, .GoNew, .GoSuccessor, .Deploy, .Back, .Delete, .Convert, .TakeOver, .Second, .Late, .Refuse, .Stop, .Start, .StartOther, .GiveBack] {
+        if next(m, s, a) is .Some(_) { out.push(a) }
+    }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Kind {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.misread { broken.push(bad("A12", "a program continued a frame that means something else to it")) }
+        if s.k.at is .Failed { broken.push(bad("A12", "a call was ended because the newest program does not know its frame")) }
+        if open(s.k) && !s.one && (m.refuses || !m.declared) { broken.push(bad("A12", "nothing that is left can continue an open call")) }
+        if s.first > 1 || s.second > 1 { broken.push(bad("A4", "a write was made twice")) }
+        if s.made > 1 { broken.push(bad("A10", "the open request was made twice")) }
+        if s.successors > 1 { broken.push(bad("A19", "a call has two successors")) }
+        if s.late_end { broken.push(bad("A19", "a call that was over got a successor")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Kind {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p { .Accepted => !(s.k.at is .No), .Over => s.k.at is .Ended || (s.k.at is .Moved && s.r.at is .Ended) }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Accepted, response: .Over })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn story(stops: u8, backs: u8, losses: u8) -> State {
+    let none = Row { at: .No, program: 0, asks: false }
+    State {
+        k: none, r: none, first: 0, second: 0, made: 0, one: true, two: false, default: 1, up: true, on: 1, converted: false, late: false, half: false, reply: false,
+        stops, backs, losses, successors: 0, misread: false, late_end: false,
+    }
+}
+priv fn proved(name: str, declared: bool, refuses: bool, alike: bool, differs: bool, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug: .None, declared, refuses, alike, differs, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: the new program says how to take the frame over" { proved("declared", true, false, true, false, story(3, 2, 2)) }
+test "proof: it says so, but refuses this frame" { proved("refuses", true, true, true, false, story(3, 2, 2)) }
+test "proof: it says nothing, and has a place that looks the same" { proved("nothing declared", false, false, true, false, story(3, 2, 2)) }
+test "proof: two machines lay the frame out differently" { proved("two layouts", true, false, true, true, story(3, 2, 2)) }
+
+priv fn caught(name: str, bug: Bug, rule: str, what: str, declared: bool, refuses: bool, alike: bool) needs { std.test.Asserts } {
+    let v = verify.spec<Kind, State, Act>(Kind { bug, declared, refuses, alike, differs: bug == Bug.ProgramIsEnough, start: story(1, 1, 0) }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn never(name: str, bug: Bug) needs { std.test.Asserts } {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug, declared: true, refuses: false, alike: false, differs: false, start: story(1, 0, 0) })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true })
+    space.verdict.assert_proved()
+    let _ = dbg("$name: A1, an accepted call never ends".clone())
+    verify.breaks(name, sp.try_liveness(space.space, .{ name: name.clone() }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}
+priv const OTHER: str = "a program continued a frame that means something else to it"
+test "planted: NoCheck" { caught("NoCheck", .NoCheck, "A12", OTHER, false, false, false) }
+test "planted: LayoutIsEnough" { caught("LayoutIsEnough", .LayoutIsEnough, "A12", OTHER, false, false, true) }
+test "planted: ProgramIsEnough" { caught("ProgramIsEnough", .ProgramIsEnough, "A12", OTHER, false, false, false) }
+test "planted: RunsOldAfterwards" { caught("RunsOldAfterwards", .RunsOldAfterwards, "A12", OTHER, true, false, false) }
+test "planted: MismatchEndsCall" { caught("MismatchEndsCall", .MismatchEndsCall, "A12", "a call was ended because the newest program does not know its frame", false, false, false) }
+test "planted: DeletesOnDeclaration" { caught("DeletesOnDeclaration", .DeletesOnDeclaration, "A12", "nothing that is left can continue an open call", true, true, false) }
+test "planted: LateCommit" { caught("LateCommit", .LateCommit, "A19", "a call has two successors", true, false, false) }
+test "planted: AsksAgain" { caught("AsksAgain", .AsksAgain, "A10", "the open request was made twice", true, false, false) }
+test "planted: FromTheStart" { caught("FromTheStart", .FromTheStart, "A4", "a write was made twice", true, false, false) }
+test "planted: LosesRequest" { never("LosesRequest", .LosesRequest) }
+test "planted: TwoCommits" { never("TwoCommits", .TwoCommits) }

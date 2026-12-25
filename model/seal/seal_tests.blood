@@ -1,0 +1,210 @@
+/// Call P of actor A asks actor B (request R) and uses the reply. B's wake-up at the engine may be lost. Then
+/// the watcher's row brings B back, also when nobody asks any more. A stranger can send messages to every actor and to the watcher, and knows all names and numbers.
+///
+/// System messages carry a seal: a keyed hash over the kind, the namespace, the receiver, the number and the content. The stranger has
+/// no key. It can make up messages, change one that it has seen, and repeat one unchanged. A message without a right seal is dropped.
+/// That the seal cannot be guessed is an input here, not a result.
+namespace seal.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, NoSeal, SealsContentOnly, OpenNumbers, OpenRemoval, RefusalIsAnswer, StoresSeal, RepeatRunsAgain }
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Msg { Request, Answer, Thanks, Remove, Visit }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Row { Absent, Open, Ended, Marker }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // A: 0 not begun, 1 asks (saved), 2 has recorded a reply, 3 over. What it recorded.
+    priv p: u8, priv got: u8,
+    // B: the row of R, whose input it has (1 the asker's, 2 the stranger's), how often R ran. Is B on a server?
+    priv r: Row, priv input: u8, priv ran: u8, priv up: bool,
+    // The watcher's row for B.
+    priv watched: bool,
+    // The key of the servers, and the key with which P's request was sealed when it was saved.
+    priv key: u8, priv kept: u8,
+    // System messages that the stranger has seen, by kind. One forged message on its way.
+    priv seen_request: bool, priv seen_answer: bool, priv seen_thanks: bool, priv seen_remove: bool,
+    priv tries: u8, priv stops: u8, priv changes: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Save, Request, Run, Answer, End, Thanks, Remove, Stop, Visit, ChangeKey,
+    MakeUp { kind: Msg }, Change { kind: Msg }, Repeat { kind: Msg }, TakeNumber, Rest,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Asked, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Kind { priv bug: Bug, priv start: State }
+
+priv const TRUE_ANSWER: u8 = 1
+priv const FORGED: u8 = 2
+priv const GONE: u8 = 3
+priv const CONFLICT: u8 = 4
+
+/// What a system message does when it is taken for a true one. `content`: 1 as the system wrote it, 2 the stranger's.
+priv fn take(m: Kind, s: State, kind: Msg, content: u8) -> State {
+    let n = s
+    match kind {
+        .Request => {
+            n.up = true
+            if s.r is .Absent { n.r = .Open; n.input = content; n.watched = true }
+            if m.bug == Bug.RepeatRunsAgain && s.r is .Marker { n.r = .Open; n.watched = true }
+        },
+        .Answer => { if s.p == 1 { n.p = 2; n.got = if content == 1 { TRUE_ANSWER } else { FORGED } } },
+        .Thanks => { if s.r is .Ended { n.r = .Marker } },
+        .Remove => { n.watched = false },
+        // A visit starts the actor and changes nothing else.
+        .Visit => { n.up = true },
+    }
+    n
+}
+priv fn seen(s: State, kind: Msg) -> bool {
+    match kind { .Request => s.seen_request, .Answer => s.seen_answer, .Thanks => s.seen_thanks, .Remove => s.seen_remove, .Visit => false }
+}
+priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Save => { if s.p != 0 { return .None }; n.p = 1; n.kept = s.key; .Some(n) },
+        // The request, again and again until its reply is saved. It is sealed when it is sent.
+        .Request => {
+            if s.p != 1 || (s.r is .Open && s.up) { return .None }
+            n.seen_request = true
+            if m.bug == Bug.StoresSeal && s.kept != s.key { return .None }
+            // B hears of it unless it has this number already.
+            if !(s.r is .Absent) {
+                if s.input != 1 { n.p = 2; n.got = CONFLICT; return .Some(n) }
+                if s.r is .Marker { n.p = 2; n.got = GONE; return .Some(n) }
+                if s.r is .Open { return .Some(take(m, n, .Request, 1)) }  // a request starts B, like every message
+                return .None
+            }
+            .Some(take(m, n, .Request, 1))
+        },
+        .Run => { if !s.up || !(s.r is .Open) { return .None }; n.r = .Ended; n.ran = if s.ran >= 2 { 2 } else { s.ran + 1 }; .Some(n) },
+        .Answer => {
+            if !(s.r is .Ended) || s.p != 1 || s.input != 1 { return .None }
+            n.seen_answer = true
+            .Some(take(m, n, .Answer, 1))
+        },
+        .End => { if s.p != 2 { return .None }; n.p = 3; .Some(n) },
+        .Thanks => { if s.p != 3 || !(s.r is .Ended) { return .None }; n.seen_thanks = true; .Some(take(m, n, .Thanks, 1)) },
+        // B tells the watcher that nothing is open.
+        .Remove => { if !s.up || !s.watched || s.r is .Open { return .None }; n.seen_remove = true; .Some(take(m, n, .Remove, 1)) },
+        // B's server dies, and the engine has not heard of its alarm.
+        .Stop => { if !s.up || s.stops == 0 || !(s.r is .Open) { return .None }; n.stops -= 1; n.up = false; .Some(n) },
+        .Visit => { if s.up || !s.watched { return .None }; .Some(take(m, n, .Visit, 1)) },
+        // All servers get a new key. Seals made with the old one are worth nothing.
+        .ChangeKey => {
+            if s.changes == 0 { return .None }
+            n.changes -= 1
+            n.key = 2
+            n.seen_request = false
+            n.seen_answer = false
+            n.seen_thanks = false
+            n.seen_remove = false
+            .Some(n)
+        },
+        // The stranger. `tries` keeps the model finite.
+        .MakeUp { kind } => {
+            if s.tries == 0 { return .None }
+            n.tries -= 1
+            if m.bug == Bug.NoSeal { return .Some(take(m, n, kind, 2)) }
+            if m.bug == Bug.OpenRemoval && kind is .Remove { return .Some(take(m, n, kind, 2)) }
+            if m.bug == Bug.RefusalIsAnswer && kind is .Answer && s.p == 1 { n.p = 2; n.got = GONE }
+            .Some(n)
+        },
+        // A message that was seen, with another kind or receiver. The content and its seal stay, so a seal over the content alone still fits.
+        .Change { kind } => {
+            if s.tries == 0 || !(s.seen_request || s.seen_answer || s.seen_thanks || s.seen_remove) { return .None }
+            n.tries -= 1
+            if m.bug == Bug.SealsContentOnly { return .Some(take(m, n, kind, 2)) }
+            .Some(n)
+        },
+        // Unchanged, so its seal is right. The numbers must make it harmless. A removal names the row's number; a later row has a new one.
+        .Repeat { kind } => {
+            if s.tries == 0 || !seen(s, kind) { return .None }
+            n.tries -= 1
+            if kind is .Remove { return .Some(n) }
+            .Some(take(m, n, kind, 1))
+        },
+        // An ordinary call, as every caller may make it, under the number that R will have.
+        .TakeNumber => {
+            if s.tries == 0 { return .None }
+            n.tries -= 1
+            if m.bug == Bug.OpenNumbers { return .Some(take(m, n, .Request, 2)) }
+            .Some(n)
+        },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(m: Kind, s: State, mut out: Vec<Act>) {
+    for a in [Act.Save, .Request, .Run, .Answer, .End, .Thanks, .Remove, .Stop, .Visit, .ChangeKey, .TakeNumber] {
+        if next(m, s, a) is .Some(_) { out.push(a) }
+    }
+    for kind in [Msg.Request, .Answer, .Thanks, .Remove, .Visit] {
+        for a in [Act.MakeUp { kind }, .Change { kind }, .Repeat { kind }] {
+            if next(m, s, a) is .Some(_) { out.push(a) }
+        }
+    }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(rule: str, what: str) -> verify.FailureId { verify.FailureId.invariant(rule, verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Kind {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.got > TRUE_ANSWER { broken.push(bad("A10", "the asker recorded something that is not the answer to its request")) }
+        if s.ran > 1 { broken.push(bad("A10", "one request ran twice")) }
+        if s.input == 2 { broken.push(bad("A10", "a stranger has the number of a request")) }
+        if s.r is .Open && !s.watched { broken.push(bad("A1", "a stranger took the wake-up of an open call away")) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Kind {
+    fn holds(_m: Self, p: Pred, s: State) -> bool { match p { .Asked => s.p >= 1, .Over => s.p == 3 } }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Asked, response: .Over })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn story(tries: u8, stops: u8, changes: u8) -> State {
+    State {
+        p: 0, got: 0, r: .Absent, input: 0, ran: 0, up: false, watched: false, key: 1, kept: 0,
+        seen_request: false, seen_answer: false, seen_thanks: false, seen_remove: false, tries, stops, changes,
+    }
+}
+priv fn proved(name: str, start: State) needs { std.test.Asserts } {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug: .None, start })
+    let space = sp.try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    let live = sp.try_liveness(space.space, .{ name: name.clone() })
+    if live is .Violated { witness: .Lasso { stem, cycle, .. }, .. } { for a in stem { dbg("  $a") }; for a in cycle { dbg("  for ever: $a") } }
+    live.assert_proved()
+}
+test "proof: a stranger forges, changes and repeats system messages" { proved("stranger", story(4, 2, 0)) }
+test "proof: the same while the key changes" { proved("new key", story(3, 1, 1)) }
+
+priv fn caught(name: str, bug: Bug, rule: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Kind, State, Act>(Kind { bug, start: story(1, 0, 0) }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some(rule.clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv const WRONG: str = "the asker recorded something that is not the answer to its request"
+priv const TAKEN: str = "a stranger has the number of a request"
+test "planted: NoSeal" { caught("NoSeal", .NoSeal, "A10", TAKEN) }
+test "planted: SealsContentOnly" { caught("SealsContentOnly", .SealsContentOnly, "A10", WRONG) }
+test "planted: OpenNumbers" { caught("OpenNumbers", .OpenNumbers, "A10", TAKEN) }
+test "planted: OpenRemoval" { caught("OpenRemoval", .OpenRemoval, "A1", "a stranger took the wake-up of an open call away") }
+test "planted: RefusalIsAnswer" { caught("RefusalIsAnswer", .RefusalIsAnswer, "A10", WRONG) }
+test "planted: RepeatRunsAgain" { caught("RepeatRunsAgain", .RepeatRunsAgain, "A10", "one request ran twice") }
+test "planted: StoresSeal" {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug: .StoresSeal, start: story(0, 0, 1) })
+    let space = sp.try_explore(.{ name: "StoresSeal", deadlock: true })
+    space.verdict.assert_proved()
+    let _ = dbg("StoresSeal: A1, an accepted call never ends".clone())
+    verify.breaks("StoresSeal", sp.try_liveness(space.space, .{ name: "StoresSeal" }), kind: Option.Some(verify.FailureKind.Liveness)).assert_caught()
+}

@@ -22,13 +22,15 @@ def main():
     p.add_argument("program")
     p.add_argument("--seeds", type=int, default=15)
     p.add_argument("--calls", default=os.path.join(os.path.dirname(HERE), "calls"))
+    p.add_argument("--one-mode", action="store_true", help="only as the server uses them")
     a = p.parse_args()
+    modes = MODES[:1] if a.one_mode else MODES
     os.makedirs(os.path.dirname(os.path.abspath(a.program)), exist_ok=True)
     subprocess.run(["cc", "-O2", "-w", "-o", a.program, os.path.join(a.calls, "pipe.c"), os.path.join(a.calls, "decide.c")], check=True)
     bad = 0
-    for mode in MODES:
+    for mode in modes:
         for s in run.SCENARIOS:
-            seeds = 2 if s in LEFT_OUT else a.seeds
+            seeds = 2 if s in LEFT_OUT else max(1, a.seeds // 3) if s == "releases" else a.seeds  # that one takes as long as all others together
             r = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), s, "--seeds", str(seeds), "--jobs", "1", "--decisions", os.path.abspath(a.program)],
                                capture_output=True, text=True, env=dict(os.environ, **mode))
             text, passed = r.stdout + r.stderr[-800:], "%d pass, 0 broken, 0 do not count" % seeds in r.stdout
@@ -39,7 +41,7 @@ def main():
                 bad += 1
                 print("BROKEN %s with %s:\n%s" % (s, " ".join(mode), text[:1500]))
     n = len(run.SCENARIOS) - len(LEFT_OUT)
-    print("%d scenarios, %d stories each, %d modes: %s" % (n, a.seeds, len(MODES), "%d problems" % bad if bad else "every scenario passes"))
+    print("%d scenarios, %d stories each (releases: a third), %d modes: %s" % (n, a.seeds, len(modes), "%d problems" % bad if bad else "every scenario passes"))
     return 1 if bad else 0
 
 

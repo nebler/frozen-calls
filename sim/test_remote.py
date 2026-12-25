@@ -27,23 +27,24 @@ def documented():
     return not wrong
 
 
-def main(seeds=2, command=None):
+def main(seeds=2, command=None, without=()):
     reference = run.decisions if not command else types.SimpleNamespace(Actor=run.decisions.Actor)  # another program may not know how to sleep
     sleeps = not command
     command = command or "%s %s" % (sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "remote.py"))
     bad = 0
-    for scenario in sorted(run.SCENARIOS):
+    scenarios = sorted(set(run.SCENARIOS) - set(without))
+    for scenario in scenarios:
         for seed in range(1, seeds + 1):
-            far = remote.Remote(command, sleeps)
+            far = remote.Remote(command, sleeps, sleeps)
             a, b = run.SCENARIOS[scenario](seed, reference), run.SCENARIOS[scenario](seed, far)
             far.close()
             if a != b:
                 bad += 1
                 at = next((i for i, (x, y) in enumerate(zip(a[1], b[1])) if x != y), "the end")
                 print("%s, seed %d: the histories differ from line %s" % (scenario, seed, at))
-    print("%d stories, called directly and over a pipe: %s" % (seeds * len(run.SCENARIOS), "%d differ" % bad if bad else "all the same"))
+    print("%d stories, called directly and over a pipe: %s" % (seeds * len(scenarios), "%d differ" % bad if bad else "all the same"))
     return 1 if bad or not documented() else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(*([int(sys.argv[1])] if len(sys.argv) > 1 else []), *sys.argv[2:3]))
+    sys.exit(main(*([int(sys.argv[1])] if len(sys.argv) > 1 else []), *sys.argv[2:3], sys.argv[3:]))  # seeds, the command ("" for the reference), scenarios to leave out

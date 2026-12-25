@@ -11,8 +11,9 @@ import decisions
 
 
 class Remote:
-    def __init__(self, command, sleeps=False):
+    def __init__(self, command, sleeps=False, cleans=False):
         self.SLEEPS = self.AGAIN = sleeps
+        self.CLEANS = cleans
         self.process = subprocess.Popen(shlex.split(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.command, self.actors, self.payloads = command, 0, []
 
