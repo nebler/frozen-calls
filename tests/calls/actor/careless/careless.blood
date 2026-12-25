@@ -23,6 +23,8 @@ pub shareable service Careless {
     fn work(input: Job) -> Done fails { rivet.Error };
     /// A write, an event, a wait, a write and two events in a row. The second one says what the write returned.
     fn cry(input: Job) -> Done fails { rivet.Error };
+    /// A write, then a call of `work` for later, `wait_ms` from now, and a write.
+    fn remind(input: Job) -> Done fails { rivet.Error };
 }
 
 pub fn config() -> rivet.Config {
@@ -40,7 +42,7 @@ fn go_wrong(how: str, zero: u64) -> u64 fails { rivet.Error } {
     x
 }
 
-pub layer CarelessLive: Careless needs { rivet.Sql, rivet.Events, std.sys.Clock } {
+pub layer CarelessLive: Careless needs { rivet.Sql, rivet.Events, rivet.Schedule, std.sys.Clock } {
     fn work(input: Job) -> Done fails { rivet.Error } {
         let total: u64 = 0
         let began = std.sys.Clock.now()
@@ -64,6 +66,13 @@ pub layer CarelessLive: Careless needs { rivet.Sql, rivet.Events, std.sys.Clock 
         let second: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, 1) RETURNING id AS n".one()?
         rivet.Events.broadcast(Cried { text: input.text.clone(), n: second.n })?
         rivet.Events.broadcast(Cried { text: input.text.clone(), n: first.n })?
+        Done { text: input.text.clone(), total: first.n + second.n }
+    }
+
+    fn remind(input: Job) -> Done fails { rivet.Error } {
+        let first: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, 0) RETURNING step AS n".one()?
+        let _ = Careless.after(input.wait_ms.to_u64()).work(Job { text: "${input.text} later", wait_ms: 1, after: input.after, how: input.how.clone() })?
+        let second: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, 1) RETURNING step AS n".one()?
         Done { text: input.text.clone(), total: first.n + second.n }
     }
 }
