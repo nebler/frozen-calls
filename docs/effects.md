@@ -37,7 +37,7 @@ In the row (`runner/row.c`) bit 49 of the first word says that the call has a co
 
 ## Later calls
 
-Built in the server behind `FROZEN_PLANS=1`, with the table of numbered calls (`calls/README.md`, "Planned calls"). `tests/calls/run.py later` runs the server and that table together with a real program. `tests/everypoint` has a simpler table that starts nothing. Not run on Rivet's real engine yet.
+Built in the server behind `FROZEN_PLANS=1`, with the table of numbered calls (`calls/README.md`, "Planned calls"). `tests/calls/run.py later` runs the server and that table together with a real program. `tests/everypoint` has a simpler table that starts nothing. On Rivet's engine it ran with commit 7ec1d01 ([tests/real/RESULTS.md](../tests/real/RESULTS.md), section 20), not with the version of today.
 
 - **The row is the truth.** Planning a call is a step like a statement: one transaction holds the new row with its due time, the save of the call that plans, and the row's number as the answer. Nothing leaves the actor, so nothing is sent twice. The number is made like the others and begins with `due:`; both kinds share one counter. A call with a number of its caller has no counter: there the caller's number and the step make it.
 - **One repeating job wakes the actor.** While a call is open its period is `FROZEN_WAKE_MS`. When none is open, the server asks the table for the earliest row that waits. If there is one, the job's period becomes the time until then, but at most `FROZEN_SLOW_WAKE_MS`; if there is none, the job goes. Before a new call computes, the job gets its usual period back, or a shorter one: another period counts from the moment it is set (**read**), so the usual one could push the job past a call that is due sooner. A start asks for the earliest call first, for the same reason. An answer from before a call was planned is not used.
@@ -48,10 +48,12 @@ Built in the server behind `FROZEN_PLANS=1`, with the table of numbered calls (`
 - The shortest period that Rivet takes is 5 s. If the job is changed when a call is due sooner than that, and the server then dies, the call is late by up to 5 s.
 - Only single calls can be planned: now, after some time, or at a time of day. The arguments have to be a CBOR array.
 
-A server from before this removes the job when no call is open. Rows can then be stranded even if the newer build comes back before they are due, so going back past this change needs the watcher (`FROZEN_WATCHER`).
+A server from before this removes the job when no call is open. Rows can then be stranded even if the newer build comes back before they are due, so after going back past this change somebody has to visit every actor that has such rows. The watcher (`FROZEN_WATCHER`) does not help: it does not know rows that only wait. On the engine the rows were not stranded: the actors still had their job. With `FROZEN_KEY` it is worse: a build from before sealed rows ends such a row as damaged, for good ([contract.md](contract.md), "Rolling back past scheduled calls").
 
 ## Tests
 
 `faults.py`: `an event has one number` stops the server at every moment of a call with five events, and once more after the restart. Attempts may repeat, but only with the same number and the same bytes, and none may leave before the row counts it. The control runs without the setting: there events repeat and nothing tells. `a row with a request` changes such rows behind a right sum and lets the save fail. `the number of a request` checks the value given in `calls/README.md`.
 
-**Not tested:** clients on Rivet's engine, and two servers that believe they own the actor at once. Rivet's fencing decides whose save counts; an event sent before that is known may still go out.
+**On Rivet's engine** (commit 5e8fd5b, [tests/real/RESULTS.md](../tests/real/RESULTS.md), section 13) a client stayed connected while the server was killed: an event that was sent twice had the same number and the same bytes, and the client saw it twice, once or never.
+
+**Not tested here:** two servers that believe they own the actor at once. Rivet's fencing decides whose save counts; an event sent before that is known may still go out.
