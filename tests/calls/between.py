@@ -2,7 +2,7 @@
 """Calls that ask calls of other actors: the real server once for each actor, against the stand-in for Rivet. A letter that one server
 sends is carried to the next one byte by byte, and so is the reply.
 
-usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys]
+usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone]
   stops     orders at one waiter by two actors under the same call number, two orders in a row, and a chain that comes back into the
             actor that waits. Each server of each story is stopped at every moment
   odd       a letter or its reply gets lost, or an error or half a reply comes back; the reply to a commit is lost at either side
@@ -16,6 +16,8 @@ usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [of
   large     a request or an answer that does not fit is a failure that the asker hears
   deploys   as stops, and from the stopped server on every server is of another build: a call that asks goes on on its own image from the
             store. With `late` the next server does not find that image, and the one after it does
+  alone     what one server has to do without being started again: send a lost request once more, send the next one, take up a call that asks when its image
+            arrives, and let the actor sleep once the answer is there
 The history of all actors together is judged by history/check.py. The stand-in itself breaks off when a request is sent before it is
 saved, when its body changes, and when thanks are said for a reply that is not saved.   JOBS=n (4), SHARD=i/n, SHOW=n"""
 import collections, hashlib, hmac, os, sqlite3, sys, tempfile, time
@@ -231,6 +233,26 @@ def m_deploys():
     return jobs, play, ["a call between actors", "calls of two builds in one story", "a call without its image"]
 
 
+def m_alone():
+    def play(t, how, at=0):
+        if how == "second":  # the answer to the first request comes, and the call asks again at once
+            twice(t); t.run("a1", t.asks["a1"]); t.run("w1"); t.run("a1", FOR=20000)
+            if len({l[0] for l in t.letters if l[2][0] != "_"}) != 2: t.bad.append("a second request was not sent in the same server")
+            t.play(); return t.judge(["A10"]) + right(t, "twice")
+        t.first("a1", [wish("n-a", "buy", "a", "w1")]); t.more = dict(FROZEN_IMAGES=t.f + "/store"); t.run("a1", t.asks["a1"]); t.run("w1"); s = t.s["a1"]; aside = t.f + "/aside"; env = {}; reached = {how}
+        if how == "image":
+            file = f"{t.f}/store/{t.q('a1', 'SELECT build FROM _calls')[0][0]}.image"; s.image = OTHER; os.rename(file, aside); env = dict(ARRIVE=at, ARRIVE_FROM=aside, ARRIVE_AS=file)
+        elif how == "sleep": env = dict(SLEEP="idle")
+        else: env = dict(ODD=f"1:{how}")
+        t.run("a1", FOR=60000, **env); log = open(s.f + "/log").read()
+        if how == "image" and (os.path.exists(aside) or "refused: build" not in s.stderr): reached = set()  # it came before the rows were read, or never
+        elif [x[:2] for x, in t.q("a1", "SELECT name FROM finished")] != ["a:"]: t.bad.append("a call that asks did not go on in the same server")
+        if how == "sleep" and "slept\n" not in log: t.bad.append("an actor that has its answer is kept awake")
+        if os.path.exists(aside): os.rename(aside, file)
+        t.play(); bad = t.judge(["A10"]); t.moments = set(t.moments) | reached; return bad
+    return [(h,) for h in ("lost", "mute", "error", "broken", "sleep", "second")] + [("image", at) for at in range(4, 25, 2)], play, ["lost", "sleep", "image"]
+
+
 def m_odd():
     jobs = []
     for which in PLAYS:
@@ -302,11 +324,13 @@ def m_forged():
         body, e = parts(raw); plain = body[1:body.index(b"\xa4", body.index(b"wait_ms"))]; at = len(raw) - 73; number = lambda c: b"\x82" + plain + b"\xa1" + cbor("frozen_call") + cbor(c)
         return {"no envelope": (act, body), "an ordinary request with that number": (act, number(child)), "envelope of zeros": (act, b"\x82" + blob(body) + blob(b"\x01" + bytes(72))), "changed seal": (act, flip(raw, len(raw) - 1)), "changed key number": (act, flip(raw, at + 33)), "changed random": (act, flip(raw, at + 17)), "changed sender": (act, flip(raw, at + 1)),
                 "other input": (act, raw.replace(b"for a", b"for z")), "other action": ("tour", raw), "other number": (act, raw.replace(child.encode()[-8:], b"00000000")), "for another actor": (act, message(act, by_name("waiter", "w2"), body)), "for another kind of actor": (act, message(act, by_name("buyer", "w1"), body)), "another key": (act, message(act, me, body, key=foreign)),
-                "sealed as a reply": (act, message(act, me, body)[:-40] + seal("reply", b"\x01" + by_id("a1") + b"r" * 16 + me + n8(len(act)) + act.encode() + body)), "sealed without a number": (act, message(act, me, b"\x81" + plain)), "sealed with a caller's number": (act, message(act, me, number("n-1"))), "sealed without its asker": (act, message(act, me, number(child))),
+                "sealed as a reply": (act, message(act, me, body)[:-40] + seal("reply", b"\x01" + by_id("a1") + b"r" * 16 + me + n8(len(act)) + act.encode() + body)), "sealed without a number": (act, message(act, me, b"\x81" + plain)), "sealed with a caller's number": (act, message(act, me, number("n-1"))), "sealed with its asker and a caller's number": (act, message(act, me, body.replace(b"\x7a\0\0\0\x44" + child.encode(), b"\x7a\0\0\0\x03n-1").replace(b"\x78\x44" + child.encode(), b"\x63n-1"))), "sealed without its asker": (act, message(act, me, number(child))),
                 "fetch": ("_attach", b"\x81" + cbor(child)), "look": ("_peek", b"\x81" + cbor(child))}
     REQUESTS = list(requests("ask:" + "0" * 64, "order", message("order", me, b"\x82" + cbor(dict(wait_ms=1)) + b"\xa4")))
     def play(t, how):
-        orders(t); t.run("a1", t.asks["a1"]); child, _, act, args = t.letters[0]; raw = bytes.fromhex(args); body = parts(raw)[0]
+        orders(t); t.run("a1", t.asks["a1"])
+        if not t.letters: return sorted(set(t.bad)) or ["nothing was sent"]
+        child, _, act, args = t.letters[0]; raw = bytes.fromhex(args); body = parts(raw)[0]
         if how in REQUESTS:
             a, b = requests(child, act, raw)[how]; t.run("w1", extra=[line(child, a, b)], letters=False)
             if not t.heard or any(r not in ("-not_allowed", "-bad_number") and (r[0] == "-" or b"bad_number" not in bytes.fromhex(r)) for _, _, r in t.heard): t.bad.append(f"a forged request was not refused: {t.heard}"[:200])
@@ -395,7 +419,7 @@ def m_large():
     return [(h,) for h in ("answer", "error", "refused")], play, []
 
 
-MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys)
+MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone)
 
 
 def main(name):
