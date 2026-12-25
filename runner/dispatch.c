@@ -11,6 +11,7 @@
 #include "settings.h"
 #include "store.h"
 #include "../calls/calls.h"
+#include "../calls/letter.h"
 #include "../calls/watching.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
@@ -544,6 +545,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             if (types[i].name.len == s->name.len && !memcmp(types[i].name.ptr, s->name.ptr, s->name.len))
                 a->t = types + i;
         *find(a->h) = a;
+        letter_own(s->name, s->key_json, a->named);
         if (c->reply)
             rk_reply_unit(rt, c->reply, 0);
         return;

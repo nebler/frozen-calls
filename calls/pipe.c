@@ -57,7 +57,7 @@ static void print_row(struct entry *r) {
 }
 static void print_acts(struct decide *d) {
     static const char *const NAME[] = {"commit", "run", "kill", "reply", "unknown", "wake_at", "forget_at", "request", "request_done", "thanks", "refuse_row",
-                                       "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty", "alarm_at", "asleep"};
+                                       "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty", "alarm_at", "asleep", "ask_needed"};
     printf("[");
     int i = 0;
     for (struct todo *a; (a = decide_next(d)); decide_done(a)) {
@@ -73,6 +73,7 @@ static void print_acts(struct decide *d) {
         case A_FORGET_AT: case A_REFUSE_ROW: printf(", %s", a->call); break;
         case A_REQUEST: printf(", %s, %s, %s, %s", a->call, a->child, T(a->to), T(a->input)); break;
         case A_REQUEST_DONE: printf(", %s", a->child); break;
+        case A_ASK_NEEDED: printf(", %s, %s", a->call, a->to); break;
         case A_THANKS: printf(", %s, %s", a->child, T(a->to)); break;
         case A_CUT_AT: case A_ALARM_AT: printf(", %lld", n); break;
         default: break;
@@ -174,6 +175,7 @@ int main(void) {
         else if (IS("left")) on_left(*d, conn, call);
         else if (IS("answer")) on_answer(*d, call, get(line, "child"), get(line, "value"), get(line, "fault"));
         else if (IS("thanks")) on_thanks(*d, call);
+        else if (IS("needed")) on_needed(*d, call, get(line, "child"), get(line, "to"));
         else if (IS("forget")) on_forget(*d, call);
         else if (IS("image_back")) on_image_back(*d, call);
         else if (IS("drain")) on_drain(*d, num(line, "limit"));

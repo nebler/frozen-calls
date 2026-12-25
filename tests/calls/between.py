@@ -8,13 +8,14 @@ usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [of
   odd       a letter or its reply gets lost, or an error or half a reply comes back; the reply to a commit is lost at either side
   late      the asker is away for a year before it hears the reply, and the other side is started again and again: the answer is kept
   deadline  nobody answers in time: the asker goes on with that. The reply that comes later changes nothing
-  thanks    a reply is dropped once the asker has it, and only then; its number stays, and a late copy of the request runs nothing
-  forged    whoever may send actions but has no key gets nothing done with the numbers and messages between servers
+  thanks    a reply is dropped once the asker has it, and only then; its number stays, and a late copy of the request runs nothing. Thanks
+            that got lost are asked for later (A20), so no answer stays for ever: this is checked at the end of every story
+  forged    whoever may send actions but has no key gets nothing done with the numbers and messages between servers, or with their replies
   secret    neither the engine's address nor its token nor the key is in any database, letter, history, log or message
   off       without a key, the setting or a number for the call nobody is asked, and the program and the log say why
   large     a request or an answer that does not fit is a failure that the asker hears
 The history of all actors together is judged by history/check.py. The stand-in itself breaks off when a request is sent before it is
-saved, when its bytes change, and when thanks are said for a reply that is not saved.   JOBS=n (4), SHARD=i/n, SHOW=n"""
+saved, when its body changes, and when thanks are said for a reply that is not saved.   JOBS=n (4), SHARD=i/n, SHOW=n"""
 import collections, hashlib, hmac, os, sqlite3, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,12 +29,34 @@ def wish(number, action, text, key, deadline=0, wait=150): a = Ask(number, actio
 def ring(number, text, depth, here, there): a = Ask(number, "ring", text); a.input = dict(text=text, depth=depth, here=here, there=there); return a
 
 
+def n8(x): return x.to_bytes(8, "little")
+def half(b): return hashlib.sha256(b).digest()[:16]
+SPACE = half(b"one")
+def by_id(name): return half(name.encode())
+def by_name(kind, key): return half(n8(len(kind)) + kind.encode() + n8(1) + n8(len(key)) + key.encode())
+def seal(use, text, key=KEY.split(",")[0]):
+    """docs/seal.md, written from that page without the server's code."""
+    k = bytes.fromhex(key); mac = lambda a, b: hmac.digest(a, b, "sha256")
+    return mac(k, b"frozen-calls key 1")[:8] + mac(mac(k, f"frozen-calls {use} 1".encode() + SPACE), text)
+def blob(b): return b"\x5a" + len(b).to_bytes(4, "big") + b
+def message(action, to, body, sender=by_id("a1"), rnd=b"r" * 16, **k):
+    head = b"\x01" + sender + rnd; return b"\x82" + blob(body) + blob(head + seal("message", head + to + n8(len(action)) + action.encode() + body, **k))
+def parts(args):
+    """The body and the envelope of a sealed message, or nothing."""
+    if args[:2] != b"\x82\x5a": return None
+    n = int.from_bytes(args[2:6], "big"); body, e = args[6:6 + n], args[6 + n:]; return (body, e[5:]) if e[:5] == b"\x5a\0\0\0\x49" and len(e) == 78 else None
+def good(args, action, to): body, e = parts(args); return seal("message", e[:33] + to + n8(len(action)) + action.encode() + body) == e[33:]
+def opened(reply, args, to):
+    """The body of a reply, or None if it is no reply to this message."""
+    e = parts(args)[1]; b = reply[5:]; return b[40:] if reply[:1] == b"\x5a" and seal("reply", e[17:33] + e[1:17] + to + b[40:]) == b[:40] else None
+
+
 class Town:
     def __init__(self, f, kinds):
-        self.f, self.s, self.letters, self.answers, self.given, self.bad, self.runs, self.asks = f, {}, [], {}, set(), [], [], {}
+        self.f, self.s, self.letters, self.answers, self.given, self.bad, self.runs, self.asks, self.raw = f, {}, [], {}, set(), [], [], {}, {}
         for name, kind in kinds.items(): os.mkdir(f"{f}/{name}"); self.s[name] = Story(f"{f}/{name}", kind)
 
-    def waiting_for(self, name): return [l for l in self.letters if l[1] == name and (l[0] not in self.answers if l[2] != "_thanks" else l not in self.given)]
+    def waiting_for(self, name): return [l for l in self.letters if l[1] == name and (l[0] not in self.answers if l[2][0] != "_" else l not in self.given)]
 
     def run(self, name, asks=(), kill=0, extra=(), letters=True, **env):
         s = self.s[name]; ans, post, heard = self.f + "/answers", f"{s.f}/post", f"{s.f}/heard"; letters = self.waiting_for(name) if letters else []
@@ -45,12 +68,22 @@ class Town:
         stopped = s.run(lines, kill, **dict(dict(ACTOR_ID=name, FROZEN_ASKS=1, POST=post, ANSWERS=ans, HEARD=heard, **SECRETS), **env)); self.runs.append((name, s.moments() if not stopped else 0, int(s.log.get("commits", 0)) if not stopped else 0))
         for l in open(post).read().splitlines():
             child, kind, key, act, args = l.split("\t")
-            if key in self.s and self.s[key].actor != kind: self.bad.append("a letter went to the wrong actor")
-            if (child, key, act, args) not in self.letters: self.letters.append((child, key, act, args))
-        self.heard = [l.split("\t") for l in open(heard).read().splitlines()]
-        for child, act, reply in self.heard:
-            if act == "_thanks": self.given |= {l for l in letters if l[0] == child and l[2] == act and reply[0] != "-"}
-            elif reply[0] != "-" and b"unknown" not in bytes.fromhex(reply)[:40]: self.answers[child] = reply
+            if key in self.s and kind not in ("-", self.s[key].actor): self.bad.append("a letter went to the wrong actor")
+            b = bytes.fromhex(args)
+            if not parts(b) or not good(b, act, by_id(key) if kind == "-" else by_name(kind, key)): self.bad.append("a letter is not sealed as docs/seal.md says"); continue
+            if not any(l[:3] == (child, key, act) and l not in self.given and parts(bytes.fromhex(l[3]))[0] == parts(b)[0] for l in self.letters): self.letters.append((child, key, act, args))
+        self.heard = []; sent = [l.split("\t") for l in lines if "\tletter\t" in l]
+        for child, act, reply in (l.split("\t") for l in open(heard).read().splitlines()):
+            mine = []
+            if reply[0] != "-":  # a sealed message gets a sealed reply, and only that
+                self.raw[child] = reply; mine = [bytes.fromhex(l[5]) for l in sent if l[2] == child and l[4] == act]; mine = [m for m in mine if parts(m)]
+                if mine:
+                    body = next((x for m in mine for to in (by_id(name), by_name(s.actor, name)) for x in [opened(bytes.fromhex(reply), m, to)] if x is not None), None)
+                    if body is None: self.bad.append("a reply is not sealed as docs/seal.md says"); continue
+                    reply = body.hex()
+            self.heard.append((child, act, reply))
+            if act[0] == "_": self.given |= {l for l in letters if l[0] == child and l[2] == act and reply[0] != "-"}
+            elif mine and b"unknown" not in bytes.fromhex(reply)[:40]: self.answers[child] = reply
         self.bad += [b for b in s.wrong if b not in self.bad]; s.wrong = []
         return stopped
 
@@ -72,8 +105,19 @@ class Town:
         else: self.bad.append("it never ends")
         for name in self.s:
             if os.path.exists(f"{self.s[name].f}/db"): self.run(name, SETTLE=1)
-        for name in self.s:
-            if self.waiting_for(name): self.run(name, SETTLE=1)
+        self.clean()
+
+    def kept(self): return [name for name in self.s if os.path.exists(f"{self.s[name].f}/db") and self.q(name, "SELECT 1 FROM sqlite_master WHERE name = '_calls'") and self.q(name, "SELECT 1 FROM _calls WHERE number GLOB 'ask:*' AND state IN (1, 2)")]
+
+    def clean(self):
+        """Letters that are left are delivered. Whoever still keeps an answer is started an hour later by somebody who looks for a call that is not there."""
+        for i in range(4):
+            for _ in range(3):
+                for name in self.s:
+                    if self.waiting_for(name): self.run(name, SETTLE=1)
+            kept = self.kept()
+            if not kept: return
+            for name in kept: self.s[name].clock += 3600 * 10**9; self.run(name, extra=["\t".join(["0", "letter", "visit", "1", "_peek", (b"\x81" + cbor("nobody")).hex(), "-"])], SETTLE=1)
 
     def q(self, name, sql, *a):
         db = sqlite3.connect(f"{self.s[name].f}/db")
@@ -137,7 +181,9 @@ def right(t, which):
         if n != want or sorted(got["w1"].get("finished", [])) != want: bad.append(f"the waiter's data is wrong: {n}")
     for name in t.asks:
         if any(l.get("fault") for l in t.s[name].heard()): bad.append("a caller heard a failure: " + str(next(l["fault"] for l in t.s[name].heard() if l.get("fault"))))
-    if t.q("w1" if which != "chain" else "a2", "SELECT count(*) FROM _calls WHERE number GLOB 'ask:*' AND state <> 3") != [(0,)]: bad.append("a reply that the asker has is still kept")
+    for name in ("w1",) if which != "chain" else ("a1", "a2"):
+        if t.q(name, "SELECT count(*) FROM _calls WHERE number GLOB 'ask:*' AND (state <> 3 OR answer IS NOT NULL)") != [(0,)]: bad.append("a reply that the asker has is still kept")
+        if t.q(name, "SELECT count(*) FROM _askers") != [(0,)]: bad.append("a row about an answer that is gone stays")
     return bad
 
 
@@ -179,6 +225,10 @@ def m_late():
     def play(t, which, starts):
         PLAYS[which](t); t.run("a1", t.asks["a1"]); t.run("w1"); t.answers.clear()
         for i in range(starts): t.s["w1"].clock += 365 * DAY // starts; t.run("w1", [Ask(f"n-{i}", "order", f"x{i}")], letters=False)
+        t.run("a1")  # asked whether it still needs the answer, it does not say thanks: its call is not over
+        if not any(l[2] == "_needed" for l in t.letters): t.bad.append("the test does not wait long enough: nobody asks whether the answer is needed")
+        if any(l[2] == "_thanks" for l in t.letters): t.bad.append("an asker gives an answer away that it does not have"); return t.bad
+        t.run("w1", [Ask("n-z", "order", "z")])
         kept = t.q("w1", "SELECT state, answer IS NOT NULL FROM _calls WHERE number GLOB 'ask:*'")
         if kept != [(1, 1)]: t.bad.append(f"an answer went before the asker had it: {kept}")
         if starts > 1 and not t.q("w1", "SELECT 1 FROM _calls WHERE state = 3"): t.bad.append("the test does not wait long enough: other answers are still kept")
@@ -194,9 +244,10 @@ def m_deadline():
         first(t, 4000 if late == 2 else 150); t.run("a1", t.asks["a1"], k, FOR=5000)
         if late == 1 and t.letters: t.run("w1")  # it arrives, and is answered after the time
         if late == 2 and t.letters:  # it arrives, and is still at work when the asker has given up and says thanks
-            every = t.letters; t.letters = [l for l in every if l[2] != "_thanks"]; t.run("w1", FOR=60); t.letters = every
+            every = t.letters; t.letters = [l for l in every if l[2] != "_thanks"]; t.run("w1", FOR=60); t.letters = every + [l for l in t.letters if l not in every]
             if t.q("w1", "SELECT state FROM _calls") != [(0,)]: t.bad.append("the test does not meet a call that still runs")
-        t.play(); bad = t.judge(["A10"]); got = t.data()["a1"].get("finished"); sent = [l for l in t.letters if l[2] != "_thanks"]
+        t.play(); bad = t.judge(["A10"]); got = t.data()["a1"].get("finished"); sent = [l for l in t.letters if l[2][0] != "_"]
+        if t.kept(): bad.append("an answer that came too late stays for ever")
         ok = [["a: call.deadline"]] + ([["a: order for a was number 1"]] if k and late else [])  # stopped before its time was over, and the answer came first
         if got not in ok: bad.append(f"the asker did not go on as it should: {got}")
         if len({l[0] for l in sent}) != 1 or len(sent) != 1: bad.append("not one request")
@@ -215,47 +266,43 @@ def m_thanks():
     def play(t, which, again):
         PLAYS[which](t); t.play(); old = [l for l in t.letters if l[1] == "w1"]; before = t.data()
         t.run("w1", extra=["\t".join(["0", "letter", c, "1", act, args, "-"]) for c, _, act, args in old * again], letters=False, SETTLE=1)
-        gone = [bytes.fromhex(r) for c, act, r in t.heard if act != "_thanks"]
-        if len(gone) != again * len([l for l in old if l[2] != "_thanks"]) or not all(b"gone" in g[:40] for g in gone): t.bad.append("a late copy of a request is not told that it is over")
+        gone = [bytes.fromhex(r) for c, act, r in t.heard if act[0] != "_" and r[0] != "-"]
+        if len(gone) != again * len([l for l in old if l[2][0] != "_"]) or not all(b"gone" in g[:40] for g in gone): t.bad.append("a late copy of a request is not told that it is over")
         if t.data() != before: t.bad.append("a late copy of a request ran")
         if t.q("w1", "SELECT count(*) FROM _calls WHERE number GLOB 'ask:*' AND (state <> 3 OR answer IS NOT NULL)") != [(0,)]: t.bad.append("an answer is kept although the asker has it")
         return t.judge(["A10"]) + right(t, which)
     return [(w, n) for w in ("orders", "twice") for n in (1, 3)], play, []
 
 
-def sealed(key, what, *words):
-    """The seal as calls/seal.h describes it, made without the server's code. `key`: which of KEY."""
-    n = lambda x: x.to_bytes(8, "little"); t = lambda b: n(len(b)) + b; nr, k = KEY.split(",")[key].split(":")
-    return nr + "." + hmac.digest(bytes.fromhex(k), b"frozen seal 1" + n(int(nr)) + t(what.encode()) + t(b"".join(t(w) if isinstance(w, bytes) else n(w) for w in words)), "sha256").hex()
-
-
 def m_forged():
     """From an honest letter, everything that somebody without the key could make of it."""
-    def text(s): return cbor(s)
+    line = lambda c, a, b: "\t".join(["0", "letter", c, "1", a, b.hex(), "-"]); me = by_name("waiter", "w1"); foreign = "ab" * 32; second = KEY.split(",")[1]
+    def flip(b, at): return b[:at] + bytes([b[at] ^ 1]) + b[at + 1:]
+    def requests(child, act, raw):
+        body, e = parts(raw); plain = body[1:body.index(b"\xa4", body.index(b"wait_ms"))]; at = len(raw) - 73; number = lambda c: b"\x82" + plain + b"\xa1" + cbor("frozen_call") + cbor(c)
+        return {"no envelope": (act, body), "an ordinary request with that number": (act, number(child)), "envelope of zeros": (act, b"\x82" + blob(body) + blob(b"\x01" + bytes(72))), "changed seal": (act, flip(raw, len(raw) - 1)), "changed key number": (act, flip(raw, at + 33)), "changed random": (act, flip(raw, at + 17)), "changed sender": (act, flip(raw, at + 1)),
+                "other input": (act, raw.replace(b"for a", b"for z")), "other action": ("tour", raw), "other number": (act, raw.replace(child.encode()[-8:], b"00000000")), "for another actor": (act, message(act, by_name("waiter", "w2"), body)), "for another kind of actor": (act, message(act, by_name("buyer", "w1"), body)), "another key": (act, message(act, me, body, key=foreign)),
+                "sealed as a reply": (act, message(act, me, body)[:-40] + seal("reply", b"\x01" + by_id("a1") + b"r" * 16 + me + n8(len(act)) + act.encode() + body)), "sealed without a number": (act, message(act, me, b"\x81" + plain)), "sealed with a caller's number": (act, message(act, me, number("n-1"))), "sealed without its asker": (act, message(act, me, number(child))),
+                "fetch": ("_attach", b"\x81" + cbor(child)), "look": ("_peek", b"\x81" + cbor(child))}
+    REQUESTS = list(requests("ask:" + "0" * 64, "order", message("order", me, b"\x82" + cbor(dict(wait_ms=1)) + b"\xa4")))
     def play(t, how):
-        orders(t); t.run("a1", t.asks["a1"]); child, _, act, args = t.letters[0]; raw = bytes.fromhex(args); at = raw.index(b"frozen_seal"); seal = raw[at + 11:]; line = lambda c, a, b: "\t".join(["0", "letter", c, "1", a, b.hex(), "-"])
-        plain = raw[:raw.index(b"\xa3", raw.index(b"wait_ms"))]
-        other = raw.replace(b"for a", b"for z")
-        made = {"no seal": [line(child, act, plain + b"\xa1" + text("frozen_call") + text(child))], "empty seal": [line(child, act, raw[:at + 11] + text(""))], "changed seal": [line(child, act, raw[:-1] + bytes([raw[-1] ^ 1]))],
-                "other input": [line(child, act, other)], "other action": [line(child, "tour", raw)], "other number": [line(child, act, raw.replace(child.encode()[-8:], b"00000000"))],
-                "old key": [line(child, act, raw.replace(b"7." + raw[raw.rindex(b"7.") + 2:], b"3." + raw[raw.rindex(b"7.") + 2:]))], "fetch": [line(child, "_attach", b"\x81" + text(child)), line(child, "_peek", b"\x81" + text(child))]}
-        if how in made:
-            t.run("w1", extra=made[how], letters=False)
-            if not t.heard or any(r[0] != "-" and b"bad_number" not in bytes.fromhex(r) for _, _, r in t.heard): t.bad.append(f"a forged request was not refused: {t.heard}"[:200])
-            if t.q("w1", "SELECT count(*) FROM _calls") != [(0,)] or t.data()["w1"].get("started"): t.bad.append("a forged request left something behind")
-        elif how in ("made by the format", "sealed with the next key"):  # the control: somebody with a key gets in
-            hashed = hashlib.sha256(len(act).to_bytes(8, "little") + act.encode() + plain[1:]).hexdigest(); mine = [sealed(i, "ask", hashlib.sha256(b"one").digest()[:16], f"{child} {hashed}".encode(), 0) for i in (0, 1)]
-            if raw[at + 11:] != b"\x7a" + len(mine[0]).to_bytes(4, "big") + mine[0].encode(): t.bad.append("the seal is not made as it is described")
-            t.run("w1", extra=[line(child, act, raw[:at + 11] + text(mine[how != "made by the format"]))], letters=False)
+        orders(t); t.run("a1", t.asks["a1"]); child, _, act, args = t.letters[0]; raw = bytes.fromhex(args); body = parts(raw)[0]
+        if how in REQUESTS:
+            a, b = requests(child, act, raw)[how]; t.run("w1", extra=[line(child, a, b)], letters=False)
+            if not t.heard or any(r not in ("-not_allowed", "-bad_number") and (r[0] == "-" or b"bad_number" not in bytes.fromhex(r)) for _, _, r in t.heard): t.bad.append(f"a forged request was not refused: {t.heard}"[:200])
+            if t.q("w1", "SELECT count(*) FROM _calls") != [(0,)] or any(t.data()["w1"].values()): t.bad.append("a forged request left something behind")
+            if t.q("w1", "SELECT count(*) FROM _askers") != [(0,)]: t.bad.append("a forged request left an asker behind")
+        elif how in ("made by the format", "sealed with the next key", "sent to the ID"):  # the control: somebody with a key gets in
+            t.run("w1", extra=[line(child, act, message(act, by_id("w1") if how == "sent to the ID" else me, body, **(dict(key=second) if how == "sealed with the next key" else {})))], letters=False)
             if b"answered" not in bytes.fromhex(t.answers.get(child, "")): t.bad.append("a good seal was refused")
         elif how.startswith("visit"):
-            nr = b"\x1b" + (999).to_bytes(8, "big"); mine = hashlib.sha256(b"one").digest()[:16]
-            word_ = {"visit": text("7." + "0" * 64), "visit without": b"\xf6", "visit for another": text(sealed(0, "visit", mine, b"a1", 999)), "visit by another number": text(sealed(0, "visit", mine, b"w1", 998)), "visit with the seal of another message": text(sealed(0, "remove", mine, b"w1", 999)), "visit by the format": text(sealed(0, "visit", mine, b"w1", 999))}[how]
-            t.run("w1", extra=[line("visit", "_visit", b"\x82" + nr + word_)], letters=False, FROZEN_WATCHER=1, WATCHER="ok")
-            if [r[:1] for _, _, r in t.heard] != (["f"] if how == "visit by the format" else ["-"]): t.bad.append(f"a visit was answered wrongly: {t.heard}"[:200])
-        elif how == "a saved request with another number":  # the row's own seal is right: that one needs no key
+            v = b"\x81\x1b" + (999).to_bytes(8, "big"); w1 = by_id("w1")
+            m = {"visit": message("_visit", w1, v, key=foreign), "visit without": v, "visit for another": message("_visit", by_id("a1"), v), "visit by another number": message("_visit", w1, v).replace(v, v[:-1] + b"\x01"), "visit with the seal of another message": message("_remove", w1, v), "visit by the format": message("_visit", w1, v)}[how]
+            t.run("w1", extra=[line("visit", "_visit", m)], letters=False, FROZEN_WATCHER=1, WATCHER="ok")
+            if [r for _, _, r in t.heard] != (["f6"] if how == "visit by the format" else ["-not_allowed"]): t.bad.append(f"a visit was answered wrongly: {t.heard}"[:200])
+        elif how == "a saved request with another number":  # the row's own sum is right: that one needs no key
             db = sqlite3.connect(t.s["a1"].f + "/db"); cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"; row = list(db.execute(f"SELECT {cols} FROM _calls").fetchone())
-            n8 = lambda x: x.to_bytes(8, "little"); raw_ = lambda v: n8(v) if isinstance(v, int) else n8(len(v or b"")) + (v.encode() if isinstance(v, str) else v or b"")
+            raw_ = lambda v: n8(v) if isinstance(v, int) else n8(len(v or b"")) + (v.encode() if isinstance(v, str) else v or b"")
             if db.execute("SELECT seal FROM _calls").fetchone()[0] != hashlib.sha256(b"".join(map(raw_, row))).digest(): t.bad.append("the test does not know how a row is sealed")
             thief = "ask:" + "ab" * 32; row[6] = row[6].replace(child.encode(), thief.encode())
             db.execute("UPDATE _calls SET place = ?, seal = ?", (row[6], hashlib.sha256(b"".join(map(raw_, row))).digest())); db.commit(); db.close()
@@ -263,17 +310,30 @@ def m_forged():
             if any(l[0] == thief for l in t.letters): t.bad.append("a request went out in the name of another call")
             if t.q("a1", "SELECT state, fault_code FROM _calls") != [(2, "damaged")]: t.bad.append("a request with a number of another call is not refused")
             return t.bad
+        elif how.startswith("reply"):  # the asker hears something that is no reply to its last attempt, and goes on asking
+            t.run("w1"); true = t.answers[child]; forged = (b"\xa2" + cbor("frozen_call") + cbor("answered") + cbor("value") + cbor(dict(text="stolen", asked=1)))
+            t.answers[child] = {"reply that is changed": true, "reply without a seal": "!" + forged.hex(), "reply to an earlier attempt": "!" + t.raw[child], "reply with another key": "!" + blob(seal("reply", b"", key=foreign) + forged).hex()}[how]
+            t.run("a1", **(dict(FORGE=1) if how == "reply that is changed" else {}))
+            if t.data()["a1"].get("finished") or t.q("a1", "SELECT state FROM _calls") != [(0,)]: t.bad.append("a forged reply counts")
+            if "has no right seal" not in t.s["a1"].stderr: t.bad.append("the server does not say that a reply has no right seal")
+            t.answers[child] = true
+        elif how.startswith("needed"):  # the asker is over; a stranger wants to hear thanks. Nothing goes out
+            t.play(); n = len(t.letters); b = b"\x83" + cbor(child) + cbor("n-a") + cbor("w1")
+            t.run("a1", extra=[line(child, "_needed", b if how == "needed without" else message("_needed", by_id("a1"), b, key=foreign if how == "needed" else second))], letters=False)
+            ok = how == "needed by the format"
+            if [r for _, _, r in t.heard] != (["f6"] if ok else ["-not_allowed"]) or (len(t.letters) > n) != ok: t.bad.append(f"a question was answered wrongly: {t.heard}"[:200])
         else:  # the answer is there, the asker does not have it yet
-            t.run("w1"); before = t.q("w1", "SELECT * FROM _calls"); t.run("w1", extra=[line(child, "_thanks", b"\x82" + text(child) + (seal if how == "the seal of the request" else text("7." + "0" * 64) if how == "thanks" else b"\xf6"))], letters=False)
+            t.run("w1"); before = t.q("w1", "SELECT * FROM _calls"); b = b"\x81" + cbor(child)
+            t.run("w1", extra=[line(child, "_thanks", {"thanks": message("_thanks", me, b, key=foreign), "thanks without": b, "thanks to another": message("_thanks", by_name("waiter", "w2"), b), "the envelope of the request": b"\x82" + blob(b) + raw[-78:]}[how])], letters=False)
             if t.q("w1", "SELECT * FROM _calls") != before: t.bad.append("forged thanks dropped an answer")
-            if [r[:1] for _, _, r in t.heard] != ["-"]: t.bad.append("forged thanks were not refused")
+            if [r for _, _, r in t.heard] != ["-not_allowed"]: t.bad.append("forged thanks were not refused")
         t.play(); return t.judge(["A10"]) + right(t, "orders")
-    return [(h,) for h in ("no seal", "empty seal", "changed seal", "other input", "other action", "other number", "old key", "fetch", "thanks", "thanks without", "the seal of the request", "made by the format", "sealed with the next key",
-        "visit", "visit without", "visit for another", "visit by another number", "visit with the seal of another message", "visit by the format", "a saved request with another number")], play, []
+    return [(h,) for h in REQUESTS + ["made by the format", "sealed with the next key", "sent to the ID", "thanks", "thanks without", "thanks to another", "the envelope of the request", "needed", "needed without", "needed by the format",
+        "reply that is changed", "reply without a seal", "reply to an earlier attempt", "reply with another key", "visit", "visit without", "visit for another", "visit by another number", "visit with the seal of another message", "visit by the format", "a saved request with another number"]], play, []
 
 
 def m_secret():
-    words = [SECRETS["RIVET_TOKEN"], "engine.example"] + [k.split(":")[1][:20] for k in KEY.split(",")]; words = [w.encode() for w in words] + [bytes.fromhex(w) for w in words[2:]]
+    words = [SECRETS["RIVET_TOKEN"], "engine.example"] + [k[:20] for k in KEY.split(",")]; words = [w.encode() for w in words] + [bytes.fromhex(w) for w in words[2:]]
     def play(t, which, kill):
         PLAYS[which](t); said = []; real = t.run
         def spy(name, *a, **k):  # also what a later row replaces
@@ -310,10 +370,9 @@ def m_large():
         if how == "answer": t.answers[child] = (b"\xa2" + cbor("frozen_call") + cbor("answered") + cbor("value") + cbor(dict(text="x" * 66000, asked=1))).hex(); want = ["a: wall.too_large"]
         if how == "error": t.answers[child] = (b"\xa4" + b"".join(cbor(k) + cbor(v) for k, v in dict(frozen_call="failed", group="user", code="no", message="x" * 70000).items())).hex(); want = ["a: wall.too_large"]
         if how == "refused": t.answers[child] = (b"\xa4" + b"".join(cbor(k) + cbor(v) for k, v in dict(frozen_call="too_large", group="call", code="too_large", message="no").items())).hex(); want = ["a: call.too_large"]
-        if how == "old server": t.answers[child] = cbor(dict(text="done", asked=1)).hex(); want = ["a: call.not_kept"]
         t.run("a1", SETTLE=1); got = t.data()["a1"].get("finished")
         return t.bad + ([] if got == want else [f"the asker does not hear it: {got}"])
-    return [(h,) for h in ("answer", "error", "refused", "old server")], play, []
+    return [(h,) for h in ("answer", "error", "refused")], play, []
 
 
 MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large)

@@ -1,6 +1,7 @@
 // Calls with a number of their caller: the table of calls, in the actor's own database. See calls/README.md.
 #pragma once
 #include "call.h"
+enum { CALLS_TABLES = 5 }; // so many statements it adds
 void calls_tables(struct type *);
 void calls_opening(struct actor *, u reply); // the actor starts: a new life. Answers `reply` once its rows are read, then its open calls go on
 void calls_closing(struct actor *);     // the actor has ended: everything of it leaves memory, its rows stay

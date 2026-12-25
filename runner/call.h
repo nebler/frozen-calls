@@ -17,6 +17,7 @@ struct actor {
     u h;
     struct type *t;
     struct owner owner;
+    uint8_t named[16]; // who it is for those who know only its name and key (calls/letter.h)
     int calls, ended, stopping;
     int resting; // calls that only wait, and are saved as they are
     int busy;    // this actor is being worked on: it may not go away yet

@@ -6,7 +6,6 @@
 #include <time.h>
 #include "../../calls/cbor.h"
 #include "../../calls/post.h"
-#include "../../calls/seal.h"
 #include "clock.h"
 u wall_image;
 u now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
@@ -26,6 +25,7 @@ int main(int c, char **v) {
         struct buf b = {0};
         enum post_to to = !strcmp(t, "watcher") ? TO_WATCHER : !strncmp(t, "id=", 3) ? TO_ACTOR : TO_NAMED;
         if (to == TO_ACTOR) raw(&b, t + 3, strlen(t + 3));
+        if (to == TO_WATCHER) post_watcher(&b);
         if (to == TO_NAMED) {
             int n = 0, get = *t == '=' ? t++, 1 : 0;
             for (char *p = t; (p = strchr(p, '/')); p++) n++;

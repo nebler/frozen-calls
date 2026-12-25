@@ -23,10 +23,11 @@
 //   ACTOR=_frozen_watcher   the pool's watcher itself (tests/calls/watcher.py). KIND raw: ACTION with ARGS as they are; NUMBER "last" or
 //                 "first": ARGS is only the name, and the number is the last or first one that this name was told
 //   POST=file     there is a post office for requests to other actors. Each letter goes to this file: CHILD NAME KEY ACTION ARGS(hex)
-//   ANSWERS=file  what the others have replied so far: CHILD REPLY(hex). A letter whose answer is not there meets silence
+//   ANSWERS=file  what the others have replied so far, without its seal: CHILD REPLY(hex). It is sealed here for the attempt that asks, but not with a ! before it. A letter whose answer is not there meets silence
 //   ODD=n:how     the n-th letter is: lost (nobody gets it) | mute (it arrives, the reply is lost) | error (an error comes back) | broken (half a reply)
 //                 KIND letter in SCRIPT: ACTION with ARGS as they are; the reply goes to HEARD=file: CALL REPLY(hex), or "-" for an error
 //   FOR=ms        the server ends after this time
+//   FORGE=1       what comes to the server is not sealed with the key: the messages of KIND raw, and the answers from ANSWERS
 //   ABSENT=id     there is no actor with this ID: whoever sends to it hears that
 //   VISIT=n       the watcher visits at moment n, whatever time it is
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
@@ -118,7 +119,7 @@ static void sql_hash(sqlite3_context *c, int n, sqlite3_value **v) {
 #include "../../calls/cbor.h"
 #undef wall_slice_ns
 #include "../../calls/other.h"
-#include "../../calls/seal.h"
+#include "../../calls/letter.h"
 static void sql_reply(sqlite3_context *c, int n, sqlite3_value **v) { // the reply that a place holds: its hash, or as a fault
     const char *p = sqlite3_value_blob(v[0]);
     uint64_t changes, len;
@@ -290,10 +291,15 @@ static uint64_t told_number(const char *whom, int first) { // what the watcher t
     snprintf(q, sizeof q, "SELECT coalesce(%s(nr), 0) FROM _sim_told WHERE whom = '%s'", first ? "min" : "max", whom);
     return number(q);
 }
+void post_watcher(struct buf *);
+static struct owner *myself(void) { static struct owner o; must(!owner_ask(0, LIFE + 1, &o), "no name"); return &o; }
+static struct letter raw_sent[4096]; // of KIND raw, by reply
 static void heard_raw(struct req *r, uint64_t reply, rk_bytes b, int ok) {
     point();
     uint64_t nr = 0;
-    for (size_t i = 1; ok && i < b.len; i++) nr = nr << 8 | b.ptr[i];
+    rk_str body;
+    must(!ok || letter_answered((rk_str){(const char *)b.ptr, b.len}, &raw_sent[reply - 100], myself(), &body), "an answer of the watcher without a good seal");
+    if (ok) nr = cbor_number((const uint8_t *)body.ptr, body.len);
     fprintf(lg, "answer %s %s %s %llu\n", r->action, r->call, ok ? "ok" : "error", (unsigned long long)nr), fflush(lg);
     if (ok && !strcmp(r->action, "_store") && nr) { // told means: it is in the database, and the engine has the watcher's alarm
         char q[300];
@@ -306,26 +312,32 @@ static void heard_raw(struct req *r, uint64_t reply, rk_bytes b, int ok) {
     open_req[reply - 100] = 0, open_replies--;
     point();
 }
-static struct owner *myself(void) { static struct owner o; must(!owner_ask(0, LIFE + 1, &o), "no name"); return &o; }
-static size_t sealed_(uint8_t *p, const char *what, const char *text, int64_t nr) { // FORGE: by somebody without the key
-    struct buf s = {0};
-    seal_words(&s, what, myself(), S(text), nr);
-    if (getenv("FORGE")) s.p[s.n - 1] ^= 1;
-    *p = 0x78, p[1] = s.n, memcpy(p + 2, s.p, s.n);
-    return s.n + 2;
+// A message as another server of the namespace sends it.
+static size_t as_letter(uint8_t *out, struct letter *l, enum post_to to, rk_str whom, const char *action, const void *p, size_t n) {
+    struct buf body = {(char *)p, n}, b = {0};
+    letter_to(to, whom, l->to), letter_write(&b, l, myself(), action, &body);
+    if (getenv("FORGE")) b.p[b.n - 1] ^= 1;
+    memcpy(out, b.p, n = b.n), free(b.p);
+    return n;
+}
+static void opened_letter(enum post_to to, rk_str whom, const char *action, const uint8_t *p, size_t n, struct letter *l, rk_str *body) { // what this server sent, as its receiver opens it
+    struct owner other = *myself();
+    uint8_t named[16];
+    letter_to(to, whom, named), memset(other.actor, 0xff, 16);
+    must(letter_read((rk_str){(const char *)p, n}, S(action), &other, named, l, body) == GOOD_LETTER, "a message without a good seal");
 }
 static void deliver(struct req *r, rk_completion *c) {
     static uint8_t b[300000];
     size_t k = 0;
     if (!strcmp(r->kind, "raw")) {
         memcpy(b, r->args, k = r->nargs);
-        if (*r->num != '-') { // [name, number]
+        if (*r->num != '-') { // the number
             b[k++] = 0x1b;
             uint64_t nr = told_number(r->call, *r->num == 'f');
             for (int i = 7; i >= 0; i--) b[k++] = nr >> 8 * i;
         }
-        size_t whom = 1 + cbor_skip(b + 1, k - 1, 0);
-        k += sealed_(b + k, r->action + 1, r->call, cbor_number(b + whom, k - whom));
+        struct buf whom = {0};
+        post_watcher(&whom), k = as_letter(b, &raw_sent[nreq], TO_WATCHER, (rk_str){whom.p, whom.n}, r->action, b, k), free(whom.p);
         fprintf(lg, "ask %s %s at %llu\n", r->action, r->call, sim_clock(0) / 1000000), fflush(lg);
         open_req[nreq] = r, r->sent = 1, open_replies++;
         c->kind = RK_EV_ACTION, c->reply = 100 + nreq++, ev_act = (rk_ev_action){.name = {r->action, strlen(r->action)}, .args = {b, k}}, c->payload = &ev_act;
@@ -506,7 +518,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
 // ---- the pool's watcher, as an actor sees it: calls/post.h, carried out by this program
 #include "../../calls/post.h"
 static sqlite3 *watch_db;
-static struct letter { enum post_to to; char action[16], whom[80]; int64_t x; char child[80]; uint8_t *reply; size_t len; double at; int stage; void (*then)(void *, int, const uint8_t *, size_t); void *me; struct letter *next; } *letters;
+static struct mail { enum post_to to; char action[16], whom[80]; int64_t x; char child[80]; uint8_t *reply; size_t len; double at; int stage; void (*then)(void *, int, const uint8_t *, size_t); void *me; struct letter letter; struct mail *next; } *letters;
 static long watch_said, visits;
 static long long watch_number(const char *q, const char *whom) {
     sqlite3_stmt *s;
@@ -519,28 +531,31 @@ static long long watch_number(const char *q, const char *whom) {
 const char *post_ready(void) { return getenv("WATCHER") || getenv("POST") ? 0 : "the test has no post office"; }
 uint64_t post_wait(void) { return ~0ull; }
 void post_drop(void *me) {
-    for (struct letter **e = &letters, *l; (l = *e);) if (l->then && l->me == me) *e = l->next, free(l->reply), free(l); else e = &l->next;
+    for (struct mail **e = &letters, *l; (l = *e);) if (l->then && l->me == me) *e = l->next, free(l->reply), free(l); else e = &l->next;
 }
 // A letter to another actor. What it says must be in the committed row, and the same each time.
-static void letter(rk_str whom, const char *action, const uint8_t *p, size_t n, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
+static void letter(enum post_to to, rk_str whom, const char *action, const uint8_t *args, size_t nargs, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
     static long said;
     static FILE *out;
-    struct letter *l = calloc(1, sizeof *l), **e = &letters;
+    struct mail *l = calloc(1, sizeof *l), **e = &letters;
     struct rd r = {whom.ptr, 0, whom.len};
-    rk_str name = rt_(&r), child, v;
-    must(rn(&r) == 1, "a key of one part"); // that is what the tests use
-    rk_str key = rt_(&r);
-    int thanks = !strcmp(action, "_thanks");
+    rk_str name = to == TO_ACTOR ? S("-") : rt_(&r), child, v, key = whom, body;
+    if (to != TO_ACTOR) must(rn(&r) == 1, "a key of one part"), key = rt_(&r); // that is what the tests use
+    int thanks = !strcmp(action, "_thanks"), needed = !strcmp(action, "_needed");
+    opened_letter(to, whom, action, args, nargs, &l->letter, &body);
+    const uint8_t *p = (const uint8_t *)body.ptr;
+    size_t n = body.len;
     size_t first = 1 + cbor_skip(p + 1, n - 1, 0);
-    must(*p == 0x82 && cbor_skip(p, n, 0) == n, "a letter that is no pair");
-    if (thanks) must(cbor_text_at(p + 1, first - 1, &child), "thanks for nothing");
+    must(*p == (thanks ? 0x81 : needed ? 0x83 : 0x82) && cbor_skip(p, n, 0) == n, "a letter with a wrong body");
+    if (thanks || needed) must(cbor_text_at(p + 1, first - 1, &child), "thanks for nothing");
     else must(cbor_field(p + first, n - first, "frozen_call", &v) && cbor_text_at((uint8_t *)v.ptr, v.len, &child), "a request without a number");
     must(child.len == CHILD && !open_tx, "a letter in the middle of a commit");
     snprintf(l->child, sizeof l->child, "%.*s", CHILD, child.ptr);
     char q[400];
     snprintf(q, sizeof q, "SELECT count(*) FROM _calls WHERE state = 0 AND substr(place, 1, 8) = X'46525A4EE8030000' AND CAST(substr(place, 17, 68) AS TEXT) = '%s'", l->child);
-    must(number(q) == !thanks, thanks ? "thanks for a reply that is not saved" : "a request that is sent before it is saved");
-    if (!thanks) {
+    if (needed) snprintf(q, sizeof q, "SELECT count(*) FROM _calls WHERE state IN (1, 2) AND number = '%s'", l->child);
+    must(number(q) == !thanks, needed ? "a question about an answer that is not kept" : thanks ? "thanks for a reply that is not saved" : "a request that is sent before it is saved");
+    if (!thanks && !needed) {
         sqlite3_stmt *s = ask("INSERT INTO _sim_sent VALUES (?, ?) ON CONFLICT (child) DO UPDATE SET args = CASE WHEN args = excluded.args THEN args END RETURNING args IS NULL");
         sqlite3_bind_text(s, 1, l->child, -1, SQLITE_TRANSIENT), sqlite3_bind_blob(s, 2, p, n, SQLITE_TRANSIENT);
         must(sqlite3_step(s) == SQLITE_ROW && !sqlite3_column_int64(s, 0), "another request under the same number"), sqlite3_finalize(s);
@@ -552,17 +567,22 @@ static void letter(rk_str whom, const char *action, const uint8_t *p, size_t n, 
     if (!out) must((out = fopen(getenv("POST"), "a")) != 0, "POST");
     if (!odd || *how != 'l') {
         fprintf(out, "%s\t%.*s\t%.*s\t%s\t", l->child, (int)name.len, name.ptr, (int)key.len, key.ptr, action);
-        for (size_t i = 0; i < n; i++) fprintf(out, "%02x", p[i]);
+        for (size_t i = 0; i < nargs; i++) fprintf(out, "%02x", args[i]);
         fprintf(out, "\n"), fflush(out);
     }
     fprintf(lg, "letter %s %s\n", action, l->child), fflush(lg);
-    l->to = TO_NAMED, l->then = then, l->me = me, l->stage = 3, l->at = clock_ns + after_ms * 1e6 + 5e9;
+    l->to = to, l->then = then, l->me = me, l->stage = 3, l->at = clock_ns + after_ms * 1e6 + 5e9;
     static char line[600000];
     FILE *a = getenv("ANSWERS") ? fopen(getenv("ANSWERS"), "r") : 0;
-    while (a && fgets(line, sizeof line, a)) if (!strncmp(line, l->child, CHILD) && line[CHILD] == '\t') {
+    while (a && !thanks && !needed && fgets(line, sizeof line, a)) if (!strncmp(line, l->child, CHILD) && line[CHILD] == '\t') {
         char *h = line + CHILD + 1;
+        int as_it_is = *h == '!'; // a stranger's, or for another attempt
+        h += as_it_is;
         l->len = strcspn(h, "\n") / 2, free(l->reply), l->reply = calloc(1, l->len + 1);
         for (size_t i = 0; i < l->len; i++) sscanf(h + 2 * i, "%2hhx", l->reply + i);
+        struct buf plain = {(char *)l->reply, l->len}, sealed = {0};
+        if (!as_it_is) letter_answer(&sealed, &l->letter, myself(), &plain), free(plain.p), l->reply = (uint8_t *)sealed.p, l->len = sealed.n;
+        if (getenv("FORGE")) l->reply[l->len - 1] ^= 1;
         l->stage = 4, l->at = clock_ns + after_ms * 1e6 + 2e7;
     }
     if (a) fclose(a);
@@ -577,26 +597,26 @@ static void watch_open(void) {
     snprintf(p, sizeof p, "%s.watch", getenv("DB"));
     must(!sqlite3_open(p, &watch_db) && !sqlite3_exec(watch_db, "PRAGMA synchronous = OFF; CREATE TABLE IF NOT EXISTS w (whom PRIMARY KEY, nr, due); CREATE TABLE IF NOT EXISTS last (nr); INSERT INTO last SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM last)", 0, 0, 0), "the watcher");
 }
+void post_watcher(struct buf *b) { txt(b, "_frozen_watcher", 15), num(b, 1), txt(b, "default", 7), txt(b, 0, 0), num(b, 1); }
 void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, size_t n, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
-    struct letter *l = calloc(1, sizeof *l), **e = &letters;
+    struct mail *l = calloc(1, sizeof *l), **e = &letters;
+    if (to == TO_NAMED || (to == TO_ACTOR && !is_watcher())) { free(l), letter(to, whom, action, p, n, after_ms, then, me); return; }
+    rk_str body;
+    opened_letter(to, whom, action, p, n, &l->letter, &body), p = (const uint8_t *)body.ptr, n = body.len;
     const uint8_t *end = p + n;
-    if (to == TO_NAMED) { free(l), letter(whom, action, p, n, after_ms, then, me); return; }
     if (to == TO_ACTOR) { // the watcher visits
-        int64_t nr = 0;
-        must(n > 10 && *p == 0x82 && p[1] == 0x1b && !strcmp(action, "_visit"), "a visit without a number");
-        for (int i = 2; i < 10; i++) nr = nr << 8 | p[i];
+        int64_t nr = cbor_number(p + 1, n - 1);
+        must(*p == 0x81 && nr > 0 && !strcmp(action, "_visit"), "a visit without a number");
         fprintf(lg, "visits %.*s %lld at %llu\n", (int)whom.len, whom.ptr, (long long)nr, sim_clock(0) / 1000000), fflush(lg);
         l->to = to, l->then = then, l->me = me, l->at = clock_ns + 1e7, l->stage = same_text(whom, getenv("ABSENT") ?: "") ? 5 : 3;
         while (*e) e = &(*e)->next;
         *e = l;
         return;
     }
-    must(to == TO_WATCHER && *p++ == 0x83, "a request to the watcher that is not three things");
+    must(to == TO_WATCHER && *p++ == 0x82, "a request to the watcher that is not two things");
     rk_str name = told_text(&p, end);
     must(name.len < sizeof l->whom && name.len == strlen(getenv("ACTOR_ID") ?: "a1") && !memcmp(name.ptr, getenv("ACTOR_ID") ?: "a1", name.len), "a wrong name for the watcher");
-    must(end - p > 9 && *p == 0x1b, "a count that is none");
-    rk_str s;
-    must(cbor_text_at(p + 9, end - p - 9, &s) && seal_good(s, action + 1, myself(), S(getenv("ACTOR_ID") ?: "a1"), cbor_number(p, 9)), "a request to the watcher without a seal");
+    must(end - p == 9 && *p == 0x1b, "a count that is none");
     if (!strcmp(action, "_remove")) must(number("SELECT count(*) FROM _calls WHERE state = 0") == 0, "an actor that says nothing is open, and something is");
     for (int i = 1; i < 9; i++) l->x = l->x << 8 | p[i];
     memcpy(l->whom, name.ptr, name.len), strcpy(l->action, action), l->then = then, l->me = me, l->at = clock_ns + after_ms * 1e6 + 1e6;
@@ -604,7 +624,7 @@ void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, si
     *e = l;
 }
 void post_run(void) { // a request arrives, and its answer comes back a little later: a server can die before, between and after
-    for (struct letter **e = &letters, *l; (l = *e);) {
+    for (struct mail **e = &letters, *l; (l = *e);) {
         if (l->at > clock_ns) { e = &l->next; continue; }
         const char *how = getenv("WATCHER") ?: "ok";
         long first = strchr(how, ':') ? atol(strchr(how, ':') + 1) : 0;
@@ -638,7 +658,10 @@ void post_run(void) { // a request arrives, and its answer comes back a little l
         uint8_t b[9] = {0x1b};
         for (int i = 0; i < 8; i++) b[8 - i] = l->x >> 8 * i;
         *e = l->next;
-        if (l->then) l->then(l->me, l->stage == 1, b, l->stage == 1 ? 9 : 0);
+        struct buf plain = {(char *)b, 9}, sealed = {0};
+        letter_answer(&sealed, &l->letter, myself(), &plain);
+        if (l->then) l->then(l->me, l->stage == 1, (uint8_t *)sealed.p, l->stage == 1 ? sealed.n : 0);
+        free(sealed.p);
         free(l);
         point();
         e = &letters;
@@ -752,6 +775,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         }
         phase = MIGRATE;
         c->kind = RK_EV_ACTOR_STARTING, ev_start.name = (rk_str){getenv("ACTOR") ?: "waiter", 0}, ev_start.name.len = strlen(ev_start.name.ptr), c->payload = &ev_start;
+        static char key[200];
+        snprintf(key, sizeof key, "[\"%s\"]", is_watcher() ? "default" : getenv("ACTOR_ID") ?: "a1"), ev_start.key_json = S(key);
         return 0;
     }
     if (phase == MIGRATE && answered) {
@@ -790,10 +815,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             }
         long long w = next_visit();
         if (w >= 0 && w * 1000000 <= (long long)sim_clock(0) && !dead) {
-            static uint8_t b[200] = {0x82, 0x1b};
+            static uint8_t b[300];
+            uint8_t body[10] = {0x81, 0x1b};
+            struct letter l;
             uint64_t nr = watch_number("SELECT nr FROM w ORDER BY due LIMIT 1", 0);
-            for (int i = 0; i < 8; i++) b[9 - i] = nr >> 8 * i;
-            size_t bn = 10 + sealed_(b + 10, "visit", getenv("ACTOR_ID") ?: "a1", nr);
+            for (int i = 0; i < 8; i++) body[9 - i] = nr >> 8 * i;
+            size_t bn = as_letter(b, &l, TO_ACTOR, S(getenv("ACTOR_ID") ?: "a1"), "_visit", body, 10);
             must(!sqlite3_exec(watch_db, "UPDATE w SET due = due + 10000 WHERE due = (SELECT min(due) FROM w)", 0, 0, 0), "a visit");
             c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {"_visit", 6}, .args = {b, bn}}, c->payload = &ev_act;
             fprintf(lg, "visit\n"), fflush(lg);
@@ -828,6 +855,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad = sql("BEGIN IMMEDIATE");
             for (struct op *i = o->more; i && !bad; i = i->next) bad = execute(i);
             bad |= sql(bad ? "ROLLBACK" : "COMMIT");
+            if (!bad) loaded();
         } else if (o->what >= JOB) bad = job(o);
         else bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK"), open_tx = 0;
         must(!bad, o->sql);
@@ -856,7 +884,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0 && awake_at + q->ms * 1e6 < to) to = awake_at + q->ms * 1e6;
     long long w = next_visit();
     if (w >= 0 && w * 1000000 - 1800000000000000000ll < to) to = w * 1000000 - 1800000000000000000ll;
-    for (struct letter *l = letters; l; l = l->next) if (l->at < to) to = l->at;
+    for (struct mail *l = letters; l; l = l->next) if (l->at < to) to = l->at;
 
     clock_ns = to > clock_ns ? to : clock_ns + 1000000;
     if (dead && clock_ns > awake_at + 3000000000ll) goto over; // the database is closed for good: the server gives up

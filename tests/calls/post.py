@@ -13,7 +13,7 @@ def build(out, change=None):
     with tempfile.NamedTemporaryFile("w", suffix=".c", dir=ROOT + "/calls") as f:
         f.write(src); f.flush()
         flags = [] if sys.platform == "darwin" else ["-D_GNU_SOURCE", "-ldl"]
-        subprocess.run(["clang" if sys.platform == "darwin" else "gcc", "-O1", "-g", "-fsanitize=address,undefined", "-w", "-std=gnu11", "-I" + ROOT + "/runner", "-I" + ROOT + "/build/include", ROOT + "/tests/calls/post.c", f.name] + [ROOT + "/" + x for x in ("calls/cbor.c", "calls/seal.c", "runner/codec.c", "runner/walls/sha256.c")] + ["-o", out] + flags, check=True)
+        subprocess.run(["clang" if sys.platform == "darwin" else "gcc", "-O1", "-g", "-fsanitize=address,undefined", "-w", "-std=gnu11", "-I" + ROOT + "/runner", "-I" + ROOT + "/build/include", ROOT + "/tests/calls/post.c", f.name] + [ROOT + "/" + x for x in ("calls/cbor.c", "runner/codec.c", "runner/walls/sha256.c")] + ["-o", out] + flags, check=True)
 
 
 class Gateway(http.server.BaseHTTPRequestHandler):

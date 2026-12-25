@@ -1,6 +1,6 @@
 // See watching.h. watch.c decides, this carries it out: two tables, one repeating job that is never removed, and three actions:
-//   _store [name, ms]   answers with the row's number once it is committed, or 0: not ready yet, ask again in some seconds
-//   _remove [name, number]   answers null at once; whether it was carried out shows only at the next visit
+//   _store [name, ms]   sealed as in letter.h, like the next one. Answers with the row's number once it is committed, or 0: not ready yet, ask again in some seconds
+//   _remove [name, number]   answers at once; whether it was carried out shows only at the next visit
 //   _frozen   its own job. It only keeps the actor coming back
 //
 // It takes actors once the engine has the alarm of that job. A confirmed job does not prove that, and neither does a job that runs: an
@@ -14,9 +14,9 @@
 #include "cbor.h"
 #include "clock.h"
 #include "dispatch.h"
+#include "letter.h"
 #include "life.h"
 #include "post.h"
-#include "seal.h"
 #include "settings.h"
 #include "store.h"
 #include "watch.h"
@@ -55,17 +55,27 @@ struct type watching_type(void) {
 static rk_sql_value count_(int64_t n) { return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = n}; }
 static int64_t now_ms(void) { return wallclock() / 1000000; }
 
-static void say(u reply, int64_t nr) { // -1: an error, ask again
-    struct buf b = {0};
+// Who waits for an answer, as the text that watch.c passes on: Rivet's reply, and what seals the answer.
+enum { CONN = 24 + 2 * sizeof(struct letter) };
+static void conn_write(char out[CONN], u reply, const struct letter *l) {
+    int n = sprintf(out, "%llu ", (unsigned long long)reply);
+    for (size_t i = 0; i < sizeof *l; i++) n += sprintf(out + n, "%02x", ((const uint8_t *)l)[i]);
+}
+static void say(struct actor *a, const char *conn, int64_t nr) { // -1: an error, ask again
+    struct buf b = {0}, s = {0};
+    struct letter l;
+    char *hex;
+    u reply = strtoull(conn, &hex, 10);
+    for (size_t i = 0; i < sizeof l; i++) sscanf(hex + 1 + 2 * i, "%2hhx", (uint8_t *)&l + i);
     if (nr < 0) { rk_reply_error(rt, reply, S("wall"), S("unknown"), S("the watcher does not know; ask again"), (rk_str){0}, 0); return; }
-    cbor_count(&b, nr), rk_reply_bytes(rt, reply, (rk_bytes){(const uint8_t *)b.p, b.n}, 0), free(b.p);
+    cbor_count(&b, nr), letter_answer(&s, &l, &a->owner, &b), rk_reply_bytes(rt, reply, (rk_bytes){(const uint8_t *)s.p, s.n}, 0), free(b.p), free(s.p);
 }
 static void shut(struct actor *a) { // forgets everything in memory. Whoever waits for an answer asks again
     struct watching *w = a->watching;
     w->epoch++, w->job = 0;
     if (w->w) {
-        for (struct wish *n = w->w->waiting; n; n = n->next) if (n->conn) say(strtoull(n->conn, 0, 10), -1);
-        for (struct wish *n = w->w->replies; n; n = n->next) say(strtoull(n->conn, 0, 10), -1);
+        for (struct wish *n = w->w->waiting; n; n = n->next) if (n->conn) say(a, n->conn, -1);
+        for (struct wish *n = w->w->replies; n; n = n->next) say(a, n->conn, -1);
         watcher_free(w->w), w->w = 0;
     }
     if (w->awake) rk_region_end(rt, w->awake, 0), w->awake = 0;
@@ -125,15 +135,12 @@ static void pump(struct actor *a) {
         case W_SET_ALARM: if (!w->w->ready) set_job(a); break; // later it is there for good
         case W_SLEEP: break; // watching_run sees to it
         case W_KEEP: keep(a); break;
-        case W_STORED: say(strtoull(x->conn, 0, 10), x->nr); break;
+        case W_STORED: say(a, x->conn, x->nr); break;
         case W_VISIT: {
             struct buf b = {0};
-            struct buf s = {0};
             struct visit *v = malloc(sizeof *v + strlen(x->whom) + 1);
             v->nr = x->nr, strcpy(v->whom, x->whom);
-            seal_words(&s, "visit", &a->owner, S(x->whom), x->nr);
-            raw(&b, "\x82", 1), cbor_count(&b, x->nr), cbor_text(&b, s.p, s.n), free(s.p);
-            post(TO_ACTOR, (rk_str){x->whom, strlen(x->whom)}, "_visit", (uint8_t *)b.p, b.n, 0, visited, v), free(b.p);
+            raw(&b, "\x81", 1), cbor_count(&b, x->nr), letter_send(&a->owner, TO_ACTOR, S(x->whom), "_visit", &b, 0, visited, v, 0);
             break;
         }
         case W_GONE: case W_REOPEN: case W_EMPTY: end = 1 + x->what; break;
@@ -216,25 +223,27 @@ void watching_done(const rk_completion *c) {
 void watching_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
     static const uint8_t null = 0xf6;
     struct watching *w = a->watching;
-    const uint8_t *p = (const uint8_t *)v->args.ptr, *end = p + v->args.len;
     int store = cbor_is(v->name, "_store"), take = cbor_is(v->name, "_remove");
     rk_str whom = {0};
     int64_t x = -1;
     if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel) rk_cancel_token_release(rt, c->cancel, 0);
     if (cbor_is(v->name, WAKE_UP)) { rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0); return; }
-    if ((store || take) && p < end && *p++ == 0x83) {
-        rk_str s;
-        size_t k = cbor_skip(p, end - p, 0), m = k ? cbor_skip(p + k, end - p - k, 0) : 0;
-        if (m && cbor_text_at(p, k, &whom)) x = cbor_number(p + k, m);
-        if (x >= 0 && !(cbor_text_at(p + k + m, end - p - k - m, &s) && seal_good(s, store ? "store" : "remove", &a->owner, whom, x))) x = -1;
+    struct letter l;
+    rk_str body;
+    if (letter_read((rk_str){(const char *)v->args.ptr, v->args.len}, v->name, &a->owner, a->named, &l, &body) == GOOD_LETTER && body.len && (uint8_t)body.ptr[0] == 0x82) {
+        const uint8_t *p = (const uint8_t *)body.ptr + 1;
+        size_t n = body.len - 1, k = cbor_skip(p, n, 0);
+        if (k && cbor_text_at(p, k, &whom)) x = cbor_number(p + k, n - k);
     }
-    if (x < 0 || !whom.len || whom.len > 200 || memchr(whom.ptr, 0, whom.len)) { rk_reply_error(rt, c->reply, S("wall"), S("bad_request"), S("only the server itself calls the watcher"), (rk_str){0}, 0); return; }
-    if (!w || !w->w || a->stopping || a->leaving) { say(c->reply, -1); return; }
-    if (store && !w->w->ready) { say(c->reply, 0); return; }
-    char *name = strndup(whom.ptr, whom.len), conn[24];
-    if (store) snprintf(conn, sizeof conn, "%llu", (unsigned long long)c->reply), watch_store(w->w, conn, name, now_ms() + x);
-    else rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0), watch_remove(w->w, name, x);
+    if ((!store && !take) || x < 0 || !whom.len || whom.len > 200 || memchr(whom.ptr, 0, whom.len)) { rk_reply_error(rt, c->reply, S("wall"), S("not_allowed"), S("only the server itself calls the watcher"), (rk_str){0}, 0); return; }
+    char *name, conn[CONN];
+    conn_write(conn, c->reply, &l);
+    if (!w || !w->w || a->stopping || a->leaving) { say(a, conn, -1); return; }
+    if (store && !w->w->ready) { say(a, conn, 0); return; }
+    name = strndup(whom.ptr, whom.len);
+    if (store) watch_store(w->w, conn, name, now_ms() + x);
+    else say(a, conn, 0), watch_remove(w->w, name, x);
     free(name), pump(a);
 }
 void watching_run(void) {

@@ -12,7 +12,7 @@
 #include "queue.h"
 #include "../calls/calls.h"
 #include "../calls/post.h"
-#include "../calls/seal.h"
+#include "../calls/letter.h"
 #include "../calls/watching.h"
 #include "settings.h"
 static uint64_t cq, reg;
@@ -33,9 +33,9 @@ int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
     settings_read();
     processes_run(argv);
-    seal_read(); // before any computer starts
+    letter_keys(); // before any computer starts
     if (set.watcher || set.asks) {
-        const char *why = seal_there() ? post_ready() : "FROZEN_KEY is not set";
+        const char *why = letter_ready() ? post_ready() : "FROZEN_KEY is not set";
         if (why) {
             fprintf(stderr, "one:%s%s stay off: %s\n", set.watcher ? " the watcher" : "", set.asks ? (set.watcher ? " and requests between actors" : " requests between actors") : "", why);
             set.watcher = set.asks = 0;
@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 6, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 2 + CALLS_TABLES, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "

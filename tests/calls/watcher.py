@@ -26,7 +26,7 @@ class Pool:
         self.n += 1; script = f"{self.f}/{self.n}.script"
         with open(script, "w") as o:
             for i, (when, action, whom, x) in enumerate(asks):
-                args = b"\x83" + cbor(whom) + (b"" if isinstance(x, str) else cbor(x))
+                args = b"\x82" + cbor(whom) + (b"" if isinstance(x, str) else cbor(x))
                 o.write("\t".join([str(when), "raw", whom, str(i), action, args.hex(), x if isinstance(x, str) else "-"]) + "\n")
         open(self.f + "/log", "w").close()
         e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=self.f + "/hist", SERVER=f"s{self.n}", CLOCK=str(self.clock), ACTOR="_frozen_watcher", FROZEN_WATCHER="1", FROZEN_KEY=KEY, WATCHER="ok", **{k: str(v) for k, v in env.items()})

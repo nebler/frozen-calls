@@ -43,7 +43,7 @@ def dance(seed, far, most):
             if q[0] in ("set_alarm", "alarm_at"): alarm = True
             if q[0] in ("reopen", "gone", "empty", "asleep"): return ""
         can = [("ask", dict(conn=["k", conn], call=f"c{r.randrange(5)}", input=f"i{r.randrange(5)}", parent=r.choice([None, None, "p"]))), ("cancel", dict(conn=["k", conn], call=f"c{r.randrange(5)}"))] * 2 + [("again", dict(conn=["k", conn], call=f"c{r.randrange(5)}", successor=f"c{r.randrange(5, 9)}"))]
-        can += [("due", dict(call=c, step=s)) for c, s in sorted(wakes)] * 2 + [("rest", dict(now=now)), ("thanks", dict(call=f"c{r.randrange(5)}")), ("forget", dict(call=f"c{r.randrange(5)}")), ("image_back", dict(call=f"c{r.randrange(5)}")), ("left", dict(conn=["k", r.randrange(conn + 1)], call=f"c{r.randrange(5)}"))]
+        can += [("due", dict(call=c, step=s)) for c, s in sorted(wakes)] * 2 + [("rest", dict(now=now)), ("thanks", dict(call=f"c{r.randrange(5)}")), ("forget", dict(call=f"c{r.randrange(5)}")), ("needed", dict(call=f"c{r.randrange(5)}", child="p.1", to="b")), ("image_back", dict(call=f"c{r.randrange(5)}")), ("left", dict(conn=["k", r.randrange(conn + 1)], call=f"c{r.randrange(5)}"))]
         i = r.randrange(5); can.append(("answer", dict(call=f"c{i}", child=f"c{i}.1", value="w", fault=None)))
         if r.random() < .03: can = [("drain", dict(limit=5))]
         if told[-1][0] == "drain" or a.draining: can.append(("cut", {}))
@@ -60,14 +60,14 @@ def dance(seed, far, most):
 
 
 for most in (1000, 3):
-    os.environ["MOST"] = str(most); far = remote.Remote(program, True); found = [(s, w) for s in range(400 * seeds or 400) for w in [dance(s, far, most)] if w]; far.close(); n += 400 * seeds or 400; bad += len(found)
+    os.environ["MOST"] = str(most); far = remote.Remote(program, True, True); found = [(s, w) for s in range(400 * seeds or 400) for w in [dance(s, far, most)] if w]; far.close(); n += 400 * seeds or 400; bad += len(found)
     if found: print(f"events in any order, at most {most} calls: {len(found)} of {400 * seeds or 400} differ. Seed {found[0][0]} {found[0][1][:700]}")
 for most in (1000, 3) if seeds else ():
     os.environ["MOST"] = str(most); reference = type("Actor", (run.decisions.Actor,), {"most": most})
     for scenario in sorted(run.SCENARIOS):
         for seed in range(1, seeds + 1):
-            far = remote.Remote(program, True); n += 1
-            a, b = (run.SCENARIOS[scenario](seed, types.SimpleNamespace(Actor=lambda *x, new=new: Sorted(new(*x)), SLEEPS=True, AGAIN=True)) for new in (reference, far.Actor)); far.close()
+            far = remote.Remote(program, True, True); n += 1
+            a, b = (run.SCENARIOS[scenario](seed, types.SimpleNamespace(Actor=lambda *x, new=new: Sorted(new(*x)), SLEEPS=True, AGAIN=True, CLEANS=True)) for new in (reference, far.Actor)); far.close()
             if a != b: bad += 1; print(f"{scenario} seed {seed}, at most {most} calls: differs")
-missing = {"rest", "left", "alarm_at", "asleep", "again", "busy", "deadline"} - seen if seeds else set()
+missing = {"rest", "left", "alarm_at", "asleep", "again", "busy", "deadline", "needed", "ask_needed"} - seen if seeds else set()
 print(f"{n} stories, {bad} differ" + (f"; never reached: {', '.join(sorted(missing))}" if missing else "")); sys.exit(bool(bad or missing))

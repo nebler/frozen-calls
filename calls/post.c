@@ -96,10 +96,9 @@ static void key_part(struct buf *b, rk_str s) { // an empty part is \0, a backsl
 static void address(struct buf *b, enum post_to to, rk_str whom, const char *action) {
     struct rd r = {whom.ptr, 0, whom.len};
     struct buf key = {0};
-    rk_str name = to == TO_NAMED ? rt_(&r) : S(WATCHER), id = to == TO_ACTOR ? whom : (rk_str){0};
+    rk_str name = to == TO_ACTOR ? (rk_str){0} : rt_(&r), id = whom;
     int create = 1;
-    if (to == TO_WATCHER) key_part(&key, S(pool)); // one for each pool
-    if (to == TO_NAMED) {
+    if (to != TO_ACTOR) {
         for (u i = 0, n = rn(&r); i < n; i++) { if (i) put(&key, ","); key_part(&key, rt_(&r)); }
         id = rt_(&r), create = rn(&r) != 0;
     }
@@ -112,6 +111,7 @@ static void address(struct buf *b, enum post_to to, rk_str whom, const char *act
     }
     raw(b, "", 1), free(key.p);
 }
+WEAK void post_watcher(struct buf *b) { txt(b, WATCHER, strlen(WATCHER)), num(b, 1), txt(b, pool, strlen(pool)), txt(b, 0, 0), num(b, 1); }
 static size_t arrives(char *p, size_t one, size_t n, void *me) {
     struct letter *l = me;
     if (l->answer.n + n > MOST_ANSWER) return 0; // that ends the request

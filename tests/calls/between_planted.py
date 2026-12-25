@@ -5,14 +5,14 @@ import os, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-C, O, S, D, W, R, M = "calls/calls.c", "calls/other.c", "calls/seal.c", "calls/decide.c", "calls/watching.c", "runner/dispatch.c", "runner/server.c"
+C, O, S, D, W, R, M = "calls/calls.c", "calls/other.c", "calls/letter.c", "calls/decide.c", "calls/watching.c", "runner/dispatch.c", "runner/server.c"
 SENT = "asked_write(&n->text[C_PLACE], S(c->child), (rk_str){e->request.p, e->request.n}, &place), free(place.p);"
 AGAIN = "else send_request(s, (100ull << (s->tries < 7 ? s->tries++ : 7)) + arc4random() % 100);"
 FAULTS = {
     # saved before it is sent, and the same each time
-    "a request is sent before it is saved": ("stops", [(C, SENT, SENT + "\n        { struct buf b = {0}; struct request q; request_read((rk_str){e->request.p, e->request.n}, &q); request_args(&b, &q, S(c->child), &a->owner); post(TO_NAMED, q.whom, strndup(q.action.ptr, q.action.len), (uint8_t *)b.p, b.n, 0, 0, 0); }")]),
-    "the number contains the life": ("stops", [(C, "    request_args(&b, &q, x.child, &s->a->owner);", "    ((char *)x.child.ptr)[60] = 'a' + s->a->table->life % 6; request_args(&b, &q, x.child, &s->a->owner);")]),
-    "the number contains the attempt": ("odd", [(C, "    request_args(&b, &q, x.child, &s->a->owner);", "    if (s->tries) ((char *)x.child.ptr)[60] = 'a' + s->tries; request_args(&b, &q, x.child, &s->a->owner);")]),
+    "a request is sent before it is saved": ("stops", [(C, SENT, SENT + "\n        { struct buf b = {0}; struct request q; request_read((rk_str){e->request.p, e->request.n}, &q); request_body(&b, &q, S(c->child), S(t->id), S(e->number)); letter_send(&a->owner, TO_NAMED, q.whom, strndup(q.action.ptr, q.action.len), &b, 0, 0, 0, 0); }")]),
+    "the number contains the life": ("stops", [(C, "    request_body(&b, &q, x.child, S(s->a->table->id), S(s->e->number));", "    ((char *)x.child.ptr)[60] = 'a' + s->a->table->life % 6; request_body(&b, &q, x.child, S(s->a->table->id), S(s->e->number));")]),
+    "the number contains the attempt": ("odd", [(C, "    request_body(&b, &q, x.child, S(s->a->table->id), S(s->e->number));", "    if (s->tries) ((char *)x.child.ptr)[60] = 'a' + s->tries; request_body(&b, &q, x.child, S(s->a->table->id), S(s->e->number));")]),
     "two requests of one call have one number": ("stops", [(O, "txt(&b, call, strlen(call)), num(&b, step);", "txt(&b, call, strlen(call));")]),
     "the number does not say whose it is": ("stops", [(O, "    raw(&b, o, sizeof *o), txt(&b, call", "    txt(&b, call")]),
     "a saved request may have any number": ("forged", [(C, "!asked_read(&l->text[C_PLACE], &x) || memcmp(x.child.ptr, e->child, CHILD)", "!asked_read(&l->text[C_PLACE], &x)")]),
@@ -24,29 +24,39 @@ FAULTS = {
     "the outcome of a request is not saved": ("stops", [(C, "else raw(&k->pend, e->said.p, e->said.n);", "else raw(&k->pend, e->said.p, e->said.n - 1);")]),
     "an answer that does not fit goes to the computer": ("large", [(O, "if (value.len + 16 > WALL_BOX)", "if (0)")]),
     "an error that does not fit goes to the computer": ("large", [(O, "if (out->n > WALL_BOX)", "if (0)")]),
-    "the reply of a server without calls counts as nothing": ("large", [(O, "        return 2;\n    }\n    if (cbor_is(word, \"answered\"))", "        return 0;\n    }\n    if (cbor_is(word, \"answered\"))")]),
     "a request that is over is still sent": ("stops", [(C, "!memcmp(q.child.ptr, x->child, CHILD))) stop_sending(i);", "!memcmp(q.child.ptr, x->child, CHILD))) (void)0;")]),
     # kept until the asker confirms
     "an answer for another actor goes after a week": ("late", [(C, "AND number NOT GLOB '\" ASKED \"*' ", "")]),
-    "nobody says thanks": ("thanks", [(C, "if (from_text(&whom, x->to)) thanks_args", "if (0) thanks_args")]),
-    "thanks are said before the reply is saved": ("stops", [(C, "            on_answer(a->table->d, e->number, child,", "            { struct request q; struct buf t = {0}; request_read(x.request, &q); thanks_args(&t, S(child), &a->owner); post(TO_NAMED, q.whom, \"_thanks\", (uint8_t *)t.p, t.n, 0, 0, 0); }\n            on_answer(a->table->d, e->number, child,")]),
-    "the number goes with the thanks": ("thanks", [(C, "        if (rk_sql_execute(rt, a->h, S(\"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL \"\n                                       \"WHERE number = ?", "        if (rk_sql_execute(rt, a->h, S(\"DELETE FROM _calls \"\n                                       \"WHERE number = ?")]),
+    "nobody says thanks": ("thanks", [(C, "if (from_text(&whom, x->to)) thank(", "if (0) thank("), (C, "if (over(&r) && r.mine) thank(", "if (0) thank(")]),
+    "thanks are said before the reply is saved": ("stops", [(C, "            on_answer(a->table->d, e->number, child,", "            { struct request q; request_read(x.request, &q); thank(a, TO_NAMED, q.whom, child); }\n            on_answer(a->table->d, e->number, child,")]),
+    "the number goes with the thanks": ("thanks", [(C, "        if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S(\"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL \"\n                                       \"WHERE number = ?", "        if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S(\"DELETE FROM _calls \"\n                                       \"WHERE number = ?")]),
     "thanks end a call that still runs": ("deadline", [(C, "\"WHERE number = ? AND state IN (1, 2) AND", "\"WHERE number = ? AND state IN (0, 1, 2) AND")]),
+    "thanks are said once, and nobody asks": ("stops", [(C, "        ask_needed(a, q);\n", "")]),
+    "an answer that came too late stays": ("deadline", [(C, "count_(set.asks ? ms : 0)", "count_(0)")]),
+    "an asker says thanks although its call is open": ("late", [(C, "if (over(&r) && r.mine) thank(", "if (1) thank(")]),
+    "a question about an answer finds nobody": ("stops", [(C, "INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ?, ?, ?, ? WHERE", "INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ? || 'x', ?, ?, ? WHERE")]),
+    "the row about an answer stays": ("thanks", [(C, "DELETE FROM _askers WHERE number = ? AND", "DELETE FROM _askers WHERE number = ? || 'x' AND")]),
+    "a late copy leaves an asker behind": ("thanks", [(C, "\"AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT", "\"AND ? <> '' ON CONFLICT")]),
+    "an actor may sleep while it asks": ("forged", [(C, "rk_actor_ctx_keep_awake_begin(rt, a->h, &e->sending->awake, 0), send_request", "send_request")]),
     # the deadline
     "a deadline is not kept": ("deadline", [(C, ".dated = q.deadline_ms > 0,", ".dated = 0,")]),
     "a deadline is a second longer": ("deadline", [(C, "n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;", "n->n[C_DUE] = c->dated ? wallclock() + c->wait + 1000000000 : 0;")]),
     "a deadline begins again after a start": ("deadline", [(C, "r.child_input = \"i\";", "r.child_input = \"i\", r.due = l->n[C_DUE] ? wallclock() + 900000000 : 0;")]),
     # seals
-    "the seal of a request is not checked": ("forged", [(C, "|| !seal_good(how, \"ask\", &a->owner, S(both), 0)", "")]),
-    "the seal of a request does not cover its input": ("forged", [(O, "both[CHILD] = ' ', request_input(q, both + CHILD + 1);", "both[CHILD] = ' ', memset(both + CHILD + 1, 'x', 64), both[CHILD + 65] = 0;"), (C, "both[CHILD] = ' ', request_input(&q, both + CHILD + 1);", "both[CHILD] = ' ', memset(both + CHILD + 1, 'x', 64), both[CHILD + 65] = 0;")]),
-    "the seal of a request does not cover its action": ("forged", [(O, "    txt(&b, q->action.ptr, q->action.len), raw(&b, q->args.ptr", "    raw(&b, q->args.ptr")]),
-    "a caller may use the numbers of servers": ("forged", [(C, "(kind != THANKS && !asked && number.len >= 4 && !memcmp(number.ptr, ASKED, 4))", "0")]),
-    "the seal of thanks is not checked": ("forged", [(C, " && seal_good(how, \"thanks\", &a->owner, number, 0)", "")]),
-    "a seal does not say what for": ("forged", [(S, "txt(&b, what, strlen(what)), txt(&b, bytes, n);", "txt(&b, bytes, n);")]),
-    "a seal does not say which key": ("forged", [(S, "raw(&b, \"frozen seal 1\", 13), num(&b, nr),", "raw(&b, \"frozen seal 1\", 13),")]),
-    "only the first key is accepted": ("forged", [(S, "    return words(key, what", "    return key == seal_first() && words(key, what")]),
-    "the seal of a visit is not checked": ("forged", [(C, " || !seal_good(s, \"visit\", &a->owner, id, nr)", "")]),
-    "the watcher does not check seals": ("watcher forged", [(W, " && seal_good(s, store ? \"store\" : \"remove\", &a->owner, whom, x)", "")]),
+    "no seal is checked": ("forged", [(S, "return BAD_LETTER;", "return GOOD_LETTER;")]),
+    "a message may go to anybody": ("forged", [(S, "{l->to, 16}, {&n, 8}, {action, n}", "{l->to, 0}, {&n, 8}, {action, n}"), (S, "{l->to, 16}, {&n, 8}, {action.ptr, n}", "{l->to, 0}, {&n, 8}, {action.ptr, n}")]),
+    "a message may do anything": ("forged", [(S, "{&n, 8}, {action, n}", "{&n, 0}, {action, 0}"), (S, "{&n, 8}, {action.ptr, n}", "{&n, 0}, {action.ptr, 0}")]),
+    "a message may say anything": ("forged", [(S, "{action, n}, {body->p, body->n}", "{action, n}, {body->p, 0}"), (S, "{action.ptr, n}, {body->ptr, body->len}", "{action.ptr, n}, {body->ptr, 0}")]),
+    "only the first key is accepted": ("forged", [(S, "    unsetenv(\"FROZEN_KEY\");", "    keys.n = keys.n > 1 ? 1 : keys.n, unsetenv(\"FROZEN_KEY\");")]),
+    "messages of the servers need no seal": ("forged", [(C, "(!sealed && (visit || cbor_is(v->name, \"_thanks\") || cbor_is(v->name, \"_needed\")))", "0")]),
+    "a caller may use the numbers of servers": ("forged", [(C, "|| (between && !sealed))", ")")]),
+    "a sealed request may have any number": ("forged", [(C, "if (sealed && (!between || child.len != CHILD || ", "if (sealed && (")]),
+    "a program sees a sealed message": ("forged", [(C, "        if (sealed) not_allowed(c); // no program ever sees a sealed message\n        return sealed;", "        return 0;")]),
+    "any reply counts": ("forged", [(C, "good = ok > 0 && letter_answered((rk_str){(const char *)p, n}, &s->letter, &a->owner, &body)", "good = ok > 0 && (letter_answered((rk_str){(const char *)p, n}, &s->letter, &a->owner, &body), 1)"), (S, "    *body = (rk_str){b.ptr + SEAL_BYTES", "    *body = (rk_str){b.ptr + SEAL_BYTES")]),
+    "a reply does not say to which message": ("forged", [(S, "{{l->random, 16}, {l->from, 16}, {l->to, 16}, {body->p, body->n}}", "{{l->random, 0}, {l->from, 16}, {l->to, 16}, {body->p, body->n}}"), (S, "{{l->random, 16}, {l->from, 16}, {l->to, 16}, {body->ptr, body->len}}", "{{l->random, 0}, {l->from, 16}, {l->to, 16}, {body->ptr, body->len}}")]),
+    "every message has the same random": ("forged", [(S, "arc4random_buf(l->random, 16)", "memset(l->random, 7, 16)")]),
+    "a reply is not sealed": ("forged", [(C, "    if (l) letter_answer(&s, l, &a->owner, b), free(b->p), *b = s;\n", "")]),
+    "the watcher does not check seals": ("watcher forged", [(W, "a->named, &l, &body) == GOOD_LETTER &&", "a->named, &l, &body) != NO_LETTER &&")]),
     # secrets and settings
     "the token is in a message": ("secret", [(C, "        case A_REQUEST:\n", "        case A_REQUEST:\n            fprintf(stderr, \"asking with %s\\n\", getenv(\"RIVET_TOKEN\"));\n")]),
     "the address is in the saved row": ("secret", [(C, "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;", "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0, put(&n->text[C_MESSAGE], getenv(\"RIVET_ENDPOINT\"), 26);"), (C, "    if (!l->text[i].n && l->n[C_STATE]", "    if (i == C_MESSAGE && l->n[C_STATE] == 0 && l->text[i].n) return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)l->text[i].p, l->text[i].n}};\n    if (!l->text[i].n && l->n[C_STATE]")]),

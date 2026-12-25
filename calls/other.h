@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include "codec.h"
 #include "owner.h"
-#define ASKED "ask:" // the numbers of requests between actors begin with this. Nobody can use one without a seal
+#define ASKED "ask:" // the numbers of requests between actors begin with this. Only a sealed message can use one (letter.h)
 struct request { // as door 28 has it; everything points into the bytes that were read
     rk_str whom, action, args; // whom: name, parts of the key, id, whether it may be created (post.h). args: one value in CBOR
     int64_t deadline_ms;       // -1: none
@@ -21,8 +21,7 @@ bool asked_read(const struct buf *row, struct asked *); // points into `row`. fa
 enum { CHILD = 4 + 64 };
 void child_number(const struct owner *, const char *call, int64_t step, char out[CHILD + 1]);
 void request_input(const struct request *, char out[65]); // the hash that the other side makes of the same input
-void request_args(struct buf *out, const struct request *, rk_str child, const struct owner *); // what is sent, sealed
-void thanks_args(struct buf *out, rk_str child, const struct owner *);
+void request_body(struct buf *out, const struct request *, rk_str child, rk_str id, rk_str call); // what is sent: also the asker's ID and call, for A20
 // The other side's reply. 0: not an outcome, ask again. Otherwise `out` is what the program gets; 1 an answer, 2 a failure.
 int reply_read(const uint8_t *p, size_t n, struct buf *out);
 void failure(struct buf *out, const char *group, const char *code, const char *message); // the same form

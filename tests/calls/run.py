@@ -51,7 +51,7 @@ def word(fault): return next((w for w in ("damaged", "deadline") if (fault or ""
 def short(b): return hashlib.sha256(b).hexdigest()[:16]
 
 
-KEY = "7:" + "5ec4e7" * 11 + ",3:" + "0ddba11" * 10  # two keys: 7 seals, 3 is still accepted
+KEY = "5ec4e7" * 10 + "5ec4," + "0ddba11" * 9 + "0"  # two keys: the first seals, the second is still accepted
 
 
 class Ask:

@@ -151,7 +151,7 @@ static void take_up(struct decide *d, struct entry *r) {
         ACT(A_REQUEST, .call = r->call, .child = r->child, .to = r->to, .input = r->child_input);
         if (r->due) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
     }
-    else if (r->state == ENDED) { if (!r->parent) ACT(A_FORGET_AT, .call = r->call); }
+    else if (r->state == ENDED) ACT(A_FORGET_AT, .call = r->call);
     else if (!r->runnable) return; // the image of its build is gone: it stays, is listed, and keeps the alarm
     else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
     else if (r->state == OPEN) add(&d->ready, 0, r->call, 0, 0);
@@ -300,7 +300,7 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
             if (r->runnable) add(&d->ready, 0, c.call, 0, 0);
         }
         if (c.kind == END) {
-            if (!r->parent) ACT(A_FORGET_AT, .call = c.call);
+            ACT(A_FORGET_AT, .call = c.call);
             tell(d, c.call, c.value, c.fault);
             if (c.successor) decide_row(d, (struct entry){c.successor, r->input, .state = OPEN, .mine = true, .runnable = true}), add(&d->ready, 0, c.successor, 0, 0);
             ask_again(d, c.call);
@@ -342,11 +342,20 @@ void on_answer(struct decide *d, str call, str child, str value, str fault) {
     if (!d->over && r && r->state == ASKING && same(r->child, child) && !d->draining && !coming(d, call))
         change(d, (struct change){INCOMING, (char *)call, .child = (char *)child, .value = (char *)value, .fault = (char *)fault, .step = r->step + 1});
 }
-void on_forget(struct decide *d, str call) { // T: Forget. The answer goes, the number stays
+static void forget(struct decide *d, str call) { // T: Forget. The answer goes, the number stays
     struct entry *r = decide_find(d, call);
     if (!d->over && r && r->state == ENDED && r->mine && !d->draining && !coming(d, call)) change(d, (struct change){FORGET, (char *)call, .step = r->step + 1});
 }
-void on_thanks(struct decide *d, str call) { on_forget(d, call); }
+void on_thanks(struct decide *d, str call) { forget(d, call); }
+void on_forget(struct decide *d, str call) { // an answer for another actor goes only after its thanks. That was said once and can be lost: so ask
+    struct entry *r = decide_find(d, call);
+    if (!r || r->state != ENDED || !r->parent || !r->mine) forget(d, call);
+    else if (!d->over && !d->draining) ACT(A_ASK_NEEDED, .call = (char *)call, .to = r->parent), ACT(A_FORGET_AT, .call = (char *)call);
+}
+void on_needed(struct decide *d, str call, str child, str to) { // only a call that is over needs no answers. That it does not wait for this one says nothing
+    struct entry *r = decide_find(d, call);
+    if (!d->over && r && over(r) && r->mine) ACT(A_THANKS, .child = (char *)child, .to = (char *)to);
+}
 void on_drain(struct decide *d, int64_t limit) {
     if (d->over) return;
     d->draining = true;

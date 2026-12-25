@@ -3,7 +3,6 @@
 #include <string.h>
 #include "cbor.h"
 #include "other.h"
-#include "seal.h"
 #include "walls/sha256.h"
 #define FORMAT (0x4e5a5246ull | 1000ull << 32) // the letters of runner/row.c, and a format that it calls "format": somebody else's
 #define T(b) ((rk_str){(b).p, (b).n})
@@ -65,19 +64,10 @@ void request_input(const struct request *q, char out[65]) {
     sha256(b.p, b.n, h), hexed(h, out), free(b.p);
 }
 static void cbor_word(struct buf *b, const char *s) { cbor_text(b, s, strlen(s)); }
-static void sealed(struct buf *b, const char *what, const struct owner *o, rk_str text) {
-    struct buf s = {0};
-    seal_words(&s, what, o, text, 0), cbor_text(b, s.p, s.n), free(s.p);
-}
-void request_args(struct buf *b, const struct request *q, rk_str child, const struct owner *o) {
-    char both[CHILD + 1 + 65];
-    memcpy(both, child.ptr, CHILD), both[CHILD] = ' ', request_input(q, both + CHILD + 1);
-    raw(b, "\x82", 1), raw(b, q->args.ptr, q->args.len), raw(b, "\xa3", 1);
+void request_body(struct buf *b, const struct request *q, rk_str child, rk_str id, rk_str call) {
+    raw(b, "\x82", 1), raw(b, q->args.ptr, q->args.len), raw(b, "\xa4", 1);
     cbor_word(b, "frozen_call"), cbor_text(b, child.ptr, child.len), cbor_word(b, "frozen_reply"), cbor_word(b, "value");
-    cbor_word(b, "frozen_seal"), sealed(b, "ask", o, S(both));
-}
-void thanks_args(struct buf *b, rk_str child, const struct owner *o) {
-    raw(b, "\x82", 1), cbor_text(b, child.ptr, child.len), sealed(b, "thanks", o, child);
+    cbor_word(b, "frozen_from"), cbor_text(b, id.ptr, id.len), cbor_word(b, "frozen_for"), cbor_text(b, call.ptr, call.len);
 }
 void failure(struct buf *b, const char *g, const char *c, const char *m) { b->n = 0, num(b, 1), txt(b, g, strlen(g)), txt(b, c, strlen(c)), txt(b, m, strlen(m)); }
 int reply_read(const uint8_t *p, size_t n, struct buf *out) {
@@ -85,10 +75,7 @@ int reply_read(const uint8_t *p, size_t n, struct buf *out) {
     rk_str word, value, part[3];
     out->n = 0;
     if (!n || cbor_skip(p, n, 0) != n) return 0; // a broken reply says nothing
-    if (!cbor_field(p, n, "frozen_call", &value) || !cbor_text_at(B(value), value.len, &word)) {
-        failure(out, "call", "not_kept", "the other actor's server keeps no calls: the request ran, and may have run more than once");
-        return 2;
-    }
+    if (!cbor_field(p, n, "frozen_call", &value) || !cbor_text_at(B(value), value.len, &word)) return 0;
     if (cbor_is(word, "answered")) {
         if (!cbor_field(p, n, "value", &value)) return 0;
         if (value.len + 16 > WALL_BOX) { failure(out, "wall", "too_large", "the other actor's answer has more than 65456 bytes"); return 2; }
