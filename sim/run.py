@@ -374,6 +374,37 @@ def takeovers(seed, rules):
     return finish(w, 24 * S, ["deploy"])
 
 
+KEYS = [("k1", "k2"), ("k2", "k1"), ("k2",)]
+
+
+def forged(seed, rules):
+    """Calls ask calls of other actors, and a stranger forges, changes and repeats the messages between them, about 30 in a second, and
+    takes the numbers of requests for calls of its own. Meanwhile the servers get a new key in three steps. In every other story
+    the first two overtake each other, and some old servers are started again. After the change the stranger has the old key."""
+    w = C.World(seed, rules, servers=5, lost_reply=0.02, lost_message=0.02, payloads="mixed", keys=("k1",), limits={"keep": 5 * S})
+    actors = ["a%d" % i for i in range(6)]
+    for i in range(30):
+        call, home, t = "c%d" % i, w.rng.choice(actors), w.rng.randrange(28 * S)
+        w.add_call(call, home, asking(w.rng, call, home, actors))
+        w.at(t, w.ask, call, home, 1 if w.rng.random() < 0.3 else 20)
+    w.nowhere.add("nowhere")
+    faults(w, 30 * S, 2 * S, True)
+    C.Stranger(w, 30 * MS, 35 * S)
+    begin = w.rng.randrange(3 * S, 8 * S)
+    w.at(begin, w.change_keys, KEYS, seed % 2 == 0)
+
+    def stop_a_new_one():  # and somebody starts an old one in its place: its actors go to servers that do not have the new key
+        name = next((n for n, s in sorted(w.servers.items()) if s.keys[0] == "k2" and s.actors), None)
+        if name:
+            w.stop(name)
+            now, w.keys = w.keys, ("k1",)
+            w.add_server()
+            w.keys = now
+    for i in range(6 if seed % 2 else 0):
+        w.at(begin + (i + 1) * 1500 * MS, stop_a_new_one)
+    return finish(w, 35 * S, ["A10", "a call between actors"])
+
+
 def stop_at_start(w, times):
     """The next server that is told to start an actor stops before it does."""
     name = next((p["server"] for p in w.placement.at.values() if not p["started"] and p["server"] in w.servers), None)
@@ -494,7 +525,7 @@ def long_fault(w):
         w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers, forged)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -512,6 +543,7 @@ MOMENTS = {
     "waking": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "an actor slept"],
     "takeovers": ["a call taken over", "a call taken over while it asked", "a call taken over while it waited", "a call that outlived its image", "a call left without its build",
                   "a call continued by another life", "a wait that ended in another life", "an actor's tables changed", "a lost reply to a commit that happened"],
+    "forged": ["a call between actors", "a reply that reached another life", "a call continued by another life", "an outcome forgotten", "a planned move"],
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],

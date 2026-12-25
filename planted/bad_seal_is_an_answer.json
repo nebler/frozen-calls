@@ -1,0 +1,20 @@
+{
+ "what": "An answer without a right seal is recorded as a failure of the request, instead of being dropped.",
+ "breaks": "A10",
+ "scenario": "forged",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if not self.true(seal, \"answered\", actor, call, child, value, fault):",
+    "            return",
+    ""
+   ],
+   "new": [
+    "        if not self.true(seal, \"answered\", actor, call, child, value, fault):",
+    "            value, fault = None, \"not allowed\"",
+    ""
+   ]
+  }
+ ]
+}

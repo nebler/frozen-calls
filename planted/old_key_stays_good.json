@@ -1,0 +1,16 @@
+{
+ "what": "The last step of the key change leaves the old key on the list. Whoever gets hold of it later can write messages.",
+ "breaks": "A10",
+ "scenario": "forged",
+ "edits": [
+  {
+   "file": "sim/run.py",
+   "old": [
+    "(\"k2\", \"k1\"), (\"k2\",)]"
+   ],
+   "new": [
+    "(\"k2\", \"k1\"), (\"k2\", \"k1\", \"k0\")]"
+   ]
+  }
+ ]
+}

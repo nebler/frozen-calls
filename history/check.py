@@ -238,7 +238,7 @@ class Judge:
             known = first[key] is not None and asked.get("input_hash") is not None  # a cancel names no input
             if known and asked["input_hash"] != first[key]:
                 # Whether the input is another one cannot be read from a damaged row. `damaged` is an error too, and it is the outcome.
-                if x.get("fault") != "conflict" and not (x.get("fault") == "damaged" and key in self.damaged):
+                if x.get("fault") not in ("conflict", "refused") and not (x.get("fault") == "damaged" and key in self.damaged):
                     self.bad("A6", x["call"], "another input under the same number did not get an error", asked, x)
             elif x.get("fault") == "conflict":
                 self.bad("A6", x["call"], "the same input was called another input", asked, x)

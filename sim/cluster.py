@@ -15,6 +15,7 @@ from decisions import apply  # noqa: E402
 
 MS = 1_000_000
 S = 1000 * MS
+MINUTE = 60 * S
 WALL = 1_800_000_000 * S
 
 LIMITS = {
@@ -106,12 +107,15 @@ class Storage:
         self.change_tables(name, want)
         return want if a["tables"] in self.w.lives[want] else a["made_by"]
 
-    def open(self, name, gen, only_if, server, build, wall):
+    def open(self, name, gen, only_if, server, build, wall, keys=None):
         a = self.actor(name)
         if (only_if is not None and a["life"] != only_if) or gen < a["gen"]:
             return None  # a start that was ordered before a newer one must not take the actor back
         a["gen"] = gen
         a["life"] += 1
+        for r in a["rows"].values():  # every start seals the rows anew with the first key. A row with another key is left alone
+            if keys and r["key"] in keys:
+                r["key"] = keys[0]
         if self.w.releases:
             self.change_tables(name, build)
         self.w.journal("woke", name, a["life"], server, build, wall)
@@ -131,6 +135,7 @@ class Storage:
             if c["build"] in a["closed"]:
                 return "fenced"
             row = self.insert(name, life, c["call"], c.get("input"), c.get("parent"), c["build"], server, wall)
+            row["key"] = c["key"]
             if kind == "accepted":
                 return "committed"
         if c["step"] != row["step"] + 1 or (row["state"] == "damaged" and c.get("fault") != "damaged"):
@@ -138,7 +143,7 @@ class Storage:
         if kind == "taken_over" and not self.take_over(name, row, c):
             return "kept"
         apply(row, c, c.get("due"))
-        row["elapsed"] = c.get("elapsed", row["elapsed"])
+        row["elapsed"], row["key"] = c.get("elapsed", row["elapsed"]), c["key"]
         if kind == "saved":
             a["data"].append({"call": c["call"], "step": c["step"], "value_hash": c["value"]})
         self.w.journal(kind, name, life, server, c["build"], wall, **on_record(c))
@@ -147,7 +152,7 @@ class Storage:
             row["successor"] = c["successor"]
             if self.w.releases:
                 c["wants"] = self.choose(name, c["wants"])
-            self.insert(name, life, c["successor"], row["input"], None, c["wants"], server, wall, restart_of=c["call"])
+            self.insert(name, life, c["successor"], row["input"], None, c["wants"], server, wall, restart_of=c["call"])["key"] = c["key"]
         return "committed"
 
     def take_over(self, name, row, c):
@@ -166,7 +171,7 @@ class Storage:
 
     def insert(self, name, life, call, input, parent, build, server, wall, **f):
         row = {"step": 0, "input": input, "parent": parent, "state": "open", "due": None, "value": None, "fault": None, "payload": None,
-               "reply": None, "child": None, "of": where(name), "build": build, "began": wall, "elapsed": 0, "successor": None, "taken": 0}
+               "reply": None, "child": None, "of": where(name), "build": build, "began": wall, "elapsed": 0, "successor": None, "taken": 0, "key": None}
         self.actor(name)["rows"][call] = row
         self.w.journal("accepted", name, life, server, build, wall, call=call, step=0, input_hash=input, parent_call=parent, elapsed_ns=0, **f)
         return row
@@ -318,23 +323,23 @@ class Placement:
             del self.alarms[actor]
             self.wanted.pop(actor, None)
 
-    def on_ask(self, conn, actor, call, input, parent=None):
+    def on_ask(self, conn, actor, call, input, parent=None, *seal):
         p = self.at.get(actor)
         if p and p["started"]:
-            self.w.send("placement", p["server"], "ask", conn, actor, call, input, parent)
+            self.w.send("placement", p["server"], "ask", conn, actor, call, input, parent, *seal)
         else:
             self.ensure(actor)
             self.w.answer("placement", "unknown", conn, call)
 
-    def on_thanks(self, actor, call):
+    def on_thanks(self, actor, call, *seal):
         p = self.at.get(actor)
         if p and p["started"]:
-            self.w.send("placement", p["server"], "thanks", actor, call)
+            self.w.send("placement", p["server"], "thanks", actor, call, *seal)
 
-    def on_needed(self, actor, call, child, to):
+    def on_needed(self, actor, call, child, to, *seal):
         p = self.at.get(actor)
         if p and p["started"]:
-            self.w.send("placement", p["server"], "needed", actor, call, child, to)
+            self.w.send("placement", p["server"], "needed", actor, call, child, to, *seal)
         else:
             self.ensure(actor)  # the question comes again
 
@@ -360,6 +365,7 @@ class Server:
         self.alive, self.leaving, self.paused_until, self.hung_at = True, None, 0, None
         self.skew = world.rng.randint(-world.limits["skew"], world.limits["skew"])
         self.actors, self.releases, self.serial, self.offset = {}, {}, 0, None
+        self.keys = world.keys  # the first one seals, all of them are accepted. For new ones a new process is started
         self.held, self.fetching = {world.build}, {}  # images on this machine; images that are being fetched, and how often that was tried
         self.beat()
 
@@ -479,8 +485,8 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "full": False, "calls": {}, "places": {}, "wants": {}, "requests": {}, "asked": {}, "since": self.w.now}
-        self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "full": False, "calls": {}, "places": {}, "wants": {}, "locked": set(), "requests": {}, "asked": {}, "since": self.w.now}
+        self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall(), self.keys), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
     def slot(self, actor, id):
@@ -506,16 +512,20 @@ class Server:
         slot["life"], rows = result
         self.line("woke", actor, life=slot["life"])
         for call, row in rows.items():
-            if row["state"] != "damaged":
+            if self.keys and row["key"] not in self.keys:  # this server cannot judge the row: not damaged, not over, not known. It stays
+                self.w.locked += 1
+                slot["locked"].add(call)
+                row.update(state="waiting", due=None, child=None)
+            elif row["state"] != "damaged":
                 self.line("loaded", actor, life=slot["life"], call=call, step=row["step"], value_hash=row["value"], fault=row["fault"], build=row["build"])
             image = self.image(row["build"])
             slot["calls"][call] = {"build": image or row["build"], "began": row["began"], "elapsed": row["elapsed"], "taken": row["taken"]}
             if row["payload"] and row["of"] == where(actor):
                 slot["places"][call] = row["step"], row["payload"]
-            row["runnable"] = image is not None
-            if not image and row["state"] not in ("ended", "forgotten", "damaged"):
+            row["runnable"] = image is not None and call not in slot["locked"]
+            if not image and call not in slot["locked"] and row["state"] not in ("ended", "forgotten", "damaged"):
                 slot["parked"][call] = row["build"]
-            for key in ("build", "began", "elapsed", "successor", "taken"):  # not the decisions' business
+            for key in ("build", "began", "elapsed", "successor", "taken", "key"):  # not the decisions' business
                 del row[key]
         slot["full"] = any(self.w.is_memory(c) and r["state"] not in ("ended", "forgotten") for c, r in rows.items())
         if slot["full"] and self.name in self.w.only_frames:  # must not happen: the placement was told before the row was made
@@ -523,8 +533,14 @@ class Server:
         slot["mind"] = self.w.decisions.Actor(slot["life"], where(actor), rows)
         self.w.send(self.name, "placement", "started", self.name, actor, slot["gen"])
         self.tell(actor, id, "opened")
+        if slot["locked"]:  # perhaps another server has the key
+            self.after(2 * self.w.limits["beat"], self.give_back, actor, slot)
         for call in list(slot["places"]):
             self.convert(actor, slot, call)
+
+    def give_back(self, actor, slot):
+        if self.actors.get(actor) is slot:
+            self.drop(actor)
 
     def convert(self, actor, slot, call):
         """The author of the newest image may have declared how it takes over a frame of an older one at this place. Its function only
@@ -595,6 +611,7 @@ class Server:
         c["build"] = about["build"]
         if c.get("successor"):
             c["wants"] = self.build
+        c["key"] = self.keys and self.keys[0]
         if c["kind"] == "taken_over":
             c["wants"] = slot["wants"][c["call"]]
         slot["commits"][ticket] = c
@@ -704,10 +721,34 @@ class Server:
 
     def say_request(self, actor, slot, call, child, to, input):
         if self.actors.get(actor) is slot and child in slot["requests"]:
-            self.w.send(self.name, "placement", "ask", ("request", self.name, actor, call), to, child, input, call)
+            conn = "request", self.name, actor, call
+            self.w.send(self.name, "placement", "ask", conn, to, child, input, call, *self.seal("ask", to, conn, child, input, call))
             self.after(self.w.limits["repeat"], self.say_request, actor, slot, call, child, to, input)
 
-    def on_answered(self, actor, call, child, value, fault):
+    # Only servers may send requests, answers, thanks and questions. The seal covers all that gives a message its meaning. It is made
+    # when the message is sent and never saved. What has no right seal is dropped, as if it had been lost.
+    def seal(self, *message):
+        return [(self.keys[0], digest(self.keys[0], *message))] if self.keys else []
+
+    def true(self, seal, *message):
+        good = not self.keys or bool(seal) and seal[0][0] in self.keys and seal[0][1] == digest(seal[0][0], *message)
+        self.w.dropped += not good
+        return good
+
+    def closed_number(self, conn, actor, call):
+        """The numbers of requests are not for ordinary callers."""
+        if self.keys and self.w.of_a_request(call):
+            slot = self.actors.get(actor)
+            if slot and slot["mind"]:
+                self.line("replied", actor, life=slot["life"], call=call, attempt=conn[1], fault="refused")
+                self.w.answer(self.name, "heard", conn, call, None, "refused")
+            else:
+                self.w.answer(self.name, "unknown", conn, call)
+            return True
+
+    def on_answered(self, actor, call, child, value, fault, *seal):
+        if not self.true(seal, "answered", actor, call, child, value, fault):
+            return
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
             self.tell(actor, slot["id"], "answer", call=call, child=child, value=value, fault=fault)
@@ -716,9 +757,11 @@ class Server:
         slot["requests"].pop(child, None)
 
     def do_thanks(self, actor, slot, child, to):
-        self.w.send(self.name, "placement", "thanks", to, child)
+        self.w.send(self.name, "placement", "thanks", to, child, *self.seal("thanks", to, child))
 
-    def on_thanks(self, actor, call):
+    def on_thanks(self, actor, call, *seal):
+        if not self.true(seal, "thanks", actor, call):
+            return
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
             slot["asked"].pop(call, None)
@@ -732,10 +775,13 @@ class Server:
     def say_needed(self, actor, slot, call, parent):
         if self.actors.get(actor) is slot and slot["asked"].get(call):
             slot["asked"][call] -= 1
-            self.w.send(self.name, "placement", "needed", self.w.parents[call], parent, call, actor)
+            asker = self.w.parents[call]
+            self.w.send(self.name, "placement", "needed", asker, parent, call, actor, *self.seal("needed", asker, parent, call, actor))
             self.after(self.w.limits["repeat"], self.say_needed, actor, slot, call, parent)
 
-    def on_needed(self, actor, call, child, to):
+    def on_needed(self, actor, call, child, to, *seal):
+        if not self.true(seal, "needed", actor, call, child, to):
+            return
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
             self.tell(actor, slot["id"], "needed", call=call, child=child, to=to)
@@ -824,9 +870,11 @@ class Server:
             if self.name in self.w.only_frames:
                 self.drop(actor)  # the caller asks again and finds it on another machine
 
-    def on_ask(self, conn, actor, call, input, parent):
+    def on_ask(self, conn, actor, call, input, parent, *seal):
+        if self.closed_number(conn, actor, call) if parent is None else not self.true(seal, "ask", actor, conn, call, input, parent):
+            return
         slot = self.actors.get(actor)
-        if slot and slot["mind"] and not self.fits(actor, slot, call):
+        if slot and call in slot["locked"] or slot and slot["mind"] and not self.fits(actor, slot, call):
             self.w.answer(self.name, "unknown", conn, call)
         elif slot and slot["mind"]:
             self.tell(actor, slot["id"], "ask", conn=conn, call=call, input=input, parent=parent)
@@ -839,13 +887,17 @@ class Server:
             self.tell(actor, slot["id"], "left", conn=conn, call=call)
 
     def on_cancel(self, conn, actor, call):
+        if self.closed_number(conn, actor, call):
+            return
         slot = self.actors.get(actor)
-        if slot and slot["mind"]:
+        if slot and slot["mind"] and call not in slot["locked"]:
             self.tell(actor, slot["id"], "cancel", conn=conn, call=call)
 
     def on_again(self, conn, actor, call, successor):
+        if self.closed_number(conn, actor, call):
+            return
         slot = self.actors.get(actor)
-        if slot and slot["mind"] and self.fits(actor, slot, successor):
+        if slot and slot["mind"] and call not in slot["locked"] and self.fits(actor, slot, successor):
             self.tell(actor, slot["id"], "again", conn=conn, call=call, successor=successor)
 
     # Leaving on purpose.
@@ -873,8 +925,71 @@ class Server:
                 self.stop_run(slot, key)
 
 
+class Stranger:
+    """Somebody who can send messages to every actor and server, sees all of the system's messages, and knows all names and numbers. It makes
+    messages up, changes some, repeats some, and takes the numbers of requests for ordinary calls. After the change it gets hold of
+    the old key. It cannot stop or delay messages, and it cannot guess a seal: that is an input here, not a result."""
+    SYSTEM = ("ask", "answered", "thanks", "needed")
+
+    def __init__(self, world, every, until):
+        self.w, self.every, self.until, self.seen, self.sent = world, every, until, [], 0
+        self.rng = random.Random(world.seed + 10**6)
+        self.requests = {}  # number -> the actor that it goes to
+        world.stranger = self
+        world.at(every, self.act)
+
+    def see(self, a, b, what, args):
+        if what in self.SYSTEM and a != "placement" and not (what == "ask" and args[4] is None):
+            self.seen = self.seen[-200:] + [(what, args)]
+
+    def act(self):
+        if self.w.now > self.until or getattr(self.w, "quiet", False):
+            return
+        self.w.at(self.rng.randrange(2 * self.every), self.act)
+        kind = self.rng.random()
+        if kind < 0.1:
+            self.take_number()
+        elif self.seen:
+            what, args = self.rng.choice(self.seen)
+            if kind > 0.3:
+                what, args = self.change(what, list(args))
+            to = next((n for n, s in self.w.servers.items() if args[0] in s.actors), "nobody") if what == "answered" else "placement"
+            self.sent += 1
+            self.w.at(self.w.travel("callers", "placement"), self.w.deliver, "callers", to, what, tuple(args))
+
+    def change(self, what, args):
+        """Other names, numbers and values, or another kind of message. The seal stays, or it is made with the old key once that has leaked."""
+        n = {"ask": 5, "answered": 5, "thanks": 2, "needed": 4}[what]
+        seal, other = args[n:], self.rng.choice(self.seen)
+        args = args[:n]
+        kind = self.rng.random()
+        if what == "answered" and kind < 0.4:
+            args[3:5] = [digest("forged"), None] if self.rng.random() < 0.5 else [None, "refused"]
+        elif what == "answered" and kind < 0.7:  # as thanks for this request, although nobody has recorded the answer
+            what, args = "thanks", [self.w.programs_to.get(args[2], "nowhere"), args[2]]
+        elif what == "ask" and kind < 0.5:
+            args[3] = digest("forged")
+        elif what == "ask" and kind < 0.8:  # its answer before there is one
+            what, args = "answered", [args[0][2], args[4], args[2], digest("forged"), None]
+        elif other[0] == what:  # a true message, for somebody else
+            i = self.rng.randrange(n)
+            args[i] = other[1][i]
+        if self.w.keys_done and all(s.keys == self.w.keys for s in self.w.servers.values()):
+            to, rest = (args[1], [args[0]] + args[2:]) if what == "ask" else (args[0], args[1:])
+            seal = [("k1", digest("k1", what, to, *rest))]
+        return what, args + list(seal)
+
+    def take_number(self):
+        call = self.rng.choice(sorted(c for c in self.w.programs if self.w.of_a_request(c)) or [None])
+        if call:
+            if self.rng.random() < 0.8:
+                self.w.ask(call, self.w.programs_to[call], 1, digest("forged"))
+            else:
+                self.w.cancel(call, self.w.programs_to[call])
+
+
 class World:
-    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server, releases=False, full=None):
+    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server, releases=False, full=None, keys=None):
         self.rng, self.seed, self.decisions = random.Random(seed), seed, decisions
         self.limits = dict(LIMITS, **(limits or {}))
         self.lost_reply, self.lost_message = lost_reply, lost_message
@@ -891,11 +1006,14 @@ class World:
         # Releases: images apart from the server program. The number of the default, which tables an image needs and can live with.
         self.releases, self.release_nr, self.program, self.program_of = releases, 1, 1, {}
         self.needs, self.lives, self.replaced, self.retired, self.released = {"b1": 1}, {"b1": {1}}, {}, set(), ["b1"]
+        self.programs_to = {}  # call -> its actor
         self.takes = {}  # image -> the older images whose frames its author has declared to take over
         self.vague, self.payload_kind, self.parents, self.over_at = vague, payloads, {}, {}  # parents: request -> the asker's actor; over_at: call -> its end
         self.server_class, self.sleeps = server, getattr(decisions, "SLEEPS", False)
         # Machines of two kinds, if `full` says how many have a hypervisor. The others continue frames, but no memory images.
         self.full, self.only_frames, self.no_full_until = full, set(), 0
+        self.keys_done = False  # the last step of a change of keys has begun
+        self.keys, self.stranger, self.locked, self.dropped = keys, None, 0, 0  # keys: of new servers. locked: rows read without their key
         self.storage, self.placement = Storage(self), placement(self)
         for _ in range(servers):
             self.add_server()
@@ -919,6 +1037,8 @@ class World:
         return (a, b) in self.splits or (b, a) in self.splits
 
     def send(self, a, b, what, *args):
+        if self.stranger:
+            self.stranger.see(a, b, what, args)
         if self.rng.random() >= self.lost_message:
             self.at(self.travel(a, b), self.deliver, a, b, what, args)
 
@@ -969,11 +1089,44 @@ class World:
         if conn[0] != "request":
             self.send(a, "callers", what, conn, call, *args)
         elif what == "heard":
-            self.send(a, conn[1], "answered", conn[2], conn[3], call, *args)
+            seal = self.servers[a].seal("answered", conn[2], conn[3], call, *args) if a in self.servers else []
+            self.send(a, conn[1], "answered", conn[2], conn[3], call, *args, *seal)
 
     def refuses(self, image, call, step):
         """The function that takes a frame over finds some frames that it cannot take."""
         return int(digest("refuses", image, call, step), 16) % 5 == 0
+
+    def of_a_request(self, call):
+        """The form of a number that only a server gives: the asking call and the step at which it asks."""
+        return "." in call
+
+    # A new key for all servers, in steps. Servers get a list of keys only when their process begins, so each step replaces them all.
+    def change_keys(self, steps, strict):
+        """`strict`: a step begins when every server has made the one before. The last step, which takes the old key away, waits in any
+        case: until all servers seal with the new one and every row has been sealed anew. An actor that sleeps is started for that."""
+        if len(steps) == 1:
+            behind = [n for n, s in self.servers.items() if s.keys[0] != steps[0][0]]
+            old = [a for a, x in self.storage.actors.items() if any(r["key"] != steps[0][0] for r in x["rows"].values())]
+            for actor in old:
+                self.placement.ensure(actor)
+            if behind:  # also a server that somebody started with the old list
+                self.replace_keys(MINUTE)
+            if behind or old:
+                return self.at(S, self.change_keys, steps, strict)
+        elif strict and any(s.keys != self.keys for s in self.servers.values()):
+            return self.at(S, self.change_keys, steps, strict)
+        self.keys = steps[0]
+        self.keys_done = len(steps) == 1
+        self.replace_keys(700 * MS if strict else 5 * S)
+        if len(steps) > 1:
+            self.at(S if strict else 100 * MS, self.change_keys, steps[1:], strict)
+
+    def replace_keys(self, every):
+        behind = [n for n, s in sorted(self.servers.items()) if s.keys != self.keys and s.leaving is None]
+        if behind:
+            self.leave(behind[0], 5 * S)
+            self.add_server()
+            self.at(every, self.replace_keys, every)
 
     def full_ones(self):
         return sum(s.leaving is None and name not in self.only_frames for name, s in self.servers.items())
@@ -1037,7 +1190,7 @@ class World:
     # Callers.
     def add_call(self, call, actor, program):
         self.programs[call], self.inputs[call] = program, digest("input", call)
-        self.attempts[call] = 0
+        self.attempts[call], self.programs_to[call] = 0, actor
         for op in program:
             if op["kind"] == "outgoing":
                 self.add_call(op["child"], op["to"], op["program"])
