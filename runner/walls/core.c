@@ -41,6 +41,11 @@ struct wall_call {
     uint8_t *changes; // as in a row: (first word, count, words...)
     char *text;       // the request or result; for a call whose turn is over, the whole box
     size_t changes_n, text_n;
+    char *record; // offered since the last request
+    size_t record_n;
+    char *late; // the answer that a guest which goes on from a record has not taken yet
+    size_t late_n;
+    int from_record;
 };
 struct wall *wall_open(const char *file, struct wall_limits lim, char err[256]) {
     struct wall *w = calloc(1, sizeof *w);
@@ -137,16 +142,33 @@ static void empty(struct wall_call *c) {
     c->changes = 0;
     c->changes_n = 0;
 }
-enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *text, size_t n, uint64_t turn_ns) {
+static enum wall_result run(struct wall *w, struct wall_call **pc, const void *text, size_t n, uint64_t turn_ns);
+enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *text, size_t n, uint64_t turn_ns) { return run(w, pc, text, n, turn_ns); }
+enum wall_result wall_continue(struct wall *w, struct wall_call **pc, const void *text, size_t n, const void *answer, size_t answer_n, uint64_t cpu, uint64_t turn_ns) {
+    if (w->broken) return WALL_HOST_ERROR;
+    if (*pc) return WALL_MISUSE;
+    if (n > WALL_BOX || answer_n > WALL_BOX) return WALL_TOO_LARGE;
+    struct wall_call *c = calloc(1, sizeof *c);
+    if (!c || !(c->late = malloc(answer_n + 1))) return free(c), WALL_HOST_ERROR;
+    if (answer_n) memcpy(c->late, answer, answer_n);
+    c->late_n = answer_n;
+    c->from_record = 1;
+    c->cpu = cpu;
+    enum wall_result r = run(w, &c, text, n, turn_ns);
+    if (r == WALL_HOST_ERROR) wall_drop(&c);
+    else *pc = c;
+    return r;
+}
+static enum wall_result run(struct wall *w, struct wall_call **pc, const void *text, size_t n, uint64_t turn_ns) {
     struct wall_call *c = *pc;
     if (w->broken) return WALL_HOST_ERROR;
-    if (c && ((c->state != WALL_ASKS && c->state != WALL_TURN_OVER) || memcmp(c->start, w->info.start, 32))) return WALL_MISUSE;
+    int first = !c, fresh = !c || !c->state; // a call of wall_continue is there, but has not run
+    if (!fresh && ((c->state != WALL_ASKS && c->state != WALL_TURN_OVER) || memcmp(c->start, w->info.start, 32))) return WALL_MISUSE;
     if (c && c->state == WALL_TURN_OVER && n) return WALL_MISUSE;
     if (n > WALL_BOX) return WALL_TOO_LARGE;
     struct box *b = (void *)w->data;
-    int first = !c;
-    if (first) {
-        if (!(c = calloc(1, sizeof *c))) return WALL_HOST_ERROR;
+    if (first && !(c = calloc(1, sizeof *c))) return WALL_HOST_ERROR;
+    if (fresh) {
         c->r = w->ready;
         memcpy(c->start, w->info.start, 32);
     }
@@ -158,16 +180,37 @@ enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *tex
         b->len = n;
     }
     // A turn is never longer than the computing time this call has left.
-    uint64_t left = w->lim.cpu_ns > c->cpu ? w->lim.cpu_ns - c->cpu : 1, used = 0;
+    uint64_t left = w->lim.cpu_ns > c->cpu ? w->lim.cpu_ns - c->cpu : 1, used = 0, now = 0;
     if (w->lim.cpu_ns && (!turn_ns || left < turn_ns)) turn_ns = left;
     struct regs r = c->r;
-    int e;
+    int e, bad = 0, took = 0;
+    // The record offered so far: an earlier turn's, unless that was for a request that is answered now.
+    char *record = 0;
+    size_t record_n = 0;
+    int offered = c->state == WALL_TURN_OVER && c->record;
     uint64_t t = ++w->turn;
-    do {
-        e = machine.run(w->m, &r, 0, turn_ns, &w->stop, &used);
-        if (e != M_TURN || !__atomic_exchange_n(&w->stop, 0, __ATOMIC_SEQ_CST) || w->stop_turn == t) break;
-        c->cpu += used; // a stop that was meant for an earlier turn
-    } while (1);
+    for (;; used += now) { // `used` never passes turn_ns by more than a tick, so this ends
+        e = machine.run(w->m, &r, 0, !turn_ns ? 0 : used < turn_ns ? turn_ns - used : 1, &w->stop, &now);
+        if (e == M_TURN && __atomic_exchange_n(&w->stop, 0, __ATOMIC_SEQ_CST) && w->stop_turn != t) continue; // a stop that was meant for an earlier turn
+        if (e == 4) {
+            bad = offered || !b->len || b->len > WALL_BOX;
+            if (bad) break;
+            if (!(record = malloc(b->len))) e = M_HOST;
+            else {
+                memcpy(record, b->text, record_n = b->len);
+                offered = 1;
+                continue;
+            }
+        } else if (e == 5 && c->from_record) {
+            bad = took || !c->late;
+            if (bad) break;
+            memcpy(b->text, c->late, b->len = c->late_n);
+            took = 1;
+            continue;
+        }
+        break;
+    }
+    used += now;
     ++w->turn;
     char *keep = 0;
     size_t keep_n = 0;
@@ -183,7 +226,9 @@ enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *tex
             state = WALL_TRAPPED, why = b->trap < 0x7fffffff ? (int)b->trap : 0x7fffffff;
         else if (b->len > WALL_BOX)
             state = WALL_TRAPPED, why = WHY_BAD_LENGTH;
-    } else
+    } else if (bad || (e == 6 && c->from_record))
+        state = WALL_TRAPPED, why = bad ? WHY_BAD_FRAME : WHY_FRAME_REFUSED;
+    else
         state = WALL_TRAPPED, why = e == M_FAULT || e == 9 ? WHY_FAULT : e == 7 ? WHY_EXIT : WHY_UNKNOWN_DOOR;
     if (w->lim.cpu_ns && (state == WALL_TURN_OVER || state == WALL_ASKS) && c->cpu + used >= w->lim.cpu_ns)
         state = WALL_OVER_LIMIT, why = WHY_CPU;
@@ -192,10 +237,11 @@ enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *tex
         memcpy(keep, state == WALL_TURN_OVER ? (char *)b : b->text, keep_n);
     } else
         keep_n = 0;
-    size_t k = reset(w);
+    size_t k = reset(w), rec = state != WALL_ASKS && state != WALL_TURN_OVER ? 0 : record ? record_n : offered ? c->record_n : 0;
+    size_t late = state == WALL_TURN_OVER && c->late && !took ? c->late_n : 0;
     uint8_t *list = 0;
     if (state == WALL_ASKS || state == WALL_TURN_OVER) {
-        if (w->lim.state_bytes && sizeof *c + k + keep_n > w->lim.state_bytes) {
+        if (w->lim.state_bytes && sizeof *c + k + keep_n + rec + late > w->lim.state_bytes) {
             state = WALL_OVER_LIMIT, why = WHY_STATE;
             free(keep);
             keep = 0, keep_n = 0;
@@ -207,6 +253,10 @@ enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *tex
     empty(c);
     free(c->text);
     if (list) c->changes = list, c->changes_n = k;
+    if (!list || took || state == WALL_ASKS) free(c->late), c->late = 0, c->late_n = 0; // a guest that asks again did without it
+    if (!list || record || !offered) free(c->record), c->record = 0, c->record_n = 0;
+    if (list && record) c->record = record, c->record_n = record_n, record = 0;
+    free(record);
     c->text = keep;
     c->text_n = keep_n;
     c->r = r;
@@ -218,6 +268,7 @@ enum wall_result wall_run(struct wall *w, struct wall_call **pc, const void *tex
 host:
     w->broken = 1;
     free(keep);
+    free(record);
     if (first) free(c);
     return WALL_HOST_ERROR;
 }
@@ -228,11 +279,18 @@ const void *wall_text(const struct wall_call *c, size_t *n) {
 }
 int wall_why(const struct wall_call *c) { return c ? c->why : 0; }
 uint64_t wall_cpu(const struct wall_call *c) { return c ? c->cpu : 0; }
-size_t wall_state_bytes(const struct wall_call *c) { return c ? sizeof *c + c->changes_n + c->text_n : 0; }
+size_t wall_state_bytes(const struct wall_call *c) { return c ? sizeof *c + c->changes_n + c->text_n + c->record_n + c->late_n : 0; }
+const void *wall_record(const struct wall_call *c, size_t *n) {
+    int has = c && c->state == WALL_ASKS && c->record;
+    *n = has ? c->record_n : 0;
+    return has ? c->record : 0;
+}
 void wall_drop(struct wall_call **c) {
     if (!*c) return;
     empty(*c);
     free((*c)->text);
+    free((*c)->record);
+    free((*c)->late);
     free(*c);
     *c = 0;
 }

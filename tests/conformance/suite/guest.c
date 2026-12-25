@@ -44,6 +44,27 @@ static u clock(void) {
     __asm__ volatile("isb; mrs %0,cntvct_el0" : "=r"(v));
     return v;
 }
+// A call that keeps all it needs in a record of its own, like code that a compiler has split.
+struct split { u tag, rounds, i, sum, note; char fill[]; };
+static void offer(const void *p, u n) {
+    for (u i = 0; i < n && i < BOX; i++) mail.box[i] = ((const char *)p)[i];
+    mail.len = n;
+    __asm__ volatile("hvc #4" ::: "memory");
+}
+static u late(void) {
+    u v = 0;
+    __asm__ volatile("hvc #5" ::: "memory");
+    for (u i = 0; i < 8 && i < mail.len; i++) ((char *)&v)[i] = mail.box[i];
+    return v;
+}
+static u split(struct split *s, u size, u answer) { // `answer`: to the request of this record, when it goes on from one
+    for (;; answer = ask(s->sum * 31 + s->i)) {
+        if (s->tag == G_SPLIT_GO) s->sum += answer, s->i++;
+        if (s->i == s->rounds) return s->sum;
+        s->tag = G_SPLIT_GO;
+        if (s->i % 3 != 2) offer(s, size); // at every third request it has none to offer
+    }
+}
 #define DOOR(n) __asm__ volatile("hvc #" #n ::: "memory")
 u cell_call(const char *in, u n, char *out, u cap) {
     u r = 0, arg = n >= 16 ? *(const u *)(in + 8) : 0;
@@ -74,6 +95,47 @@ u cell_call(const char *in, u n, char *out, u cap) {
     case G_BIG_RESULT:
         for (u i = 0; i < cap; i++) out[i] = pattern(i, 9);
         return cap;
+    case G_SPLIT: {
+        static struct { struct split s; char fill[4000]; } a;
+        a.s.rounds = arg, a.s.note = 0xfeed;
+        r = split(&a.s, sizeof a, 0);
+        break;
+    }
+    case G_SPLIT_GO: {
+        struct split *s = malloc(n);
+        for (u i = 0; i < n; i++) ((char *)s)[i] = in[i];
+        if (s->note != 0xfeed) DOOR(6);
+        r = split(s, n, late());
+        break;
+    }
+    case G_OFFERS: { // odd uses of the door for records
+        u v[2] = {arg, 7};
+        if (arg == 0) offer(v, 0);
+        if (arg == 1) offer(v, BOX + 1);
+        if (arg == 2) offer(v, 16), offer(v, 16);
+        if (arg == 3) offer(v, 16); // and no request after it
+        if (arg == 4) { // a long time between record and request
+            offer(v, 16);
+            regs_turn(30000000);
+            r = ask(4);
+        }
+        if (arg == 5) offer(v, 16), ask(1), r = ask(2); // the second request has no record
+        if (arg == 6) offer(in, BOX), r = ask(3);
+        if (arg == 7) offer(v, 16), offer(v, ~0ul);
+        break;
+    }
+    case G_LATE: // a guest that was started to go on
+        if (arg == 0) r = late(), r += late();
+        if (arg == 1) r = ask(9), r += late();
+        if (arg == 2) DOOR(6);
+        if (arg == 3) regs_turn(30000000), r = late();
+        if (arg == 4) late(), r = hash(mail.box, mail.len);
+        if (arg == 6) r = late(), regs_turn(30000000), r += late();
+        if (arg == 5) {
+            r = late();
+            DOOR(6);
+        }
+        break;
     case G_LONG_ASK:
         mail.len = arg;
         DOOR(2);
