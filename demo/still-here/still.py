@@ -9,6 +9,7 @@ sys.path.insert(0,str(ROOT/'lab'))
 import lab
 import export
 import check
+import evidence, results
 import page as display
 
 def require(test, message):
@@ -68,19 +69,30 @@ async def barrier(l,keys):
     return sum(r[0][0] for r in rows)
 
 async def submit(l,keys,image,tasks,ms,page):
-    for start in range(0,len(keys),6):
-        group=keys[start:start+6]
+    deadline=time.monotonic()+ms/1000
+    for start in range(0,len(keys),8):
+        group=keys[start:start+8]
+        await scan(l,group,'SELECT count(*) FROM started')
+        jobs=[]
         for k in group:
             base=64*int(k)
             homes=list(range(base,base+64))
             secrets.SystemRandom().shuffle(homes)
             for i,h in enumerate(homes,base):
-                tasks.append(asyncio.create_task(send(l,k,i,h*256+image[h],ms)))
+                jobs.append((k,i,h*256+image[h]))
+        for offset in range(0,64,8):
+            for row in range(len(group)):
+                for k,i,p in jobs[row*64+offset:row*64+offset+8]:
+                    delay=int(1000*(deadline-time.monotonic()))
+                    require(delay>500,'missed the wake deadline')
+                    tasks.append(asyncio.create_task(send(l,k,i,p,delay)))
+            await asyncio.sleep(.075)
         await asyncio.sleep(.2)
         for _ in range(80):
             if all(r==[[64]] for r in await scan(l,group,'SELECT count(*) FROM _frozen WHERE due>0')): break
             await asyncio.sleep(.1)
-        page['saved']=await barrier(l,keys[:start+len(group)])
+        page['saved']+=await barrier(l,group)
+        page['pixels'],_=await frame(l,keys[:start+len(group)])
         print('waiting',page['saved'],flush=True)
 
 FRAME="""SELECT CAST(trim(name,'#') AS INTEGER), NULL, NULL FROM started
@@ -142,6 +154,8 @@ async def scenario(l,opt,page,counts,tasks):
         if opt.saving=='off':
             await scan(l,keys,'DELETE FROM _frozen')
             require(all(r==[[0]] for r in await scan(l,keys,'SELECT COUNT(*) FROM _frozen')),'delete failed')
+        noise=hashlib.sha256(bytes(updated)).digest()
+        del updated
         a.fault('stop')
         require(a.p.returncode==-9,'server did not die by SIGKILL')
         page.update(phase='dark',pixels=[],saved=0)
@@ -154,9 +168,14 @@ async def scenario(l,opt,page,counts,tasks):
     if opt.saving=='on':
         counts['ended']=await wait_events(l,'ended',n,server)
     pixels,done=await frame(l,keys)
+    if opt.saving=='off':
+        require(hashlib.sha256(bytes(pixels)).digest()==noise,'noise changed')
+        counts['noise_unchanged']=True
     page.update(pixels=pixels,phase='finished',saved=0)
     counts['finished']=done
     await asyncio.gather(*tasks)
+    for key,rows in zip(keys,await scan(l,keys,'SELECT name,destination FROM arrivals')):
+        l.h.write('arrivals',key=key,rows=rows)
     await l.collect(keys)
     return pixels
 
@@ -168,20 +187,44 @@ async def main(opt):
     tasks=[]
     web=None if opt.auto else await display.serve(page,27864)
     counts={}
+    result=results.start(opt,folder,engine,counts)
+    results.save(folder,result)
     try:
         await engine.start()
         l=lab.Lab(str(folder),'dots',engine)
         try:
             pixels=await asyncio.wait_for(scenario(l,opt,page,counts,tasks),150)
             print(counts)
+            raw=l.h.lines()
+            reference=read_image(opt.image)[:len(pixels)]
+            if opt.against:
+                previous=json.loads((opt.against/'result.json').read_text())
+                require(previous['status']=='matched' and previous['settings']['control'],'invalid control')
+                require(previous['versions']==result['versions'],'control version mismatch')
+                require(previous['photo_sha256']==result['photo_sha256'],'control photo mismatch')
+                require((opt.against/'control.bin').read_bytes()==reference,'control differs from photo')
+                result['control_run']=previous['run']
+            off=opt.saving=='off'
+            v=evidence.history(folder,raw,reference,counts['clicked'],off)
+            result.update(v)
+            evidence.validate(raw,counts,len(pixels),off,opt.control)
+            require(not v['missing'],'insufficient history')
+            if off:
+                require(v['violations']=={'A1':len(pixels)},'negative control failed')
+                result['status']='noise'
+            else:
+                require(not v['violations'],'unexpected history failure')
+                counts['matched']=compare(reference,pixels,counts['clicked'])
+                if opt.control: (folder/'control.bin').write_bytes(bytes(pixels))
+                result['status']='matched'
+            print(result['status'],counts)
             if web: await asyncio.sleep(10)
-            if opt.saving=='on':
-                counts['matched']=compare(read_image(opt.image)[:len(pixels)],pixels,counts['clicked'])
         finally:
             l.close()
             for t in tasks: t.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
     finally:
+        results.save(folder,result)
         if web: web.close()
         if hasattr(engine,'p'): engine.stop()
 
@@ -192,6 +235,9 @@ if __name__=='__main__':
     parser.add_argument('--auto',action='store_true')
     parser.add_argument('--control',action='store_true')
     parser.add_argument('--rows',type=int,choices=range(1,49),default=48)
-    parser.add_argument('--wait-ms',type=int,default=30000)
+    parser.add_argument('--wait-ms',type=int,default=45000)
     parser.add_argument('--saving',choices=['on','off'],default='on')
-    asyncio.run(main(parser.parse_args()))
+    parser.add_argument('--against',type=Path)
+    opt=parser.parse_args()
+    if opt.control and (opt.saving=='off' or opt.against): parser.error('incompatible control settings')
+    asyncio.run(main(opt))
