@@ -350,6 +350,8 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     wr(regs);
     u t = worked();
     int e = run();
+    if (e == 4) // a frame is offered; this server does not use it, and keeps the memory
+        e = run();
     c->cpu += worked() - t;
     c->why = 0;
     if (e == -1) {

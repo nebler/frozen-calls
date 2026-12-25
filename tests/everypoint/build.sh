@@ -8,11 +8,12 @@ KIT=${KIT:-build/rivet/rivetkit-blood/rivet/native}
 [ -e "$KIT/rivetkit.h" ] || { echo "no rivetkit.h in $KIT"; exit 1; }
 NM=$(command -v llvm-nm || ls /opt/homebrew/opt/llvm*/bin/llvm-nm | head -1)
 mkdir -p build/bin build/obj build/images
-rm -f build/obj/{boot,kernel,guest*}.o build/bin/{everypoint,everypoint-checked,rowtest,steptest,queuetest}
+rm -f build/obj/{boot,kernel,guest*,sum*}.o build/bin/{everypoint,everypoint-checked,rowtest,steptest,queuetest}
 FREE="-target aarch64-freestanding-none -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w"
-image() { # NAME HEAP OBJECT
-    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "$3" -o "build/images/$1.elf"
-    "$NM" "build/images/$1.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "build/images/$1.elf.map"
+image() { # NAME HEAP OBJECT...
+    local name=$1 heap=$2; shift 2
+    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$heap --gc-sections build/obj/boot.o build/obj/kernel.o "$@" -o "build/images/$name.elf"
+    "$NM" "build/images/$name.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "build/images/$name.elf.map"
 }
 mac() { # NAME FLAGS... : a program with the right to start computers
     local name=$1; shift
@@ -22,13 +23,28 @@ mac() { # NAME FLAGS... : a program with the right to start computers
 zig cc $FREE -c runner/kernel.c -o build/obj/kernel.o &
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o &
 for b in 1 2 3; do zig cc $FREE -DBUILD=$b -c tests/everypoint/guest.c -o build/obj/guest$b.o & done
+# The tests of frames need a function that a compiler has split at its wait, in two builds with another layout. It is not in
+# this repository (docs/frames.md).
+FRAME_PROGRAM=${FRAME_PROGRAM:-private/frames}
+rm -f build/images/split*.elf*
+splits=
+if [ -e "$FRAME_PROGRAM/sum.ll" ]; then
+    splits="guest-split1 guest-split2 sum1 sum2"
+    for b in 1 2; do zig cc $FREE -DBUILD=$b -DSPLIT -Itests/everypoint -I"$FRAME_PROGRAM" -c tests/everypoint/guest.c -o build/obj/guest-split$b.o & done
+    zig cc $FREE -c "$FRAME_PROGRAM/sum.ll" -o build/obj/sum1.o &
+    zig cc $FREE -c "$FRAME_PROGRAM/sum-b.ll" -o build/obj/sum2.o &
+else echo "no frame program: the tests of frames will be skipped"; fi
 wait
 image probe 0x60000 build/obj/guest1.o   # build A of the test actor
 image probe-b 0x60000 build/obj/guest2.o # the same actor, two deploys later: other local variables, other replies
 image probe-c 0x80000 build/obj/guest3.o # and with more memory
+if [ "$splits" ]; then
+    image split 0x60000 build/obj/guest-split1.o build/obj/sum1.o
+    image split-b 0x60000 build/obj/guest-split2.o build/obj/sum2.o
+fi
 # The actors are only linked again here. Compiling them is the work of build.sh in the root.
 [ ! -e build/obj/waiter.a ] || image waiter 0x20000 build/obj/waiter.a
-for o in boot kernel guest1 guest2 guest3; do [ -e build/obj/$o.o ]; done
+for o in boot kernel guest1 guest2 guest3 $splits; do [ -e build/obj/$o.o ]; done
 # The real server, all of it; only its clock and Rivet are stand-ins. wall.c keeps the real clock, for its turns.
 mac everypoint -O2 -Dserver_time=sim_clock tests/everypoint/rivet.c $(cat runner/server.files) &
 mac everypoint-checked -O1 -g -fsanitize=address -Dserver_time=sim_clock tests/everypoint/rivet.c $(cat runner/server.files) &

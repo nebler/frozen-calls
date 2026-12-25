@@ -141,9 +141,22 @@ static u tale(u v) {
     return (u)(half * 4) + word[1];
 #endif
 }
+#ifdef SPLIT
+#include "split.c"
+#else
+static u split(u seed, const char *record, u size) {
+    return 0;
+}
+#endif
 u cell_call(const char *in, u n, char *out, u cap) {
     u kind, len;
     memcpy(&kind, in, 8);
+    if (kind == 6) { // a fresh computer that has to go on from this frame
+        u v = split(0, in + 8, n - 8);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = 'S', num(v);
+        return at;
+    }
     if (kind == 5) // an answer of a length that cannot be
         return ((u *)in)[1];
     if (kind != 4) {
@@ -226,6 +239,11 @@ u cell_call(const char *in, u n, char *out, u cap) {
         v = tale(v);
         o = out, at = 0;
         num(0), num(9), out[at++] = '@' + BUILD, num(v);
+        return at;
+    } else if (is(act, alen, "split")) {
+        v = split(v, 0, 0);
+        o = out, at = 0;
+        num(0), num(9), out[at++] = 'S', num(v);
         return at;
     } else if (is(act, alen, "told")) { // all lines of the table, as one CBOR text
         sql("SELECT coalesce(group_concat(what), '') AS w FROM (SELECT what FROM log ORDER BY id)");

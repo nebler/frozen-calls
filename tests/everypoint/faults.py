@@ -23,7 +23,7 @@ class Actor:
 
     def run(self, calls="", image="waiter", program="everypoint-checked", may_miss=False, **env):
         """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
-        if image.startswith("probe"): env.setdefault("ACTOR", "probe")
+        if image.startswith(("probe", "split")): env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
         p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
@@ -717,8 +717,105 @@ def an_image_that_is_missing_or_damaged_harms_nobody(a):
     return wrong
 
 
+# --- Calls that are saved as frames (docs/frames.md). `split:5` has two variables across its waits: total and round.
+FRAMES = [(6, 1), (10, 2), (16, 3), (24, 4)]  # what they are in its four rounds
+SPLIT = ["S5 1", "S5 3", "S5 = 29"]
+HEAD = 104
+
+
+def frames(f): f.needs = "split"; return f
+
+
+def frame_of(row):
+    """Function, layout, seed and pending request, then position, padding, unused, total and round. None: not a frame."""
+    size, = struct.unpack_from("<Q", row, 96)
+    return struct.unpack_from("<4QHHIQQ", row, HEAD) if row[6:8] == b"\1\0" and size == 56 else None
+
+
+def with_a_frame(a, image="split", **env):
+    """A split call whose server died in round 3, so with its write's answer in the row."""
+    for kill in range(1, 200):
+        a.clean(); code = a.run("split:5", image=image, KILL=kill, FROZEN_FRAMES=1, **env); assert code == 137, "never saved as a frame in round 3"
+        rows = a.rows("SELECT id, due, computer FROM _frozen") if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
+        if rows and len(told(a)) == 2: assert frame_of(rows[0][2]), "round 3 is not saved as a frame"; return rows[0]
+
+
+@test
+@frames
+def a_split_call_is_saved_as_a_frame(a):
+    # At every moment: what is saved is what the function has in its variables, and either setting continues what the other saved.
+    wrong = []; seen = set(); sizes_ = {0: set(), 1: set()}
+    for frames, then in ((0, 0), (0, 1), (1, 1), (1, 0)):
+        for kill in range(1, 200):
+            a.clean(); code = a.run("split:5", image="split", KILL=kill, FROZEN_FRAMES=frames)
+            rows = [r for r, in a.rows("SELECT computer FROM _frozen")] if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
+            begun = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+            for row in rows:
+                f = frame_of(row); last = begun == SPLIT; sizes_[frames].add(len(row)) # its last write comes from code that is not split
+                if (f is not None) != (frames and not last): wrong.append(f"FROZEN_FRAMES={frames}, killed at {kill}: saved as {'a frame' if f else 'memory'}")
+                elif f:
+                    seen.add(f[7:])
+                    if f[2] != 5 or f[3] != f[8] or f[4:7] != (1, 0, 0) or f[7:] not in FRAMES: wrong.append(f"killed at {kill}: the frame says {f[2:]}")
+            again = a.run(image="split", FROZEN_FRAMES=then) if code else 0
+            if again or told(a) != (SPLIT if begun else []) or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"FROZEN_FRAMES={frames}, killed at {kill}, then {then}: exit {again}, {told(a)}, {a.recorded()}, {a.err[-200:]}")
+            if not code: break
+    print(f"      rows of {min(sizes_[0], default=0)} to {max(sizes_[0], default=0)} bytes as memory, {min(sizes_[1], default=0)} to {max(sizes_[1], default=0)} with frames")
+    return wrong + ([] if sorted(seen) == FRAMES else [f"frames seen: {sorted(seen)}"])
+
+
+@test
+@frames
+def a_changed_frame_is_refused(a):
+    id_, due, good = with_a_frame(a); saved = open(a.folder + "/db", "rb").read(); wrong = []; assert sealed(good) == good
+    def check(name, row, recorded, message=None, end=None):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", row)
+        code = a.run(image="split", FROZEN_FRAMES=1); why = a.rows("SELECT code, message FROM _frozen_failed"); left = a.rows("SELECT 1 FROM _frozen")
+        if code or left or [c for c, _ in why] != recorded or message and why[0][1] != message or told(a) != SPLIT[:2] + (end or []): wrong.append(f"{name}: exit {code}, {why}, {told(a)}, {len(left)} left")
+    put = lambda at, form, v: good[:at] + struct.pack(form, v) + good[at + struct.calcsize(form):]
+    check("unchanged", good, [], end=SPLIT[2:])
+    # By accident: any changed byte of the frame record. The sum of the row notices.
+    for k in range(HEAD, HEAD + 56): check(f"byte {k}", good[:k] + bytes([good[k] ^ 1 << k % 8]) + good[k + 1:], ["wall.damaged"], "sum")
+    # On purpose, with the sum put right: whatever does not fit the function is refused in the call's own computer.
+    f = HEAD
+    for name, at, form, v in [("another function", f, "<Q", 1), ("another layout", f + 8, "<Q", 1), ("no request", f + 24, "<Q", 0), ("an impossible request", f + 24, "<Q", 5), ("position 0", f + 32, "<H", 0), ("position 2", f + 32, "<H", 2), ("padding", f + 34, "<H", 8), ("an unused byte", f + 39, "<B", 1)]:
+        check(name, sealed(put(at, form, v)), ["wall.damaged"], "frame")
+    for size in (0, 31, 32, 55, 57, 64, 80):
+        body = (good[f:f + 56] + bytes(100))[:size]; check(f"a record of {size} bytes", sealed(good[:96] + struct.pack("<Q", size) + body + good[f + 56:]), ["wall.damaged"], "frame")
+    for size in (2**64 - 1, 2**32, 100000): check(f"a length of {size}", sealed(put(96, "<Q", size)), ["wall.damaged"])
+    # Another value with a right sum is another valid frame. No kind of saved call can know better: it goes on, once, with that value.
+    check("another total", sealed(put(f + 40, "<Q", 17)), [], end=["S5 = 30"])
+    # A kind that this server does not know may be a newer server's: it stays.
+    a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", sealed(put(6, "<H", 2))); before = a.rows("SELECT * FROM _frozen")
+    code = a.run(image="split", FROZEN_FRAMES=1)
+    if code or a.rows("SELECT * FROM _frozen") != before or "call: format " not in a.err: wrong.append(f"an unknown kind: exit {code}, {a.err[-200:]}")
+    return wrong
+
+
+@test
+@frames
+def a_frame_of_another_build_is_refused_by_name(a):
+    # B keeps the same two variables in each other's places, so A's frame would give a wrong total there and no error.
+    wrong = []; id_, due, row = with_a_frame(a); saved = a.rows("SELECT * FROM _frozen"); env = dict(FROZEN_FRAMES=1)
+    code = a.run("split:9", image="split-b", **env)
+    if code or a.rows("SELECT * FROM _frozen") != saved or "call: other_build " not in a.err: wrong.append(f"B: exit {code}, {a.err[-300:]}")
+    if told(a) != SPLIT[:2] + ["S9 1", "S9 3", "S9 = 33"]: wrong.append(f"after B: {told(a)}")
+    code = a.run(image="split", **env)
+    if code or told(a)[-1] != SPLIT[2] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"A came back: exit {code}, {told(a)}")
+    # With a store of images B's server continues it, in A's image.
+    env["FROZEN_IMAGES"] = a.folder + "/images"; id_, due, row = with_a_frame(a, FROZEN_IMAGES=env["FROZEN_IMAGES"]); own, = struct.unpack_from("<Q", row, 40)
+    code = a.run("split:9", image="split-b", **env); got = [w for w in told(a) if w.startswith("S5")]
+    if code or got != SPLIT or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"B with A's image: exit {code}, {got}, {a.err[-300:]}")
+    # Forged: the row says that it is B's. The layout in the frame still says that it is not.
+    other = next(int(f[:16], 16) for f in os.listdir(env["FROZEN_IMAGES"]) if int(f[:16], 16) != own)
+    a.rows("INSERT INTO _frozen SELECT ?, ?, ?", id_ + 1000, due, sealed(row[:40] + struct.pack("<QQ", other, id_ + 1000) + row[56:])); before = told(a)
+    code = a.run(image="split-b", **env); why = a.rows("SELECT code, message FROM _frozen_failed")
+    if code or why != [("wall.damaged", "frame")] or told(a) != before: wrong.append(f"forged: exit {code}, {why}, {told(a)}")
+    return wrong
+
+
 def one(name):
-    t = time.time()
+    t = time.time(); needs = getattr(TESTS[name], "needs", None)
+    if needs and not os.path.exists(f"{ROOT}/build/images/{needs}.elf"): print(f"--  {name}: skipped: no frame program", flush=True); return None
     with tempfile.TemporaryDirectory() as f:
         try: wrong = TESTS[name](Actor(f))
         except Exception as e: wrong = [f"{type(e).__name__}: {e}"]
@@ -730,4 +827,5 @@ if __name__ == "__main__":
     names = [n for n in TESTS if not sys.argv[1:] or any(w in n for w in sys.argv[1:])]
     if not names: sys.exit("no such test")
     with ThreadPoolExecutor(int(os.environ.get("WORKERS", 6))) as pool: done = list(pool.map(one, names))
-    print(f"{sum(done)} of {len(done)} passed"); sys.exit(not all(done))
+    skipped = done.count(None); ran = [d for d in done if d is not None]
+    print(f"{sum(ran)} of {len(ran)} passed" + f", {skipped} skipped" * bool(skipped)); sys.exit(not all(ran))

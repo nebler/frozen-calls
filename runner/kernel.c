@@ -300,6 +300,24 @@ void wall_take(char *out, size_t n) {
     u k = mail.len;
     memcpy(out, (char *)mail.box, n < k ? n : k);
 }
+// A call whose code was split at its waits by a compiler has its whole state in a few bytes, its frame record (docs/frames.md).
+// hvc 4: a frame record is in the box; it stands for the request that comes next. hvc 5: this computer was started to go on
+// from a frame, and wants the answer to its request. hvc 6: it cannot go on from that frame.
+void wall_frame(const void *record, size_t n) {
+    if (n > BOX)
+        return; // then it is saved as memory
+    memcpy((char *)mail.box, record, n);
+    mail.len = n;
+    __asm__ volatile("hvc #4" ::: "memory");
+}
+u wall_late_answer(void) {
+    __asm__ volatile("hvc #5" ::: "memory");
+    return mail.len;
+}
+void wall_refuse(void) {
+    for (;;)
+        __asm__ volatile("hvc #6" ::: "memory");
+}
 void kmain(void) {
     u tl = __tdata_end - __tdata_start;
     memcpy(__tls_base + 64, __tdata_start, tl);
