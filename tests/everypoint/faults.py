@@ -1212,6 +1212,18 @@ def a_call_that_is_due_has_its_beat(a):
 
 
 @test
+def a_plan_in_the_last_write(a):
+    # It is in the commit that also ends the call. Whatever happens to that commit, the job is in time for the planned call when the caller hears the end.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1)
+    for joined in (1, 0):
+        for fail in (None, "commit:2:refuse", "commit:2:before", "commit:2:after"):
+            a.clean(); code = a.run("lastplan:9000", FROZEN_JOIN_END=joined, FAIL=fail, **env); job = jobs(a)
+            if code or a.heard != ["ok 9000"] or len(planned(a)) != 1 or told(a) != ["P0"] or len(job) != 1 or not 5000 <= job[0][1] <= 9000:
+                wrong.append(f"joined {joined}, {fail}: exit {code}, heard {a.heard}, {len(planned(a))} planned, {jobs(a)}")
+    return wrong
+
+
+@test
 def one_change_of_the_job_at_a_time(a):
     # Two that are on their way together have no order in Rivet, so the older time could win. The stand-in turns them round.
     wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SWAP=1)

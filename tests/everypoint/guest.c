@@ -431,6 +431,14 @@ u cell_call(const char *in, u n, char *out, u cap) {
                 line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
         }
         v = 8;
+    } else if (is(act, alen, "lastplan")) { // the last thing it writes is a call planned for v ms from now
+        note("P0", 0);
+        o = ask, at = 0;
+        num(10), str("later"), num(2), o[at++] = 0x81, o[at++] = 0, num(1), num(v);
+        door();
+        if (gotnum(0))
+            note_error();
+        v = 8;
     } else if (is(act, alen, "badtell")) { // these arguments are no array
         note("before", 0);
         o = ask, at = 0;

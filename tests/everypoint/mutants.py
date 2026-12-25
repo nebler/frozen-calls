@@ -96,6 +96,7 @@ MUTANTS = [
     ("the end is outside the transaction of the write", "runner/store.c", "s = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);", "s = rk_sql_execute(rt, k->a->h, GONE, &id, 1, 0, 0) ? RK_STATUS_ERROR : rk_sql_tx_execute(rt, k->tx, S(\"SELECT ?\"), &id, 1, (u)k, 0);", [F, "joined end is stopped"]),
     ("an end in doubt is told as a loss", "runner/dispatch.c", "k->ends ? ENDS : k->saved", "k->ends && e == EV_DONE ? ENDS : k->saved", [F, "joined end and a failing"]),
     ("an end in doubt is taken for done", "runner/step.c", "        return after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "        return saved == ENDS ? go_to(DO_END, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", [F, "joined end and a failing"]),
+    ("a plan in an end that was in doubt is forgotten", "runner/dispatch.c", " || k->at == AT_READ_BACK && x.act == DO_END)", ")", [F, "plan in the last write"]),
     ("the first save is joined as well", "runner/store.c", "set.join_end && k->saved && ends_ahead(k)", "set.join_end && ends_ahead(k)", [F, "joined end and a failing"]),
     ("a call goes on with the end it did not have", "runner/store.c", "    k->ends = 0;\n", "", [F, "joined end and a failing"]),
     ("write without a transaction", "runner/step.c", ": after_failure(AT_BEGIN, failures);", ": go_to(DO_SEND, AT_STATEMENT, failures);", [F, "no transaction"]),

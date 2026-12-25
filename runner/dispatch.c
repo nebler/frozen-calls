@@ -563,7 +563,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK)) // the second: it is planned, or planned again
+    // After a commit in doubt it is planned, or will be again. With the end in that commit there is no row to read.
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) || k->at == AT_READ_BACK && x.act == DO_END)
         planned_now(k);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left

@@ -24,7 +24,7 @@ Then the commit holds the write and the deletion of the row. The answer of the c
 - **The end is committed before anybody hears it** (A5), and in the same commit as the last write: there is no moment at which one is there without the other.
 - **A finished call cannot come back**, because its row is gone with the last write. After a stop there is nothing to continue.
 - **Nothing is lost by a stop during the waits.** The copy has shown that nothing follows which anybody but the caller could notice. The caller hears of the stop as before: its server is gone.
-- **A commit in doubt** is settled by reading the row, as before. The row is still there: the commit did not happen, and the call goes on from the row. It is gone: only this commit deletes it, so it did happen, and the kept answer counts.
+- **A commit in doubt** is settled by reading the row, as before. The row is still there: the commit did not happen, and the call goes on from the row. It is gone: only this commit deletes it, so it did happen, and the kept answer counts. This rests on one property of the engine: a server that has lost the actor to another one cannot read its rows any more, or it would take the end that the other one recorded for its own. If the last write plans a call, the job is brought forward here too.
 - **The first save of a call is not joined.** There is no row yet whose absence would say that the commit happened. A call with a single write therefore keeps its two commits (below).
 
 ## A known cost: a call with one write has two commits
