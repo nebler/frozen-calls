@@ -33,6 +33,8 @@ static int l_run(void *m, struct regs *r, int starting, uint64_t turn, const int
     if (is("door") && e == 5) return 3;
     if (is("fault-is-done") && e == M_FAULT) return 3;
     if (is("fault-is-host") && e == M_FAULT) return M_HOST;
+    if (is("host-is-fault") && e == M_HOST) return M_FAULT;
+    if (is("host-is-done") && e == M_HOST) return 3;
     if (is("free-computing")) *cpu = 0;
     if (is("wrong-unit")) *cpu = *cpu * 3 / 125; // ticks of 24 MHz, as if they were nanoseconds
     if (is("asks-for-done") && e == 3) return 2;

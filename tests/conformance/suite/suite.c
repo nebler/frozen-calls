@@ -415,6 +415,45 @@ static void saved_at_every_question(void) {
     NEED(r == WALL_DONE && value(c) == asked(40));
     wall_drop(&c);
 }
+static void *break_the_machine(void *later) { // on Linux, behind both walls: the process that runs the guest is killed from outside
+    char f[64], l[256] = "";
+    if (later) usleep(30000);
+    snprintf(f, 64, "/proc/self/task/%d/children", getpid());
+    FILE *o = fopen(f, "r");
+    if (o) (void)!fgets(l, sizeof l, o), fclose(o);
+    if (atoi(l) > 0) kill(atoi(l), SIGKILL);
+    return 0;
+}
+static void the_wall_itself_fails(void) { // that is not the call's fault: nobody hears of a trap, and what was put aside goes on elsewhere
+#ifdef __APPLE__
+    printf("     not tested here: this machine cannot be broken from outside\n");
+#else
+    for (int computing = 0; computing < 2; computing++) {
+        struct wall_call *c = 0, *other = 0;
+        size_t n, m;
+        NEED(start(&c, G_ASK, 3, 0) == WALL_ASKS);
+        u q = value(c), cpu = wall_cpu(c);
+        uint8_t *b = saved(c, 6, &n);
+        if (computing) {
+            pthread_t t;
+            NEED(!pthread_create(&t, 0, break_the_machine, w));
+            enum wall_result r = start(&other, G_LOOP, 0, 0);
+            pthread_join(t, 0);
+            NEED(r == WALL_HOST_ERROR && !other);
+        } else
+            break_the_machine(0);
+        NEED(answer(&c, q + 7, 0) == WALL_HOST_ERROR);
+        NEED(start(&other, G_ECHO, 0, 0) == WALL_HOST_ERROR && !other);
+        uint8_t *d = saved(c, 6, &m);
+        NEED(value(c) == q && wall_cpu(c) == cpu && m == n && !memcmp(b, d, n)); // unchanged
+        reopen((struct wall_limits){1000000000, 0});
+        go_on(&c, 3);
+        NEED(!wall_import(w, b, n, &c, 0));
+        go_on(&c, 3);
+        free(b), free(d);
+    }
+#endif
+}
 static void damaged_rows_refused(void) {
     struct wall_call *c = 0, *x = 0;
     size_t n;
@@ -496,7 +535,7 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
     C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(stops_while_it_starts_again), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
-    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(damaged_rows_refused)};
+    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused)};
 enum { N = sizeof all / sizeof *all };
 static int one(const char *name) {
     void (*f)(void) = unknown;

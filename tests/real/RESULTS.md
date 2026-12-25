@@ -40,6 +40,17 @@ The takeover times, the engine's refusal of an old owner, and what an old owner 
 - A confirmed save after the job does not prove that the engine has the alarm. One stranded call had its save confirmed 14 ms before the kill.
 - What to do about it: [lab/wake-up.md](../../lab/wake-up.md), "The gap that is left".
 
+**The server that leaves in order (`team/runner-2` 00af4c1) against the one in `main`** (three runs each, calls stranded):
+
+| | `main` | 00af4c1 |
+|---|---|---|
+| `leave` | 5, 3 and 2 of 40 | 0, 0 and 0 of 40; the server ends after 0.8 to 1.2 s |
+| `leave-ships`, `leave-whole`, `leave-killed`, `leave-hung` | 0 of 40 each time | 0 of 40 each time |
+| `alarm-lost`, `alarm-lost-first` | 8 of 8 each time | 8 of 8 each time |
+| `alarm-slept` | 0 of 8 each time | **8 of 8 each time**: it removes the job when the actor falls asleep |
+
+Three ways to close that gap were built and run; two of them do: [lab/wake-up.md](../../lab/wake-up.md).
+
 **Stopped again just after the second server wrote `woke`** (`second-stop1` to `3` killed, `second-pause` paused): the calls go on in the next life without a visit.
 
 **A server whose clock is wrong** (`clock-*`; only the server and Rivet's library in it see the wrong time, the engine does not):
@@ -52,7 +63,7 @@ The takeover times, the engine's refusal of an old owner, and what an old owner 
 | 40 s ahead, the job left behind | back after 43.8 s: the alarm carries the server's time and fires on the engine's |
 | 40 s behind, the job left behind | a wait of 30 s took 19.9 s; back after 15.9 s. No storm of messages: 30 to 60 bytes in 4 s |
 
-**A server can learn the engine's time, but not through the C header.** The engine sends its time in milliseconds with every ping, every 3.0 s here, and it was right to about 1 ms (`engine-time`, read off the wire). Rivet's library only echoes it. Without a change to the library there is the `date:` header of `/health`, in whole seconds.
+**A server can learn the engine's time, but not through the C header.** The engine sends its time in milliseconds with every ping, every 3.0 s here, and it was right to about 1 ms (`engine-time`, read off the wire). Rivet's library only echoes it. Without a change to the library there is the `date:` header of `/health`, in whole seconds. `lab/patches/rivet-engine-time.patch` adds `rk_registry_engine_time`: the time in the last ping and its age by a clock that nobody sets. Ran, `told-time*`: with the server's own clock right, 60 s ahead and 60 s behind, 49 readings were 0.3 to 2.5 ms behind the engine's time, up to one ping old.
 
 **Five calls that ended twice in an earlier run were a mistake of the lab.** It created its journal table and the trigger on it at the same time, Rivet carried out the trigger first, and it failed; the row of the ended call was then not deleted, and the next life ended it again. All of them had that failed statement; none of 301 calls without it ended twice. Corrected. Since then a second end cannot hide: rule L5 in `lab/judge.py` compares the ends that the servers saw confirmed, and it notices a planted one.
 

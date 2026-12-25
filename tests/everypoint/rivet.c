@@ -154,7 +154,8 @@ static rk_op_result out;
 static long pad;
 // What the actor's own code sends, as opposed to the server's own statements.
 static int of_actor(struct op *o) {
-    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") && !strstr(o->sql, "CREATE TABLE");
+    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") && !strstr(o->sql, "CREATE TABLE") &&
+           !strstr(o->sql, " _life") && !strstr(o->sql, " _calls");
 }
 static int execute(struct op *o) {
     memset(&res, 0, sizeof res);

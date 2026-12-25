@@ -26,14 +26,65 @@ After the paused server went on, it committed nothing more.
 
 These tables are of the server before format 4. The history of each run was judged by `history/check.py`; only A5 was broken. These are few runs on busy machines: they show that it works and how long it roughly takes, not how often it fails. The engine gives up on a server after 7 s here, 40 s by default. Two controls were red (A1), as they must be: a server that ignores the saved calls, and one with another build of the program, which refused them by name.
 
-The driver counts any error as "the caller does not know". So it does not judge that a paused server tells its callers "failed" while the call ends well on the other server; that is a known fault of today's server.
+In those runs the test asked the actors something after every stop, which wakes them. The driver of today asks nothing until every call has ended.
+
+**Rehearsals of today's driver, both servers on one Linux machine** (one to six runs per scenario and direction): nothing lost, repeated or stranded, and nobody visited. Actors were back after 13 to 21 s when the engine gives up a silent server after 7 s, and after 58 to 64 s with Rivet's default of 40 s; after a pause 27 to 35 s and 60 to 66 s. The planted server that says "failed" about calls that go on was red (A5).
+
+The server of row format 4 exited at once when it was told to leave, so its actors come back only after the engine has given it up: 12 to 19 s, or 46 to 61 s with the default. With the default, calls that arrive in that time can get `guard.request_timeout` after 45 s without ever reaching a server. With a patch that let it stay until its actors were gone, half of the actors were back within 6.4 s, and the server finished most waiting calls itself.
 
 ## Running it
-1. `tools/pool/engine.sh FOLDER` runs Rivet's engine 3.1.4 on port 7640 (its program, data and log stay in the folder).
-2. `python3 tools/pool/pool.py` on the same machine. It waits for two machines, as long as it takes.
-3. On each machine `IMAGE=FOLDER/waiter.elf tools/pool/machine.sh NAME`. The image is the same file on both. On a machine that is not the engine's, put `VIA=ssh-name` before it: the script then keeps a tunnel to that machine open. It can be started at any time and left running; it waits for the driver, and after a test for the next one.
+On the machine with the engine, one command that can be left waiting:
 
-`pool.py` starts, stops and pauses the servers of both machines through `agent.py`, which runs only this one program. The scenarios (`calm`, `wait`, `commit`, `there-and-back`, `pause`, `alone`) are described at the top of `pool.py`; each runs in both directions. The histories stay in `build/pool/`.
+    tools/pool/two.sh FOLDER 20
+
+On the other machine, at any time, also left running:
+
+    VIA=ssh-name IMAGE=waiter.elf tools/pool/machine.sh NAME
+
+`two.sh` waits for the other machine before it starts anything. Then it runs 20 rounds with an engine that gives up a silent server after 7 s, and 20 with Rivet's default of 40 s. A round is every scenario in both directions, all at the same time. A round in which a machine went away does not count, is repeated, and is reported. Every history stays in `FOLDER`, one line per run is in `results.jsonl`, and a table comes at the end. `LOCAL=1` is a rehearsal with both servers on one machine. Both machines need the same `waiter.elf`; the driver refuses two different ones.
+
+The scenarios are described at the top of `pool.py`, which starts, stops and pauses the servers of both machines through `agent.py`. `agent.py` runs only this one program. `with-engine.sh` runs any command beside an engine and agents, and `engine.sh` the engine alone (port 7640; its program, data and log stay in its folder).
+
+A run passes when `history/check.py` finds no broken rule, no saved call is left, no call was *stranded* (ended only after somebody asked the actor something), and no caller heard "nothing was written" about a call that was.
+
+**Servers that come and go:** `load.py` keeps a steady load on one pool of up to four servers on one machine for ten minutes, takes servers away at random and lets new ones join. It prints how many calls finished, were made twice or were lost, and how long they were held up.
+
+    tools/pool/with-engine.sh FOLDER 7 linux python3 tools/pool/load.py -o FOLDER/load
+
+**Ten minutes of that, once with each server, before row format 5** (Linux, process wall, engine 3.1.4 giving up a silent server after 7 s, 40 actors, 2 calls a second, up to four servers; 10 servers killed, 5 told to leave, 15 joined):
+
+| | That server | With that patch |
+|---|---|---|
+| Accepted calls that finished | 1200 of 1200 | 1199 of 1199 |
+| Accepted and lost, or a saved step made twice | 0 | 0 |
+| Never accepted, the caller does not know | 0 | 1 |
+| Went on on another server | 32 | 20 |
+| The caller got the answer | 1168 (97.3 %) | 1179 (98.3 %) |
+| More than 1 s late | 14 % | 10 % |
+| Late by: 90 % / 99 % / longest | 5.6 / 14.0 / 18.6 s | 1.1 / 12.5 / 17.8 s |
+
+One run each on a busy machine: it shows that nothing was lost here, not how often something is. The share of late calls depends on how often servers go. A control of 60 s with a server that ignores the saved calls lost 7 of 118 accepted calls and was red.
+
+**Patches,** each built into a copy (`RIVET=... JOURNAL=1 OUT=build/bin/NAME tools/server/build.sh PATCH`, then `SERVER=build/bin/NAME`): `faults/` holds servers with a planted fault, which must be found. The patch for leaving is gone: since row format 5 the server leaves in order by itself.
+
+**Row format 5, without numbers** (`team/runner-2` at 00af4c1, both servers on Linux ARM64, `--deadline 7`): `pool.py -n 3` 42 of 42 runs passed, nothing lost or stranded. `load.py`, 600 s, 10 servers killed, 5 told to leave, 15 joined: 1,200 of 1,200 accepted calls finished, none lost or repeated; 17 of them continued on another server. 17 callers got no answer: without numbers they ask only once. In `leave` a server now lets waits of up to 6 s end (`FROZEN_FINISH_MS`), so only 12 of 132 calls had to be handed on. With `FROZEN_FINISH_MS=500` and `-n 5 leave`: 10 of 10 runs passed (and the calm run of each direction), 40 calls handed on, four in each run: the long waits. The short tours all ended on the server that was leaving.
+
+**Calls with numbers:** `--numbers` for `pool.py` and `load.py`, with a server that has `calls/` in `runner/server.files`. The callers use `calls/client.mjs` (`caller.mjs`, needs Node): without an answer they ask again with the same number; every second one stops after 8 s and then only fetches the answer. `outcomes.py` kills a server while three calls wait, one of which will succeed, one fail and one crash, and checks what the callers hear then and later, also for a wrong use of numbers. Its control is a client that takes an error for an outcome (`faults/client-errors-are-outcomes.sed`, given as `CLIENT`).
+
+Ran with the server of `t3/durable-call-idempotency` at 734b2de (row format 5) and an earlier caller of this test in place of `client.mjs`, both servers on Linux ARM64, `--deadline 7`:
+
+| Command | Result |
+|---|---|
+| `pool.py --numbers -n 3` | 42 of 42 runs passed; nothing lost, repeated or stranded; every caller got its answer |
+| `pool.py --numbers -n 8 leave commit paused-commit` | 50 of 50 runs passed (with the calm run of each direction) |
+| `load.py --numbers`, 600 s, 10 servers killed, 5 told to leave, 15 joined | 1,200 of 1,200 calls accepted, finished and answered; none lost or repeated; 24 callers asked more than once |
+| `pool.py --numbers commit wait` with `faults/accept-again.patch` | red, as it must be: `wait` breaks A2 and A4 in both directions |
+
+**Open:** in earlier runs, with an older journal, two server processes went silent for good with open calls (two in about 48 runs). It has not come back in the runs above, and the cause is not known.
+
+An error of the table reaches a caller over HTTP with its group and code, but without its message and the metadata `frozen_call`. So `client.mjs` asks for every outcome as a value. **Open:** an input of more than 65,472 bytes is refused by Rivet's library (`message.incoming_too_long`) before the table sees it; nothing runs, but the client asks again until its time is up.
+
+**Clean-up:** the scripts stop only processes they started, by number, and delete only temporary folders they made themselves (`mktemp -d`).
 
 ## Rivet's library on Linux for ARM64
 `setup.sh` is for a Mac. On Linux the library was built from the same commit with `patches/rivet-kit.patch`, in the source folder, with Rust 1.99.0:
@@ -52,14 +103,16 @@ What is not quite the format's meaning, because today's server does not have it:
 |---|---|
 | `accepted` | The first commit of the call. A call lost before that was never accepted |
 | the outcome in `ended` and `final.json` | Computed from the tables, as the program computes its answer. So a caller's answer is checked against the data, and "the kept outcome" (part of A2) is not checked |
-| `call` | The number is part of the text the caller sends. Callers ask once; asking twice would be two calls |
+| `call` | Without `--numbers`: the number is part of the text the caller sends. Callers ask once; asking twice would be two calls |
 | build | Bytes 40 to 47 of the saved call, in the order they are stored |
+| `emptied` | Rivet has ended the actor on this server and every commit of it is answered |
+| `heard` with a `fault` | The error the caller got, if it says how the call ended. Errors that say "not known" are `gave_up` |
 | `replied` with `refused` | The server's `wall.not_saved`: it promises that nothing was written. `pool.py` checks that promise. `wall.unknown` is no outcome and has no line |
 | the time of a commit whose server was stopped before it heard of it | Known to the millisecond only; its end is taken |
 
 A5 (no answer before the end is committed) was broken by the server before format 4 and is judged like every other rule now.
 
-A caller of a stopped server gets no answer. In every scenario but `alone` the test asks the actors something after a stop. In `alone` nobody does, and the server's own repeating job wakes them.
+**Two clocks.** Rules A15 to A17 compare times of two machines. The driver measures how far each machine's clock is ahead (the quickest of the last 30 answers) and sets the times to its own. What stays unknown counts in favour of the server, so an early start elsewhere is only seen when it is earlier than that.
 
 ## Tests without an engine
-`python3 tools/pool/test.py` runs the server with the journal against the stand-in of `tests/everypoint` (build it with `JOURNAL=1 OUT=build/bin/journal-sim tools/server/build.sh`, and `journal-early` the same way with `tools/pool/faults/answer-early.patch`). It kills the server after each commit, lets another go on, collects and judges. 33 stories pass, so do nine in which the storage reports a failure and a tenth where the call is refused, and ten planted faults are each found by their rule. A11 is only tested with shifted times. Not covered there: what callers hear, a paused server, and everything Rivet does.
+`python3 tools/pool/test.py` runs the server with the journal against the stand-in of `tests/everypoint` (build it with `JOURNAL=1 OUT=build/bin/journal-sim tools/server/build.sh`, and `journal-early` the same way with `tools/pool/faults/answer-early.patch`). It kills the server after each commit, lets another go on, collects and judges. 33 stories pass, so do nine in which the storage reports a failure and a tenth where the call is refused, and 14 planted faults are each found by their rule, four of them in made-up lines about a server that is told to leave. A11 is only tested with shifted times. Not covered there: what callers hear, a paused server, and everything Rivet does.

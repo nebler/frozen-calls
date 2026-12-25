@@ -1,0 +1,349 @@
+diff --git a/engine/sdks/rust/envoy-client/src/actor.rs b/engine/sdks/rust/envoy-client/src/actor.rs
+index 4a3ef1a..7b50333 100644
+--- a/engine/sdks/rust/envoy-client/src/actor.rs
++++ b/engine/sdks/rust/envoy-client/src/actor.rs
+@@ -96,6 +96,10 @@ pub enum ToActor {
+ 	},
+ 	/// A schedule pass with more than one due action is still running.
+ 	AlarmProgress,
++	/// Answered once the engine acknowledged every event this actor sent before.
++	WaitForEventsAcked {
++		response_tx: oneshot::Sender<()>,
++	},
+ 	ReqStart {
+ 		message_id: protocol::MessageId,
+ 		req: protocol::ToEnvoyRequestStart,
+@@ -526,6 +530,18 @@ async fn actor_inner(
+ 							protocol::Event::EventActorAckAlarm(protocol::EventActorAckAlarm { through_ts }),
+ 						);
+ 					}
++					ToActor::WaitForEventsAcked { response_tx } => {
++						// Behind this actor's own events in the envoy's queue, so they are all pending there.
++						let _ = crate::envoy::send_to_envoy_tx(
++							&ctx.shared,
++							crate::envoy::ToEnvoyMessage::ActorEventsAckWaiter {
++								actor_id: ctx.actor_id.clone(),
++								generation: ctx.generation,
++								before_index: ctx.event_index,
++								response_tx,
++							},
++						);
++					}
+ 					ToActor::AlarmProgress => {
+ 						send_event(&mut ctx, protocol::Event::EventActorAlarmProgress);
+ 					}
+diff --git a/engine/sdks/rust/envoy-client/src/envoy.rs b/engine/sdks/rust/envoy-client/src/envoy.rs
+index 5fec8fb..d428680 100644
+--- a/engine/sdks/rust/envoy-client/src/envoy.rs
++++ b/engine/sdks/rust/envoy-client/src/envoy.rs
+@@ -132,6 +132,8 @@ impl ActorEntry {
+ pub struct PendingActorEvents {
+ 	pub events: Vec<protocol::EventWrapper>,
+ 	pub retired_at: Option<crate::time::Instant>,
++	/// Answered once every event with a smaller index is acknowledged.
++	pub ack_waiters: Vec<(i64, oneshot::Sender<()>)>,
+ }
+ 
+ pub enum BufferedActorMessage {
+@@ -322,6 +324,18 @@ pub enum ToEnvoyMessage {
+ 		response_tx: oneshot::Sender<Option<ActorInfo>>,
+ 	},
+ 	WaitForEventsAcked(oneshot::Sender<()>),
++	/// Takes the same way through the actor's task as `SetAlarm`, so it cannot overtake one.
++	WaitForActorEventsAcked {
++		actor_id: String,
++		generation: Option<u32>,
++		response_tx: oneshot::Sender<()>,
++	},
++	ActorEventsAckWaiter {
++		actor_id: String,
++		generation: u32,
++		before_index: i64,
++		response_tx: oneshot::Sender<()>,
++	},
+ 	MarkStopping(oneshot::Sender<bool>),
+ 	/// **When**
+ 	///
+@@ -869,6 +883,18 @@ async fn envoy_loop(
+ 							ctx.pending_events_ack_waiters.push(response_tx);
+ 						}
+ 					}
++					ToEnvoyMessage::WaitForActorEventsAcked { actor_id, generation, response_tx } => {
++						// Without the actor the sender is dropped, which tells the caller.
++						if let Some(entry) = ctx.get_actor(&actor_id, generation) {
++							let _ = entry.handle.send(ToActor::WaitForEventsAcked { response_tx });
++						}
++					}
++					ToEnvoyMessage::ActorEventsAckWaiter { actor_id, generation, before_index, response_tx } => {
++						match ctx.pending_events.get_mut(&(actor_id, generation)) {
++							Some(pending) => pending.wait_for_ack(before_index, response_tx),
++							None => { let _ = response_tx.send(()); }
++						}
++					}
+ 					ToEnvoyMessage::MarkStopping(response_tx) => {
+ 						let sent = !ws_send(&ctx.shared, protocol::ToRivet::ToRivetStopping).await;
+ 						let _ = response_tx.send(sent);
+diff --git a/engine/sdks/rust/envoy-client/src/events.rs b/engine/sdks/rust/envoy-client/src/events.rs
+index 0a5091d..ca50821 100644
+--- a/engine/sdks/rust/envoy-client/src/events.rs
++++ b/engine/sdks/rust/envoy-client/src/events.rs
+@@ -8,6 +8,30 @@ use crate::stringify::stringify_event_wrapper;
+ pub(crate) const TERMINAL_EVENT_RETENTION: std::time::Duration =
+ 	std::time::Duration::from_secs(60 * 60);
+ 
++impl crate::envoy::PendingActorEvents {
++	pub(crate) fn wait_for_ack(&mut self, before_index: i64, tx: tokio::sync::oneshot::Sender<()>) {
++		self.ack_waiters.push((before_index, tx));
++		self.answer_ack_waiters();
++	}
++
++	/// Drops the events up to `index`, which the engine has stored, and answers who waited for them.
++	pub(crate) fn acknowledged(&mut self, index: i64) {
++		self.events.retain(|event| event.checkpoint.index > index);
++		self.answer_ack_waiters();
++	}
++
++	fn answer_ack_waiters(&mut self) {
++		let oldest = self.events.iter().map(|event| event.checkpoint.index).min().unwrap_or(i64::MAX);
++		for (before_index, tx) in std::mem::take(&mut self.ack_waiters) {
++			if oldest >= before_index {
++				let _ = tx.send(());
++			} else {
++				self.ack_waiters.push((before_index, tx));
++			}
++		}
++	}
++}
++
+ pub async fn handle_send_events(ctx: &mut EnvoyContext, events: Vec<protocol::EventWrapper>) {
+ 	tracing::info!(event_count = events.len(), "sending events");
+ 	for event in &events {
+@@ -56,9 +80,7 @@ pub fn handle_ack_events(ctx: &mut EnvoyContext, ack: protocol::ToEnvoyAckEvents
+ 	for checkpoint in &ack.last_event_checkpoints {
+ 		let key = (checkpoint.actor_id.to_string(), checkpoint.generation);
+ 		if let Some(pending) = ctx.pending_events.get_mut(&key) {
+-			pending
+-				.events
+-				.retain(|event| event.checkpoint.index > checkpoint.index);
++			pending.acknowledged(checkpoint.index);
+ 			if pending.events.is_empty() {
+ 				ctx.pending_events.remove(&key);
+ 				ctx.deadlines
+@@ -146,3 +168,55 @@ pub async fn resend_unacknowledged_events(ctx: &mut EnvoyContext) {
+ 
+ 	ws_send(&ctx.shared, protocol::ToRivet::ToRivetEvents(events)).await;
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::envoy::PendingActorEvents;
++	use tokio::sync::oneshot::{self, error::TryRecvError};
++
++	fn alarm(index: i64) -> protocol::EventWrapper {
++		protocol::EventWrapper {
++			checkpoint: protocol::ActorCheckpoint {
++				actor_id: "actor".to_owned().into(),
++				generation: 1,
++				index,
++			},
++			inner: protocol::Event::EventActorSetAlarm(protocol::EventActorSetAlarm {
++				alarm_ts: Some(1),
++			}),
++		}
++	}
++
++	#[test]
++	fn a_wait_ends_with_the_ack_of_the_last_event_before_it() {
++		let mut pending = PendingActorEvents::default();
++		pending.events = vec![alarm(4), alarm(5), alarm(6)];
++		let (tx, mut before_six) = oneshot::channel();
++		pending.wait_for_ack(6, tx);
++		let (tx, mut before_seven) = oneshot::channel();
++		pending.wait_for_ack(7, tx);
++
++		pending.acknowledged(4);
++		assert_eq!(before_six.try_recv(), Err(TryRecvError::Empty));
++		pending.acknowledged(5);
++		assert_eq!(before_six.try_recv(), Ok(()));
++		assert_eq!(before_seven.try_recv(), Err(TryRecvError::Empty));
++		pending.acknowledged(6);
++		assert_eq!(before_seven.try_recv(), Ok(()));
++	}
++
++	#[test]
++	fn a_wait_with_nothing_open_ends_at_once_and_a_lost_one_says_so() {
++		let mut pending = PendingActorEvents::default();
++		let (tx, mut nothing_open) = oneshot::channel();
++		pending.wait_for_ack(3, tx);
++		assert_eq!(nothing_open.try_recv(), Ok(()));
++
++		pending.events = vec![alarm(3)];
++		let (tx, mut lost) = oneshot::channel();
++		pending.wait_for_ack(4, tx);
++		drop(pending);
++		assert_eq!(lost.try_recv(), Err(TryRecvError::Closed));
++	}
++}
+diff --git a/engine/sdks/rust/envoy-client/src/handle.rs b/engine/sdks/rust/envoy-client/src/handle.rs
+index 469d8a4..a89278f 100644
+--- a/engine/sdks/rust/envoy-client/src/handle.rs
++++ b/engine/sdks/rust/envoy-client/src/handle.rs
+@@ -336,6 +336,25 @@ impl EnvoyHandle {
+ 		rx.await.is_ok()
+ 	}
+ 
++	/// Waits until the engine has stored every event this actor queued before the call, such as
++	/// an alarm. Other actors' events do not hold it up. False when the generation ended first.
++	pub async fn wait_for_actor_events_acked(
++		&self,
++		actor_id: String,
++		generation: Option<u32>,
++	) -> bool {
++		let (response_tx, rx) = oneshot::channel();
++		crate::envoy::send_to_envoy_tx(
++			&self.shared,
++			ToEnvoyMessage::WaitForActorEventsAcked {
++				actor_id,
++				generation,
++				response_tx,
++			},
++		)
++		.is_ok() && rx.await.is_ok()
++	}
++
+ 	/// Resolve with the active actor count once it differs from `last`, or `None` once the
+ 	/// envoy has stopped.
+ 	pub async fn wait_active_actor_count_change(&self, last: Option<usize>) -> Option<usize> {
+diff --git a/rivetkit-blood/rivet/native/rivetkit.h b/rivetkit-blood/rivet/native/rivetkit.h
+index 523a730..9baed9a 100644
+--- a/rivetkit-blood/rivet/native/rivetkit.h
++++ b/rivetkit-blood/rivet/native/rivetkit.h
+@@ -1041,6 +1041,17 @@ enum rk_status rk_schedule_list(struct rk_runtime *runtime,
+                                 uint64_t user_data,
+                                 struct rk_error **out_error);
+ 
++// Completes with `RK_OP_UNIT` once the engine has stored every alarm that this
++// actor set before the call, by a schedule, a cron job or directly. From then
++// on the engine starts the actor at that time even if this process is gone;
++// the completion of `rk_cron_every` does not mean that. Only this actor counts:
++// other actors do not hold it up. Fails when the actor ends first. Do not wait
++// for it before answering the actor's start: the alarm is sent after that.
++enum rk_status rk_actor_ctx_wait_alarm_stored(struct rk_runtime *runtime,
++                                              uint64_t ctx,
++                                              uint64_t user_data,
++                                              struct rk_error **out_error);
++
+ // Creates or replaces a cron job; `timezone` defaults to UTC and
+ // `max_history` to core's default when their flags are false. Completes
+ // with `RK_OP_UNIT`.
+diff --git a/rivetkit-go/internal/ffi/include/rivetkit.h b/rivetkit-go/internal/ffi/include/rivetkit.h
+index 523a730..9baed9a 100644
+--- a/rivetkit-go/internal/ffi/include/rivetkit.h
++++ b/rivetkit-go/internal/ffi/include/rivetkit.h
+@@ -1041,6 +1041,17 @@ enum rk_status rk_schedule_list(struct rk_runtime *runtime,
+                                 uint64_t user_data,
+                                 struct rk_error **out_error);
+ 
++// Completes with `RK_OP_UNIT` once the engine has stored every alarm that this
++// actor set before the call, by a schedule, a cron job or directly. From then
++// on the engine starts the actor at that time even if this process is gone;
++// the completion of `rk_cron_every` does not mean that. Only this actor counts:
++// other actors do not hold it up. Fails when the actor ends first. Do not wait
++// for it before answering the actor's start: the alarm is sent after that.
++enum rk_status rk_actor_ctx_wait_alarm_stored(struct rk_runtime *runtime,
++                                              uint64_t ctx,
++                                              uint64_t user_data,
++                                              struct rk_error **out_error);
++
+ // Creates or replaces a cron job; `timezone` defaults to UTC and
+ // `max_history` to core's default when their flags are false. Completes
+ // with `RK_OP_UNIT`.
+diff --git a/rivetkit-rust/packages/rivetkit-core/src/actor/schedule.rs b/rivetkit-rust/packages/rivetkit-core/src/actor/schedule.rs
+index 46faa76..a2cee83 100644
+--- a/rivetkit-rust/packages/rivetkit-core/src/actor/schedule.rs
++++ b/rivetkit-rust/packages/rivetkit-core/src/actor/schedule.rs
+@@ -1142,6 +1142,27 @@ impl ActorContext {
+ 		}
+ 	}
+ 
++	/// Waits until the engine has stored every alarm that this actor set before the call. From
++	/// then on the engine starts the actor at that time even if this process is gone. Changing a
++	/// schedule only queues the alarm. Must not be awaited inside the actor's start: the alarm is
++	/// sent when the start has returned.
++	pub async fn wait_alarm_stored(&self) -> Result<()> {
++		let envoy_handle = self.0.schedule_envoy_handle.lock().clone().ok_or_else(|| {
++			crate::error::ActorRuntime::NotConfigured {
++				component: "schedule alarm handle".to_owned(),
++			}
++			.build()
++		})?;
++		let generation = *self.0.schedule_generation.lock();
++		anyhow::ensure!(
++			envoy_handle
++				.wait_for_actor_events_acked(self.actor_id().to_owned(), generation)
++				.await,
++			"the actor ended before the engine stored its alarm"
++		);
++		Ok(())
++	}
++
+ 	/// Drops the waiters of pushes made during a failed startup. Startup runs inside envoy's
+ 	/// actor-start callback, so their acknowledgements cannot arrive until that callback
+ 	/// returns, and waiting for them during failed-startup cleanup would never finish.
+diff --git a/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h b/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
+index 523a730..9baed9a 100644
+--- a/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
++++ b/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
+@@ -1041,6 +1041,17 @@ enum rk_status rk_schedule_list(struct rk_runtime *runtime,
+                                 uint64_t user_data,
+                                 struct rk_error **out_error);
+ 
++// Completes with `RK_OP_UNIT` once the engine has stored every alarm that this
++// actor set before the call, by a schedule, a cron job or directly. From then
++// on the engine starts the actor at that time even if this process is gone;
++// the completion of `rk_cron_every` does not mean that. Only this actor counts:
++// other actors do not hold it up. Fails when the actor ends first. Do not wait
++// for it before answering the actor's start: the alarm is sent after that.
++enum rk_status rk_actor_ctx_wait_alarm_stored(struct rk_runtime *runtime,
++                                              uint64_t ctx,
++                                              uint64_t user_data,
++                                              struct rk_error **out_error);
++
+ // Creates or replaces a cron job; `timezone` defaults to UTC and
+ // `max_history` to core's default when their flags are false. Completes
+ // with `RK_OP_UNIT`.
+diff --git a/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs b/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs
+index 501ae3c..1fbbd54 100644
+--- a/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs
++++ b/rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs
+@@ -227,6 +227,29 @@ pub unsafe extern "C" fn rk_schedule_list(
+ 	})
+ }
+ 
++/// Completes with `RK_OP_UNIT` once the engine has stored every alarm that this
++/// actor set before the call, by a schedule, a cron job or directly. From then
++/// on the engine starts the actor at that time even if this process is gone;
++/// the completion of `rk_cron_every` does not mean that. Only this actor counts:
++/// other actors do not hold it up. Fails when the actor ends first. Do not wait
++/// for it before answering the actor's start: the alarm is sent after that.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rk_actor_ctx_wait_alarm_stored(
++	runtime: *mut rk_runtime,
++	ctx: u64,
++	user_data: u64,
++	out_error: *mut *mut rk_error,
++) -> rk_status {
++	enter(runtime, out_error, |runtime| {
++		let (ctx, cq) = ctx_for(runtime, ctx)?;
++		submit(runtime, cq, user_data, async move {
++			ctx.wait_alarm_stored().await?;
++			Ok(OpResult::Unit)
++		});
++		Ok(())
++	})
++}
++
+ /// Creates or replaces a cron job; `timezone` defaults to UTC and
+ /// `max_history` to core's default when their flags are false. Completes
+ /// with `RK_OP_UNIT`.

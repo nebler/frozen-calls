@@ -1,0 +1,17 @@
+{
+ "what": "The watcher forgets an actor when it has sent the visit, not when the actor says that nothing is open.",
+ "breaks": "A1",
+ "scenario": "waking",
+ "edits": [
+  {
+   "file": "sim/watcher.py",
+   "old": [
+    "                self.out.append((\"visit\", actor, nr))"
+   ],
+   "new": [
+    "                self.out.append((\"visit\", actor, nr))",
+    "                del self.rows[actor]"
+   ]
+  }
+ ]
+}
