@@ -2,7 +2,7 @@
 """Calls that ask calls of other actors: the real server once for each actor, against the stand-in for Rivet. A letter that one server
 sends is carried to the next one byte by byte, and so is the reply.
 
-usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone]
+usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [off] [large] [deploys] [alone] [frames]
   stops     orders at one waiter by two actors under the same call number, two orders in a row, and a chain that comes back into the
             actor that waits. Each server of each story is stopped at every moment
   odd       a letter or its reply gets lost, or an error or half a reply comes back; the reply to a commit is lost at either side
@@ -18,6 +18,7 @@ usage: between.py [stops] [odd] [late] [deadline] [thanks] [forged] [secret] [of
             store. With `late` the next server does not find that image, and the one after it does
   alone     what one server has to do without being started again: send a lost request once more, send the next one, take up a call that asks when its image
             arrives, and let the actor sleep once the answer is there
+  frames    the asker is a call that a program split by hand: it waits as a frame. Needs probe.elf from tests/everypoint/build.sh
 The history of all actors together is judged by history/check.py. The stand-in itself breaks off when a request is sent before it is
 saved, when its body changes, and when thanks are said for a reply that is not saved.   JOBS=n (4), SHARD=i/n, SHOW=n"""
 import collections, hashlib, hmac, os, sqlite3, sys, tempfile, time
@@ -233,6 +234,39 @@ def m_deploys():
     return jobs, play, ["a call between actors", "calls of two builds in one story", "a call without its image"]
 
 
+def m_frames():
+    """The asker is the hand-split `asks` of tests/everypoint/guest.c: it waits for the other server as a frame of a few bytes."""
+    def begin(t, frames):
+        t.s["a1"].image, t.s["a1"].actor = run.GUEST, "probe"; t.more = dict(FROZEN_FRAMES=frames); t.first("a1", [Ask("n-a", "asks", "a")])
+    def end(t):
+        bad = t.judge(["A10"]); log = sorted(x for x, in t.q("a1", "SELECT what FROM log")); got = t.data()["w1"]; heard = t.s["a1"].heard()
+        if log != ["K0 0", "K2 12"]: bad.append(f"the asker wrote {log}")
+        if got != {"started": ["q"], "finished": ["q"], "steps": []}: bad.append(f"the waiter's data is wrong: {got}")
+        if not heard or any(l.get("fault") for l in heard): bad.append("the caller heard no answer, or a failure")
+        return bad
+    def saved(t):  # behind the request stands the place, here a row of runner/row.c. Its third byte is 1 in a frame
+        for p, in t.q("a1", "SELECT place FROM _calls WHERE state NOT IN (1, 2, 3) AND step > 0"):
+            if p[:4] == b"FRZN":
+                at = 8
+                for _ in range(2): at += 8 + int.from_bytes(p[at:at + 8], "little")
+                yield p[at:]
+    def undisturbed(t): begin(t, 1); t.play(); return end(t)
+    bad, _, t = town(undisturbed); jobs = [(r + 1, k, then) for then in (1, 0) for r, (_, n, _) in enumerate(t.runs) for k in range(1, n + 1)]
+    if bad: print(f"  undisturbed frames: {'; '.join(bad)[:600]}")
+    def play(t, r, k, then):
+        begin(t, 1); run_ = t.run; seen = []
+        def watched(name, *a, **env):
+            stopped = run_(name, *a, **env)
+            if name == "a1": seen.extend(saved(t))
+            if stopped: t.more["FROZEN_FRAMES"] = then
+            return stopped
+        t.run = watched; t.play((r, k)); bad = end(t)
+        if then and any(p[2] != 1 or len(p) > 400 for p in seen): bad.append("a call that asks is saved as memory")
+        if any(p[2] == 1 for p in seen): t.moments = set(t.moments) | {"a call asks as a frame"}
+        return bad
+    return jobs, play, ["a call between actors", "a reply that reached another life", "a call asks as a frame"]
+
+
 def m_alone():
     def play(t, how, at=0):
         if how == "second":  # the answer to the first request comes, and the call asks again at once
@@ -419,7 +453,7 @@ def m_large():
     return [(h,) for h in ("answer", "error", "refused")], play, []
 
 
-MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone)
+MODES = dict(stops=m_stops, odd=m_odd, late=m_late, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone, frames=m_frames)
 
 
 def main(name):
