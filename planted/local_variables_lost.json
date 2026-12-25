@@ -6,7 +6,7 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "digest(unpack(row[\"payload\"]) if row[\"payload\"] else digest(\"start\", call), "
+    "digest(unpack(row[\"payload\"], image) if row[\"payload\"] else digest(\"start\", call), "
    ],
    "new": [
     "digest(digest(\"start\", call), "

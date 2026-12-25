@@ -344,7 +344,51 @@ def damaged_without_damage(s, f, k):
     s[find(s, "conflict c1")]["fault"] = "damaged"
 
 
-MORE = [(damaged_for_another_input, []), (damaged_without_damage, ["A6", "A7"]), (deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
+def taken_over(s, f, k):
+    """Not a fault: build b2 takes c5 over while it waits, and b1 goes. The takeover is a step of the call, but none of its program."""
+    old, new = dict(life=2, build="b1"), dict(life=2, build="b2")
+    s += commit("s2", "accepted", "a", "c5", step=0, input_hash="i5", **old)
+    s += commit("s2", "waiting", "a", "c5", step=1, wall_ns=20 * S, due_ns=30 * S, **old)
+    s += commit("s2", "taken_over", "a", "c5", step=2, wall_ns=21 * S, n="take c5", **new)
+    s += [line("journal", "closed", "a", life=2, build="b1", n="close b1")]
+    s += commit("s2", "saved", "a", "c5", step=3, wall_ns=30 * S, value_hash="v52", n="save c5", **new)
+    s += commit("s2", "ended", "a", "c5", step=4, value_hash="r5", **new)
+    s += [line("driver", "sent", "a", "c5", attempt=1, input_hash="i5")]
+    f["builds"], f["takes"] = ["b1", "b2"], {"b2": ["b1"]}
+    calls(f, "a").append({"call": "c5", "build": "b2", "ended": True, "value_hash": "r5"})
+    data(f, "a").append({"call": "c5", "step": 3, "value_hash": "v52"})
+    k["calls"]["c5"] = {"steps": {"2": "v52"}, "outcome": ["r5", None]}
+
+
+def taken_undeclared(s, f, k):
+    taken_over(s, f, k)
+    f["takes"] = {}
+
+
+def taken_by_the_old_name(s, f, k):
+    """The new image goes on without a takeover commit."""
+    taken_over(s, f, k)
+    s[find(s, "J take c5")]["build"] = "b1"
+    f["takes"] = {"b1": ["b1"]}
+
+
+def taken_into_closed(s, f, k):
+    taken_over(s, f, k)
+    s.insert(find(s, "J take c5"), line("journal", "closed", "a", life=2, build="b2"))
+
+
+def taken_wait_cut_short(s, f, k):
+    taken_over(s, f, k)
+    s[find(s, "J save c5")]["wall_ns"] = 29 * S
+
+
+def taken_value_changed(s, f, k):
+    taken_over(s, f, k)
+    k["calls"]["c5"]["steps"]["2"] = "other"
+
+
+MORE = [(taken_over, []), (taken_undeclared, ["A12"]), (taken_by_the_old_name, ["A12"]), (taken_into_closed, ["A12"]), (taken_wait_cut_short, ["A11"]), (taken_value_changed, ["A4"]),
+        (damaged_for_another_input, []), (damaged_without_damage, ["A6", "A7"]), (deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
            "a stop during a call", "pause"]

@@ -1,0 +1,18 @@
+{
+ "what": "Whoever asks for a call whose image is not here hears a failure, although the call only waits.",
+ "breaks": "A7",
+ "scenario": "deploys",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            elif conn not in self.waiting.setdefault(call, []):"
+   ],
+   "new": [
+    "            elif not row[\"runnable\"]:",
+    "                self.out.append((\"reply\", conn, call, None, \"no image\"))",
+    "            elif conn not in self.waiting.setdefault(call, []):"
+   ]
+  }
+ ]
+}

@@ -27,6 +27,24 @@ def documented():
     return not wrong
 
 
+def stands_still():
+    """A call that asks another actor sends nothing while its image is missing, and its request once when the image comes, or a takeover."""
+    row = {"step": 3, "state": "asking", "input": "i", "parent": None, "of": ("n", "a"), "runnable": False, "due": 50, "child": {"call": "c.3", "to": "b", "input": "x"},
+           "reply": None, "value": None, "fault": None, "payload": "p"}
+    good = True
+    for way in ("image_back", "converted"):
+        a, sent = run.decisions.Actor(1, ("n", "a"), {"c": dict(row)}), []
+        sent.append(a.on("opened"))
+        if way == "image_back":
+            sent.append(a.on("image_back", call="c") + a.on("image_back", call="c"))
+        else:
+            ticket = a.on("converted", call="c", step=3, payload="q")[0][1]
+            sent.append(a.on("image_back", call="c") + a.on("committed", ticket=ticket))
+        good &= [sum(x[0] == "request" for x in out) for out in sent] == [0, 1] and any(x[0] == "wake_at" for x in sent[1])
+    print("a call without its image %s" % ("asks nobody, and asks once when it can go on" if good else "ASKS AT THE WRONG TIME"))
+    return good
+
+
 def main(seeds=2, command=None, without=()):
     reference = run.decisions if not command else types.SimpleNamespace(Actor=run.decisions.Actor)  # another program may not know how to sleep
     sleeps = not command
@@ -35,7 +53,7 @@ def main(seeds=2, command=None, without=()):
     scenarios = sorted(set(run.SCENARIOS) - set(without))
     for scenario in scenarios:
         for seed in range(1, seeds + 1):
-            far = remote.Remote(command, sleeps, sleeps)
+            far = remote.Remote(command, sleeps, sleeps, sleeps)
             a, b = run.SCENARIOS[scenario](seed, reference), run.SCENARIOS[scenario](seed, far)
             far.close()
             if a != b:
@@ -43,7 +61,7 @@ def main(seeds=2, command=None, without=()):
                 at = next((i for i, (x, y) in enumerate(zip(a[1], b[1])) if x != y), "the end")
                 print("%s, seed %d: the histories differ from line %s" % (scenario, seed, at))
     print("%d stories, called directly and over a pipe: %s" % (seeds * len(scenarios), "%d differ" % bad if bad else "all the same"))
-    return 1 if bad or not documented() else 0
+    return 1 if not all([not bad, stands_still(), documented()]) else 0
 
 
 if __name__ == "__main__":
