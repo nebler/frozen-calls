@@ -36,7 +36,7 @@ int main(void) {
             printf("%%llu\\n", (unsigned long long)plan_beat(&x));
         } else {
             struct next n = next_step(AT_EARLIEST, a == 0 ? EV_NO_ROW : a == 1 ? EV_DONE : EV_BROKEN, (int)b, (int)c);
-            puts(n.act == DO_KEEP ? "keep" : n.act != DO_SEND ? "something else" : n.place == AT_SLOWER ? "slow" : n.place == AT_NO_WAKE_UP ? "gone" : "something else");
+            puts(n.act == DO_FORGET ? "keep" : n.act != DO_SEND ? "something else" : n.place == AT_SLOWER ? "slow" : n.place == AT_NO_WAKE_UP ? "gone" : "something else");
         }
     }
 }
