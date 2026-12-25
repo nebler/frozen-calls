@@ -25,6 +25,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   large    inputs just below, at and above the most that fits, up to far more than Rivet lets through by itself: each gets a final answer
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
+  frames   calls that offer frames (docs/frames.md), stopped twice; the later servers want frames or not. Needs guest.elf, which
+           tests/everypoint/build.sh makes
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
@@ -38,7 +40,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.pat
 sys.path[:0] = [HERE, os.environ.get("CHECKER", ROOT + "/history")]
 import check, history
 
-SERVER = os.environ.get("SERVER", ROOT + "/build/bin/calls"); IMAGE = os.environ.get("IMAGE", ROOT + "/build/images/calls.elf")
+SERVER = os.environ.get("SERVER", ROOT + "/build/bin/calls"); IMAGE = os.environ.get("IMAGE", ROOT + "/build/images/calls.elf"); GUEST = ROOT + "/build/images/guest.elf"
 START = 1_800_000_000_000_000_000; DAY = 86_400_000_000_000; WAIT = 150_000_000
 STEP = int(os.environ.get("STEP", 9)); SHARD = [int(x) for x in os.environ.get("SHARD", "0/1").split("/")]
 
@@ -704,8 +706,30 @@ def m_deploys():
     ks = range(1, n + 1)
     return [(k, "there") for k in ks] + [(k, "late", j) for k in ks[::2] for j in (4, 40)] + [(k, "back", j) for k in ks[::4] for j in range(3, 60, 6)] + [(k, w) for k in ks[::3] for w in ("names mine", "names none")] + [(k, "late damage", j) for k in ks[::3] for j in (20, 30, 40)] + [(k, "reopened", (at, n)) for k in ks[::8] for at in (8, 14, 20, 30) for n in (3, 4, 5)], play, ["left " + w for w in ("there", "late", "back", "names mine", "names none", "late damage", "reopened")]
 
+def m_frames():
+    # `hand` of tests/everypoint/guest.c is split by hand: a write, a wrong statement, a wait and a write, each saved as a frame of a few
+    # bytes. Its total holds what each of them answered, so an answer that is lost or comes twice is seen.
+    asks = [Ask("n-a", "hand", "a"), Ask("n-b", "hand", "b")]
+    def begin(s): s.image, s.actor = GUEST, "probe"
+    with tempfile.TemporaryDirectory() as f:
+        s = Story(f); begin(s); s.run(again(s, asks), FROZEN_FRAMES=1); n = s.moments()
+    def play(s, k, k2, then):
+        begin(s); bad = []; s.run(again(s, asks), k, FROZEN_FRAMES=1)
+        saved = [bytes(r[3]) for r in rows(s) if r[1] == 0 and r[2] > 0]
+        if any(p[2] != 1 for p in saved): bad.append("a place that could be a frame is memory")
+        if any(len(p) > 400 for p in saved): bad.append("a frame is not small")
+        if k2: s.run([], k2, FROZEN_FRAMES=then)
+        s.run(again(s, asks), FROZEN_FRAMES=then); s.run(again(s, asks), SETTLE=1, FROZEN_FRAMES=then)
+        db = sqlite3.connect(s.f + "/db"); log = sorted(x for x, in db.execute("SELECT what FROM log")); db.close()
+        if log != ["H0 0"] * 2 + ["H3 173"] * 2: bad.append(f"the calls wrote {log}")
+        for a in asks:
+            if not s.heard(a.number) or any(l.get("fault") for l in s.heard(a.number)): bad.append("a call has no answer, or a failure")
+        s.moment_names = ["a call saved as a frame"] * bool(saved)
+        return sorted(set(bad + s.wrong + ["a saved call was refused: " + why for _, why in s.refused]))
+    return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys)
+
+MODES = dict(frames=m_frames, again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys)
 
 
 def main(name):
