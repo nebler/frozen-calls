@@ -246,7 +246,7 @@ Whoever started a server sees its process end and tells the engine, so that nobo
 |---|---|---|
 | A silent server is given up some time, also without a notice | `NoThreshold` | ran, `tests/real/RESULTS.md`, 3 |
 | Its alarm starts a lost actor without a visitor | `NoAlarm` | ran, the same, 1 |
-| The threshold also applies after a notice, because the engine looks only once at the alarm of a lost actor | `NoticeInsteadOfThreshold`: the server is killed, the alarm comes due, the notice arrives, and nobody asks. Nothing looks again | read in the engine's source, not run |
+| The threshold also applies after a notice, because the engine looks only once at the alarm of a lost actor | `NoticeInsteadOfThreshold`: the server is killed, the alarm comes due, the notice arrives, and nobody asks. Nothing looks again before the threshold | read in the engine's source; ran by the machines team: 6 of 6 such stops waited for the threshold ([sim/README.md](../sim/README.md)) |
 | Whoever connects again counts as alive | `GoneForGood`: every server was told gone, all are there, none gets anything | ran, `tools/keeper/` |
 | A server that lost an actor and still has it in memory can get it again, and begins from the row | `OldMemoryIsInTheWay`: the other server is killed, and only the old one is left | ran by the Real engine team: 13 of 13 began afresh from the database; a late commit of the old copy fails, because its database is closed |
 | An alarm message of the server that lost the actor changes nothing | `OldAlarmCounts`: its late "no alarm any more" takes away the alarm that the new server has set, then the new server is killed: stranded | ran by the Real engine team: the new owner's alarm survived 6 of 6 |

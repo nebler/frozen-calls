@@ -323,20 +323,38 @@ In the third row one call had still not ended more than an hour after the faults
 
 ## A notice that comes just after the beat
 
-`sim/told_gap.py`, a calculation and no story. It takes as given what was read in the source of engine 3.1.4 and not run: at an actor's alarm or at a request the engine looks at the actor's server once, and again only after the threshold and 5 s. A notice starts no look.
+`sim/told_gap.py`, a calculation and no story. The rule was read in the source of engine 3.1.4: at an actor's alarm or at a request the engine looks at the actor's server once, and again only after the threshold and 5 s. A notice starts no look. The machines team's stops on the engine support it (below).
 
-An actor that nobody asks for beats every P. The notice arrives d after the death. **In d of P kills the beat falls before the notice**, and the actor moves only after the threshold, 5 s and at most d. Otherwise it moves at its next beat, at most P after the death. The start of the actor comes on top.
+An actor that nobody asks for beats every P. The notice arrives d after the death. **In d of P kills the beat falls before the notice**, and the actor is back only after threshold + 5 s + at most d + the engine's restart. Otherwise it is back at its next beat, at most P after the death, + the restart.
 
-| told after (P = 5 s) | wait for the threshold | with 7 s | with 40 s |
+**The restart is measured, not read:** 1.1 to 2.7 s from the engine's decision to the actor's start elsewhere, in 11 stops on one shared Linux server with the short engine settings. It passes before the engine starts the actor there; the new server itself then needs 0.05 to 0.4 s to the first step, which is not in the table.
+
+| told after (P = 5 s) | wait for the threshold | back after, threshold 7 s | threshold 40 s (default), calculated |
 |---|---|---|---|
-| 100 ms | 2.0% | 12.0 to 12.1 s | 45.0 to 45.1 s |
-| 170 ms | 3.4% | 12.0 to 12.2 s | 45.0 to 45.2 s |
-| 429 ms | 8.6% | 12.0 to 12.4 s | 45.0 to 45.4 s |
-| 1170 ms: the keeper watches the name for 1 s | 23.4% | 12.0 to 13.2 s | 45.0 to 46.2 s |
+| 100 ms | 2.0% | 13.1 to 14.8 s | 46.1 to 47.8 s |
+| 170 ms | 3.4% | 13.1 to 14.9 s | 46.1 to 47.9 s |
+| 429 ms | 8.6% | 13.1 to 15.1 s | 46.1 to 48.1 s |
+| 1170 ms: the keeper watches the name for 1 s | 23.4% | 13.1 to 15.9 s | 46.1 to 48.9 s |
+
+The last column takes the same restart; no gap was run with the default threshold.
+
+**Ran by the machines team**, Linux, threshold 7 s, nobody asks, the beat placed on purpose. 11 of 26 stops so far; each call ended exactly once:
+
+| case | stops | actor back after the beat | of it the restart |
+|---|---|---|---|
+| beat between death and notice | 6 | 13.1 to 14.4 s | 1.1 to 2.4 s |
+| no notice | 2 | 14.5 and 14.7 s | 2.5 and 2.7 s |
+| notice before the beat | 3 | 1.7 to 2.6 s | 1.7 to 2.6 s |
+| one request right after the notice | not in yet | | |
+| one request before the notice | not in yet | | |
+| the caller repeats every 2 s | not in yet | | |
+
+The gap came every time, and the time counts from the beat, not from the death: with the beat 0.3, 1.5 and 3 s after the death the actor was back about 14.5, 15.8 and 16 to 17 s after it.
 
 - **This is per actor.** Of 100 actors on a server that is told gone after 100 ms, at least one waits in 87% of the kills, if their beats are independent.
-- **One request after the notice closes it.** One before the notice does not: it is a look like the beat's. So whoever asks has to ask again until an answer comes.
-- **Against runs on the engine in which nobody asked:** 2 of 20 kills waited (0.8 to 1.1 expected; two or more in 18 to 29% of such series), and 0 of 48 actors in one other kill (1.6 expected; none in 19%). Together 2 of 68, 2.4 to 2.7 expected. That fits and proves nothing: so few kills would also fit half or twice the share.
+- **By the rule, one request after the notice closes the gap** and one before it does not: that is a look like the beat's. So whoever asks has to ask again until an answer comes. The last three rows above will test this.
+- **How often, in runs where nobody asked and no beat was placed:** 2 of 20 kills waited (0.8 to 1.1 expected; two or more in 18 to 29% of such series), and 0 of 48 actors in one other kill (1.6 expected; none in 19%). Together 2 of 68, 2.4 to 2.7 expected. That fits, but so few kills would also fit half or twice the share.
+- **The two that waited** had their beat between death and notice (beat 0.1 s and notice 0.5 s after the death; 0.08 and 0.10 s, a margin of about 25 ms where beats vary by about 20). They took 14.8 and 15.5 s to the first saved step, which leaves 2.7 and 3.4 s for restart and first step. The second is more than the ranges above add up to (3.1 s): two machines, and not explained.
 
 ## What this does not show
 
