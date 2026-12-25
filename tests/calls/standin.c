@@ -157,21 +157,30 @@ static void sql_asked(sqlite3_context *c, int n, sqlite3_value **v) { // the has
     must(asked_read(&row, &x) && !request_read(x.request, &q), "a saved request that cannot be read");
     request_input(&q, h), sqlite3_result_text(c, h, 16, SQLITE_TRANSIENT);
 }
+static void sql_event(sqlite3_context *c, int n, sqlite3_value **v) { // of the event that a place holds: 1 its name, 0 the hash of the bytes that everybody hears
+    struct buf row = {(char *)sqlite3_value_blob(v[0]), sqlite3_value_bytes(v[0])};
+    struct event_ x;
+    must(event_read(&row, &x), "a saved event that cannot be read");
+    if (sqlite3_value_int64(v[1])) sqlite3_result_text(c, x.name.ptr, x.name.len, SQLITE_TRANSIENT);
+    else sqlite3_result_text(c, hash(x.args.ptr, x.args.len), -1, SQLITE_TRANSIENT);
+}
 static void sql_plays(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_result_int64(c, getenv("PLAN") != 0); } // the planning is played here, and not a step of its own
 static void sql_now(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_result_int64(c, sim_clock(0)); }
 // The journal is written by triggers, so inside the transaction of the commit it tells about, and the server knows nothing
 // of it. A write of the actor belongs to the call whose place is saved in the same transaction.
 static const char *journal =
-    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns, parent_call);"
+    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns, parent_call, effect, kind, dest);"
+    "CREATE TABLE IF NOT EXISTS _sim_plans (number, input_hash, due_ns);" // rows for later whose commit is not complete yet
     "CREATE TABLE IF NOT EXISTS _sim_sent (child TEXT PRIMARY KEY, args BLOB);"
     "CREATE TABLE IF NOT EXISTS _sim_events (n INTEGER PRIMARY KEY, number TEXT, name TEXT, args BLOB);"
     "CREATE TABLE IF NOT EXISTS _sim_data (n INTEGER PRIMARY KEY, call, step, value_hash);"
     "CREATE TABLE IF NOT EXISTS _sim_told (whom, nr);"
     "CREATE TABLE IF NOT EXISTS _sim_jobs (name TEXT PRIMARY KEY, action, every, next, known);";
-#define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE coalesce(parent_call, call) = NEW.number)"
+#define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE coalesce(parent_call, call) = NEW.number AND kind IS NULL)" // a request shares the step of the line behind it
 #define ASKS(row) "(" row ".state = 0 AND substr(" row ".place, 1, 8) = X'46525A4EE8030000')"
 #define CRIES(row) "(" row ".state = 0 AND substr(" row ".place, 1, 8) = X'46525A4EE9030000')" // it is about to send an event
 #define CHILD_OF(row) "CAST(substr(" row ".place, 17, 68) AS TEXT)"
+#define NEVER "(NEW.state = 2 AND NEW.fault_code = 'damaged')"
 #define ENDED "SELECT 'ended', NEW.number, " NEXT ", NEW.life, NEW.build, CASE NEW.state WHEN 1 THEN sim_hash(NEW.answer) END, " \
     "CASE NEW.state WHEN 2 THEN NEW.fault_group || '.' || NEW.fault_code || ': ' || NEW.fault_message END, sim_now(), NULL"
 static const char *triggers[] = {
@@ -181,7 +190,13 @@ static const char *triggers[] = {
     "_calls", "CREATE TEMP TRIGGER sim_accept AFTER INSERT ON _calls WHEN NEW.state = 0 BEGIN "
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns, elapsed_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now(), NULL); END",
     "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
-    "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) SELECT 'accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now() WHERE OLD.state = 4 AND NEW.state <> 3; " // a planned call counts from the moment it runs
+    "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) SELECT 'accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now() WHERE OLD.state = 4 AND NOT " NEVER "; " // a planned call counts from the moment it runs, or is cancelled. A damaged row never does
+    "INSERT INTO _sim_journal (event, call, step, life, build, fault, wall_ns) SELECT 'ended', NEW.number, 1, NEW.life, NEW.build, 'call.cancelled: ', sim_now() WHERE OLD.state = 4 AND NEW.state = 3; " // the row keeps only that the number is used up
+    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, 2, NEW.life, NEW.build, sim_now() WHERE OLD.state = 4 AND NEW.state = 3; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, effect, kind, wall_ns) SELECT 'effect_done', NEW.number, " NEXT ", NEW.life, NEW.build, " CHILD_OF("OLD") ", 'broadcast', sim_now() WHERE " CRIES("OLD") " AND NOT (NEW.state = 2 AND NEW.fault_code IN ('cancelled', 'damaged')); "
+    "INSERT INTO _sim_journal (event, call, step, life, build, effect, kind, dest, input_hash, wall_ns) SELECT 'effect', NEW.number, " NEXT ", NEW.life, NEW.build, " CHILD_OF("NEW") ", 'broadcast', sim_event(NEW.place, 1), sim_event(NEW.place, 0), sim_now() WHERE " CRIES("NEW") "; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, effect, kind, input_hash, wall_ns, due_ns) SELECT 'effect', NEW.number, " NEXT ", NEW.life, NEW.build, number, 'schedule', input_hash, sim_now(), due_ns FROM _sim_plans; "
+    "DELETE FROM _sim_plans; "
     "INSERT INTO _sim_data (value_hash) SELECT sim_hash('event ' || NEW.number || NEW.step) WHERE " CRIES("NEW") "; "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns, elapsed_ns, due_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now(), NULL, NEW.due "
     "WHERE NEW.state = 0 AND NOT " ASKS("NEW") " AND NOT " ASKS("OLD") " AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); "
@@ -189,9 +204,10 @@ static const char *triggers[] = {
     "INSERT INTO _sim_journal (event, call, parent_call, step, life, build, input_hash, wall_ns, due_ns) SELECT 'outgoing', " CHILD_OF("NEW") ", NEW.number, " NEXT ", NEW.life, NEW.build, sim_asked(NEW.place), sim_now(), CASE WHEN NEW.due > 0 THEN NEW.due END WHERE " ASKS("NEW") "; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns, elapsed_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now(), NULL FROM _sim_data WHERE call IS NULL; "
     "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
-    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state AND NOT (OLD.state = 4 AND " NEVER "); "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3 AND OLD.state <> 4; END",
     "_calls", "CREATE TEMP TRIGGER sim_plan AFTER INSERT ON _calls WHEN NEW.state = 4 AND NOT sim_plays() BEGIN INSERT INTO _sim_data (value_hash) SELECT sim_hash('planned ' || NEW.number); END",
+    "_calls", "CREATE TEMP TRIGGER sim_later AFTER INSERT ON _calls WHEN NEW.state = 4 BEGIN INSERT INTO _sim_plans VALUES (NEW.number, lower(substr(hex(NEW.input), 1, 16)), NEW.due); END",
     "_life", "CREATE TEMP TRIGGER sim_life AFTER INSERT ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "_life", "CREATE TEMP TRIGGER sim_life2 AFTER UPDATE ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "started", "CREATE TEMP TRIGGER sim_started AFTER INSERT ON started BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('started ' || NEW.name)); END",
@@ -225,11 +241,16 @@ static void watch(void) { // puts the triggers on every table that exists by now
 }
 static long long seen_to; // journal rows up to here were told to the server
 static void lines(const char *event) { // the server's lines for the commits it is about to make, or was just told about
-    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault, coalesce(due_ns, -1), coalesce(elapsed_ns, -1), parent_call FROM _sim_journal WHERE pos > ? ORDER BY pos");
+    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault, coalesce(due_ns, -1), coalesce(elapsed_ns, -1), parent_call, effect, kind FROM _sim_journal WHERE pos > ? ORDER BY pos");
     sqlite3_bind_int64(s, 1, seen_to);
     while (sqlite3_step(s) == SQLITE_ROW) {
         const char *e = (const char *)sqlite3_column_text(s, 0), *call = (const char *)sqlite3_column_text(s, 1), *build = (const char *)sqlite3_column_text(s, 4);
         char x[900];
+        if (sqlite3_column_type(s, 12) != 5) { // an outward request, which shares its commit with the next line
+            if (!event && strcmp((const char *)sqlite3_column_text(s, 12), "schedule"))
+                say("server", e, ",\"life\":%lld,\"call\":\"%s\",\"step\":%lld,\"effect\":\"%s\"", sqlite3_column_int64(s, 3), esc(call), sqlite3_column_int64(s, 2), esc((const char *)sqlite3_column_text(s, 11)));
+            continue;
+        }
         int n = 0;
         *x = 0;
         if (*call) n += snprintf(x + n, sizeof x - n, ",\"call\":\"%s\",\"step\":%lld,\"build\":\"%s\"", esc(call), sqlite3_column_int64(s, 2), esc(build));
@@ -539,6 +560,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     sqlite3_create_function(db, "sim_hash", 1, SQLITE_UTF8, 0, sql_hash, 0, 0);
     sqlite3_create_function(db, "sim_reply", 2, SQLITE_UTF8, 0, sql_reply, 0, 0), sqlite3_create_function(db, "sim_asked", 1, SQLITE_UTF8, 0, sql_asked, 0, 0);
     sqlite3_create_function(db, "sim_plays", 0, SQLITE_UTF8, 0, sql_plays, 0, 0);
+    sqlite3_create_function(db, "sim_event", 2, SQLITE_UTF8, 0, sql_event, 0, 0);
     sqlite3_create_function(db, "sim_now", 0, SQLITE_UTF8, 0, sql_now, 0, 0);
     must(!sqlite3_exec(db, journal, 0, 0, 0), "journal");
     watch(), told_all(), watch_open();
@@ -566,6 +588,11 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str name, rk_byte
         snprintf(number_, sizeof number_, "%.68s", at + 14);
         snprintf(q, sizeof q, "SELECT count(*) FROM _calls WHERE state = 0 AND substr(place, 1, 8) = X'46525A4EE9030000' AND CAST(substr(place, 17, 68) AS TEXT) = '%s'", number_);
         must(!open_tx && number(q) == 1, "an event that is sent before it is saved");
+        snprintf(q, sizeof q, "SELECT call FROM _sim_journal WHERE event = 'effect' AND effect = '%s'", number_);
+        sqlite3_stmt *c = ask(q);
+        say("server", "sending", ",\"call\":\"%s\",\"life\":%lld,\"effect\":\"%s\",\"to\":\"%.*s\",\"input_hash\":\"%s\"", sqlite3_step(c) == SQLITE_ROW ? esc((const char *)sqlite3_column_text(c, 0)) : "?", newest_life(), number_, (int)name.len, name.ptr, hash(b.ptr, b.len));
+        sqlite3_finalize(c);
+        if (!getenv("DENY")) say("receiver", "performed", ",\"receiver\":\"everybody\",\"effect\":\"%s\",\"input_hash\":\"%s\"", number_, hash(b.ptr, b.len));
     }
     sqlite3_stmt *s = ask("INSERT INTO _sim_events (number, name, args) VALUES (?, ?, ?)");
     sqlite3_bind_text(s, 1, number_, -1, SQLITE_TRANSIENT), sqlite3_bind_text(s, 2, name.ptr, name.len, SQLITE_TRANSIENT), sqlite3_bind_blob(s, 3, b.ptr, b.len, SQLITE_TRANSIENT);

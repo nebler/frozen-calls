@@ -14,11 +14,8 @@ u plan_period(u due, u now, u longest) {
     return ms > longest ? longest : ms < 5000 ? 5000 : ms; // 5 s is the least that Rivet takes
 }
 // Another period counts from the moment it is set. So the job may not simply get its usual one back: that would push it
-// past a call that is due sooner.
+// past a call that is due sooner. While one is due it is the shortest: setting that again does not move the next beat.
 u plan_beat(const struct actor *a) {
-    // One that is due and has not started always gets the shortest period. Every other period would count from now, and
-    // calls planned for later could push its beat back again and again. The same period once more leaves the next beat
-    // where it is.
     return a->earliest ? plan_period(a->earliest, wallclock(), set.wake_ms) : set.wake_ms;
 }
 static void number_of(struct call *k, u counter, char *out) {

@@ -1,0 +1,20 @@
+{
+ "what": "The row of a scheduled call is written by a transaction of its own, after the commit of the call that schedules it.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if c.get(\"later\"):",
+    "            self.schedule(name, life, c, server, wall)",
+    ""
+   ],
+   "new": [
+    "        if c.get(\"later\"):",
+    "            self.w.at(20 * MS, lambda: server in self.w.servers and self.schedule(name, life, c, server, wall))",
+    ""
+   ]
+  }
+ ]
+}

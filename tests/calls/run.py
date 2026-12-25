@@ -202,16 +202,16 @@ class Story:
             if w == "driver": l["mono_ns"] = l["wall_ns"] - START
             if w == "driver" and ev == "stop": rec.add(w, ev, server=srv, **l)
             else: rec.add(w, ev, **(dict(server=srv) if w == "server" else {}), **at, **l)
-        for ev, call, step, life, build, ih, vh, fault, ns, due, el in q("SELECT event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns FROM _sim_journal ORDER BY pos"):
-            rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=word(fault), wall_ns=ns, due_ns=due, elapsed_ns=el, **at)
+        for ev, call, step, life, build, ih, vh, fault, ns, due, el, eff, kind, to in q("SELECT event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns, effect, kind, dest FROM _sim_journal ORDER BY pos"):
+            rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=word(fault), wall_ns=ns, due_ns=due, elapsed_ns=el, effect=eff, kind=kind if ev == "effect" else None, to=at["actor"] if kind == "schedule" else to, **at)
             if ev == "waiting" and due - ns < WAIT: out.append("a wait is shorter than the program asked for")
         h = short; rows = []
         for num, state, ans, g, c, m, build in q("SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
             rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
         data = [dict(call=c, step=s, value_hash=v) for c, s, v in q("SELECT call, step, value_hash FROM _sim_data")]
-        final = dict(builds=sorted({r["build"] for r in rows}) or ["none"], actors=[dict(at, data=data, calls=rows)])
+        final = dict(builds=sorted({r["build"] for r in rows}) or ["none"], actors=[dict(at, data=data, calls=rows)], keeps_numbers=dict(everybody=False))  # a client of our own does (client.mjs)
         und = dict(calls=plain or {})
-        head = history.header(rec.lines, "calls", 1, dict(runner="this checkout", blood="0.0.19", rivet="stand-in"), expect, end_ns=0)
+        head = history.header(rec.lines, "calls", 1, dict(runner="this checkout", blood="0.0.19", rivet="stand-in"), expect, end_ns=0, ended_wall_ns=max(l["wall_ns"] for l in rec.lines))
         db.close(); v = check.judge(head, rec.lines, final, und); self.moment_names = v.moments
         self.record = (head, rec.lines, final, und)
         for rule, call, message, _ in v.broken: out.append(f"{rule} {message.split(':')[0] if 'steps are' not in message else 'the steps have a gap or a repeat'}")
@@ -247,6 +247,7 @@ def undisturbed(asks, actor="waiter", **env):
                 if l["writer"] != "journal" or not l.get("call"): continue
                 k = known.setdefault(l["call"], dict(steps={}))
                 if l["event"] == "saved" and l["call"] != "n-b": k["steps"][str(l["step"])] = l["value_hash"]
+                if l["event"] == "effect": k.setdefault("effects", {}).setdefault(str(l["step"]), []).append(l["effect"])
                 if l["event"] == "ended" and l.get("fault"): k["outcome"] = [None, l["fault"]]
         return n, commits, known, bad
 
@@ -599,7 +600,8 @@ def m_wall():
 
 
 def m_sleeps():
-    n, _, known, _ = undisturbed(ORDERS)
+    known = undisturbed(ORDERS)[2]
+    with tempfile.TemporaryDirectory() as f: s = Story(f); s.run(again(s, ORDERS)); n = s.moments()  # without the end of the job: these stories do not wait for that
     other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf")
     def play(s, k, image=None):
         if image:  # stopped, then a server without the program's image puts the actor to sleep: it cannot go on with the calls, but another server can
@@ -859,7 +861,25 @@ def m_later():
             db = sqlite3.connect(s.f + "/db"); said = [w for w, in db.execute("SELECT what FROM log ORDER BY id")]; db.close(); no = "told sqlite.remote_execution_failed"; s.moment_names = {"a plan that is refused"}
             want = ["P0"] + (["told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] if k == 9 else [no if k == 1 else "P1", no if k == 2 else "P2"])
             table = {r[0] for r in rows(s) if r[0].startswith("due:")}; numbers = {w[3:] for w in said if w[:2] in ("P1", "P2")}
-            return s.wrong + ["a refusal is not heard, or not as one"] * ([w if w[0] == "t" else w[:2] for w in said] != want) + ["the program has another number than the table"] * (table != numbers)
+            db = sqlite3.connect(s.f + "/db"); lives = db.execute("SELECT max(life) FROM _life").fetchone()[0]; db.close()
+            return s.wrong + ["a refusal is taken for a failure of the storage"] * (lives != 1) + ["a refusal is not heard, or not as one"] * ([w if w[0] == "t" else w[:2] for w in said] != want) + ["the program has another number than the table"] * (table != numbers)
+        if how == "just due":  # others are planned at the moment when the first becomes due. Each starts in time by the table's own timer, wherever the job has gone
+            s.actor = "careless"; s.used = (); s.loose = tuple(f"n-{i}" for i in range(4)) if plain else (); start = {}
+            a = [Ask(f"n-{i}", "remind", f"p{i}", wait_ms=ms if i == 0 else 60_000 * i, after=3, how="fine") for i in range(4)]
+            s.run([s.send(x, "+0" if i == 0 else f"+{max(0, ms + k + (i - 1) * k2)}", numbered=not plain) for i, x in enumerate(a)], SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {}))
+            first = sorted((l["wall_ns"] - START) / 1e6 for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")); s.moment_names = {"planned just as another is due"}
+            want = sorted([ms] + [max(0, ms + k + (i - 1) * k2) + 60_000 * i for i in (1, 2, 3)])
+            if len(first) != 4: return s.wrong + [f"{len(first)} of 4 planned calls started"]
+            return s.wrong + ["a planned call started before its time"] * any(f < w - 1 for f, w in zip(first, want)) + [f"a due call waited while others were planned"] * any(f > w + 200 for f, w in zip(first, want))
+        if how == "due dies":  # the server dies while a call is due and others are planned: the job may not have moved on, so it starts within one shortest period
+            s.actor = "careless"; s.used = (); s.loose = tuple(f"n-{i}" for i in range(4)) if plain else ()
+            a = [Ask(f"n-{i}", "remind", f"p{i}", wait_ms=ms if i == 0 else 60_000 * i, after=3, how="fine") for i in range(4)]
+            s.run([s.send(x, "+0" if i == 0 else f"+{ms + k}", numbered=not plain) for i, x in enumerate(a)], k2, **on, **(dict(DURABLE=1) if plain else {}))
+            due = [r[2] for r in rows(s, "number, state, due") if r[1] == 4]; died = s.clock - 1_000_000_000
+            if not due or min(due) > died + 1_000_000_000: return s.wrong  # nothing was due when it died
+            s.run([], SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {})); s.moment_names = {"died while a call was due"}
+            took = min((l["wall_ns"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")), default=None)
+            return s.wrong + (["a call that was due was stranded"] if took is None else [f"a call that was due started more than 8 s late"] * (took - min(due) > 8 * 10**9))
         bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
         def note():
             db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
@@ -900,14 +920,16 @@ def m_later():
                 if late > most: bad.append(f"a planned call started more than {most} s late")
         if not plain: bad += s.judge(asks(ms, plain) + [Ask(planned_number(a.number, 2), "work", a.input["text"] + " later", after=3, how="fine") for a in begun])
         s.moment_names = set(getattr(s, "moment_names", ())) | mine; return bad + s.wrong
-    jobs = [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
+    jobs = [("just due", ms, plain, k, gap) for plain in (0, 1) for ms in (400, 9_000, 20_000) for k in (-20, -3, -2, -1, 0, 1, 2, 3, 20) for gap in (0, 1, 5000)]
+    jobs += [("due dies", 4_000, plain, k, m) for plain in (0, 1) for k in (-1, 0, 1) for m in range(1, 200, 2)]
+    jobs += [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
     for plain in (0, 1):
         for ms in WAITS:
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain, SETTLE=3600); n, c = s.moments(), int(s.log["commits"])
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain); n1 = s.moments()
             jobs += [("live", ms, plain, 0)] + [("stop", ms, plain, k) for k in range(1, n1 + 1, 3 if ms in (30_000, 900_000) else 1)]
             if ms in (400, 100_000): jobs += [(h, ms, plain, k) for h in ("lost", "refused") for k in range(1, c + 1)] + [(h, ms, plain, k) for h in ("leave", "sleep") for k in range(1, n1 + 1)] + [("sleep", ms, plain, "idle")] + [("twice", ms, plain, k, j) for k in range(1, n1 + 1, 7) for j in range(1 + k % 5, 60, 5)]
-    return jobs, play, ["a plan that is refused", "stopped while a call waits", "a job for much later"]
+    return jobs, play, ["planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
 
 
 COLUMNS = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"

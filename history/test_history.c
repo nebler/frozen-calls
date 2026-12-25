@@ -11,7 +11,7 @@ int main(int argc, char **argv) {
     if (history_write(&h, l)) return 1;
     l.event = "saving", l.call = odd, l.step = 0;
     if (history_write(&h, l)) return 1;
-    l.event = "saved", l.value_hash = "v";
+    l.event = "saved", l.value_hash = "v", l.effect = "c#2", l.kind = "request", l.to = "mail";
     if (history_write(&h, l)) return 1;
     // A line that does not fit is refused and takes no number.
     char big[5000];
