@@ -11,6 +11,7 @@
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
+//   ARRIVE=n      at the first moment from n on the file ARRIVE_FROM is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LEAVE=n       SIGTERM at moment n, as in rivet.c: Rivet waits GRACE ms (15000) for the actor's calls, then cuts them off
 //   SLEEP=n       from moment n on (or "idle": once nothing is open) Rivet puts the actor to sleep: it asks, and ends the actor after the answer
 //   WALL=n[:times]   as in rivet.c: the machine under the computers fails
@@ -378,6 +379,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         return 0;
     }
     static int meddled;
+    static int arrived;
+    if (getenv("ARRIVE") && !arrived && phase >= SEND && moment >= atol(getenv("ARRIVE"))) arrived = 1, must(!rename(getenv("ARRIVE_FROM"), getenv("ARRIVE_AS")), "nothing arrived");
     if (getenv("MEDDLE") && !meddled && phase >= SEND && !open_tx && moment >= atol(getenv("MEDDLE"))) {
         sqlite3 *other; // its own connection, as another server has: the triggers of this one do not see it
         meddled = 1;

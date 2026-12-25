@@ -22,6 +22,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   leaves   the server is told to stop at every moment: the actor goes in order, soon, and its calls go on elsewhere
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
+  deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
+           (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
 server without call numbers save its calls. SHARD=i/n does a part of every mode, JOBS=n stories at once (4), SHOW=n stories to print (2)."""
 import collections, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
@@ -607,7 +609,38 @@ def m_build():
     return [(k,) for k in range(1, n + 1)], play, ["left"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, wall=m_wall, sleeps=m_sleeps, plain=m_plain, build=m_build)
+def m_deploys():
+    n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
+    def play(s, k, way, j=0):
+        store = s.f + "/store"; aside = s.f + "/aside"; bad = []; env = dict(FROZEN_IMAGES=store); s.run(again(s, ORDERS), k, **env)
+        def open_calls(what):
+            db = sqlite3.connect(s.f + "/db"); there = db.execute("SELECT 1 FROM sqlite_master WHERE name = '_calls'").fetchone()
+            return db.execute(f"SELECT {what} FROM _calls WHERE state = 0").fetchall() if there else []
+        def places():  # the program that a row names is the one that its saved place is for
+            for step, place, build in open_calls("step, place, build"):
+                if step and f"{int.from_bytes(place[40:48], 'little'):016x}" != build: bad.append("a call was saved for another program than its row says")
+        before = dict(open_calls("number, build"))
+        if not before: return list(s.wrong)
+        file, = os.listdir(store); s.image = other; more = [s.send(new)]
+        if way == "late":
+            os.rename(f"{store}/{file}", aside); s.run(more, SETTLE=1, ARRIVE=j, ARRIVE_FROM=aside, ARRIVE_AS=f"{store}/{file}", **env)
+            named = sorted(c for c, w in s.refused if w.startswith("build"))  # none if the image came before the rows were read
+            if named not in ([], sorted(before)): bad.append("a call without its image was not named")
+            if not os.path.exists(aside) and open_calls("number"): bad.append("a call did not go on when its image had arrived")
+        elif way == "back": s.run(more, j, **env); places(); s.image = IMAGE
+        s.run([], SETTLE=1, **env); places()  # nobody asks for the old calls
+        if way == "there" and "loaded image" not in s.stderr: bad.append("the old image was not loaded")
+        asks = [a for a in ORDERS if a.number in [r[0] for r in rows(s)]]; builds = dict(sqlite3.connect(s.f + "/db").execute("SELECT number, build FROM _calls"))
+        if any(builds[c] != b for c, b in before.items()): bad.append("a call changed its build")
+        if builds.get("n-new") in before.values(): bad.append("a new call did not start on the server's own image")
+        bad += s.judge(asks + [new] * ("n-new" in [r[0] for r in rows(s)]), plain=known)
+        if way != "late" or named: s.moment_names = s.moment_names | {"left " + way}
+        return bad
+    ks = range(1, n + 1)
+    return [(k, "there") for k in ks] + [(k, "late", j) for k in ks[::2] for j in (4, 40)] + [(k, "back", j) for k in ks[::4] for j in range(3, 60, 6)], play, ["left there", "left late", "left back"]
+
+
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, wall=m_wall, sleeps=m_sleeps, plain=m_plain, build=m_build, deploys=m_deploys)
 
 
 def main(name):

@@ -11,6 +11,12 @@ ROOT = run.ROOT; C, D, R, L = "calls/calls.c", "calls/decide.c", "runner/dispatc
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
+    "only a server's own image is taken": ("deploys", [(C, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
+    "an old call runs in the new image": ("deploys", [(C, "    k->c.image = program(&e->row);", "    ;")]),
+    "an old call is saved as one of the new image": ("deploys", [(C, " : 0, k->c.image};", " : 0};")]),
+    "nobody looks for a missing image again": ("deploys", [(C, "else if (a->table->phase == READY && !a->table->pumping) images_back(a);", ";")]),
+    "a missing image is remembered for ever": ("deploys", [(C, "if (!looked++) images_look_again();", ";")]),
+    "the image is back and nobody is told": ("deploys", [(C, "on_image_back(t->d, e->number);", ";")]),
     "the input is not compared": ("other", [(D, "else if (r->input && r->state != DAMAGED && !same(r->input, input)) SAY(0, CONFLICT_FAULT);", "")]),
     "only the action's name is hashed": ("other", [(C, "txt(&h, v->name.ptr, v->name.len), raw(&h, arg[0], len[0]);", "txt(&h, v->name.ptr, v->name.len);")]),
     "an accept replaces the row that is there": ("again", [(C, "INSERT INTO _calls (", "INSERT OR REPLACE INTO _calls ("), (C, "ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING", "RETURNING")]),
