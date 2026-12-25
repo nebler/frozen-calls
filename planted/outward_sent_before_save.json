@@ -1,0 +1,18 @@
+{
+ "what": "An outward request goes out while its commit is on its way.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        self.change(op[\"kind\"], call, row[\"step\"] + 1, **{"
+   ],
+   "new": [
+    "        if op[\"kind\"] == \"effect\":",
+    "            self.send_out(call, {\"sends\": op})",
+    "        self.change(op[\"kind\"], call, row[\"step\"] + 1, **{"
+   ]
+  }
+ ]
+}

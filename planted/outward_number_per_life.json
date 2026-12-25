@@ -1,0 +1,20 @@
+{
+ "what": "A new life sends a saved outward request under a number of its own.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        elif row[\"state\"] == \"sending\":",
+    "            self.send_out(call, row)",
+    "        elif row[\"state\"] in"
+   ],
+   "new": [
+    "        elif row[\"state\"] == \"sending\":",
+    "            self.send_out(call, {\"sends\": dict(row[\"sends\"], effect=\"%s/%d\" % (row[\"sends\"][\"effect\"], self.life))})",
+    "        elif row[\"state\"] in"
+   ]
+  }
+ ]
+}

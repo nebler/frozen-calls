@@ -13,7 +13,7 @@ import sys
 import run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEFT_OUT = {}  # scenario: reason
+LEFT_OUT = {"outward": "the C decisions do not know the state `sending`, nor `later`"}  # scenario: reason
 MODES = ({"ENDS_DAMAGED": "1"}, {"ENDS_DAMAGED": "1", "LIKE_THE_REFERENCE": "1"})  # as the server uses them, and as the reference decides
 
 

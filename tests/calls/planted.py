@@ -118,6 +118,7 @@ FAULTS = {
     "a refused plan counts as planned": ("later", [(C, "k->at = AT_STATEMENT, k->plan = 0;", "k->at = AT_STATEMENT;")]),
     "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
     "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
+    "the job gets its usual period whatever waits": ("later", [("runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms")]),
     "a call with a number cannot plan": ("later", [(R, "if (set.plans && k->kept)", "if (0)")]),
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
@@ -139,10 +140,20 @@ FAULTS = {
     "a request that comes after its cancel is another input": ("cancel", [(C, "else if (!l->text[C_INPUT].n) r.input = 0;", ";")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
+# The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.
+NAMED = {
+    "judged: a new number on resume": ("a new number on resume", "A22"),
+    "judged: a saved event is not sent again after a start": ("a saved event is not sent again after a start", "A22"),
+    "judged: a planned row and its step are two transactions": ("a planned row and its step are two transactions", "A22"),
+    "judged: a due row is never looked for": ("a start does not look for planned rows", "A22"),
+}
+FAULTS.update({n: FAULTS[of] for n, (of, _) in NAMED.items()})
+FAULTS["judged: a planned call starts before its time"] = ("later", [(C, "    t->reading = 1, t->read = now;\n", "    now += 200000000, t->reading = 1, t->read = now;\n"), (C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first - 200000000, later(&t->timer);")])
+NAMED["judged: a planned call starts before its time"] = (0, "A11")
 
 
 def one(name):
-    mode, edits = FAULTS[name]
+    mode, edits = FAULTS[name]; word = NAMED.get(name, (0, ""))[1]
     with tempfile.TemporaryDirectory() as t:
         shutil.copytree(ROOT + "/calls", t + "/calls"); shutil.copytree(ROOT + "/runner", t + "/runner")
         for file, old, new in edits:
@@ -154,9 +165,9 @@ def one(name):
         env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="1")
         for shard in ("0/40", "0/8", "3/8", "1/2", "0/2"):  # a few stories spread over the mode first, all of them last
             r = subprocess.run([sys.executable, ROOT + "/tests/calls/run.py", mode], env=dict(env, SHARD=shard), capture_output=True, text=True)
-            if ": RED" in r.stdout: return name, mode, True, r.stdout.splitlines()[1].strip()
+            if ": RED" in r.stdout and word in r.stdout: return name, mode, True, next(l for l in r.stdout.splitlines()[1:] if word in l).strip()
             said = [l for l in r.stderr.splitlines() if "stand-in: a" in l]  # it broke off already in the run that nothing disturbs
-            if said: return name, mode, True, said[0][:100]
+            if said and not word: return name, mode, True, said[0][:100]
         return name, mode, False, (r.stdout + r.stderr[-300:]).strip()
 
 

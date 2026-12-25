@@ -1,0 +1,19 @@
+{
+ "what": "The content of a repeated outward request is computed again instead of read from the row.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if how == \"request\" or slot[\"sends\"][effect] == \"new\":",
+    ""
+   ],
+   "new": [
+    "        if how == \"request\" or slot[\"sends\"][effect] == \"new\":",
+    "            input = digest(\"input\", effect, self.w.rng.randrange(1000))",
+    ""
+   ]
+  }
+ ]
+}

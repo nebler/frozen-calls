@@ -1,0 +1,20 @@
+{
+ "what": "The row of a scheduled call is written before the step that schedules it. If that step runs again, there is a second row.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        slot[\"commits\"][ticket] = c",
+    ""
+   ],
+   "new": [
+    "        slot[\"commits\"][ticket] = c",
+    "        if c.get(\"later\"):",
+    "            self.w.storage.schedule(actor, slot[\"life\"], c, self.name, wall)",
+    ""
+   ]
+  }
+ ]
+}
