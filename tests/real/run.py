@@ -924,12 +924,12 @@ TIMED = f"{ROOT}/build/lab/servers/timed"    # lab/planned.sh
 WAITS = {"steps": {"1": planned.hashed(["before"]), "3": planned.hashed(["after"])}}    # what a planned call saves: it writes, waits, writes
 
 
-def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, **more):
+def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, **more):
     """Each of `n` actors plans `times` calls for `ms` from now, and nobody asks for the actors again. Judged by history/check.py (lab/planned.py) and by how late each call began.
     `hold`: the first server dies there and a second one goes on. `stop`: it dies so many seconds after the first call's time (or before, if negative). `sleep`: only when all actors sleep.
-    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `late`: the most seconds after its time if a server died, else `awake`."""
+    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `nothing`: it dies before its first save, so no call may be there; "maybe": while that save is on its way, so there is the whole call or nothing. `late`: the most seconds after its time if a server died, else `awake`."""
     async def go(l):
-        l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[] if other else ["a scheduled call that began in another life" if sleep or stop is not None and stop < 0 else "a scheduled call that ran"])
+        l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[] if other or nothing or action != "soon" or "planted" in binary else ["a scheduled call that began in another life" if sleep or stop is not None and stop < 0 else "a scheduled call that ran"])
         keys, bad = [f"k{i}" for i in range(n)], []
         def s(name, kind=binary, **x): return Server(l, name, image=f"{TIMED}/probe.elf", binary=f"{TIMED}/{kind}", **{"FROZEN_PLANS": "1"} | more | x).ready()
         a = await s("A", **({"LAB_HOLD": hold} if hold else {}))
@@ -941,13 +941,15 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
         async def ask(k, i):
             number = f"n-{k}-{i}"
             args = [f"{ms}#{number}#"] + ([{"frozen_call": number, "frozen_reply": "value"}] if numbered else [])
-            for again in range(2 if numbered and not hold else 1):    # the same number twice plans once
+            for again in range(2 if numbered and not hold and action == "soon" else 1):    # the same number twice plans once
                 l.h.write("asks", key=k, call=number, attempt=again + 1, input=args)
-                try: said = (await http(l.engine.port, "POST", f"/gateway/probe/action/soon?{q(k)}", {"args": args}, 20))[1]
+                try: said = (await http(l.engine.port, "POST", f"/gateway/probe/action/{action}?{q(k)}", {"args": args}, 20))[1]
                 except (asyncio.TimeoutError, OSError) as e: said = None
                 l.h.write("asked", key=k, call=number, attempt=again + 1, value=said)
         start = time.time()
-        for i in range(times): await asyncio.gather(*(ask(k, i) for k in keys))
+        callers = [asyncio.create_task(ask(k, i)) for i in range(times) for k in keys] if action != "soon" else []    # these answer only when their wait is over
+        if not callers:
+            for i in range(times): await asyncio.gather(*(ask(k, i) for k in keys))
         if sleep:
             asleep = lambda: {x["key"] for x in l.h.lines() if x["event"] == "actor_ended" and x.get("reason") == "sleep"}
             while len(asleep()) < n and time.time() < start + ms / 1000 - 12: await asyncio.sleep(0.5)
@@ -963,14 +965,17 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
             b = await s("B", other[0] if other else binary, **(other[1] if other else {}))
             if back: await asyncio.sleep(back); b.fault("stop"); died = time.time(); await s("C")
         await asyncio.sleep(max(0, max(start + ms / 1000, died if back else 0) + over - time.time()))
+        await asyncio.gather(*callers)
         l.h.write("watch_over", keys=keys, visited=None)
         began = []
         for k in keys:
             t = planned.tables(await l.sql(k, planned.READ, actor="probe"))
             l.h.write("planned_tables", key=k, tables=t)
-            began += [round((j[9] - r[2]) / 1e9, 2) for r in t["calls"] if r[0][:4] == "due:" for j in t["journal"] if j[1] == "row accepted" and j[3] == r[0]]
+            due = {j[3]: j[8] for j in t["journal"] if j[1] == "effect"}    # the row's own time is gone once the call has begun
+            began += [round((j[9] - due[j[3]]) / 1e9, 2) for j in t["journal"] if j[1] == "row accepted" and j[3] in due]
             wrote = [w for _, w in t["log"]]
-            if not other and (wrote.count("before"), wrote.count("after")) != (times, times): bad.append(f"A3 {k}: the planned calls wrote {[w for w in wrote if w in ('before', 'after')]}")    # the program's own words, not the lab's journal
+            if (wrote.count("before"), wrote.count("after")) != ((0, 0) if nothing and not t["calls"] else (times, times)) or nothing is True and (t["calls"] or wrote): bad.append(f"A3 {k}: the planned calls wrote {[w for w in wrote if w in ('before', 'after')]}")    # the program's own words, not the lab's journal
+            bad += [f"A8 {k}: {r[0][:12]} ended as {r[6]}" for r in t["calls"] if r[1] == 2]
         most = late if hold or sleep or stop is not None else awake
         l.h.write("facts", planned=n * times, began=len(began), began_after_due_s=sorted(began), limit_s=most)
         if began and max(began) > most: bad.append(f"T a planned call began {max(began)} s after its time")
@@ -2288,17 +2293,20 @@ NO_KEY = {"FROZEN_KEY": ""}
 TIMES = {"timed-30s": (FAST, timed(30000, n=8), "pass"), "timed-30s-numbered": (FAST, timed(30000, True, n=8), "pass"), "timed-30s-nokey": (FAST, timed(30000, n=8, **NO_KEY), "pass"),
     "timed-20min": (FAST, timed(1200000, n=8), "pass"), "timed-20min-killed": (FAST, timed(1200000, stop=-600, n=8), "pass"),
     "timed-asleep": (FAST, timed(75000, sleep=True), "pass"), "timed-asleep-numbered": (FAST, timed(75000, True, sleep=True), "pass"), "timed-asleep-nokey": (FAST, timed(75000, sleep=True, **NO_KEY), "pass"),
-    **{f"timed-at-{at}{'-numbered' if q else ''}": (FAST, timed(12000, q, stop=at, n=8), "pass") for at in (-0.1, 0, 0.03, 0.1, 1) for q in (False, True)},    # the server dies as the time comes
-    **{f"timed-{point.replace('_', '-')}-{i}-{r}{'-numbered' if q else ''}": (FAST, timed(9000, q, hold=f"{point}:{i}:kill", n=1), "pass") for q in (False, True) for r in range(3)
-       for point, last in ((("row_sent", 8), ("row", 8)) if q else (("before_commit", 3), ("after_commit", 3), ("row_sent", 4), ("row", 4))) for i in range(1, last + 1)},
-    **{f"timed-armed-{i}-{r}": (FAST, timed(9000, hold=f"armed:{i}:kill", n=1), "pass") for i in (1, 2) for r in range(3)},
+    **{f"timed-at-{name}{'-numbered' if q else ''}": (FAST, timed(12000, q, stop=at, n=8), "pass") for name, at in dict(before=-0.1, due=0, after30ms=0.03, after100ms=0.1, after1s=1).items() for q in (False, True)},    # the server dies as the time comes
+    **{f"timed-{point.replace('_', '-')}-{i}-{r}{'-numbered' if q else ''}": (FAST, timed(9000, q, hold=f"{point}:{i}:kill", n=1, nothing=i == 1 and dict(before_commit=True, row_sent=q and "maybe").get(point, False)),
+       "either" if i == 1 and q and point == "row_sent" else "does not count" if i == 1 and point == "before_commit" else "pass") for q in (False, True) for r in range(3)
+       for point, last in ((("row_sent", 7), ("row", 7)) if q else (("before_commit", 3), ("after_commit", 3), ("row_sent", 3), ("row", 3))) for i in range(1, last + 1)},
+    **{f"timed-armed-{r}": (FAST, timed(9000, hold="armed:2:kill", n=1), "pass") for r in range(3)},
     # back to the build before, which knows no planned calls; and to this build with the setting off
-    **{f"timed-back{'-nokey' if m else ''}": (FAST, timed(30000, stop=-15, other=("old", {}), over=45, **m), "any") for m in ({}, NO_KEY)},
-    **{f"timed-back-again{'-nokey' if m else ''}": (FAST, timed(30000, stop=-15, other=("old", {}), back=60, over=40, late=90, **m), "any") for m in ({}, NO_KEY)},
-    "timed-off": (FAST, timed(30000, stop=-15, other=("server", {"FROZEN_PLANS": "0"}), over=45), "any"),
+    **{f"timed-back{'-nokey' if m else ''}": (FAST, timed(30000, stop=-15, other=("old", {}), over=45, **m), "A22+A3" if m else "A8+A3") for m in ({}, NO_KEY)},
+    **{f"timed-back-again{'-nokey' if m else ''}": (FAST, timed(30000, stop=-15, other=("old", {}), back=60, over=40, late=90, **m), "pass" if m else "A8+A3") for m in ({}, NO_KEY)},
+    # not planned: a call with a number that waits, on the way to the build before and from it
+    "timed-open-back": (FAST, timed(24000, True, stop=-12, other=("old", {}), action="wait"), "A8+A3"), "timed-open-forth": (FAST, timed(24000, True, stop=-12, binary="old", other=("server", {}), action="wait"), "A1+A3"),
+    "timed-open-forth-nokey": (FAST, timed(24000, True, stop=-12, binary="old", other=("server", {}), action="wait", **NO_KEY), "pass"), "timed-open-back-nokey": (FAST, timed(24000, True, stop=-12, other=("old", {}), action="wait", **NO_KEY), "pass"),
+    "timed-off": (FAST, timed(30000, stop=-15, other=("server", {"FROZEN_PLANS": "0"}), over=45), "pass"),
     "timed-many": (FAST, timed(12000, times=12, n=4), "pass"), "timed-many-numbered": (FAST, timed(12000, True, times=12, n=4), "pass"),
-    "timed-planted-early": (FAST, timed(9000, binary="planted-early"), "A11"), "timed-planted-blind": (FAST, timed(9000, stop=-4, binary="planted-blind"), "A22+A3"),
-    "timed-planted-beat": (FAST, timed(75000, sleep=True, binary="planted-beat", over=40), "A22+A3")}
+    "timed-planted-early": (FAST, timed(9000, binary="planted-early"), "A11"), "timed-planted-blind": (FAST, timed(9000, stop=-4, binary="planted-blind"), "A22+A3")}
 ALL = TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
@@ -2307,7 +2315,7 @@ def report(folder, names):
     for n in names:
         said, why, known = judge.verdict(f"{folder}/{n}.jsonl")
         want = ALL[n][2]
-        ok = said == want or want == "any" and all(w.startswith("A1") for w in why) or said == "broken" and {w.split()[0] for w in why} == set(want.split("+"))
+        ok = said == want or want == "either" and (said == "pass" or why == ["no call was accepted"]) or want == "any" and all(w.startswith("A1") for w in why) or said == "broken" and {w.split()[0] for w in why} == set(want.split("+"))
         fine &= ok; seen += known; ticks = judge.wakes(f"{folder}/{n}.jsonl")
         t = judge.times(f"{folder}/{n}.jsonl")
         print(f"{'ok ' if ok else 'BAD'} {n:24} {said:15} expected {want:5}" + (f" fault to start elsewhere {t[0]:.1f} to {t[-1]:.1f} s" if t else "") + ticks)

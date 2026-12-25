@@ -511,7 +511,7 @@ One waiting call per actor; SIGTERM to its server while another one is connected
 
 ## 19. Planned calls from the save to their run: a first try
 
-**A smoke run on a commit that nobody had reviewed** (64bb9b3, the table of `calls/` with planned rows, `FROZEN_PLANS=1`), engine 3.1.4, once each, with no planted fault. It says that the way through exists, not that it is safe. `run.py 'later-*'`; image: `tests/everypoint/guest.c`, whose action `later` writes two lines, so a second run would be seen. Each call is planned 9 s ahead, if nothing else is said; nobody asks for the actors after a kill.
+**A smoke run on a commit that nobody had reviewed** (64bb9b3, the table of `calls/` with planned rows, `FROZEN_PLANS=1`), engine 3.1.4, once each, with no planted fault. It says that the way through exists, not that it is safe. The scenarios were called `later-*`; section 20 has their successors. Image: `tests/everypoint/guest.c`, whose action `later` writes two lines, so a second run would be seen. Each call is planned 9 s ahead, if nothing else is said; nobody asks for the actors after a kill.
 
 | | Planned calls that ran once | When, after it was planned |
 |---|---|---|
@@ -522,6 +522,45 @@ One waiting call per actor; SIGTERM to its server while another one is connected
 | the same for a call with a number, at the rows 1 to 5; the fifth is a save of the planned call itself | 5 of 5 | killed after the plan was saved: 16.7 and 16.8 s; at the fifth 25.8 s, 16.8 s after the kill |
 
 The lateness after a kill is the time until the engine starts the actor elsewhere. Killed before the plan was saved, the planning call went on there and planned anew.
+
+## 20. Planned calls and sealed rows, judged
+
+**On a commit whose own tests were still running** (7ec1d01: planned calls, the table of `calls/`, sealed rows), engine 3.1.4 with `node_lost_threshold` 7 s, on a busy Mac. Servers and program: `lab/planned.sh 7ec1d01 8354942`; scenarios: `run.py 'timed-*' 'pushed-*' plan-pushed-3`. A planned call writes a line, waits 3 s and writes another. Nobody asks for the actors again. If nothing else is said, `FROZEN_KEY` is set and the call is planned 9 to 12 s ahead.
+
+`history/check.py` judges the runs with its rules for planned calls (A22, A11, A2). The lab records them with triggers in the actor's database, in the transaction of each commit (`lab/planned.py`). `lab/test_planned.py` damages such a history in eight ways, and each is named. Not seen: a start up to 1 ms too early.
+
+| | Planned calls that ran exactly once | Began after their time |
+|---|---|---|
+| 30 s ahead: without a number, with one, without `FROZEN_KEY` | 24 of 24 | 0.04 s at most |
+| 20 min ahead, the actors asleep in between; in one of two runs their server is killed half-way | 16 of 16 | 0.35 to 0.45 s |
+| 75 s ahead, all actors asleep, their server killed before the time: the same three kinds | 12 of 12 | 0.1 s |
+| 12 calls for each of 4 actors, almost together; without and with a number | 96 of 96 | 0.02 s |
+| killed at 25 points, three times each: before, at and after every save of the planning call and of the planned one, between the save of the plan and the change of the job, and after that change | 75 of 75 | 46 within 1 s; 29 later, at most 19.9 s |
+| killed as the time comes: 0.1 s before it, at it, 30 ms, 100 ms and 1 s after it | 96 of 96 | up to 20.0 s |
+
+- **Killed before the first save**, nothing is there and nobody was told otherwise: 3 of 3. Killed while the first save of a call with a number was on its way: nothing in 5 of 6; in 1 the save had arrived, and the call was planned and ran.
+- **The push-back is gone.** With the stand-in table of section 17, further plans made close to the time no longer move the job: it came 2.0 to 2.1 s after the time (0, 1 and 3 rounds, 5 actors each). The same scenario on cd25f6b still fails.
+- **Planted faults:** a table that starts calls 0.2 s early breaks A11, 4 of 4; a start that does not look for planned rows breaks A22, 4 of 4.
+
+### Going back to the build before, and forward
+
+The other server is `main` 8354942, which knows neither planned calls nor sealed rows. 4 actors in each run.
+
+| | With `FROZEN_KEY` | Without |
+|---|---|---|
+| planned call, back to `main` | **lost**: ended as `call.damaged`, 4 of 4, and never ran | waits, 4 of 4 |
+| planned call, back to `main` for 60 s, then the newer build again | **lost**, 4 of 4 | ran once, 4 of 4, 61 to 64 s late |
+| an open call with a number that waits, back to `main` | **lost**: `call.damaged` after its first write, 4 of 4 | ran to its end, 4 of 4 |
+| the same, forward from `main` to 7ec1d01 | **stands still**: "refused: no_seal; it stays as it is", 4 of 4, still so 30 s after its time | ran to its end, 4 of 4 |
+
+- **Why it is lost** (read, and it fits the log): `main` computes a plain sum over the row, and a sealed row has another one. It takes the row for damaged, and a start is where such calls end. The newer build leaves a row alone that it cannot judge.
+- `docs/seal.md` says this, and gives the order that avoids it: first a build that knows sealed rows everywhere, without a key; then the key with `FROZEN_UNSEALED=1`; then `FROZEN_UNSEALED=0`. These runs skip the first two steps on purpose and show what that costs. The order itself was not run here.
+- **The contract** (section on rolling back past scheduled calls) speaks of rows that are stranded. That is so without a key. With one they are lost, and nothing can bring them back. It also expects them to stay stranded when the newer build returns; here the actors still had their repeating job, and all 4 ran.
+- The setting `FROZEN_PLANS=0` on the same build does not strand what is planned already: 4 of 4 ran, 1.2 to 2.6 s after their time, although their server was killed 15 s before.
+
+### What was wrong with the lab first
+
+The first run of the rollback for open calls killed the server after the calls had ended, so its four passes said nothing. The first planted early start had no effect. Six runs at the due time did not begin, because of a wrong pool name. All were corrected and run again; the numbers above are from the corrected runs. Not run: a stop of the engine itself, planned calls on two machines, a change of the key.
 
 ## Limits
 

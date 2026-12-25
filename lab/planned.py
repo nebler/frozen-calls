@@ -91,23 +91,25 @@ def convert(raw):
                 add("journal", "accepted", call=call, step=0, input_hash=hashed(val) if call.startswith("due:") else None, **f); steps[call] = 0
                 knows.setdefault((server, call, step), []).append(dict(event="accepted", call=call, step=0, life=life, build=build, input_hash=hashed(val) if call.startswith("due:") else None))
                 begun.setdefault(call, (key, wall)); continue
-            steps[call] = n = steps.get(call, 0) + 1
-            for x in waits: add("journal", "effect", call=call, step=n, **x, **f)    # planned in the same commit
-            g = dict(call=call, step=n)
-            if event in ("ended", "row ended"):
-                g.update(dict(fault=fault(val[1:])) if val.startswith("!") else dict(value_hash=hashed(value(val)))); ends[call] = {k: g[k] for k in ("value_hash", "fault") if k in g}; word = "ended"
-            elif event == "row forgotten": word = "forgotten"
-            elif event == "waiting" or event == "row step" and due and not wrote: word = "waiting"; g["due_ns"] = due
-            else: word = "saved"; g["value_hash"] = hashed([v for _, v in wrote] + [x["effect"] for x in waits])
-            if wrote and word != "saved": problems.append(("L7", call, f"{key}: {word} and writes in one commit, which the format has no line for", []))
-            for i in [i for i, _ in wrote] + [x["effect"] for x in waits]: where[i] = call, n
-            add("journal", word, **g, **f)
-            # A program that plans tells the lab the number it was given, in its own next write. So the effect must be one commit earlier.
+            # One commit can hold a write and what comes after it, a wait or the end. The format has a line and a step for each.
+            parts, at = [], steps.get(call, 0)
             told = [v.partition("due:")[2] for _, v in wrote if v[:1] == "P" and "due:" in v]
+            wrote_ = [i for i, _ in wrote] + [x["effect"] for x in waits]
+            if event in ("ended", "row ended"):
+                g = dict(fault=fault(val[1:])) if val.startswith("!") else dict(value_hash=hashed(value(val))); parts = [("ended", g)]; ends[call] = g
+            elif event == "row forgotten": parts = [("forgotten", {})]
+            elif event == "waiting" or event == "row step" and due: parts = [("waiting", dict(due_ns=due))]
+            if wrote_ or not parts: parts.insert(0, ("saved", dict(value_hash=hashed([v for _, v in wrote] + [x["effect"] for x in waits]))))
+            for x in waits: add("journal", "effect", call=call, step=at + 1, **x, **f)    # planned in the same commit
+            for i in wrote_: where[i] = call, at + 1
+            for word, g in parts:
+                steps[call] = n = steps.get(call, 0) + 1
+                add("journal", word, call=call, step=n, **g, **f)
+                knows.setdefault((server, call, step), []).append(dict(event=word, call=call, step=n, life=life, build=build, **g))
+            # A program that plans tells the lab the number it was given, in its own next write. So the effect must be one commit earlier.
             u = undisturbed.setdefault(call, {"steps": {}})
-            if told: u.setdefault("effects", {}).setdefault(str(n - 1), []).append("due:" + told[0])
+            if told: u.setdefault("effects", {}).setdefault(str(at), []).append("due:" + told[0])
             if call.startswith("due:"): u["steps"] = plan.get("planned_steps", {})
-            knows.setdefault((server, call, step), []).append(dict(event=word, life=life, build=build, **{k: v for k, v in g.items()}))
             waits, wrote = [], []
         if waits or wrote: problems.append(("L7", None, f"{key}: writes that belong to no commit: {waits} {wrote}", []))
         data = {}
