@@ -4,10 +4,10 @@
 usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; needs lab/build.sh first
        run.py --judge FOLDER    judges the histories of an earlier run again
 """
-import asyncio, collections, fnmatch, json, os, random, signal, sys, time, urllib.parse
+import asyncio, collections, fnmatch, json, os, random, signal, subprocess, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
 from lab import ROOT, Engine, Kept, Lab, Server, Wire, http, now
-import judge, lab
+import judge, lab, planned
 import notice, keeper    # tools/keeper
 
 
@@ -920,43 +920,62 @@ def every_killed(ms, due, gap=0, n=8, limit=80):
 
 # ---- calls that are planned for later, from the save to their one run (FROZEN_PLANS with the table of calls/). The image is tests/everypoint/guest.c with one more word: its action `later`
 #      writes "before" and "after" into the table `log`, so a call that ran twice is seen there. build/lab/servers/later: server, probe.elf
-def later(ms=9000, numbered=False, hold=None, sleep=False, n=4, over=25):
-    """Each of `n` actors plans one call. `hold`: the first server dies there, and a second one goes on. `sleep`: it dies when all actors sleep, before the call is due. Nobody asks for the actors."""
+TIMED = f"{ROOT}/build/lab/servers/timed"    # lab/planned.sh
+WAITS = {"steps": {"1": planned.hashed(["before"]), "3": planned.hashed(["after"])}}    # what a planned call saves: it writes, waits, writes
+
+
+def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, **more):
+    """Each of `n` actors plans `times` calls for `ms` from now, and nobody asks for the actors again. Judged by history/check.py (lab/planned.py) and by how late each call began.
+    `hold`: the first server dies there and a second one goes on. `stop`: it dies so many seconds after the first call's time (or before, if negative). `sleep`: only when all actors sleep.
+    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `late`: the most seconds after its time if a server died, else `awake`."""
     async def go(l):
-        l.plan(end_s=0, guard_gone=False)
-        L, keys, bad = f"{ROOT}/build/lab/servers/later", [f"k{i}" for i in range(n)], []
-        s = lambda name, **more: Server(l, name, image=f"{L}/probe.elf", binary=f"{L}/server", FROZEN_PLANS="1", **more).ready()
-        a = await s("A", **({"LAB_HOLD": hold, "LAB_ALL": "1"} if hold else {}))
+        l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[] if other else ["a scheduled call that began in another life" if sleep or stop is not None and stop < 0 else "a scheduled call that ran"])
+        keys, bad = [f"k{i}" for i in range(n)], []
+        def s(name, kind=binary, **x): return Server(l, name, image=f"{TIMED}/probe.elf", binary=f"{TIMED}/{kind}", **{"FROZEN_PLANS": "1"} | more | x).ready()
+        a = await s("A", **({"LAB_HOLD": hold} if hold else {}))
         q = lambda k: urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
-        async def ask(k):
-            args = [str(ms)] + ([{"frozen_call": f"n-{k}", "frozen_reply": "value"}] if numbered else [])
-            for _ in range(2 if numbered and not hold else 1):    # the same number twice plans once
-                try: l.h.write("asked", key=k, value=str((await http(l.engine.port, "POST", f"/gateway/probe/action/soon?{q(k)}", {"args": args}, 20))[1])[:300])
-                except (asyncio.TimeoutError, OSError) as e: l.h.write("gave_up", key=k, why=type(e).__name__)
+        for k in keys: await asyncio.gather(*[l.sql(k, "SELECT 1", actor="probe")])
+        async def record(k):
+            for r in planned.RECORD: await l.sql(k, r, actor="probe")
+        await asyncio.gather(*(record(k) for k in keys))
+        async def ask(k, i):
+            number = f"n-{k}-{i}"
+            args = [f"{ms}#{number}#"] + ([{"frozen_call": number, "frozen_reply": "value"}] if numbered else [])
+            for again in range(2 if numbered and not hold else 1):    # the same number twice plans once
+                l.h.write("asks", key=k, call=number, attempt=again + 1, input=args)
+                try: said = (await http(l.engine.port, "POST", f"/gateway/probe/action/soon?{q(k)}", {"args": args}, 20))[1]
+                except (asyncio.TimeoutError, OSError) as e: said = None
+                l.h.write("asked", key=k, call=number, attempt=again + 1, value=said)
         start = time.time()
-        await asyncio.gather(*(ask(k) for k in keys))
+        for i in range(times): await asyncio.gather(*(ask(k, i) for k in keys))
         if sleep:
             asleep = lambda: {x["key"] for x in l.h.lines() if x["event"] == "actor_ended" and x.get("reason") == "sleep"}
             while len(asleep()) < n and time.time() < start + ms / 1000 - 12: await asyncio.sleep(0.5)
             l.h.write("facts", asleep=len(asleep()), before_due_s=round(start + ms / 1000 - time.time(), 1))
             if len(asleep()) < n: bad.append(f"C only {len(asleep())} of {n} actors sleep")
-            a.fault("stop")
+        if stop is not None: await asyncio.sleep(max(0, start + ms / 1000 + stop - time.time()))
         if hold:
-            await asyncio.to_thread(a.p.wait, 20); l.h.write("fault", fault="stop", server="A", at=hold)
-        if hold or sleep: await s("B")
-        await asyncio.sleep(max(0, start + ms / 1000 + over - time.time()))
+            try: await asyncio.to_thread(a.p.wait, 40 if ms < 30000 else 60)
+            except subprocess.TimeoutExpired: bad.append(f"C the point {hold} was not reached")
+        elif sleep or stop is not None: a.fault("stop")
+        died = time.time()
+        if hold or sleep or stop is not None:
+            b = await s("B", other[0] if other else binary, **(other[1] if other else {}))
+            if back: await asyncio.sleep(back); b.fault("stop"); died = time.time(); await s("C")
+        await asyncio.sleep(max(0, max(start + ms / 1000, died if back else 0) + over - time.time()))
         l.h.write("watch_over", keys=keys, visited=None)
+        began = []
         for k in keys:
-            rows = await l.sql(k, "SELECT number, state, due / 1000000, accepted / 1000000, ended / 1000000 FROM _calls", actor="probe")
-            log = [x[0] for x in await l.sql(k, "SELECT what FROM log ORDER BY id", actor="probe")]
-            plans = [r for r in rows if str(r[0]).startswith("due:")]
-            told = [w.partition("due:")[2] for w in log if "due:" in w]
-            ran = [x["wall_ns"] // 10**6 for x in l.h.lines() if x["event"] == "row" and x["key"].strip('[]"').endswith(f"-{k}")]
-            l.h.write("facts", key=k, rows=rows, log=[w[:12] for w in log], row_lines=len(ran))
-            if len(plans) != 1 or plans[0][1] != 1: bad.append(f"A1 {k}: planned calls and their states: {[r[:2] for r in plans]}")
-            if log.count("before") != 1 or log.count("after") != 1: bad.append(f"A3 {k}: the planned call wrote {[w for w in log if w in ('before', 'after')]}")
-            if len(plans) == 1 and [t for t in told if "due:" + t != plans[0][0]]: bad.append(f"A3 {k}: the program was told another number")
-        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+            t = planned.tables(await l.sql(k, planned.READ, actor="probe"))
+            l.h.write("planned_tables", key=k, tables=t)
+            began += [round((j[9] - r[2]) / 1e9, 2) for r in t["calls"] if r[0][:4] == "due:" for j in t["journal"] if j[1] == "row accepted" and j[3] == r[0]]
+            wrote = [w for _, w in t["log"]]
+            if not other and (wrote.count("before"), wrote.count("after")) != (times, times): bad.append(f"A3 {k}: the planned calls wrote {[w for w in wrote if w in ('before', 'after')]}")    # the program's own words, not the lab's journal
+        most = late if hold or sleep or stop is not None else awake
+        l.h.write("facts", planned=n * times, began=len(began), began_after_due_s=sorted(began), limit_s=most)
+        if began and max(began) > most: bad.append(f"T a planned call began {max(began)} s after its time")
+        l.h.write("own_checks", bad=bad)
+    go.limit = ms / 1000 + over + (back or 0) + 140
     return go
 
 
@@ -1028,8 +1047,8 @@ PLANS = f"{ROOT}/build/lab/servers/plans"
 JOB, NEXT = "SELECT trigger_at, interval_ms FROM _rivet_schedule_events WHERE action = '_frozen'", "SELECT MIN(due) / 1000000 FROM _planned WHERE due > {} * 1000000"
 
 
-async def planner(l, name="A", binary="server", port=0, **more):
-    s = Server(l, name, port, image=f"{PLANS}/probe.elf", binary=f"{PLANS}/{binary}", **{"FROZEN_PLANS": "1", "LAB_PLANNED": "1"} | more)
+async def planner(l, name="A", binary="server", port=0, folder=PLANS, **more):
+    s = Server(l, name, port, image=f"{folder}/probe.elf", binary=f"{folder}/{binary}", **{"FROZEN_PLANS": "1", "LAB_PLANNED": "1"} | more)
     return await s.ready()
 
 
@@ -2257,16 +2276,30 @@ EVERY = {"every-table": (FAST, every_table(), "pass"), "every-burst": (FAST, eve
 ALARM = dict(binary="stored", FROZEN_ALARM_STORED="1")
 PLANNED = {"plan-stages": (FAST, plan_stages(), "pass"), "plan-stages-stored": (FAST, plan_stages(**ALARM), "pass"),
     **{f"plan-killed-{s}": (FAST, plan_killed(s), "pass") for s in ("open", "waits", "sooner")}, **{f"plan-killed-{s}-stored": (FAST, plan_killed(s, **ALARM), "pass") for s in ("open", "waits", "sooner")},
-    **{f"plan-busy-{i}": (FAST, plan_busy(i), "pass") for i in range(4)}, "plan-pushed-0": (FAST, plan_pushed(0), "pass"), **{f"plan-pushed-{i}": (FAST, plan_pushed(i), "T") for i in (1, 3)},    # T: a gap of cd25f6b
+    **{f"plan-busy-{i}": (FAST, plan_busy(i), "pass") for i in range(4)}, "plan-pushed-0": (FAST, plan_pushed(0), "pass"), **{f"plan-pushed-{i}": (FAST, plan_pushed(i), "T") for i in (1, 3)},    # T: a gap of cd25f6b, which c6b17f5 closes:
+    **{f"pushed-{i}": (FAST, plan_pushed(i, binary="standin", folder=TIMED), "pass") for i in (0, 1, 3)},
     "plan-busy-stored": (FAST, plan_busy(9, **ALARM), "pass"),
     **{f"plan-refused-{a}-{b}": (FAST, plan_refused(a, b), "pass") for a, b in ((1, 1), (1, 3))}, "plan-refused-2-1": (FAST, plan_refused(2, 1, ms=40000), "pass"), "plan-refused-beat": (FAST, plan_refused(2, 1, ms=12000), "pass"),
     "plan-outside": (FAST, outside(), "pass"), "plan-outside-on": (FAST, outside(FROZEN_PLANS="1", LAB_PLANNED="1"), "pass"),
     "plan-planted-outside": (FAST, outside("old"), "T"), "plan-planted-stages": (FAST, plan_stages(binary="planted-beat"), "T"),
     "plan-planted-killed": (FAST, plan_killed("sooner", binary="planted-beat"), "T"), **{f"plan-planted-line-{i}": (FAST, plan_busy(i, binary="planted-line"), "L") for i in range(4)}}
 GIVE = {f"give-{n}{'-asked' if q else ''}{'-mixed' if r else ''}-{i}": ({}, give_back(n, q, r), "pass") for n in (100, 1000) for i in range(3) for q, r in ((False, 0), (True, 0), (False, n // 10))}    # one at a time, with Rivet's own times
-LATER = {"later-runs": (FAST, later(), "pass"), "later-numbered": (FAST, later(numbered=True), "pass"), "later-asleep": (FAST, later(75000, sleep=True), "pass"),
-    **{f"later-commit{i}{'-numbered' if q else ''}": (FAST, later(numbered=q, hold=f"{'row' if q else 'after_commit'}:{i}:kill", n=1), "pass") for q in (False, True) for i in range(1, 6 if q else 4)}}    # without a number the program saves three times
-ALL = LATER | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+NO_KEY = {"FROZEN_KEY": ""}
+TIMES = {"timed-30s": (FAST, timed(30000, n=8), "pass"), "timed-30s-numbered": (FAST, timed(30000, True, n=8), "pass"), "timed-30s-nokey": (FAST, timed(30000, n=8, **NO_KEY), "pass"),
+    "timed-20min": (FAST, timed(1200000, n=8), "pass"), "timed-20min-killed": (FAST, timed(1200000, stop=-600, n=8), "pass"),
+    "timed-asleep": (FAST, timed(75000, sleep=True), "pass"), "timed-asleep-numbered": (FAST, timed(75000, True, sleep=True), "pass"), "timed-asleep-nokey": (FAST, timed(75000, sleep=True, **NO_KEY), "pass"),
+    **{f"timed-at-{at}{'-numbered' if q else ''}": (FAST, timed(12000, q, stop=at, n=8), "pass") for at in (-0.1, 0, 0.03, 0.1, 1) for q in (False, True)},    # the server dies as the time comes
+    **{f"timed-{point.replace('_', '-')}-{i}-{r}{'-numbered' if q else ''}": (FAST, timed(9000, q, hold=f"{point}:{i}:kill", n=1), "pass") for q in (False, True) for r in range(3)
+       for point, last in ((("row_sent", 8), ("row", 8)) if q else (("before_commit", 3), ("after_commit", 3), ("row_sent", 4), ("row", 4))) for i in range(1, last + 1)},
+    **{f"timed-armed-{i}-{r}": (FAST, timed(9000, hold=f"armed:{i}:kill", n=1), "pass") for i in (1, 2) for r in range(3)},
+    # back to the build before, which knows no planned calls; and to this build with the setting off
+    **{f"timed-back{'-nokey' if m else ''}": (FAST, timed(30000, stop=-15, other=("old", {}), over=45, **m), "any") for m in ({}, NO_KEY)},
+    **{f"timed-back-again{'-nokey' if m else ''}": (FAST, timed(30000, stop=-15, other=("old", {}), back=60, over=40, late=90, **m), "any") for m in ({}, NO_KEY)},
+    "timed-off": (FAST, timed(30000, stop=-15, other=("server", {"FROZEN_PLANS": "0"}), over=45), "any"),
+    "timed-many": (FAST, timed(12000, times=12, n=4), "pass"), "timed-many-numbered": (FAST, timed(12000, True, times=12, n=4), "pass"),
+    "timed-planted-early": (FAST, timed(9000, binary="planted-early"), "A11"), "timed-planted-blind": (FAST, timed(9000, stop=-4, binary="planted-blind"), "A22+A3"),
+    "timed-planted-beat": (FAST, timed(75000, sleep=True, binary="planted-beat", over=40), "A22+A3")}
+ALL = TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
@@ -2296,7 +2329,7 @@ async def main():
     async def one(n):
         l = Lab(folder, n, next(e for e in engines if e.pegboard == ALL[n][0]))
         try:
-            async with room: await asyncio.wait_for(ALL[n][1](l), 170)
+            async with room: await asyncio.wait_for(ALL[n][1](l), max(170, getattr(ALL[n][1], 'limit', 0)))
         except Exception as e:
             l.h.write("broken_run", why=f"{type(e).__name__}: {e}"); print(n, "did not run to its end:", type(e).__name__, e, flush=True)
         finally: l.close()
