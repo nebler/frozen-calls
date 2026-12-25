@@ -149,8 +149,9 @@ FAULTS = {
     "a row that is not known is told to one who looks": ("unknown", [(C, "    if (e.stays) told_stays(&e), unknown(w);\n", "    if (e.stays) outcome(w, 1, e.out);\n")]),
     "the sweep forgets answers that are not known": ("unknown", [(C, "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND \" JUDGED)", "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND (? + length(?) >= 0)\")")]),
     "a row that is not known is not named": ("unknown", [(C, "        if (e->stays) told_stays(e);\n        else if (r.state", "        if (e->stays) ;\n        else if (r.state")]),
+    "a place that cannot be judged counts as a missing image": ("unknown", [(C, 'strcmp(why, "other_build") ? why : 0', "0")]),
     "a seal of another length counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
-    "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = strcmp(why, "format") ? 0 : "place", built', "built")]),
+    "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 # The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.
