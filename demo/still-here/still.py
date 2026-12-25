@@ -116,9 +116,10 @@ async def frame(l,keys):
     require(None not in pixels,'missing dot')
     return pixels,len(homes)
 
-async def wait_events(l,event,n,server,timeout=80):
+async def wait_events(l,event,n,server,timeout=80,refresh=None):
     end=time.monotonic()+timeout
     seen=set()
+    next_frame=0
     with open(l.h.path) as log:
         while time.monotonic()<end:
             for line in log:
@@ -126,6 +127,9 @@ async def wait_events(l,event,n,server,timeout=80):
                 if x['event']==event and x.get('server')==server:
                     seen.add((x['key'],x['row']))
             if len(seen)>=n: return len(seen)
+            if refresh and time.monotonic()>next_frame:
+                await refresh()
+                next_frame=time.monotonic()+1
             await asyncio.sleep(.25)
     raise RuntimeError(f'{event}: {len(seen)}/{n}')
 
@@ -163,10 +167,15 @@ async def scenario(l,opt,page,counts,tasks):
         if not opt.auto: await asyncio.sleep(2)
         await lab.Server(l,'B',**settings).ready()
         server='B'
+        page.update(phase='restarting')
         counts['woken']=await wait_events(l,'tick',len(keys),'B')
         print('own jobs',counts['woken'])
     if opt.saving=='on':
-        counts['ended']=await wait_events(l,'ended',n,server)
+        async def refresh():
+            pixels,_=await frame(l,keys)
+            remaining=await scan(l,keys,'SELECT COUNT(*) FROM _frozen')
+            page.update(phase='running',pixels=pixels,saved=sum(r[0][0] for r in remaining))
+        counts['ended']=await wait_events(l,'ended',n,server,refresh=None if opt.auto else refresh)
     pixels,done=await frame(l,keys)
     if opt.saving=='off':
         require(hashlib.sha256(bytes(pixels)).digest()==noise,'noise changed')
@@ -217,6 +226,8 @@ async def main(opt):
                 counts['matched']=compare(reference,pixels,counts['clicked'])
                 if opt.control: (folder/'control.bin').write_bytes(bytes(pixels))
                 result['status']='matched'
+            counts.update(right=counts.get('matched',0)+counts['failed'],wrong=0,
+                          lost=len(pixels) if off else 0,still_waiting=0)
             print(result['status'],counts)
             if web: await asyncio.sleep(10)
         finally:
