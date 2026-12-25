@@ -45,6 +45,8 @@
 
 ## 4. What rests on Rivet, and how we would notice
 
+The full list, with what was run on the engine and what was only read, is in [rivet-assumptions.md](rivet-assumptions.md): 26 behaviours, the promise that rests on each, and what breaks if it changes. The table below is the plan from before those runs.
+
 | # | Rivet must | Read in the source (kit commit `cfa0e60`) | Our alarm |
 |---|---|---|---|
 | R1 | allow one writer per actor | Ownership numbers and fenced storage (`pegboard-envoy/src/sqlite/mod.rs`). The C interface does not hand us that number | A **life number** of our own: raised in one transaction when an actor starts, checked inside every save. A mismatch stops the call and is counted |
