@@ -50,6 +50,13 @@ def only_here(raw):
     for l in raw:
         if l["event"] == "ended" and l.get("writer") == "server" and l["row"] != "0": ends[l["key"], l["row"]].add(l["life"])
     bad += [("L5", None, f"{k} row {r}: Rivet confirmed its end in {len(v)} lives: {', '.join(sorted(v))}", []) for (k, r), v in ends.items() if len(v) > 1]
+    # an order that ended well has written its last line, also if nobody was there to hear its answer
+    for l in raw:
+        if l["event"] != "final" or not {"started", "finished"} <= l["tables"].keys(): continue
+        t = l["tables"]; begun, done = ([r[1] for r in t[x]] for x in ("started", "finished"))
+        for j in t["journal"]:
+            if j[1] == "ended" and not str(j[7]).startswith("!") and f"#{j[3]}#" in begun and f"#{j[3]}#" not in done:
+                bad.append(("L6", j[3], f"{l['key']}: it ended, and its last write is not there", []))
     # the repeating job must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:

@@ -47,6 +47,7 @@ def cbor(b):
 def value(text):
     """A value from the journal: hex of JSON or CBOR."""
     b = bytes.fromhex(text)
+    if not b: return "nothing at all"    # no answer has no bytes
     try: return json.loads(b)
     except ValueError: return cbor(b)
 
