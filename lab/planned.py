@@ -7,7 +7,7 @@ table `log`. They write into the lab's journal inside the transaction of the com
 Two things to know when reading a verdict:
   - the time of a line is the clock of the database statement, which counts whole milliseconds, plus one. So a call that began up to 1 ms too early is not noticed;
   - a call without a number keeps its outcome nowhere if it succeeds: the gap KNOWN in judge.py."""
-import json, os, sys
+import base64, json, os, sys
 import export
 from export import H, UNKNOWN, TURNED_AWAY, hashed, value
 
@@ -42,14 +42,19 @@ def fault(code):
     return next((w for w in ("damaged", "deadline", "cancelled") if code == "call." + w), code)
 
 
+def bare(v):
+    """Rivet's JSON writes bytes as ["$Uint8Array", base64]; the journal has them as hex (export.cbor)."""
+    return base64.b64decode(v[1]).hex() if isinstance(v, list) and len(v) == 2 and v[0] == "$Uint8Array" else v
+
+
 def answer(b):
     """What a caller got: (value, fault), or None if it heard nothing that counts."""
     if isinstance(b, dict) and "output" in b:
         o = b["output"]
         if isinstance(o, dict) and "frozen_call" in o:
-            if o["frozen_call"] == "answered": return hashed(o.get("value")), None
+            if o["frozen_call"] == "answered": return hashed(bare(o.get("value"))), None
             return None if o["frozen_call"] in ("unknown", "waiting") else (None, str(o["frozen_call"]))
-        return hashed(o), None
+        return hashed(bare(o)), None
     code = b.get("code") if isinstance(b, dict) else None
     if code in TURNED_AWAY: return None, "refused"
     return None if code in UNKNOWN or code is None else (None, "%s.%s" % (b.get("group"), code))
