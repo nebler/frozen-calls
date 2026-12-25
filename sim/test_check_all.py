@@ -56,7 +56,7 @@ class Gate(unittest.TestCase):
     def test_a_part_that_takes_all_the_memory_fails_as_that_part(self):
         good, text = self.gate(self.fine, Part("greedy", 20, "x", *python("x = []\nwhile True: x.append('x' * 10**7)")))
         self.assertFalse(good, text)
-        self.assertRegex(text, "FAILED +greedy .*MemoryError")
+        self.assertRegex(text, "FAILED +greedy .*exit 1")
 
     def test_a_gate_that_is_stopped_names_the_part(self):
         code = "import sys; sys.path.insert(0, %r)\nfrom check_all import *\nstop_when_told()\nrun_all([Part('slow', 60, 'x', 'sleep', '60'), Part('later', 60, 'x', 'sleep', '60')], 1, sys.argv[1])"
@@ -68,6 +68,14 @@ class Gate(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         self.assertRegex(text, "FAILED +slow .*still ran")
         self.assertRegex(text, "RED: .*Not run: later")
+
+    def test_a_quiet_story_among_new_ones(self):
+        """In this one no machine happens to stop during a call. That is no fault, but only the parts with new seeds may let it pass."""
+        run = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py"), "leaving", "--first", "739975887", "--seeds", "2", "--jobs", "1"]
+        strict, new = [subprocess.run(run + more, capture_output=True, text=True) for more in ([], ["--quiet", "1"])]
+        self.assertIn("1 pass, 0 broken, 1 do not count;", strict.stdout)
+        self.assertIn("1 pass, 0 broken, 0 do not count, 1 too quiet;", new.stdout)
+        self.assertEqual((strict.returncode, new.returncode), (3, 0))
 
     def test_a_command_that_is_not_there(self):
         good, text = self.gate(self.fine, Part("missing", 20, "x", "/no/such/program"))

@@ -208,7 +208,7 @@ priv fn proved(name: str, start: State) needs { std.test.Asserts } {
 }
 test "proof: machines given up on, and coming back" { proved("lost machines", story(2, 0, 0)) }
 test "proof: a new server program and a rollback" { proved("replaced machines", story(0, 2, 1)) }
-test "proof: some of each" { proved("some of each", story(1, 1, 1)) }
+test "slow, some of each" { proved("some of each", story(1, 1, 1)) }
 
 priv fn caught(name: str, bug: Bug, what: str, start: State) needs { std.test.Asserts } {
     let v = verify.spec<Change, State, Act>(Change { bug, start }).try_explore(.{ name: name.clone(), deadlock: true }).verdict

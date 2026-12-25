@@ -482,7 +482,8 @@ def one(job):
     if keep:
         H.write(os.path.join(keep, "%s-%d" % (scenario, seed)), *run)
     v = check.judge(*run)
-    return seed, v.word, v.rules, v.text(), v.moments, dict(v.checked), len(run[1])
+    quiet = v.word == "does not count" and all(w.startswith("never reached: ") for w in v.why)
+    return seed, "quiet" if quiet else v.word, v.rules, v.text(), v.moments, dict(v.checked), len(run[1])
 
 
 def batch(scenario, first, seeds, jobs=2, keep=None, command=None):
@@ -504,6 +505,7 @@ def main():
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
     p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest`, `left` and `again`")
     p.add_argument("--cleans", action="store_true", help="that program sends `ask_needed` and knows `needed`: no answer may stay for ever (A20)")
+    p.add_argument("--quiet", type=int, default=0, metavar="N", help="for new seeds: up to N stories may miss an expected moment by chance. They are named")
     a = p.parse_args()
     if a.decisions:
         a.decisions = a.decisions, a.sleeps, a.cleans
@@ -519,11 +521,15 @@ def main():
     for scenario in [a.scenario] if a.scenario else sorted(SCENARIOS):
         results = batch(scenario, a.first, a.seeds, a.jobs, a.keep, a.decisions)
         words = [r[1] for r in results]
+        quiet = words.count("quiet")
+        if quiet > a.quiet:
+            words, quiet = ["does not count" if w == "quiet" else w for w in words], 0
         moments = set().union(*[r[4] for r in results])
         checked = {rule: sum(r[5].get(rule, 0) for r in results) for rule in check.RULES}
         missing = [m for m in MOMENTS[scenario] if m not in moments and not (m == "an actor slept" and a.decisions and not a.sleeps)]
-        print("%s, seeds %d to %d: %d pass, %d broken, %d do not count; %d lines" % (
+        print("%s, seeds %d to %d: %d pass, %d broken, %d do not count%s; %d lines" % (
             scenario, a.first, a.first + a.seeds - 1, words.count("pass"), words.count("broken"), words.count("does not count"),
+            ", %d too quiet" % quiet if quiet else "",
             sum(r[6] for r in results)))
         print("  checked: " + " ".join("%s:%d" % kv for kv in checked.items() if kv[1]))
         for seed, word, _, text, _, _, _ in [r for r in results if r[1] != "pass"][:3]:
