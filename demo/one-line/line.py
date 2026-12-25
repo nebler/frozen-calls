@@ -20,10 +20,11 @@ import page
 
 
 def path(shades):
+    width = len(shades)//48
     points = []
     for i, digit in enumerate(shades):
-        row, x = divmod(i, 64)
-        points.append([63-x if row%2 else x, 20*row+10+int(digit)*(1 if i%2 else -1)])
+        row, x = divmod(i, width)
+        points.append([width-1-x if row%2 else x, 20*row+10+int(digit)*(1 if i%2 else -1)])
     return points
 
 
@@ -135,17 +136,19 @@ async def run(opt):
         raise ValueError('need 64 by 48 samples')
     shades = ''.join(str((255-p)*9//229) for i in range(0,len(pixels),64)
                      for p in (pixels[i:i+64][::-1] if i//64%2 else pixels[i:i+64]))
+    if opt.style == 'hatch':
+        shades = ''.join(v*2 for v in shades)
     expected = path(shades)
     seed = random.getrandbits(32) if opt.seed is None else opt.seed
     cut = None if opt.control else random.Random(seed).randrange(2,len(expected)-1)
     folder = Path(tempfile.mkdtemp(dir=BUILD, prefix='run-'))
     print(folder)
     engine = lab.Engine(str(folder),27870,node_lost_threshold=7000,actor_stop_threshold=7000)
-    state = dict(points=[], phase=opt.src)
+    state = dict(points=[], phase=opt.src, style=opt.style)
     result = dict(run=folder.name, started=time.time(), status='incomplete', seed=seed,
                   timing='busy Mac, not publishable',
                   photo_sha256=hashlib.sha256(opt.image.read_bytes()).hexdigest(),
-                  settings={'from':opt.src,'to':opt.dst,'cut':cut,'saving':opt.saving,
+                  settings={'style':opt.style,'from':opt.src,'to':opt.dst,'cut':cut,'saving':opt.saving,
                             'engine':engine.pegboard,'pause_ns':1000000,'wake_ms':5000})
     web = None
     try:
@@ -187,6 +190,7 @@ if __name__ == '__main__':
     parser.add_argument('--control', action='store_true')
     parser.add_argument('--against', type=Path)
     parser.add_argument('--saving', choices=['on','off'], default='on')
+    parser.add_argument('--style',choices=['pen','hatch'],default='pen')
     parser.add_argument('--seed', type=int)
     args = parser.parse_args()
     if args.src == args.dst or args.control and (args.against or args.saving=='off'):

@@ -19,15 +19,20 @@ canvas{display:block;width:100%;background:#faf6ec}
 <script>
 const g=document.querySelector('canvas').getContext('2d')
 const label=document.querySelector('output')
-g.lineWidth=3
 g.lineCap='round'
 async function refresh(){
   try{
-    const {points,phase}=await (await fetch('/state',{cache:'no-store'})).json()
+    const {points,phase,style}=await (await fetch('/state',{cache:'no-store'})).json()
     g.clearRect(0,0,1280,960)
+    const dense=style==='hatch'
+    const spacing=dense?10:20
     let previous
     for(const [,x,y,server] of points){
-      const next=[10+x*20,y]
+      const next=[(x+.5)*spacing,y]
+      // Pen pressure comes from the two stored endpoints. Keep the
+      // connecting stroke thin at the turn between scan lines.
+      const rise=previous&&previous[0]!==next[0]?Math.abs(previous[1]-y):0
+      g.lineWidth=1.1+Math.max(0,rise-2)*(dense ? .37 : .69)
       g.strokeStyle=server==='A'?'#14567b':'#ba4020'
       g.beginPath()
       g.moveTo(...(previous||next))

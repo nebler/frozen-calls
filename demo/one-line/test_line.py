@@ -29,3 +29,8 @@ class TestLine(unittest.TestCase):
                 w.close()
                 await w.wait_closed()
         asyncio.run(read())
+
+    def test_dense(self):
+        points=path('09'*3072)
+        self.assertEqual(points[127:129],[[127,19],[127,30]])
+        self.assertEqual(points[-1],[0,959])
