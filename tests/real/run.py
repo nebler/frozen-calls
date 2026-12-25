@@ -2444,6 +2444,8 @@ def report(folder, names):
 
 
 async def main():
+    unknown = [a for a in sys.argv[1:] if not fnmatch.filter(ALL, a)]    # a typing error must not start everything
+    if unknown: sys.exit(f"no scenario is called {' or '.join(unknown)}. Without a name all of SCENARIOS run")
     names = [n for a in sys.argv[1:] for n in fnmatch.filter(ALL, a)] or list(SCENARIOS)
     folder = f"{ROOT}/build/lab/runs/{time.strftime('%m%dT%H%M%S')}"
     engines = []

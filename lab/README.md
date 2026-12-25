@@ -31,6 +31,7 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | `export.py` | turns the lab's raw notes into the shared history format |
 | `judge.py` | gives that history to `history/check.py`; adds the few checks that format cannot carry, and 16 planted mistakes |
 | `planned.py`, `test_planned.py` | record planned calls with triggers in the actor's database and turn them into the shared format (`timed-*`); the test needs no engine and damages a history in eight ways |
+| `from.sh` | sourced by `planned.sh` and `rollback.sh`: takes another commit's files and builds from them, on a Mac or on Linux for ARM64 (process wall, a test wall) |
 | `planned.sh` | builds the servers for `timed-*` and `pushed-*` from other commits, also with planted mistakes |
 | `wake-up.md` | the design by which a saved call continues without a visit |
 | `patches/` | small additions to Rivet's library and C header for commit `cfa0e60`, sent to nobody: `rivet-alarm-stored` (wait until the engine has an actor's alarm), `rivet-engine-time` (the engine's time), `rivet-run-wake`. Each applies by itself; the first two also together; the first and the last add a function at the same place and need a merge by hand. Test: `cargo test -p rivet-envoy-client --lib events::`, then the scenarios `safe-stored*`, `stored-order*`, `told-time*` with a server built from the patched library (`RIVETKIT_FFI`) |
