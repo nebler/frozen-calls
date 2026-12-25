@@ -196,6 +196,7 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 - **Machine kinds:** machines of different kinds register different actor names. Pools alone do not bind an actor: a sleeping actor asked for by key under another pool starts there.
 - **Size of one commit:** Rivet's engine refuses a transaction that changes 128 MiB of pages or more, and one of 120 MiB failed inside the engine. A saved call and its write must stay far below that.
 - **Outward requests (rule, not yet built for all three):** every request a call sends outward (a broadcast, a scheduling request, a request to another actor) carries a stable number made of the call's identity and a per-call counter, saved before the request is sent. A resumed call sends the same number again and never a new one. Attempts may repeat; whether the effect happens once depends on the receiver keeping the numbers. Today only requests between actors are saved before sending; broadcasts and scheduling requests can be sent twice after a crash.
+- **A broadcast is an attempt, not a delivery.** With `FROZEN_EFFECTS=1` an event carries its number as its last argument and a repeat carries the same number and bytes. On Rivet's engine, a server killed between sending and recording made 2 attempts (9 runs), and the connected client saw the number 0 times in 4 of them, once in 2 and twice in 3. So a receiver must drop repeats by number, and a client that needs the state asks for it after it reconnects.
 
 ## Scheduled calls (decided 2026-12-25, not built yet)
 
