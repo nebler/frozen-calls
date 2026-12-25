@@ -2,7 +2,11 @@
 #include "sha256.h"
 #include <string.h>
 const char *const row_verdicts[] = {"ok", "not_a_row", "format", "door_rules", "processor", "key", "length", "seal",
-                                    "stage", "changes", "registers", "image_missing", "start_state", "no_memory"};
+                                    "stage", "changes", "registers", "other_stage", "image_missing", "start_state", "no_memory"};
+int row_stays(enum row_verdict v) {
+    return v == ROW_BAD_FORMAT || v == ROW_BAD_DOOR_RULES || v == ROW_BAD_PROCESSOR || v == ROW_BAD_KEY || v == ROW_OTHER_STAGE ||
+           v == ROW_WRONG_PROGRAM || v == ROW_WRONG_START || v == ROW_NO_MEMORY;
+}
 void row_put(uint8_t *p, uint64_t v, int n) {
     for (int i = 0; i < n; i++) p[i] = v >> 8 * i;
 }
@@ -25,7 +29,7 @@ enum row_verdict row_read(const uint8_t *b, size_t n, struct row *r) {
     r->request_n = row_u32(b + 184);
     r->answer_n = row_u32(b + 188);
     r->data_words = row_u32(b + 192);
-    if (r->request_n > ROW_BOX || r->answer_n > ROW_BOX || row_u32(b + 196) || r->data_words < ROW_BOX_WORDS || r->data_words > ROW_MAX_WORDS ||
+    if (r->request_n > ROW_BOX || r->answer_n > ROW_BOX || r->data_words < ROW_BOX_WORDS || r->data_words > ROW_MAX_WORDS ||
         (uint64_t)n != (uint64_t)ROW_HEADER + ROW_REGS + r->changes_n + r->request_n + r->answer_n + ROW_SEAL)
         return ROW_BAD_LENGTH;
     uint8_t seal[32];
@@ -43,7 +47,10 @@ enum row_verdict row_read(const uint8_t *b, size_t n, struct row *r) {
     r->clock = row_u64(b + 160);
     r->saved_at = row_u64(b + 168);
     r->stage = row_u32(b + 176);
-    if (r->stage > STAGE_WAITING || (r->stage != STAGE_ANSWERED && r->answer_n)) return ROW_BAD_STAGE;
+    // The seal is right, so whoever wrote these two knows more than this build.
+    if (row_u32(b + 196)) return ROW_BAD_FORMAT;
+    if (r->stage > STAGE_WAITING) return ROW_OTHER_STAGE;
+    if (r->stage != STAGE_ANSWERED && r->answer_n) return ROW_BAD_STAGE;
     r->regs = b + ROW_HEADER;
     r->changes = r->regs + ROW_REGS;
     r->request = r->changes + r->changes_n;

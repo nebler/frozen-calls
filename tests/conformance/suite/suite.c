@@ -6,6 +6,7 @@
 // case also proves that whatever happened in it stayed inside its call.
 #include "../../../runner/walls/api.h"
 #include "../../../runner/walls/row.h"
+#include "../../../runner/walls/sha256.h"
 #include "cases.h"
 #include <pthread.h>
 #include <setjmp.h>
@@ -455,6 +456,30 @@ static void the_wall_itself_fails(void) { // that is not the call's fault: nobod
     }
 #endif
 }
+// A row of a form that this build does not know, correctly sealed: refused, but not as damage, because another build can continue it.
+static void unknown_rows_stay(void) {
+    static const struct { int at, bytes; u v; enum row_verdict why; int stays; } t[] = {
+        {4, 2, ROW_FORMAT + 1, ROW_BAD_FORMAT, 1}, {8, 2, DOOR_REGISTERS + 1, ROW_BAD_DOOR_RULES, 1}, {10, 1, 2, ROW_BAD_PROCESSOR, 1}, {11, 1, 1, ROW_BAD_KEY, 1},
+        {176, 4, STAGE_WAITING + 1, ROW_OTHER_STAGE, 1}, {176, 4, ~0u, ROW_OTHER_STAGE, 1}, {196, 4, 1, ROW_BAD_FORMAT, 1}, {16, 8, 1, ROW_WRONG_PROGRAM, 1},
+        {48, 8, 1, ROW_WRONG_START, 1}, {0, 1, 'f', ROW_NOT_A_ROW, 0}, {180, 4, 1 << 20, ROW_BAD_LENGTH, 0}, {ROW_HEADER + 32 * 8, 8, 0, ROW_BAD_REGISTERS, 0}};
+    struct wall_call *c = 0, *x = 0;
+    size_t n;
+    NEED(start(&c, G_ASK, 2, 0) == WALL_ASKS);
+    uint8_t *b = saved(c, 1, &n), *d = malloc(n);
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        memcpy(d, b, n);
+        row_put(d + t[i].at, t[i].v, t[i].bytes);
+        sha256(d, n - ROW_SEAL, d + n - ROW_SEAL);
+        int v = wall_import(w, d, n, &x, 0);
+        if (v != (int)t[i].why || x) printf("     changed at %d: %s\n", t[i].at, row_verdicts[v]);
+        NEED(v == (int)t[i].why && !x && row_stays(v) == t[i].stays);
+    }
+    memcpy(d, b, n), d[n - 1] ^= 1;
+    NEED(wall_import(w, d, n, &x, 0) == ROW_BAD_SEAL && !x && !row_stays(ROW_BAD_SEAL));
+    NEED(!wall_import(w, b, n, &x, 0)); // as it was: it can still be continued
+    go_on(&x, 2), go_on(&c, 2);
+    free(b), free(d);
+}
 static void damaged_rows_refused(void) {
     struct wall_call *c = 0, *x = 0;
     size_t n;
@@ -700,7 +725,7 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
     C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(stops_while_it_starts_again), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
-    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused),
+    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused), C(unknown_rows_stay),
     C(split_calls_keep_or_drop_their_memory), C(a_record_goes_on_in_another_machine), C(the_runners_kernel_and_this_wall_agree), C(odd_records), C(the_answer_comes_when_it_is_asked_for)};
 enum { N = sizeof all / sizeof *all };
 static int one(const char *name) {
