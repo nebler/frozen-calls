@@ -1,6 +1,12 @@
 # The shorter ending for calls with a number that wait before they answer
 
-A design, not built. 25 December 2026. Code read at 80b1222.
+**Considered on 25 December 2026 and not built.** Three reasons:
+
+- **It helps few calls.** Only a call that ends with a wait of at most 100 ms saves a commit, and it saves one. A call that answers right after its last write joins its end already, also if that is its only write.
+- **It opens a way to break A11 that no test can close.** Older servers do not know the rule, so it holds only if an operator takes the steps of a rollout and of a rollback in the right order. A mark on the row would not help: an older server then has no answer at all for as long as it has the actor.
+- **Other work may gain more.** Where the time of a saved call goes is being measured. The largest part of that comes first.
+
+It is worth coming back to if programs that end with a short wait turn out to be common, and the commit saved is a large part of what their callers wait for. The rest of this page is the design as it would be built. Code read at 80b1222.
 
 A call with a number already records its end in the commit of its last write if it answers right after it (`place_ahead` in `calls/place.c`). If a wait of at most 100 ms stands between the two, it pays one more commit. For calls without a number `runner/ahead.c` joins such an end (`docs/ending.md`, with `FROZEN_JOIN_END`), and `docs/ending-judged.md` says what a call with a number needs besides: the row says when the wait is over, and nobody tells the answer before. This page says how, what older servers do with such a row, and which tests it takes.
 
