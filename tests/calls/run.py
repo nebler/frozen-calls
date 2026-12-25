@@ -15,7 +15,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   told     stopped at every moment: whatever a caller has heard is in the database at that moment (the other modes check this too)
   copy     stopped at every moment, then the database is opened as another actor or in another namespace, as a fork does
   damaged  stopped at every moment, then one bit of a saved call is changed
-  fenced   at every moment somebody else starts a new life, or changes a saved call: the server that still runs writes nothing over it
+  fenced   at every moment something else in the same database starts a new life, or changes a saved call: the server that still runs writes nothing over it. This is not two servers on Rivet, see calls/README.md
   clock    a call measures its own wait with the clock that only goes forward, stopped at every moment
   wall     the machine under the computers fails, once, some times or always, at every run of a computer: no call ends because of that
   sleeps   Rivet puts the actor to sleep at every moment, and nobody visits it after that: the job stays if anything is open
@@ -770,6 +770,9 @@ def m_planned():
             db.close(); return bad + s.wrong
         if how in ("lost", "refused"): s.run(again(s, ORDERS), LOSE=f"{k}:{how}", **on)
         elif how == "probe": s.run(again(s, ORDERS), PROBE=k, SETTLE=1, **on)
+        elif how == "phantom":  # the table hears of a row that was never written: one look, and nothing else changes
+            s.run(again(s, ORDERS), PHANTOM=f"{k}:{200 if k % 2 else 0}", SETTLE=1, **on); mine |= {"told of a row that is not there"} if "phantom" in open(s.f + "/log").read() else set()
+            if int(s.log["jobs"]): bad.append("a row that is not there keeps the job")
         elif how == "leave": s.run(again(s, ORDERS), LEAVE=k, **on)
         elif how == "sleep": s.run(again(s, ORDERS), SLEEP=k, FROZEN_SLEEP_REMOVES_JOB=1, **on)
         elif how == "cancel": s.run(again(s, ORDERS), UNPLAN=k, **on)
@@ -816,8 +819,8 @@ def m_planned():
         judged = s.judge(ORDERS + [a for a in asks if then.get(a.number) == 1], plain={x: v for x, v in known.items() if then.get(x) == 1}); s.moment_names = set(s.moment_names) | mine; return bad + judged
     n = {p: base[p][0] for p in PLANS}; c = base["400"][1]; w = "400,30000"
     return ([("number", "0", 0)] + [("live", p, 0) for p in PLANS] + [("stop", p, k) for p in PLANS for k in range(1, n[p] + 1)] + [("twice", p, k, j) for p in ("400", "100000") for k in range(1, n[p] + 1, 13) for j in range(1 + k % 11, n[p] + 1, 11)]
-            + [(h, "400", k) for h in ("lost", "refused") for k in range(1, c + 1)] + [("probe", p, k) for p in PLANS for k in range(1, n[p] + 1, 2)] + [(h, w, k) for h in ("leave", "sleep", "cancel") for k in range(1, n[w] + 1)] + [("sleep", w, "idle")] + [("elsewhere", "100000", n["100000"] * 4 // 5, j) for j in range(1, n["100000"] - 80)] + [("cancel", "0", k) for k in range(1, n["0"] + 1, 2)]
-            + [(h, "100000", k) for h in ("copy", "due", "place", "input", "elsewhere", "fenced") for k in range(1, n["100000"] + 1, 3)]), play, ["stopped while a row waits", "cancelled", "cancelled too late", "a damaged planned row", "a copy with a planned row", "taken up by another image", "cancelled by an old server", "refused"]
+            + [(h, "400", k) for h in ("lost", "refused") for k in range(1, c + 1)] + [("probe", p, k) for p in PLANS for k in range(1, n[p] + 1, 2)] + [(h, w, k) for h in ("leave", "sleep", "cancel", "phantom") for k in range(1, n[w] + 1)] + [("sleep", w, "idle")] + [("elsewhere", "100000", n["100000"] * 4 // 5, j) for j in range(1, n["100000"] - 80)] + [("cancel", "0", k) for k in range(1, n["0"] + 1, 2)]
+            + [(h, "100000", k) for h in ("copy", "due", "place", "input", "elsewhere", "fenced") for k in range(1, n["100000"] + 1, 3)]), play, ["told of a row that is not there", "stopped while a row waits", "cancelled", "cancelled too late", "a damaged planned row", "a copy with a planned row", "taken up by another image", "cancelled by an old server", "refused"]
 
 
 def m_deploys():

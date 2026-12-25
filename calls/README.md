@@ -91,7 +91,9 @@ T: an action of `model/table`. H: an action of `model/handover`.
 | An answer was kept for 7 days | state 3, the answer goes, the number stays | T: Forget |
 | Nothing is open | the job is removed | H: Retire |
 
-Every save has three conditions in its `WHERE`: the newest life is this one, the row is at the step this server started from, and the call is open. If no row matches, somebody else has the actor: this server stops working for it and tells its callers "unknown".
+Every save has three conditions in its `WHERE`: the newest life is this one, the row is at the step this server started from, and the call is open. If no row matches, what this server has in memory is not what the database has: it stops working for the actor and tells its callers "unknown".
+
+**This is no guard against two servers.** Rivet opens the database with exclusive locking and keeps its pages in the server's memory (read by the Runner team), so an old owner would probably compare the life with its own old copy and find it right. The conditions help within one server: after a commit in doubt, a table that is read again, or a write of the actor to this table. That only one of two servers can commit rests on Rivet's engine alone, which refuses the commits of an old owner (run by the Real engine team: every old commit was refused). `run.py fenced` changes the rows through a second connection to an ordinary SQLite file, which Rivet does not allow, so it tests the conditions and says nothing about two servers.
 
 To know whether a write is the last one, a copy of the frozen computer runs on inside the open transaction. If it ends without asking for anything, write and outcome are committed together. Otherwise the copy is dropped and the call continues after the commit. So the code between two saves can compute twice; it can do nothing else.
 

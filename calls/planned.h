@@ -19,6 +19,7 @@ void planned_number(const struct owner *, const char *call, u own, u counter, ch
 // wait for ever if the server dies in between.
 const char *planned_add(struct call *k, const struct planned *, u user_data);
 // After the commit, in the same turn and before the job is set. From here on the table looks at the time of the row too.
+// Also after a commit in doubt: for a row that is not there it costs one look at the database, and nothing else hears of it.
 void planned_saved(struct actor *, int64_t due);
 // When the earliest row that waits is due, without a request to the database; 0: none. Whoever wants to remove the repeating job asks this
 // first and then calls_open, in one turn. A row that waits is here, and from its due time on it counts there, so it is never in neither.
@@ -29,5 +30,5 @@ int64_t planned_next(struct actor *);
 // row that is saved after the request is not on it. planned_next knows that one.
 bool planned_page(struct actor *, int64_t after_due, rk_str after_number, int limit, u user_data);
 // Cancels a row that has not started, in k->tx if there is one. One row = cancelled: its number stays and never runs. No row = it has
-// started or ended, there is no such number, or a newer start has this actor. false: not sent.
+// started or ended, there is no such number, or the table has begun a newer life. false: not sent.
 bool planned_cancel(struct call *k, rk_str number, u user_data);

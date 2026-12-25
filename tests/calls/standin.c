@@ -36,6 +36,7 @@
 //   PLAN=ms[,ms]  the scheduling of the runner, played here: the first write of an `order` plans one more `order` for each of these times, in
 //                 its own transaction, through calls/planned.h. While a row waits the repeating job is only made slower, never removed
 //   PROBE=n       at moment n the page of the waiting rows is asked, as somebody does who wants to remove the job
+//   PHANTOM=n:ms  from moment n on the table is told once of a row in so many ms that nobody has written
 //   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
@@ -800,6 +801,9 @@ static void planned_turn(void) {
     char due_now[120];
     snprintf(due_now, sizeof due_now, "SELECT count(*) FROM _calls WHERE state = 4 AND due <= %llu", sim_clock(0));
     if (getenv("PLAN") && !told && !calls_open(a) && newest_life() && number(due_now) > 0) told = 1, fprintf(lg, "stranded due\n"), fflush(lg);
+    static int phantom;
+    long from = 0, in = 0;
+    if (!phantom && getenv("PHANTOM") && sscanf(getenv("PHANTOM"), "%ld:%ld", &from, &in) == 2 && moment >= from) phantom = 1, fprintf(lg, "phantom\n"), planned_saved(a, sim_clock(0) + in * 1000000);
     if (getenv("PROBE") && !probed && moment >= atol(getenv("PROBE")) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0) probed = 1, must(planned_page(a, 0, S(""), 1, PAGE), "planned_page");
     if (getenv("UNPLAN") && !unplanned && moment >= atol(getenv("UNPLAN"))) {
         sqlite3_stmt *s = ask("SELECT number FROM _calls WHERE number GLOB 'due:*' AND state IN (0, 4) ORDER BY due DESC, number LIMIT 1");
@@ -995,7 +999,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (commit && !fail) lines(0);
         if (fail == 2) lines("save_unknown");
         if (commit) told_all();
-        if (o->what == COMMIT && fail || o->what == ROLLBACK) nnew = 0; // whether it is there is known at the next start
+        if (o->what == ROLLBACK) nnew = 0; // after a commit in doubt the table is told all the same: the row may be there or not
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = fail ? 0 : &out;
         if (fail) set_err("sqlite", dead ? "closed" : "remote_indeterminate_result", "the stand-in lost the reply"), c->status = RK_STATUS_ERROR, c->error = &err;
         return 0;
