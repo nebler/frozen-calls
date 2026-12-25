@@ -34,7 +34,7 @@ FAULTS = {
     "answers go after six days": ("kept", [(C, "7ull * 86400", "6ull * 86400")]),
     "answers are never dropped": ("kept", [(C, "    if (w <= keep_ns() ||", "    if (1 ||")]),
     "the number goes with the answer": ("kept", [(C, '"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "\n                                   "WHERE state IN (1, 2) AND ended', '"DELETE FROM _calls "\n                                   "WHERE state IN (1, 2) AND ended')]),
-    "no job is ever set": ("nobody", [(R, "        submit(k, AT_WAKE_UP_AGAIN);\n    else\n        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone\n}", "        drop(k), calls_job(a, 1);\n}")]),
+    "no job is ever set": ("nobody", [(R, "        submit(k, AT_WAKE_UP_AGAIN);\n    else\n        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone\n}", "        ;\n    struct actor *a = k->a;\n    drop(k), calls_job(a, 1);\n}")]),
     "the job is set after the accept": ("nobody", [(C, "            need_job(a);\n            break;", "            calls_job(a, 1);\n            break;"), (C, "static void committed(struct actor *a) {\n", "static void committed(struct actor *a) {\n    need_job(a);\n")]),
     "the job goes while calls are open": ("nobody", [(C, " || t->d->alarm != NO_ALARM || (t->first", " || (t->first"), (R, "if (a->calls > a->beats || a->waiting", "if (a->waiting")]),
     "the job stays for ever": ("nobody", [(R, "    a->wake_up = LEAVING;\n", "    return;\n")]),

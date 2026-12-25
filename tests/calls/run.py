@@ -599,7 +599,8 @@ def m_wall():
 
 
 def m_sleeps():
-    n, _, known, _ = undisturbed(ORDERS)
+    known = undisturbed(ORDERS)[2]
+    with tempfile.TemporaryDirectory() as f: s = Story(f); s.run(again(s, ORDERS)); n = s.moments()  # without the end of the job: these stories do not wait for that
     other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf")
     def play(s, k, image=None):
         if image:  # stopped, then a server without the program's image puts the actor to sleep: it cannot go on with the calls, but another server can
@@ -859,7 +860,8 @@ def m_later():
             db = sqlite3.connect(s.f + "/db"); said = [w for w, in db.execute("SELECT what FROM log ORDER BY id")]; db.close(); no = "told sqlite.remote_execution_failed"; s.moment_names = {"a plan that is refused"}
             want = ["P0"] + (["told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] if k == 9 else [no if k == 1 else "P1", no if k == 2 else "P2"])
             table = {r[0] for r in rows(s) if r[0].startswith("due:")}; numbers = {w[3:] for w in said if w[:2] in ("P1", "P2")}
-            return s.wrong + ["a refusal is not heard, or not as one"] * ([w if w[0] == "t" else w[:2] for w in said] != want) + ["the program has another number than the table"] * (table != numbers)
+            db = sqlite3.connect(s.f + "/db"); lives = db.execute("SELECT max(life) FROM _life").fetchone()[0]; db.close()
+            return s.wrong + ["a refusal is taken for a failure of the storage"] * (lives != 1) + ["a refusal is not heard, or not as one"] * ([w if w[0] == "t" else w[:2] for w in said] != want) + ["the program has another number than the table"] * (table != numbers)
         if how == "just due":  # others are planned at the moment when the first becomes due. Each starts in time by the table's own timer, wherever the job has gone
             s.actor = "careless"; s.used = (); s.loose = tuple(f"n-{i}" for i in range(4)) if plain else (); start = {}
             a = [Ask(f"n-{i}", "remind", f"p{i}", wait_ms=ms if i == 0 else 60_000 * i, after=3, how="fine") for i in range(4)]
