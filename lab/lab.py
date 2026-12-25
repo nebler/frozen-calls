@@ -148,14 +148,14 @@ class Kept:
 
 class Server:
     """One process of build/lab/server. `more` are the LAB_ settings of lab/shim.c."""
-    def __init__(self, lab, name, port=0, image=None, pool=None, **more):
+    def __init__(self, lab, name, port=0, image=None, pool=None, binary=None, **more):
         self.lab, self.name, self.pool = lab, name, pool or lab.name
         self.go = f"{lab.folder}/{lab.name}.{name}.go"
         env = settings(lab, name, self.go, port, pool, **more)
-        self.p = subprocess.Popen([SERVER, image or IMAGE], env=env, cwd=lab.folder,
+        self.p = subprocess.Popen([binary or SERVER, image or IMAGE], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
-        lab.h.write("started", server=name, pid=self.p.pid, settings=more, image=os.path.basename(image or IMAGE), pool=pool or lab.name)
+        lab.h.write("started", server=name, pid=self.p.pid, settings=more, image=os.path.basename(image or IMAGE), pool=pool or lab.name, **({"binary": sha(binary)} if binary else {}))
 
     async def envoy(self):
         """What the engine lists for this server's pool. The server must be the only one in it."""
