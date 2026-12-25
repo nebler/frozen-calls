@@ -173,7 +173,7 @@ void on_image_back(struct decide *d, str call) {
     struct entry *r = decide_find(d, call);
     if (d->over || !r || r->runnable) return;
     r->runnable = true;
-    if ((r->state == OPEN || r->state == WAITING || r->state == ASKING) && r->mine && !d->draining) take_up(d, r), go_on(d);
+    if ((r->state == OPEN || r->state == WAITING || r->state == ASKING) && r->mine && !d->draining && !coming(d, call)) take_up(d, r), go_on(d);
 }
 void on_planned(struct decide *d, struct entry v) {
     ask_alarm(d), resume(d, decide_row(d, v)), go_on(d);
@@ -338,7 +338,7 @@ void on_due(struct decide *d, str call, int64_t step) {
     if (coming(d, call)) return; // somebody cancels it. If that commit fails, the next life asks for the time again
     if (r->state == ASKING && r->due) // the deadline: the asker records an outcome of its own
         change(d, (struct change){INCOMING, (char *)call, .child = r->child, .fault = (char *)DEADLINE_FAULT, .step = r->step + 1});
-    if (r->state != WAITING || !r->runnable || has(d->ready, call, 0)) return;
+    if (r->state != WAITING || !r->runnable || has(d->ready, call, 0) || is_running(d, call)) return;
     stay(d), add(&d->ready, 0, call, 0, 0), go_on(d);
 }
 void on_answer(struct decide *d, str call, str child, str value, str fault) {
