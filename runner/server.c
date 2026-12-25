@@ -14,6 +14,7 @@
 #include "../calls/post.h"
 #include "../calls/letter.h"
 #include "../calls/watching.h"
+#include "row.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -45,6 +46,11 @@ int main(int argc, char **argv) {
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
             wall_private_bytes() / 1024, wall_image);
+    if (!row_keys.n)
+        fprintf(stderr, "one: no FROZEN_KEY: whoever can write to the database can change saved calls unnoticed\n");
+    else if (row_unsealed)
+        fprintf(stderr, "one: FROZEN_UNSEALED=1: saved calls without a seal are still accepted, so the seal protects "
+                        "nothing yet\n");
     signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
     rk_tracing_init(S("warn"), RK_TRACING_FORMAT_TEXT);

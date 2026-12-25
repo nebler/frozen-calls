@@ -321,6 +321,40 @@ static void out(struct comp *c) {
     }
     memset(W, 0, BOXALL);
 }
+static char *copy(const void *p, size_t n) {
+    char *d = malloc(n + 1);
+    memcpy(d, p, n);
+    return d;
+}
+static void forget_frame(struct comp *c) {
+    free(c->frame);
+    free(c->late);
+    c->frame = c->late = 0;
+    c->nframe = c->nlate = 0;
+}
+// Lets the computer run until something happens that this turn cannot settle. It may offer one frame and fetch its late
+// answer once in a step: each starts its turn anew, so more would let it hold the processor.
+static int run_on(struct comp *c, struct mail *m) {
+    for (;;) {
+        int e = run();
+        if (e == 4 && !c->offered && m->len) {
+            c->offered = 1;
+            if (c->frames && m->len <= WALL_FRAME) {
+                c->nframe = m->len;
+                c->frame = copy(m->box, m->len);
+            }
+        } else if (c->late && (e == 5 && m->len != c->bound || e == 2 || e == 3 && !m->trap)) {
+            m->len = 0; // it names another request than its frame's, or goes on without the answer: the frame is not used rightly
+            return 6;
+        } else if (e == 5 && c->late) {
+            memcpy(m->box, c->late, c->nlate);
+            m->len = c->nlate;
+            free(c->late);
+            c->late = 0;
+        } else
+            return e;
+    }
+}
 void wall_step(struct comp *c, const char *in, size_t n) {
     if (c->state != W_PREEMPTED && n > BOXCAP) { // nothing runs; this call is over
         wall_drop(c);
@@ -341,15 +375,30 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         if (c->len)
             memcpy(W, c->box, c->len);
     } else {
-        memcpy(m->box, in, n);
-        m->len = n;
+        c->offered = 0;
+        c->resumed = c->frame != 0;
+        if (c->frame) { // a fresh computer: "go on", and the frame. The answer waits until it asks
+            u go_on = 6;
+            memcpy(m->box, &go_on, 8);
+            memcpy(m->box + 8, c->frame, c->nframe);
+            m->len = 8 + c->nframe;
+            c->bound = 0;
+            if (c->nframe >= 8)
+                memcpy(&c->bound, c->frame + c->nframe - 8, 8);
+            forget_frame(c);
+            c->late = copy(in, n);
+            c->nlate = n;
+        } else {
+            memcpy(m->box, in, n);
+            m->len = n;
+        }
     }
     free(c->box);
     c->box = 0;
     c->len = 0;
     wr(regs);
     u t = worked();
-    int e = run();
+    int e = run_on(c, m);
     c->cpu += worked() - t;
     c->why = 0;
     if (e == -1) {
@@ -376,12 +425,18 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->why = e;
     } else {
         c->state = W_CRASHED;
-        c->why = m->no_memory ? WHY_NO_MEMORY : e == 3 ? (int)m->trap : e;
+        c->why = m->no_memory           ? WHY_NO_MEMORY
+                 : e == 6 && c->resumed ? (m->len == 1 ? WHY_OTHER_FRAME : WHY_BAD_FRAME)
+                 : e == 3               ? (int)m->trap
+                                        : e;
     }
-    if (c->state == W_DOOR)
+    if (c->state == W_DOOR && !c->frame) {
+        forget_frame(c);
         out(c);
-    else {
+    } else {
         out(0);
+        if (c->state != W_DOOR)
+            forget_frame(c);
         free(c->c);
         c->c = 0;
         c->n = c->cap = 0;
@@ -390,5 +445,6 @@ void wall_step(struct comp *c, const char *in, size_t n) {
 void wall_drop(struct comp *c) {
     free(c->c);
     free(c->box);
+    forget_frame(c);
     memset(c, 0, sizeof *c);
 }
