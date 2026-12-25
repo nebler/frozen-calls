@@ -23,6 +23,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `store` | Two machines, one actor, three releases of which two have equal content. Images in a store beside the actors, or in the actor's own database; uploads that break off, a store that is away, a machine that never reaches it, damaged copies | See "Images across machines" |
 | `frames` | A call saved as a frame, a new program with or without a declaration for its place, a rollback, a late commit, one open request | See "Frames" below |
 | `seal` | One request between two actors, the watcher's row, and a stranger who makes up, changes and repeats system messages; the key changes in three steps while calls are open | See "Messages that only the system may send" below |
+| `effects` | One call that asks for two effects outside its actor; stops, losses, late and repeated messages; a receiver that keeps numbers and one that does not | See "Outward requests" below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -214,6 +215,19 @@ Requests between actors, their answers and thanks, and a watcher's visits and re
 Simulator, scenario `forged`: about 30 forged, changed or repeated messages a second during all of this, and ordinary calls under the numbers of requests. The watcher's messages are only in the model.
 
 *Inputs here, not results:* that nobody can guess a seal or learn the key. *Not modelled:* a stranger who can stop messages, one who writes to the database, and a copied namespace. Its servers need a key of their own, because the copy holds the same call numbers.
+
+**Outward requests** (`effects`, 9,612 states)
+
+A broadcast, a schedule, a request to another actor: whatever a call asks for outside its own database. The model has one call with two of them, up to three stops, two lost messages or confirmations, and messages of a dead server that arrive late.
+
+1. **The number is the call's identity and a counter of the call, and the counter is saved with the call.** A number that contains the life or the server is a new one after each stop, and the receiver does the effect again (planted `NumberPerLife`). A counter in memory begins again after a stop: the second effect gets the first one's number, the receiver thinks that it knows it, and it is never done (planted `CounterInMemory`).
+2. **Save number, receiver and content before the first sending**, and send what is saved. The code before the effect can run again and find another time or another answer. Then one number has two contents (planted `SendsBeforeSaving`).
+3. **Go on only when the receiver has confirmed.** Otherwise the effect can be lost with the message (planted `RecordsUnconfirmed`).
+4. With that, a receiver that keeps numbers does each effect once in every order.
+5. **The receiver may drop its answer, but not the number.** A message of a dead server can arrive after everything is recorded (planted `ReceiverForgets`: nine steps, no stop needed). If numbers must go some day, messages need a time after which nobody accepts them.
+6. **With a receiver that keeps nothing, nobody can prevent two.** The shortest story: accept, compute, save, send, send again, both arrive. No crash is needed, only a sender that does not hear in time. If it never repeats before a stop: accept, compute, save, send, arrives, stop, start, send, arrives. *Which means:* a broadcast to connected clients carries its number, and the client's library drops the second one.
+
+*Not modelled:* a copy of an actor (its identity must differ from the original's, or its new effects are taken for known ones), and a call that is started again on new code: its successor is another call and has numbers of its own. A takeover keeps the call and its counter.
 
 **Calls with a number on an older image** (from `images`, `tables`, `store`, `table` and the scenarios `deploys`, `releases`, `takeovers`; no model of its own)
 

@@ -126,3 +126,9 @@ frames ProgramIsEnough
 seal KeepsOldKey
 seal OtherKeyIsDamage
 seal DropsKeyEarly
+effects ReceiverKeepsNothing
+effects NumberPerLife
+effects CounterInMemory
+effects SendsBeforeSaving
+effects RecordsUnconfirmed
+effects ReceiverForgets

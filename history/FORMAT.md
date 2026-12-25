@@ -78,6 +78,19 @@ The author of an image may declare how it takes over frames of an older one. One
 
 - **A21** An actor is started only on a machine that can continue all its open calls. `final.json` has `frame_machines` (servers without a hypervisor) and `memory_calls` (calls that are saved as a memory image). Without these fields the rule is not checked.
 
+## Outward requests (A22, proposed; the checker does not know it yet)
+
+- **A22** Every outward request of a call (broadcast, schedule, request to another actor) has one number, saved before it is first sent. Every sending of a number has the same receiver and content. A receiver that keeps numbers does it once. A call that has ended has had each of its requests done at least once.
+
+| Writer | Event | Fields |
+|---|---|---|
+| journal | `effect` | The commit that saves the request: `call`, `step`, `effect` (its number), `kind` (`broadcast`, `schedule`, `request`), `to`, `input_hash` (of the content) |
+| server | `sending` | Before each sending: `call`, `effect`, `input_hash` |
+| receiver | `performed` | Each time that the effect happens: `effect`, `input_hash`. A new writer, numbered for each receiver |
+| journal | `effect_done` | The commit that records the confirmation: `call`, `step`, `effect` |
+
+`final.json` needs `keeps_numbers`: for each receiver, true or false. For one that does not, two `performed` are allowed and only counted. The checker compares: no `sending` before its `effect`; equal hashes; one `effect` line for each number and no number twice; at most one `performed` where numbers are kept; at least one before `effect_done`. A request between actors has these lines already: `outgoing`, `accepted` and `incoming` are its `effect`, `performed` and `effect_done`, and A10 is A22 for it.
+
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
