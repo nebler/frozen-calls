@@ -180,3 +180,12 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 - **Changing tables:** a change to an actor's tables that an image with open calls cannot live with is refused until those calls have ended or were ended by hand.
 - **The image of a new call** is chosen in the transaction that accepts it: the default image if it can live with the tables this actor has, otherwise the newest image that was written for them.
 - **Deleting an image** (decision 4 above) also waits for every restorable backup that holds calls of that image.
+
+## Additions of 2026-12-25
+
+- **A20** The answer to a request from another actor is deleted once the asker has recorded it. Answers must not stay for ever.
+- **A21** An actor is started only on a machine that can continue all its open calls. A call saved as a memory image needs a machine with the same kind of wall; a call saved as a frame does not.
+- **Nothing open:** a server says "nothing is open" for an actor only when no save is on its way.
+- **Frames:** a frame is continued only by a program with the same revision and the same frame layout. A newer program continues an old frame only if its author declared the takeover for that position. One commit ends the old call and makes its one successor (A19), and the successor keeps the call's number.
+- **Sealed messages:** messages that only the system may send carry a keyed seal. An ordinary caller is also refused a number that has the form of a system request.
+- **Images:** the proposal is one small actor per program image in Rivet's storage, with a cache on each server's disk.
