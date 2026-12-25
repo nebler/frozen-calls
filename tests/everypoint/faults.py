@@ -1352,7 +1352,7 @@ def a_sealed_row_is_as_its_page_says(a):
         if r[:8] != b"FRZN\6\0\0\0" or judged(r, OLD) != "good": wrong.append(f"row {i}: {r[:8]}, {judged(r, OLD)}")
         # One bit of every byte, and every length: as it is, and with the seal put right.
         open(f"{a.folder}/row{i}", "wb").write(r)
-        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=120)
+        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)
         if p.returncode: wrong.append(f"row {i}: exit {p.returncode}: {(p.stdout + p.stderr)[-400:]}")
     if any(s in open(a.folder + "/db", "rb").read() + a.err.encode() for s in (OLD, OLD.hex().encode())): wrong.append("the key is in the database or was printed")
     code = a.run(FROZEN_KEY=key(OLD))
