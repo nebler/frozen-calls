@@ -211,6 +211,7 @@ static void *tell(void *p) {
     char sql[300], watch[100], out[4000];
     snprintf(watch, sizeof watch, "%s-watch", getenv("LAB_RUN"));
     snprintf(sql, sizeof sql, "SQL:INSERT INTO _watch (key, seq) VALUES ('%s', %lld) ON CONFLICT (key) DO UPDATE SET seq = excluded.seq;;", e->key, e->seq);
+    if (safe_by("watcher-late")) usleep(3000000);    // the planted mistake is a save before this; without a pause the two race
     while (!act(watch, "lab_sql", sql, out, sizeof out)) usleep(100000);
     e->a->known = 1;
     free(e);
