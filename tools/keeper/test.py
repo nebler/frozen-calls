@@ -36,7 +36,7 @@ async def run(source, script, stop=None, seconds=2.5, tell="1", **how):
     k = types.ModuleType("keeper"); k.__file__ = HERE + "/keeper.py"; exec(compile(source, "keeper", "exec"), k.__dict__)
     words, made = [], []
     k.say, k.ENGINE_S = words.append, 0.2
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:    # a shell just started may still write into it
         class E(Pretended):
             file = d + "/started"
             def __init__(self, env): super().__init__(env); made.append(self)
@@ -88,20 +88,20 @@ async def check(source):
     return bad
 
 
-MISTAKES = {    # what is there, what takes its place
-    "tells while the server lives": ("        code = await child.wait()    #", "        await asyncio.sleep(0.6); watch and await engine.tell('s%d' % child.pid); code = await child.wait()    #"),
-    "takes any new name": ("gone = self.new - await self.engine.names()\n            if len(gone)", "gone = await self.engine.names()\n            if len(gone)"),
-    "takes one of two": ("if len(gone) == 1:", "if gone:"),
-    "takes the first that goes": ("SETTLE_S = 0.03, 1 ", "SETTLE_S = 0.03, 0.03 "),
-    "does not look at the version": ("if v != KNOWN:", "if False:"),
-    "tells after a good end": ("if code == 0:", "if False:"),
-    "keeps a request to end for itself": ("child.send_signal(s)", "pass"),
+MISTAKES = {    # what is there, what takes its place, the story that must go wrong
+    "tells while the server lives": ("        code = await child.wait()    #", "        await asyncio.sleep(0.6); watch and await engine.tell('s%d' % child.pid); code = await child.wait()    #", "nothing is said about a living server"),
+    "takes any new name": ("gone = self.new - await self.engine.names()\n            if len(gone)", "gone = await self.engine.names()\n            if len(gone)", "others in the pool do not disturb that"),
+    "takes one of two": ("if len(gone) == 1:", "if gone:", "two that go at the same moment"),
+    "takes the first that goes": ("SETTLE_S = 0.03, 1 ", "SETTLE_S = 0.03, 0.03 ", "another server's connection breaks"),
+    "does not look at the version": ("if v != KNOWN:", "if False:", "an engine of another version"),
+    "tells after a good end": ("if code == 0:", "if False:", "a server that ends in good order"),
+    "keeps a request to end for itself": ("child.send_signal(s)", "pass", "a request to end reaches the server"),
 }
 
 
 async def main():
     if sys.argv[1:]:    # a process of its own for each mistake, because signals go to a whole process
-        a, b = MISTAKES[sys.argv[1]]
+        a, b, _ = MISTAKES[sys.argv[1]]
         assert SOURCE.count(a) == 1, sys.argv[1]
         return print(*await check(SOURCE.replace(a, b)), sep="\n")
     async def seen(name):
@@ -115,7 +115,8 @@ async def main():
     print("the keeper is right in 12 of 12 stories" if not bad else f"{len(bad)} of 12 stories went wrong")
     unseen = 0
     for name, out in await mistakes:
-        print(f"mistake '{name}': " + (f"noticed ({out.split(':')[0]})" if out else "NOT NOTICED")); unseen += not out
+        story = MISTAKES[name][2]; ok = any(x.startswith(story) for x in out.splitlines()); unseen += not ok
+        print(f"mistake '{name}': " + (f"noticed ({story})" if ok else f"NOT NOTICED {out}"))
     sys.exit(bool(bad or unseen))
 
 asyncio.run(main())

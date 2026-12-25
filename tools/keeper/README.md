@@ -4,7 +4,7 @@ It runs one server, starts it again whenever it ends, and tells Rivet's engine w
 
 ```sh
 RIVET_ENDPOINT=... RIVET_TOKEN=... RIVET_POOL=... python3 tools/keeper/keeper.py build/bin/waiter-server ...
-python3 tools/keeper/test.py      # ten stories with a pretended engine, then six mistakes planted in the keeper; about 10 s
+python3 tools/keeper/test.py      # twelve stories with a pretended engine, then seven mistakes planted in the keeper; about 15 s
 ```
 
 It takes the server's own settings and needs Python 3 and nothing else. Set `actor_stop_resend_ms` and the two `gateway_start_poll` times on the engine as in [SETTINGS.md](../../tests/real/SETTINGS.md), or the notice saves less time.
