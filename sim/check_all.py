@@ -51,17 +51,17 @@ def parts(full):
     import run
     sim, planted = os.path.join(ROOT, "sim"), os.path.join(ROOT, "planted", "gate.py")
     day = datetime.date.today().toordinal()
-    seeds = {s: "250" if full else "8" if s == "releases" else "25" for s in run.SCENARIOS}
+    seeds = {s: "250" if full else "8" if s == "releases" else "15" if s == "leaving" else "25" for s in run.SCENARIOS}
     out = [
         Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
-        Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", "2" if full else "1"),
+        Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", *(["2"] if full else ["1", "", "releases"])),
         Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", *(["2"] if full else ["1", "releases"])),
     ]
     out += [Part("sim-" + s, 900 if full else 300, r"seeds 1 to %s: %s pass, 0 broken, 0 do not count" % (seeds[s], seeds[s]), PY, sim + "/run.py", s, "--seeds", seeds[s], "--jobs", "1")
             for s in run.SCENARIOS]
     out += [Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
-            Part("sim-wake-table", 300, r"^as proved: every good way strands nothing", PY, sim + "/wake.py", "--seeds", "30" if full else "5", "--jobs", "1"),
+            Part("sim-wake-table", 300, r"^as proved: every good way strands nothing", PY, sim + "/wake.py", "--seeds", "30" if full else "3", "--jobs", "1"),
             Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", *(["busy", "query", "sparse"] if full else ["busy"])),
             Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--only-planted", "--jobs", "1"),
             Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
@@ -72,9 +72,10 @@ def parts(full):
     models = subprocess.run([model, "--list"], capture_output=True, text=True, check=True).stdout.splitlines()
     assert all(m in models for m in slow), "the slow proofs have other names now"
     if not full:  # both parts of a small model at once: most of their time goes into compiling
-        small = [m[:-6] for m in models if m.endswith(":proof") and m[:-5] + "slow" not in models]
-        models = [m[:-6] if m.endswith(":proof") else m for m in models if not (m.endswith(":planted") and m[:-8] in small)]
-    out += [Part("model-" + m.replace(" ", "-").replace(":", "-"), 300, r"executed=[1-9]\d* passed=[1-9]\d* failed=0 skipped=0", model, m, needs=blood)
+        # `first` is the oldest model; the handover contains it.
+        small = {m[:-6]: m[:-6] + (":proof+planted" if m[:-5] + "slow" in models else "") for m in models if m.endswith(":proof") and m != "first:proof"}
+        models = [small.get(m[:-6], m) for m in models if not (m.endswith(":planted") and m[:-8] in small) and not m.startswith("first:")]
+    out += [Part("model-" + m.replace(":proof+planted", "").replace(" ", "-").replace(":", "-"), 300, r"executed=[1-9]\d* passed=[1-9]\d* failed=0 skipped=0", model, m, needs=blood)
             for m in models if full or m not in slow]
     if full:
         out.append(Part("sim-clock-table", 300, r"placement service", PY, sim + "/clocks.py"))
@@ -86,7 +87,7 @@ def parts(full):
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
     decide = os.path.join(ROOT, "build", "check", "decide")
-    out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "3", needs=c_decisions))
+    out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "3", *([] if full else ["--one-mode"]), needs=c_decisions))
     return out
 
 
@@ -188,7 +189,7 @@ def main():
         return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
     began = time.time()
     good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
-    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; eight slow proofs (seven of the handover, the largest of the images), the table of clocks and the large tables of scale.py run only with --full"))
+    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; only with --full: eight slow proofs (seven of the handover, the largest of the images), the model `first`, the second mode of the C decisions, the table of clocks and the large tables of scale.py"))
     sys.exit(0 if good else 1)
 
 

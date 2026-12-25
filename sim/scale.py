@@ -288,6 +288,9 @@ def main():
         print("A15: one busy actor, 20 quiet ones, at most 100 open calls for each")
         r = show("reference", busy())
         fine += [r["most open"] <= 100, r["of these saved anyway"] == 0, r["turned away"] > 0, r["quiet: most turns of others while ready"] <= 2, not r["broken"]]
+        if not all(fine):  # the comparisons below take long and cannot make it good again
+            print("BROKEN: %s" % fine)
+            return 1
         r = show("planted: no limit", busy(most=10**9))
         fine += [r["most open"] > 100]
         r = show("planted: all calls at once (today)", busy(rules=today, during=8))

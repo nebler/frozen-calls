@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks every model in every order of events, and every planted mistake. One command:
 #   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.19> model/run.sh [part...]
-# With --list it only names the parts. A part is MODEL, or MODEL:TEXT for the tests whose name contains TEXT. Two parts run at the same time (JOBS=1 for one).
+# With --list it only names the parts. A part is MODEL, or MODEL:TEXT for the tests whose name contains TEXT (TEXT+TEXT: one of both). Two parts run at the same time (JOBS=1 for one).
 # WRAP=<command> puts a command in front of every part, for a machine with a job limiter.
 # Without BLOOD_VERIFY it uses model/pkg/verify, or the copy that setup.sh leaves in build/.
 set -uo pipefail
@@ -11,7 +11,7 @@ ulimit -c 0
 if [ "${1:-}" = --part ]; then
     # Parts have stores of their own, so that they do not wait for each other.
     m=${2%%:*} kind=${2#*:}
-    if [ "$kind" = "$m" ]; then set --; else set -- -k "$kind"; fi
+    if [ "$kind" = "$m" ]; then set --; else IFS=+ read -ra kinds <<<"$kind"; set --; for k in "${kinds[@]}"; do set -- "$@" -k "$k"; done; fi
     exec /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
         blood --db ".blood/$m-${kind// /_}" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
 fi
