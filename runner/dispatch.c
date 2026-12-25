@@ -59,15 +59,54 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     conclude(k);
 }
 static void step(struct call *k, enum event e, const rk_completion *c);
+static void beat_step(struct call *k, enum event e, const rk_completion *c);
+static int sets_job(enum place p) {
+    return p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_SLOWER || p == AT_NO_WAKE_UP || p == AT_BEAT;
+}
+static void job_unchanged(void) {
+    fprintf(stderr, "one: the repeating job could not be changed, or nobody knows whether it was\n");
+}
 // Sends the request of a place. One that is refused at once is an event like any other.
 static void submit(struct call *k, enum place p) {
+    struct actor *a = k->a;
     k->at = p;
     frozen(k, 1);
+    if (sets_job(p) && a->setting) {
+        k->in_line = 1;
+        return;
+    }
     enum event e = store_send(k, p);
-    if (e == EV_DONE)
+    if (e == EV_DONE) {
         k->sent = 1;
+        if (sets_job(p))
+            a->setting = k;
+        return;
+    }
+    if (sets_job(p))
+        job_unchanged();
+    if (k->beat)
+        beat_step(k, e, 0);
     else
         step(k, e, 0);
+}
+// The next change of the job, when the one before is answered. Its period is computed only now.
+static void next_in_line(struct actor *a) {
+    struct call *k = a->all;
+    while (k && !k->in_line)
+        k = k->sister;
+    if (!k || a->setting)
+        return;
+    k->in_line = 0;
+    if (k->beat && a->wake_up != THERE)
+        beat_step(k, EV_NO_ROW, 0); // no call is open any more: the job is right, or gone
+    else if (k->at == AT_WAKE_UP_AGAIN && can_wake(a)) {
+        k->at = AT_ALARM_STORED; // another call has done it
+        step(k, EV_DONE, 0);
+    } else if (k->at == AT_WAKE_UP_AGAIN && a->wake_up == THERE)
+        submit(k, AT_ALARM_STORED);
+    else
+        submit(k, k->at);
+    next_in_line(a);
 }
 static void wait_until(struct call *k, u when, int again) {
     k->wake = when;
@@ -398,7 +437,7 @@ static void read_again(struct actor *a) {
     submit(newcall(a, 0), AT_LOAD);
 }
 static void beat_over(struct call *k) {
-    k->a->beats--;
+    k->a->beats = 0;
     k->beat = 0;
     if (k->reply) // a start
         submit(k, AT_WAKE_UP);
@@ -406,39 +445,61 @@ static void beat_over(struct call *k) {
         drop(k);
 }
 // While a call is open the job keeps its usual period, and an actor that dies or sleeps now would be started for a call
-// that waits only at the next beat. So the next beat moves to the earliest of them, if that is sooner. Nothing depends
-// on it: if it fails, the job is as it was.
+// that waits only at the next beat. So the next beat moves to the earliest of them, if that is sooner.
 // With `start` it is the first thing a start asks, and the start goes on after it: setting the job without knowing them
 // could push it past one that is due.
 static void beat(struct actor *a, u start) {
     if (!start && (!plans_known || a->ended || a->stopping || a->leaving))
         return;
+    if (a->beats) {
+        a->beat_more = 1;
+        return;
+    }
     struct call *k = newcall(a, start);
     if (!plans_known) {
         submit(k, AT_WAKE_UP);
         return;
     }
     k->beat = 1;
-    a->beats++;
-    k->at = AT_EARLIEST;
-    if (store_send(k, AT_EARLIEST) == EV_DONE)
-        k->sent = 1;
-    else
-        beat_over(k);
+    a->beats = 1;
+    submit(k, AT_EARLIEST);
 }
-static void beat_at(struct call *k, const rk_completion *c) {
+static void beat_step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
-    if (!c->status && plan_earliest_is(k, c) == EV_DONE) {
-        a->plans = 1;
-        u ms = plan_period(k->due, wallclock(), set.wake_ms);
-        if (!k->reply && ms < set.wake_ms && a->wake_up == THERE && !a->stopping && !a->ended)
-            rk_cron_every(rt, a->h, S(WAKE_UP), (int64_t)ms, S(WAKE_UP), (rk_bytes){0}, true, 0, 0, 0);
+    int asked = k->at == AT_EARLIEST, old = 0;
+    if (asked && e == EV_DONE) {
+        e = plan_earliest_is(k, c);
+        old = e == EV_BROKEN;
+        if (e == EV_DONE)
+            a->plans = 1;
     }
-    beat_over(k);
+    if (k->reply) { // a start does not wait for it: it asks once more when it is ready
+        a->beat_more |= e == EV_BROKEN;
+        beat_over(k);
+    } else if (a->ended || a->stopping || a->leaving)
+        beat_over(k);
+    else if (old)
+        submit(k, AT_EARLIEST);
+    else if (e == EV_BROKEN && ++k->failures < MAX_FAILURES)
+        wait_until(k, wallclock() + (25ull << k->failures) * 1000000, 1);
+    else if (e == EV_BROKEN) {
+        fprintf(stderr, "one: the repeating job stays as it was: a call that waits for its time may start late\n");
+        beat_over(k);
+    } else if (asked && e == EV_DONE && a->wake_up == THERE && plan_beat(a) < set.wake_ms)
+        submit(k, AT_BEAT);
+    else if (a->beat_more) {
+        a->beat_more = k->failures = 0;
+        submit(k, AT_EARLIEST);
+    } else
+        beat_over(k);
 }
 // The computers that were frozen when this actor last ran, continued where they were.
 void started(struct actor *a) {
     a->up = 1;
+    if (a->beat_more) {
+        a->beat_more = 0;
+        beat(a, 0);
+    }
     for (struct call *k = a->all, *n; k; k = n) {
         n = k->sister;
         if (!k->held)
@@ -573,7 +634,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         return;
     }
 }
-static void completed(struct call *k, const rk_completion *c) {
+static void completed_one(struct call *k, const rk_completion *c) {
     const rk_op_result *o = c->payload;
     k->sent = 0;
     if (k->dead) {
@@ -597,11 +658,11 @@ static void completed(struct call *k, const rk_completion *c) {
         calls_written(k, c);
         return;
     }
+    enum event e = store_event(c, k->at);
     if (k->beat) {
-        beat_at(k, c);
+        beat_step(k, e, c);
         return;
     }
-    enum event e = store_event(c, k->at);
     if (k->at == AT_BEGIN && !c->status)
         k->tx = o->handle;
     if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_SAVE && e == EV_WRONG) {
@@ -623,6 +684,18 @@ static void completed(struct call *k, const rk_completion *c) {
     if (k->at == AT_READ_BACK && !c->status)
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
     step(k, e, c);
+}
+static void completed(struct call *k, const rk_completion *c) {
+    struct actor *a = k->a;
+    if (a->setting != k) {
+        completed_one(k, c);
+        return;
+    }
+    a->setting = 0;
+    if (c->status)
+        job_unchanged();
+    completed_one(k, c); // `a` stays: whoever calls this holds it
+    next_in_line(a);
 }
 // With no call left the repeating job goes, or it would start the actor again for nothing. `reply` is Rivet's question,
 // if it waits for this: 0 for none. A call that comes in the meantime makes a new job before it computes.

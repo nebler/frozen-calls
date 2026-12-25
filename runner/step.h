@@ -21,6 +21,7 @@ enum place {
     AT_EARLIEST,      // no call is open: asks which one waits for the earliest time
     AT_SLOWER,        // one does: the job fires at that time, or after its longest period
     AT_NO_WAKE_UP,    // nothing is saved: removes it
+    AT_BEAT,          // a call is open: moves the job to the earliest call that waits, if that is sooner
 };
 enum event {
     EV_DONE,

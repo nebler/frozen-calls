@@ -120,7 +120,7 @@ enum event store_send(struct call *k, enum place p) {
         s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
     else if (p == AT_RECORD)
         s = record(k);
-    else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN)
+    else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_BEAT)
         s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)plan_beat(k->a), S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k,
                           0);
     else if (p == AT_ALARM_STORED)
