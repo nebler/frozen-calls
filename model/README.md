@@ -24,6 +24,8 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `frames` | A call saved as a frame, a new program with or without a declaration for its place, a rollback, a late commit, one open request | See "Frames" below |
 | `seal` | One request between two actors, the watcher's row, and a stranger who makes up, changes and repeats system messages; the key changes in three steps while calls are open | See "Messages that only the system may send" below |
 | `effects` | One call that asks for two effects outside its actor; stops, losses, late and repeated messages; a receiver that keeps numbers and one that does not | See "Outward requests" below |
+| `notice` | Two servers and their successors, one call with one request to the outside; somebody tells the engine that a server is gone: rightly, of a living one, twice, late, under a name in use again, or never | See "Telling the engine that a server is gone" below |
+| `due` | One actor, one call that schedules another; Rivet's jobs that are deleted before they run, are doubled by a second attempt, or are never told to the engine | See "Calls for later" below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -228,6 +230,44 @@ A broadcast, a schedule, a request to another actor: whatever a call asks for ou
 6. **With a receiver that keeps nothing, nobody can prevent two.** The shortest story: accept, compute, save, send, send again, both arrive. No crash is needed, only a sender that does not hear in time. If it never repeats before a stop: accept, compute, save, send, arrives, stop, start, send, arrives. *Which means:* a broadcast to connected clients carries its number, and the client's library drops the second one.
 
 *Not modelled:* a copy of an actor (its identity must differ from the original's, or its new effects are taken for known ones), and a call that is started again on new code: its successor is another call and has numbers of its own. A takeover keeps the call and its counter.
+
+**Telling the engine that a server is gone** (`notice`, up to 302,015 states)
+
+Whoever started a server sees its process end and tells the engine, so that nobody waits for the threshold (46 s by default). Five proofs with 11 planted cases. In all of them each accepted call ends (A1), has one outcome, and the caller hears that one. Up to one kill and one wrong notice, or two kills; each true notice comes once, twice, late or never.
+
+| The proof | What it takes from the engine |
+|---|---|
+| One outcome, by the engine's check alone | Its storage takes commits only from the server that got the actor last. Our life and place are switched off |
+| One outcome, by our checks alone | Only that each commit is one transaction. The save compares life and place in its `WHERE` |
+| Every call ends (A1), with every kind of notice | (1) Without a notice, a silent server is given up some time (planted `NoThreshold`). (2) An alarm starts a lost actor without a visitor (`NoAlarm`). (3) A server told gone gets to know it, ends, and another starts under a new name (`NobodyTellsTheLiving`) |
+| Names used again | Instead of (3): a server that connects under a name told gone counts as alive again (`GoneSticksToTheName`) |
+
+1. **The notice only makes things faster.** No outcome rests on its being true. It must never replace a check: without the engine's check and ours, two servers save over each other (planted `NoCheckAtAll`).
+2. **Each process gets a name that was never used.** Then twice and late are harmless. With a name used again, a late notice is a wrong one: it takes the actor from the living successor.
+3. **The threshold stays**, for a notice that is lost and for a lost machine.
+4. **What a living server that was told gone can still do to the outside:** send again the one request that it had saved, until a commit of its own is refused; also after the call has ended elsewhere (13 steps, `OldServerSendsAfterTheEnd`). It can send nothing that is not saved, and no second new request, because that needs a save. A receiver that keeps numbers does it once; any other may do it twice (11 steps, `ReceiverKeepsNothing`). This holds only if everything is saved before it is sent (`SendsBeforeSaving`) and a refused commit ends the work for that actor (`GoesOnAfterRefusal`). Broadcasts and schedules of today's code are not saved first, so for them it does not hold yet.
+
+*To ask the real engine:* does a living server that was told gone still get actors, and does it get to know it? If not, a wrong notice to every server of a pool leaves the pool without servers until they are restarted. Inferred; the model shows only what follows.
+
+**Calls for later** (`due`, up to 7,883 states)
+
+A scheduled call is a row with a due time, in the same transaction as the step that asks for it. Rivet's jobs only wake the actor. Lost and doubled jobs do no harm to the *number* of runs: one row, one run. But **with two one-time jobs for each row, and rows that are not due left out of "open", a due row can be stranded when no watcher visits:**
+
+| Way | One stop is enough? | Shortest story |
+|---|---|---|
+| Two jobs, confirmed (planted `TwoJobs`) | **Stranded** | The known gap: the server dies before the engine hears of any job. Both jobs share that one message |
+| Two jobs, and nothing is saved before the engine has the alarm of the repeating job (`TwoJobsAndTheEngineAnswers`) | **Stranded** | The row waits; the repeating job goes, because nothing is open. Both jobs are due before the rows are read. Rivet deletes both and tells the engine "no alarm". The server dies |
+| One job, the same (`OneJobAndTheEngineAnswers`) | **Stranded** | As above, already with the first job |
+| The repeating job stays while a row waits, but only confirmed (`KeptButOnlyConfirmed`) | **Stranded** | The gap of the actor's first job |
+| **The repeating job stays while any row waits, and the engine has its alarm before anything is saved** | **Proved**, up to three stops, with two jobs for each row or none | |
+
+The second story needs both jobs to be due at once. That happens when the actor starts later than `FROZEN_WAKE_MS` after the first: 15 s, while a dead server is noticed after 46 s by default. If they are taken one after the other, it takes two stops.
+
+1. **A row that waits counts for the repeating job, also before it is due.** It need not count for the limit of open calls.
+2. **Then the one-time jobs are not needed.** One repeating job under one name, its interval set to the time until the earliest row, and back to `FROZEN_WAKE_MS` when that is due. Rivet does not delete a repeating job when it hands it over (ran, `fires-*`: 8 of 8). The model has this as "no other job"; setting the interval is not modelled and not tried on Rivet.
+3. **Wait for the engine's alarm** before the first save (`FROZEN_ALARM_STORED`, needs the patch), or use a watcher.
+4. Rows are read at every start and every beat, whatever job woke the actor (planted `JobCarriesTheCall`).
+5. The row and the step are one commit. Before it: an attempt that is repeated adds a second row (`RowBesideTheStep`). After it: the schedule can be lost (`RowAfterTheStep`).
 
 **Calls with a number on an older image** (from `images`, `tables`, `store`, `table` and the scenarios `deploys`, `releases`, `takeovers`; no model of its own)
 
