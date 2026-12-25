@@ -165,6 +165,29 @@ A call belongs to the build that accepted it: its row names it, and only that pr
 
 When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the table takes nothing new. What waits is in its row already. What computes goes on until its next save, at most for `FROZEN_FINISH_MS`; then it is thrown away and goes on elsewhere from its row. Callers hear "unknown" as soon as the storage owes the actor no answer. Until then their open requests keep the actor here.
 
+## Rows of a kind that this server does not know
+
+A newer server may leave rows that an older one cannot judge. Such a row **stays byte for byte as it is**: it is not ended, not run, not forgotten. The log names it with a running count, whoever asks for its number hears "unknown", it keeps the job, and the actor's other calls go on. `call.damaged` is only for a row of a known kind whose check fails, because nobody can take that end back.
+
+| Not known | Known are | |
+|---|---|---|
+| the column `state` | 0 to 3 | looked at before the sum |
+| the length of the column `seal` | 32 bytes, the plain sum | looked at before the sum. No seal at all is damage |
+| the format of the place | those of `runner/row.c` | looked at after the sum |
+
+**So a change must show.** Whoever gives a column another meaning, or lets the sum cover something else, takes a new state or another length of the seal, never the old one.
+
+**Servers from before this rule** (run against such rows, commit ebea085):
+
+| Row | Such a server |
+|---|---|
+| a new state with a right plain sum | leaves it alone and runs the other calls. Who asks waits, or hears "conflict" for another input |
+| a new form of the place with a right plain sum | the same |
+| any row that has not ended, with a seal of another length | **ends it as `call.damaged`. This cannot be undone** |
+| an ended row with a seal of another length | says "unknown", but forgets the answer after `CALL_KEEP_MS`, or when another actor says thanks |
+
+So a server that writes another kind of seal may only run where going back stops at a version with this rule.
+
 ## Limits
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.

@@ -33,6 +33,7 @@ FAULTS = {
     "nobody says thanks": ("thanks", [(C, "if (from_text(&whom, x->to)) thank(", "if (0) thank("), (C, "if (over(&r) && r.mine) thank(", "if (0) thank(")]),
     "thanks are said before the reply is saved": ("stops", [(C, "            on_answer(a->table->d, e->number, child,", "            { struct request q; request_read(x.request, &q); thank(a, TO_NAMED, q.whom, child); }\n            on_answer(a->table->d, e->number, child,")]),
     "the number goes with the thanks": ("thanks", [(C, "        if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S(\"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL \"\n                                       \"WHERE number = ?", "        if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S(\"DELETE FROM _calls \"\n                                       \"WHERE number = ?")]),
+    "thanks change a row that is not known": ("forged", [(C, "AND state IN (1, 2) AND length(seal) = 32 AND (SELECT", "AND state IN (1, 2) AND (SELECT")]),
     "thanks end a call that still runs": ("deadline", [(C, "\"WHERE number = ? AND state IN (1, 2) AND", "\"WHERE number = ? AND state IN (0, 1, 2) AND")]),
     "thanks are said once, and nobody asks": ("stops", [(C, "        ask_needed(a, q);\n", "")]),
     "an answer that came too late stays": ("deadline", [(C, "count_(set.asks ? ms : 0)", "count_(0)")]),
