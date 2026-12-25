@@ -19,6 +19,7 @@ planted/gate.py --models                               # every planted mistake m
 | `drains` | Machines only leave, with enough notice, so all limits must hold |
 | `returning` | A server is given up on, comes back, and gets its actors again |
 | `late_start` | A server hangs, and wakes with an old order to start actors while the next server is leaving with them |
+| `kinds` | Six machines, two with a hypervisor. A third of the calls are memory images, which only those two can continue, the others are frames. For 15 s neither of the two is there |
 | `between` | Calls ask calls of other actors, two deep and sometimes back again, while machines go. Outcomes are kept for 5 s only. Some requests have deadlines, some go where nobody answers, some rows go bad |
 | `deploys` | A second build replaces the first. In every other story the old image is deleted by force, and sometimes put back |
 | `forks` | One actor is copied, then the whole namespace. Copies are asked for old and new numbers. Some rows go bad |
@@ -26,7 +27,7 @@ planted/gate.py --models                               # every planted mistake m
 | `engine` | 6 servers, 60 calls, faults for 60 s, on a placement service with the habits of Rivet's real engine, see [LAB.md](LAB.md) |
 | `resting` | Calls wait for up to a minute; their actors sleep meanwhile, without a server. 5% of messages lost |
 | `clocks` | The machines' clocks are up to ten minutes apart and jump by ten minutes. Servers use the placement service's time |
-| `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again |
+| `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again. Every machine fetches the images it needs; one in ten fetches fails, and in half of the stories one machine cannot reach them for three days |
 | `waking` | The placement service hears of a confirmed wake-up up to 0.1 s later. Servers die just after the first save of a call, some together with the watcher's server. Nobody asks twice. The three ways that are proved in `model/wake` take turns |
 
 Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.

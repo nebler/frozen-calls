@@ -80,9 +80,20 @@ Ran with the server of `t3/durable-call-idempotency` at 734b2de (row format 5) a
 | `load.py --numbers`, 600 s, 10 servers killed, 5 told to leave, 15 joined | 1,200 of 1,200 calls accepted, finished and answered; none lost or repeated; 24 callers asked more than once |
 | `pool.py --numbers commit wait` with `faults/accept-again.patch` | red, as it must be: `wait` breaks A2 and A4 in both directions |
 
+The same again with `integration-3` (d8c9051) and `calls/client.mjs` itself as the caller, both servers on Linux ARM64, `--deadline 7`:
+
+| Command | Result |
+|---|---|
+| `pool.py --numbers -n 3` | 42 of 42 runs passed |
+| `outcomes.py` | passed: the three callers whose server was killed each got their one outcome |
+| `load.py --numbers`, 600 s, 10 servers killed, 5 told to leave, 15 joined | 1,200 of 1,200 calls accepted, finished and answered; none lost or repeated; 26 went on on another server; 49 callers asked more than once, 26 of them fetched the answer |
+| `pool.py --numbers commit wait` with `faults/accept-again.patch` | red, as it must be |
+
 **Open:** in earlier runs, with an older journal, two server processes went silent for good with open calls (two in about 48 runs). It has not come back in the runs above, and the cause is not known.
 
 An error of the table reaches a caller over HTTP with its group and code, but without its message and the metadata `frozen_call`. So `client.mjs` asks for every outcome as a value. **Open:** an input of more than 65,472 bytes is refused by Rivet's library (`message.incoming_too_long`) before the table sees it; nothing runs, but the client asks again until its time is up.
+
+**Leaving:** which calls end on a server that has to leave, and which are handed on, with the reason: `LEAVING.md`.
 
 **Clean-up:** the scripts stop only processes they started, by number, and delete only temporary folders they made themselves (`mktemp -d`).
 

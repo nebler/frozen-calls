@@ -28,7 +28,7 @@ size_t row_size(const struct row *r) {
 void row_write(const struct row *r, char *start) {
     char *o = start;
     u format = FORMAT, len = r->len;
-    u head[8] = {wall_image, r->id, r->due, r->answered, r->cpu, r->clock, r->clock_at, r->n};
+    u head[8] = {wall_image_id(r->image), r->id, r->due, r->answered, r->cpu, r->clock, r->clock_at, r->n};
     memcpy(o, &format, 8);
     memcpy(o + 8, &r->owner, 32);
     memcpy(o + 40, head, 64);
@@ -40,6 +40,9 @@ void row_write(const struct row *r, char *start) {
         memcpy(o + 8, r->answer, len);
     u sum = row_sum(start, row_size(r) - 8);
     memcpy(o + 8 + len, &sum, 8);
+}
+u row_image(const void *p, size_t size) {
+    return size >= HEAD && get(p) == FORMAT ? get((const char *)p + 40) : 0;
 }
 int row_stays(const char *why) {
     return !strcmp(why, "format") || !strncmp(why, "other_", 6);
@@ -62,7 +65,8 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
         return "other_namespace";
     if (memcmp(p + 24, r->owner.actor, 16))
         return "other_actor";
-    if (get(p + 40) != wall_image)
+    struct image *image = wall_image_find(get(p + 40));
+    if (!image)
         return "other_build";
     if (get(p + 48) != r->id || get(p + 56) != r->due)
         return "number";
@@ -76,7 +80,7 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     if (n > (size - HEAD - 8) / CHANGE)
         return "changes";
     const char *change = p + HEAD;
-    if (!wall_check(change, (uint32_t)n))
+    if (!wall_fits(image, change, (uint32_t)n))
         return "place";
     size_t at = HEAD + n * CHANGE;
     u len = get(p + at);
@@ -86,6 +90,6 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     if (answered ? len < 8 || len > WALL_BOX || get(p + at + 8) > 1 : len != 0)
         return "answer";
     *r = (struct row){r->owner,      r->id,  r->due,      cpu,        clock, clock_at,
-                      (int)answered, change, (uint32_t)n, p + at + 8, len};
+                      (int)answered, change, (uint32_t)n, p + at + 8, len,   image};
     return 0;
 }

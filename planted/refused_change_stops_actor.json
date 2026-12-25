@@ -26,7 +26,8 @@
    ],
    "new": [
     "        if result == \"later\":",
-    "            return",
+    "            slot[\"id\"] = 0  # it asks again after an hour",
+    "            return self.after(3600 * 1000 * MS, lambda: self.actors.get(actor) is slot and self.open(actor, slot[\"gen\"], None))",
     "        if result is None:",
     "            self.drop(actor)"
    ]

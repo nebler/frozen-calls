@@ -4,7 +4,8 @@
   planted/gate.py [NAME...] [--jobs 2] [--seeds 60] [--models] [--half 0|1] [--only-planted] [--listed]
 
 Each planted/NAME.json changes a few lines of the simulator or its decisions (`edits`) and names the rule that must break. The
-change is made in a copy. The unchanged copy must pass the same stories. With --models, every planted mistake written in the
+change is made in a copy. The unchanged copy must pass the same stories. `first` is the seed to begin with: one that was seen to
+find it, so that the gate does not search again every time. With --models, every planted mistake written in the
 models must be listed in planted/models.txt and be found; --listed only compares the lists. --half does one half of the work.
 --only-planted leaves out the unchanged copy, for check.sh, which tells the unchanged stories in other parts. Mistakes of the checker are in history/test_check.py."""
 import argparse
@@ -50,9 +51,13 @@ def check(name, seeds):
     with open(os.path.join(HERE, name + ".json")) as f:
         p = json.load(f)
     if p["scenario"] == "payload":
-        code, text = run_copy(p["edits"], ["2"], "test_payload.py")
+        code, text = run_copy(p["edits"], ["1", "releases"], "test_payload.py")
         found = code == 1 and text.endswith("differ")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1])
+    if p["scenario"] == "watcher":
+        code, text = run_copy(p["edits"], ["1000"], "test_watcher.py")
+        found = code == 1 and text.endswith("wrong")
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
     if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
         code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
         found = code == 1 and text.startswith("BAD " + p["breaks"])
@@ -61,8 +66,12 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], [p["breaks"]], "scale.py")
         found = code == 1 and "BROKEN" in text
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[-1] if text else "")
-    code, text = run_copy(p["edits"], [p["scenario"], "--seeds", str(seeds), "--until", p["breaks"]])
+    code, text = run_copy(p["edits"], [p["scenario"], "--first", str(p.get("first", 1)), "--seeds", str(seeds), "--until", p["breaks"]])
     found = code == 1 and text.startswith(p["breaks"] + " broken by seed")
+    seed = int(re.search(r"by seed (\d+)", text).group(1)) if found else 0
+    if seed > (8 if p["scenario"] == "releases" else 15):  # the gate has not shown that this story is green without the mistake
+        if run_copy([], [p["scenario"], "--first", str(seed), "--seeds", "1", "--jobs", "1"])[0] == 1:
+            found, text = False, "seed %d is red without the mistake too, so this proves nothing" % seed
     return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text)
 
 
@@ -109,7 +118,7 @@ def main():
         clean = []
         if not a.only_planted:
             clean = [pool.submit(run_copy, [], [s, "--seeds", "20", "--jobs", "1"]) for s in scenarios]
-            clean.append(pool.submit(run_copy, [], ["2"], "test_payload.py"))
+            clean.append(pool.submit(run_copy, [], ["1", "releases"], "test_payload.py"))
         for found, text in pool.map(lambda n: check(n, a.seeds), names):
             print(text, flush=True)
             bad += not found

@@ -5,5 +5,6 @@ struct actor **find(u handle);   // where the actor is, or where it belongs
 void actor_gone(struct actor *); // lets go of an actor that has ended, once it has no calls
 struct call *newcall(struct actor *, u reply);
 void drop(struct call *);
+void leaves(struct actor *, u id, u image); // a saved call stays in its row, because its program is not here
 void frozen(struct call *, int yes);
 void rests(struct call *, int yes);

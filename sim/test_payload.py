@@ -19,17 +19,18 @@ def story(scenario, seed, kind):
         C.World.__init__ = real
 
 
-def main(seeds):
+def main(seeds, without=()):
     bad = 0
-    for scenario in sorted(run.SCENARIOS):
+    scenarios = sorted(set(run.SCENARIOS) - set(without))
+    for scenario in scenarios:
         for seed in range(1, seeds + 1):
             a, b, c = [story(scenario, seed, kind) for kind in ("memory", "frame", "mixed")]
             if not a == b == c:
                 bad += 1
                 print("%s, seed %d: the histories differ" % (scenario, seed))
-    print("%d stories, three kinds of payload each: %s" % (seeds * len(run.SCENARIOS), "%d differ" % bad if bad else "all the same"))
+    print("%d stories, three kinds of payload each: %s" % (seeds * len(scenarios), "%d differ" % bad if bad else "all the same"))
     return 1 if bad else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(int(sys.argv[1]) if len(sys.argv) > 1 else 3))
+    sys.exit(main(int(sys.argv[1]) if len(sys.argv) > 1 else 3, sys.argv[2:]))  # how many seeds, and scenarios to leave out

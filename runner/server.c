@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "clock.h"
 #include "dispatch.h"
+#include "images.h"
 #include "processes.h"
 #include "queue.h"
 #include "../calls/calls.h"
@@ -60,6 +61,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "the image does not describe itself\n");
         return 1;
     }
+    if (images_keep_own(argc > 1 ? argv[1] : "build/images/waiter.elf"))
+        return 1;
     struct rd r = {d.box, 0, d.len};
     rn(&r);
     for (u n = rn(&r); n--; ntypes++) {

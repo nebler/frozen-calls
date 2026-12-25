@@ -14,13 +14,15 @@ struct row {
     uint32_t n;
     const char *answer;
     size_t len;
+    struct image *image; // its program; 0: this server's own
 };
 size_t row_size(const struct row *);
 void row_write(const struct row *, char *out); // `row_size` bytes
+u row_image(const void *, size_t);             // the number of the image that a row names, 0 if it has none
 u row_sum(const void *, size_t);               // the last 8 bytes of a row: the sum of all before
 // Checks everything: the sum, that it is this call of this owner (`owner`, `id` and `due` of `r` say what is expected),
-// the image, every length, the order and place of every change, and that nothing is left over. Returns 0 and fills the
-// rest of `r` when the row can be continued, or the reason why not.
+// that its image is loaded, every length, the order and place of every change, and that nothing is left over. Returns 0
+// and fills the rest of `r` when the row can be continued, or the reason why not.
 const char *row_read(const void *p, size_t n, u cpu_limit, struct row *r);
 // Whether a refused row is somebody else's to continue: another actor's, or that of another build or format.
 int row_stays(const char *why);

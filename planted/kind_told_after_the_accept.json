@@ -1,0 +1,29 @@
+{
+ "what": "The server accepts the call at once and tells the placement afterwards that its actor needs a machine with a hypervisor.",
+ "breaks": "A21",
+ "scenario": "kinds",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            slot[\"full\"] = True",
+    "            if self.name in self.w.only_frames:"
+   ],
+   "new": [
+    "            if self.name in self.w.only_frames:"
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        self.w.send(self.name, \"placement\", \"full\", self.name, actor, slot[\"full_token\"], True)",
+    "        return False"
+   ],
+   "new": [
+    "        self.w.send(self.name, \"placement\", \"full\", self.name, actor, slot[\"full_token\"], True)",
+    "        return self.name not in self.w.only_frames"
+   ]
+  }
+ ],
+ "first": 14
+}

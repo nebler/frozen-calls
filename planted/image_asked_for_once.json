@@ -1,0 +1,17 @@
+{
+ "what": "A server asks the store for an image once. If that fails, it waits for ever, and so do the calls that need the image.",
+ "breaks": "A1",
+ "scenario": "releases",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            self.after(self.w.limits[\"fetch\"] * min(60, 2 ** self.fetching[build] // 2), self.try_fetch, build)",
+    "            if self.fetching[build] % 5 == 0:"
+   ],
+   "new": [
+    "            if False:"
+   ]
+  }
+ ]
+}

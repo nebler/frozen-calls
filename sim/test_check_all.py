@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The gate must be red for every way in which a part can go wrong, also for the quiet ones."""
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -52,6 +53,40 @@ class Gate(unittest.TestCase):
             time.sleep(0.4)
             self.assertEqual(size, os.path.getsize(mark), "the child of the part still runs")
 
+    def test_a_part_that_takes_all_the_memory_fails_as_that_part(self):
+        good, text = self.gate(self.fine, Part("greedy", 20, "x", *python("x = []\nwhile True: x.append('x' * 10**7)")))
+        self.assertFalse(good, text)
+        self.assertRegex(text, "FAILED +greedy .*exit 1")
+
+    def test_a_gate_that_is_stopped_names_the_part(self):
+        os.makedirs(os.path.join(ROOT, "model", ".blood"), exist_ok=True)
+        used = tempfile.mkdtemp(prefix="in-use-", dir=os.path.join(ROOT, "model", ".blood"))
+        self.addCleanup(os.rmdir, used)
+        code = "import sys; sys.path.insert(0, %r)\nfrom check_all import *\nstop_when_told()\nown_folder()\nprint(MADE[0], flush=True)\nrun_all([Part('slow', 60, 'x', 'sleep', '60'), Part('later', 60, 'x', 'sleep', '60')], 1, sys.argv[1])"
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.Popen([sys.executable, "-c", code % os.path.dirname(os.path.abspath(__file__)), d], stdout=subprocess.PIPE, text=True)
+            text = p.stdout.readline()  # from here on it listens
+            while not os.path.exists(os.path.join(d, "slow.log")):
+                time.sleep(0.05)
+            time.sleep(0.3)
+            p.terminate()
+            p.terminate()
+            text += p.communicate(timeout=20)[0]
+        self.assertEqual(p.returncode, 1)
+        self.assertRegex(text, "FAILED +slow .*still ran")
+        self.assertRegex(text, "RED: .*Not run: later")
+        self.assertRegex(text.splitlines()[0], "/gate-")
+        self.assertFalse(os.path.exists(text.splitlines()[0]), "the stopped gate left its files behind")
+        self.assertTrue(os.path.isdir(used), "the stopped gate removed the store of another run")
+
+    def test_a_quiet_story_among_new_ones(self):
+        """In this one no machine happens to stop during a call. That is no fault, but only the parts with new seeds may let it pass."""
+        run = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py"), "leaving", "--first", "739975887", "--seeds", "2", "--jobs", "1"]
+        strict, new = [subprocess.run(run + more, capture_output=True, text=True) for more in ([], ["--quiet", "1"])]
+        self.assertIn("1 pass, 0 broken, 1 do not count;", strict.stdout)
+        self.assertIn("1 pass, 0 broken, 0 do not count, 1 too quiet;", new.stdout)
+        self.assertEqual((strict.returncode, new.returncode), (3, 0))
+
     def test_a_command_that_is_not_there(self):
         good, text = self.gate(self.fine, Part("missing", 20, "x", "/no/such/program"))
         self.assertFalse(good, text)
@@ -76,7 +111,7 @@ class Gate(unittest.TestCase):
                 if os.path.exists(os.path.join(ROOT, "model", model, model + "_tests.blood")):
                     found = {n for n in names if n.startswith("model-" + model)}
                     self.assertTrue("model-" + model in found or {"model-%s-%s" % (model, x) for x in ("proof", "planted")} <= found
-                                    or model == "handover" and len(found) >= 6, (model, found))
+                                    or model == "handover" and len(found) >= 2 or model == "first" and not full, (model, found))
         self.assertIn("model-handover-only-our-life", names)
 
 

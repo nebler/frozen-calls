@@ -102,7 +102,7 @@ def final():
 
     def actor(name, data, calls):
         return {"namespace": "n", "actor": name, "data": [dict(call=c, step=s, value_hash=v) for c, s, v in data], "calls": calls}
-    return {"builds": ["b1"], "lives_with": {"b1": [1]}, "actors": [
+    return {"builds": ["b1"], "lives_with": {"b1": [1]}, "answers_left": [], "frame_machines": ["s7"], "memory_calls": ["c1"], "actors": [
         actor("a", [("c1", 1, "v11"), ("c1", 4, "v14"), ("c2", 1, "v21")],
               [row("c1", value_hash="r1"), row("c2", fault="divide by zero"), row("c3", value_hash="r3"), row("c9", fault="damaged")]),
         actor("b", [], [row("c3.1", value_hash="r31"), row("c4", fault="cancelled"), row("c4+", value_hash="r4")]),
@@ -264,7 +264,17 @@ def a19(s, f, k):
     s[find(s, "J end c4")].pop("successor")
 
 
-FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19]
+def a20(s, f, k):
+    """c3 of actor `a` is long over, and actor `b` still keeps the answer to its request."""
+    f["answers_left"] = ["c3.1"]
+
+
+def a21(s, f, k):
+    """c1 waits as a memory image, and server s2, which takes its actor over, can only continue frames."""
+    f["frame_machines"], f["memory_calls"] = ["s2"], ["c1"]
+
+
+FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21]
 
 
 def elapsed_falls(s, f, k):

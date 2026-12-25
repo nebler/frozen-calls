@@ -170,6 +170,8 @@ def busy(rules=decisions, most=100, during=20):
     for _ in range((during + 2) * 10):
         w.run(w.now + 100 * MS)
         peak = max(peak, sum(r["state"] not in ("ended", "forgotten") for r in w.storage.actor("hot")["rows"].values()))
+        if peak > 500:  # far over every limit: the rest of the story says nothing new, and takes long
+            return {"stopped after": "%d s" % (w.now // S), "turned away": 0, "of these saved anyway": 0, "most open": peak, "quiet: most turns of others while ready": 0, "broken": []}
     s = w.servers["s1"]
     v = judge(w, 200 * S)
     turned = [x["call"] for x in w.rec.lines if x["event"] == "heard" and x.get("fault") == "busy"]
@@ -286,6 +288,9 @@ def main():
         print("A15: one busy actor, 20 quiet ones, at most 100 open calls for each")
         r = show("reference", busy())
         fine += [r["most open"] <= 100, r["of these saved anyway"] == 0, r["turned away"] > 0, r["quiet: most turns of others while ready"] <= 2, not r["broken"]]
+        if not all(fine):  # the comparisons below take long and cannot make it good again
+            print("BROKEN: %s" % fine)
+            return 1
         r = show("planted: no limit", busy(most=10**9))
         fine += [r["most open"] > 100]
         r = show("planted: all calls at once (today)", busy(rules=today, during=8))

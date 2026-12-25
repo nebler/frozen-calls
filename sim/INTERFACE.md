@@ -48,6 +48,7 @@ actions = on(actor, event, fields)
 | `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, and the call must not get the turn (planted `wait_ends_during_its_cancel`) |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
 | `thanks` | `call` | The asker has saved our answer |
+| `needed` | `call`, `child`, `to` | The actor `to` still keeps its answer to our request `child`. Say `thanks` only if `call` is **over**. "It does not wait for this" is not enough: another server may have the actor by now, and its row may be further than the memory here (planted `thanks_while_the_asker_is_open`) |
 | `forget` | `call` | The time to keep an outcome is over |
 | `image_back` | `call` | The missing image is here now |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
@@ -72,7 +73,8 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `forget_at` | `call` | Send `forget` when an outcome has been kept long enough |
 | `request` | `call`, `child`, `to`, `input` | Send the saved request, **the same bytes** every time, again and again until `request_done` |
 | `request_done` | `child` | Stop that |
-| `thanks` | `child`, `to` | Tell the other actor, once. If it is lost, the answer is kept longer than needed |
+| `thanks` | `child`, `to` | Tell the other actor, once. It can be lost, or come before the answer exists. `ask_needed` makes up for both |
+| `ask_needed` | `call`, `parent` | Send `needed` to the asker's actor. That may have to be started first: some tries, until `thanks` comes. The asker's address must be in the row, so put it into `parent`, which the decisions only store. Optional: a program that never sends it keeps some answers for ever. With `--cleans` the simulator checks that none stays |
 | `refuse_row` | `call` | Report a damaged row, once in each life. A `commit` that ends the call with the fault `damaged` follows |
 | `set_alarm` | | Store the wake-up outside the actor, repeat until it is stored, then send `alarm_set` |
 | `alarm_at` | `due` | Like `set_alarm`, but the actor is needed only from this wall time on. The newest of both messages counts, whatever arrives later |
@@ -106,14 +108,16 @@ The decisions are only right if the server around them does this. For points 1 t
 1. **The start transaction** refuses a placement number older than the last one, raises the life, and reads the rows. If the actor is placed here again under a newer number, forget the old object and start a new life.
 2. **The wake-up** lives outside the actor's database, is confirmed (`alarm_set`) only when the **engine** has it or a watcher has stored the actor (`wake.py`), not when the job is in the actor's database; it stays until a server that was started by it has set a new one, and **has a place of its own that no schedule of the application can overwrite**.
 3. **A watchdog**: when the working thread hangs, the thread that reports to the cluster ends the process. Otherwise the cluster keeps the actor there, or puts it back there.
-4. **Images** are apart from the server program. The server runs the image that the row names, also an old one, and only if it knows the payload's format. Otherwise `runnable` is false. Then the call is listed and the alarm stays. An image that is only *not fetched yet* is the same until it arrives, then `image_back`.
+4. **Images** are apart from the server program. The server runs the image that the row names, also an old one, and only if it knows the payload's format. Otherwise `runnable` is false. Then the call is listed and the alarm stays. An image that is only *not fetched yet* is the same until it arrives, then `image_back`. Check its hash before the first use. After some failed tries give the actor back. If the transaction of a new call chose an image that is not here, `run` waits for it.
 5. **The image of a new call** is chosen inside the `accepted` transaction: the default, if it can live with the tables this actor has, otherwise the **newest** image that was written for them. Note that name at each start and accept; a name noted once can belong to an image that is gone (planted `fallback_is_the_oldest_image`). The default comes with every report and with every order to start an actor.
 6. **Changing the actor's tables** for a new image: one transaction asks whether every open call's image can live with the new tables, and makes the change. If one cannot, nothing changes and **the actor starts all the same**, on its old tables. Try again at the next start and at the next accept.
 7. **Deleting an image**: retire it (it is never the default again), wait until every server that gets actors knows a newer default, list all actors, then close the image in each. Closing is one transaction: no open call needs it, it is not the noted image for the tables, and a mark stays that every later accept reads. A sleeping actor must be opened for this. An image name is never used twice.
 8. **Time.** Every wall time (`due`, `began`, `now`) is the time of the placement service, not of this machine: ask for it with each report, take the middle between asking and hearing, and add the machine's own running time. Start no actor before the first answer. With clocks of their own that are ten minutes apart, machines cut waits short by up to a minute or make them many minutes longer. An alarm is given as "in 60 s", not as a time. Whether Rivet offers its time to a server is open.
 9. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
 10. **Elapsed time** of a call is saved with each commit and never falls.
-11. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+11. **Machines of two kinds.** A machine without a hypervisor continues frames, but no memory images. Before a memory call is accepted (also as a successor), tell the placement that this actor needs a machine with a hypervisor, and wait for its answer; meanwhile the caller hears `unknown`. A machine without one then gives the actor back. Take it back only with `drop_alarm`, and number these messages by life and count.
+12. **System messages are sealed** with a key that only servers have: requests, answers, `thanks`, `needed`, and the watcher's messages. The seal covers kind, namespace, receiver, number and content, and is made at each sending. Drop what does not fit before the decisions see it, and record nothing. Refuse an ordinary `ask`, `cancel` or `again` under a number that has the form of a request ([model/README.md](../model/README.md)).
+13. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
 
 ## Plugging in a program
 
@@ -137,6 +141,6 @@ The decisions are only right if the server around them does this. For points 1 t
 ## Open
 
 - **A request without a deadline whose receiver lost its image for good** waits until a person cancels one of them. That is decided, not a gap.
-- After a deadline the asker says thanks once. If the receiver ends later than that, it keeps the answer for good. A small leak, no wrong result.
+- An answer for another actor whose own actor never starts again stays stored: nothing wakes an actor only to clean up.
 - After `cancel` of an asking call, the other actor is not told and finishes its work.
 - The database changes between builds are not covered.

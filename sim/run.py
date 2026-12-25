@@ -23,7 +23,7 @@ import rivet  # noqa: E402
 import wake  # noqa: E402
 
 MS, S = C.MS, C.S
-VERSIONS = {"simulator": 6, "history": 1, "python": platform.python_version()}
+VERSIONS = {"simulator": 7, "history": 1, "python": platform.python_version()}
 
 
 def program(rng, fails=0.1, long=2 * S):
@@ -314,6 +314,27 @@ def resting(seed, rules):
     return finish(w, 60 * S)
 
 
+def kinds(seed, rules):
+    """Six machines, two with a hypervisor. A third of the calls are saved as memory images, which only those two can continue; the
+    others are frames, which every machine can. For 15 s there is no machine with a hypervisor. Machines stop, hang and are cut off."""
+    w = C.World(seed, rules, servers=6, lost_reply=0.03, lost_message=0.03, full=2)
+    callers(w, 60, 10, 45 * S)
+    faults(w, 45 * S, 2 * S, True)
+
+    def none_left():
+        w.no_full_until = w.now + 15 * S
+        for name in sorted(set(w.servers) - w.only_frames):
+            w.stop(name)
+    w.at(15 * S, none_left)
+
+    def some_again():
+        while w.full_ones() < 2:
+            w.add_server()
+    w.at(30 * S + 1, some_again)
+    w.at(45 * S, some_again)  # without any such machine the memory calls would wait for ever, and rightly so
+    return finish(w, 45 * S)
+
+
 def stop_at_start(w, times):
     """The next server that is told to start an actor stops before it does."""
     name = next((p["server"] for p in w.placement.at.values() if not p["started"] and p["server"] in w.servers), None)
@@ -350,7 +371,7 @@ def waking(seed, rules):
 
 
 DAY, HOUR, MINUTE = 86400 * S, 3600 * S, 60 * S
-WEEKS = {"beat": 5 * MINUTE, "lost_after": 16 * MINUTE, "watchdog": 16 * MINUTE, "rest_after": 10 * MINUTE, "open_again": MINUTE, "keep": 40 * DAY}
+WEEKS = {"beat": 5 * MINUTE, "lost_after": 16 * MINUTE, "watchdog": 16 * MINUTE, "rest_after": 10 * MINUTE, "open_again": MINUTE, "keep": 40 * DAY, "fetch": MINUTE}
 
 
 def long_program(rng):
@@ -393,10 +414,13 @@ def releases(seed, rules):
             w.at(day * DAY + 8 * HOUR, w.set_default, image)
         if w.rng.random() < 0.5:
             w.at(day * DAY + w.rng.randrange(12 * HOUR), w.new_program)
-    for i in range(4):  # actors that are new after some images have gone
-        call, t = "n%d" % i, w.rng.randrange(3 * DAY, 11 * DAY)
-        w.add_call(call, "new%d" % i, long_program(w.rng))
-        w.at(t, ask_for_hours, w, call, "new%d" % i, 12)
+    for i in range(8):  # actors that are new after some images have gone. They hold a change of their tables back, and get another call
+        actor = "new%d" % (i % 4)
+        t = w.rng.randrange(3 * DAY + 2 * HOUR, 5 * DAY) if i < 4 else w.rng.randrange(5 * DAY, 10 * DAY)
+        w.add_call("n%d" % i, actor, long_program(w.rng) if i > 3 else [{"kind": "waiting", "compute": MS, "wait": 7 * DAY}, {"kind": "ended", "compute": MS}])
+        w.at(t, ask_for_hours, w, "n%d" % i, actor, 12)
+    if w.rng.random() < 0.5:  # one machine that reaches everything but the images, for days
+        w.at(w.rng.randrange(2 * DAY, 8 * DAY), lambda: w.split(w.rng.choice(sorted(w.servers)), ["images"], 3 * DAY))
     t = HOUR
     while t < 12 * DAY:
         w.at(t, long_fault, w)
@@ -428,10 +452,10 @@ def long_fault(w):
     elif kind < 0.7:
         w.pause(name, w.rng.randrange(6 * HOUR))
     else:
-        w.split(name, w.rng.sample(["storage", "placement", "callers"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
+        w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -452,6 +476,7 @@ MOMENTS = {
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
     "resting": ["an actor slept", "a wait that ended in another life", "a call continued by another life"],
     "clocks": ["pause", "a wait that ended in another life", "a call continued by another life"],
+    "kinds": ["a stop during a call", "a call continued by another life", "a wait that ended in another life"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 
@@ -468,7 +493,7 @@ def disturbed_moves(run):
 
 def one(job):
     scenario, seed, keep, command = job
-    rules = remote.Remote(command.removeprefix("+"), command[0] == "+") if command else decisions
+    rules = remote.Remote(*command) if command else decisions
     try:
         run = SCENARIOS[scenario](seed, rules)
     finally:
@@ -479,7 +504,8 @@ def one(job):
     if keep:
         H.write(os.path.join(keep, "%s-%d" % (scenario, seed)), *run)
     v = check.judge(*run)
-    return seed, v.word, v.rules, v.text(), v.moments, dict(v.checked), len(run[1])
+    quiet = v.word == "does not count" and all(w.startswith("never reached: ") for w in v.why)
+    return seed, "quiet" if quiet else v.word, v.rules, v.text(), v.moments, dict(v.checked), len(run[1])
 
 
 def batch(scenario, first, seeds, jobs=2, keep=None, command=None):
@@ -500,9 +526,11 @@ def main():
     p.add_argument("--decisions", metavar="COMMAND", help="a program that decides, over a pipe")
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
     p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest`, `left` and `again`")
+    p.add_argument("--cleans", action="store_true", help="that program sends `ask_needed` and knows `needed`: no answer may stay for ever (A20)")
+    p.add_argument("--quiet", type=int, default=0, metavar="N", help="for new seeds: up to N stories may miss an expected moment by chance. They are named")
     a = p.parse_args()
-    if a.decisions and a.sleeps:
-        a.decisions = "+" + a.decisions
+    if a.decisions:
+        a.decisions = a.decisions, a.sleeps, a.cleans
     if a.until:
         for seed in range(a.first, a.first + a.seeds):
             _, _, rules, text, _, _, _ = one((a.scenario, seed, None, a.decisions))
@@ -515,11 +543,15 @@ def main():
     for scenario in [a.scenario] if a.scenario else sorted(SCENARIOS):
         results = batch(scenario, a.first, a.seeds, a.jobs, a.keep, a.decisions)
         words = [r[1] for r in results]
+        quiet = words.count("quiet")
+        if quiet > a.quiet:
+            words, quiet = ["does not count" if w == "quiet" else w for w in words], 0
         moments = set().union(*[r[4] for r in results])
         checked = {rule: sum(r[5].get(rule, 0) for r in results) for rule in check.RULES}
         missing = [m for m in MOMENTS[scenario] if m not in moments and not (m == "an actor slept" and a.decisions and not a.sleeps)]
-        print("%s, seeds %d to %d: %d pass, %d broken, %d do not count; %d lines" % (
+        print("%s, seeds %d to %d: %d pass, %d broken, %d do not count%s; %d lines" % (
             scenario, a.first, a.first + a.seeds - 1, words.count("pass"), words.count("broken"), words.count("does not count"),
+            ", %d too quiet" % quiet if quiet else "",
             sum(r[6] for r in results)))
         print("  checked: " + " ".join("%s:%d" % kv for kv in checked.items() if kv[1]))
         for seed, word, _, text, _, _, _ in [r for r in results if r[1] != "pass"][:3]:

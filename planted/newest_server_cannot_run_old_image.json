@@ -6,12 +6,10 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "            return build if build in self.w.images else None",
-    ""
+    "            return build if build in self.held else None"
    ],
    "new": [
-    "            return build if build in self.w.images and self.w.released.index(build) >= self.program - 2 else None",
-    ""
+    "            return build if build in self.held and self.w.released.index(build) >= self.program - 2 else None"
    ]
   }
  ]
