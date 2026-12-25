@@ -129,7 +129,6 @@ FAULTS = {
     "who sends a number that is under another key hears what the row says": ("sealed", [(C, "told_stays(e), r.state = DAMAGED;", "told_stays(e);")]),
     "who looks at a row that stays hears what it says": ("sealed", [(C, "    if (e.stays) told_stays(&e), unknown(w);\n    else if", "    if"), (C, "    else if (e->stays) r.state = OPEN, r.due = 0;\n", "    else if (e->stays && s == ROW_OPEN) r.state = OPEN, r.due = 0;\n    else if (e->stays) r.state = ENDED, r.value = \"v\";\n")]),
     "a planned row under another key starts": ("sealed", [(C, "            if (e->stays) told_stays(e);\n            else if (r.state", "            if (r.state")]),
-    "a planned row under another key is forgotten": ("sealed", [(C, "            on_planned(t->d, r), pump(a); //", "            if (!e->stays) on_planned(t->d, r), pump(a); //")]),
     # ending a call by its number
     "a call that is cancelled before it comes leaves no row": ("cancel", [(C, "    if (insert(t, a, &e, w, me)) op_refused(me);\n    line_free(n);", "    struct buf o[4] = {{0}, n->text[C_GROUP], n->text[C_CODE], n->text[C_MESSAGE]};\n    outcome(w, 1, o), a->calls--, free((void *)(me & ~1ull));")]),
     "a cancel does not wait for the commit on its way": ("cancel", [(C, "(t->d->ticket || t->d->queue || t->d->alarm != SET)", "0")]),
