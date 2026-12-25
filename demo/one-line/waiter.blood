@@ -32,7 +32,8 @@ pub layer WaiterLive: Waiter needs { inside.Door } {
         let reply: Vec<u8> = []
         reply.resize_u8(8, 0)
         let width = input.shades.len() / 48
-        let x: u64 = 0
+        let stride: u64 = if width == 128 { 10 } else { 20 }
+        let x = stride / 2
         let baseline: u64 = 10
         let east = true
         let up = true
@@ -60,7 +61,7 @@ pub layer WaiterLive: Waiter needs { inside.Door } {
             if i % width == 0 {
                 east = !east
                 baseline += 20
-            } else if east { x += 1 } else { x -= 1 }
+            } else if east { x += stride } else { x -= stride }
             up = !up
         }
         i

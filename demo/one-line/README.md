@@ -39,6 +39,6 @@ An [extra Chrome run](browser.json) used `--seed 88 --against "$control"` withou
 
 ## Pen and hatch
 
-The default pen changes pressure with the rise between consecutive stored points. The edge turn stays thin. With `--style hatch`, each sample drives two steps, one up and one down, for 128 columns and 6,144 points. Both still draw one continuous path. The page has no access to the sampled shades.
+The page draws only stored points and computes stroke width from the horizontal and vertical differences between consecutive points alone. The edge turn stays thin. With the default `--style hatch`, each sample drives two steps, one up and one down, for 128 columns and 6,144 points. Both still draw one continuous path. The page has no access to the sampled shades.
 
-Rebuild before changing from the old 64-column image. Run a control with the same style, then `node browser.mjs picture.png "$control" hatch` or replace `hatch` with `pen`. The [two controls and Chrome restarts](styles/) used the generated card. Both paths matched point for point. The pen makes heavier marks with half as many writes. Run `node test_paint.mjs` to check stroke contrast.
+Rebuild before changing from the old 64-column image. Run a control with the same style, then `node browser.mjs picture.png "$control" hatch` or use `--style pen` for the control and replace `hatch` with `pen`. Before the default changed, the [two controls and Chrome restarts](styles/) used the generated card. Both paths matched point for point. The pen makes heavier marks with half as many writes. Run `node test_paint.mjs` to check stroke contrast.

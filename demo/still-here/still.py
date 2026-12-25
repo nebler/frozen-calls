@@ -9,7 +9,7 @@ sys.path.insert(0,str(ROOT/'lab'))
 import lab
 import export
 import check
-import evidence, results
+import evidence, results, restart
 import page as display
 
 def require(test, message):
@@ -136,8 +136,9 @@ async def wait_events(l,event,n,server,timeout=80,refresh=None):
 async def scenario(l,opt,page,counts,tasks):
     keys=list(map(str,range(opt.rows)))
     n=64*len(keys)
-    settings=dict(FROZEN_WAKE_MS='5000')
-    a=await lab.Server(l,'A',**settings).ready()
+    pair=restart.Restart(l,opt.keeper)
+    a=await pair.start()
+    counts['source']=a.name
     await submit(l,keys,read_image(opt.image),tasks,opt.wait_ms,page)
     page['pixels'],_=await frame(l,keys)
     page['phase']='click'
@@ -153,7 +154,7 @@ async def scenario(l,opt,page,counts,tasks):
         if not opt.auto: await asyncio.sleep(1)
     counts['clicked']=clicked
     counts['waiting']=await barrier(l,keys)
-    server='A'
+    server=a.name
     if not opt.control:
         if opt.saving=='off':
             deadlines=await scan(l,keys,'SELECT MAX(due) FROM _frozen')
@@ -162,15 +163,14 @@ async def scenario(l,opt,page,counts,tasks):
             require(all(r==[[0]] for r in await scan(l,keys,'SELECT COUNT(*) FROM _frozen')),'delete failed')
         noise=hashlib.sha256(bytes(updated)).digest()
         del updated
-        a.fault('stop')
-        require(a.p.returncode==-9,'server did not die by SIGKILL')
+        pid=pair.stop()
         page.update(phase='dark',pixels=[],saved=0)
-        print('SIGKILL',a.p.pid)
+        print('SIGKILL',pid)
         if not opt.auto: await asyncio.sleep(2)
-        await lab.Server(l,'B',**settings).ready()
-        server='B'
+        server=(await pair.replacement()).name
+        counts['destination']=server
         page.update(phase='restarting')
-        counts['woken']=await wait_events(l,'tick',len(keys),'B')
+        counts['woken']=await wait_events(l,'tick',len(keys),server)
         print('own jobs',counts['woken'])
         if opt.saving=='off':
             await asyncio.sleep(max(0,(last_due-time.time_ns())/1e9)+1)
@@ -192,13 +192,15 @@ async def scenario(l,opt,page,counts,tasks):
     await asyncio.gather(*tasks)
     for key,rows in zip(keys,await scan(l,keys,'SELECT name,destination FROM arrivals')):
         l.h.write('arrivals',key=key,rows=rows)
+    if not opt.control and opt.saving=='on':
+        counts['restart']=pair.measure('saved',4)
     await l.collect(keys)
     return pixels
 
 async def main(opt):
     folder=Path(tempfile.mkdtemp(dir=BUILD,prefix='run-'))
     print(folder)
-    engine=lab.Engine(str(folder),27860,node_lost_threshold=7000,actor_stop_threshold=7000)
+    engine=lab.Engine(str(folder),27860,node_lost_threshold=7000,actor_stop_threshold=7000,**restart.QUICK)
     page=dict(pixels=[],saved=0,phase='starting')
     tasks=[]
     web=None if opt.auto else await display.serve(page,27864)
@@ -250,6 +252,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('demo',choices=['still-here'])
     parser.add_argument('image')
+    parser.add_argument('--keeper',action='store_true')
     parser.add_argument('--auto',action='store_true')
     parser.add_argument('--control',action='store_true')
     parser.add_argument('--rows',type=int,choices=range(1,49),default=48)

@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
-const [photo,control,style='pen']=process.argv.slice(2)
+const [photo,control,style='hatch']=process.argv.slice(2)
 const out=resolve('../../build/line/rehearsal')
 mkdirSync(out,{recursive:true})
 const profile=mkdtempSync(out+'/chrome-')

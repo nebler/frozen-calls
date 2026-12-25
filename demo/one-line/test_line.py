@@ -32,5 +32,5 @@ class TestLine(unittest.TestCase):
 
     def test_dense(self):
         points=path('09'*3072)
-        self.assertEqual(points[127:129],[[127,19],[127,30]])
-        self.assertEqual(points[-1],[0,959])
+        self.assertEqual(points[127:129],[[1275,19],[1275,30]])
+        self.assertEqual(points[-1],[5,959])

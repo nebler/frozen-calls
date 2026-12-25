@@ -22,13 +22,12 @@ const label=document.querySelector('output')
 g.lineCap='round'
 async function refresh(){
   try{
-    const {points,phase,style}=await (await fetch('/state',{cache:'no-store'})).json()
+    const {points,phase}=await (await fetch('/state',{cache:'no-store'})).json()
     g.clearRect(0,0,1280,960)
-    const dense=style==='hatch'
-    const spacing=dense?10:20
     let previous
     for(const [,x,y,server] of points){
-      const next=[(x+.5)*spacing,y]
+      const next=[x,y]
+      const dense=previous&&Math.abs(previous[0]-x)===10
       // Pen pressure comes from the two stored endpoints. Keep the
       // connecting stroke thin at the turn between scan lines.
       const rise=previous&&previous[0]!==next[0]?Math.abs(previous[1]-y):0
