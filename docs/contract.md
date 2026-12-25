@@ -49,7 +49,7 @@ The full list, with what was run on the engine and what was only read, is in [ri
 
 | # | Rivet must | Read in the source (kit commit `cfa0e60`) | Our alarm |
 |---|---|---|---|
-| R1 | allow one writer per actor | Ownership numbers and fenced storage (`pegboard-envoy/src/sqlite/mod.rs`). The C interface does not hand us that number | A **life number** of our own: raised in one transaction when an actor starts, checked inside every save. A mismatch stops the call and is counted |
+| R1 | allow one writer per actor | Ownership numbers and fenced storage (`pegboard-envoy/src/sqlite/mod.rs`). The C interface does not hand us that number | None of our own. A life number checked inside every save was the plan; it would not guard across servers, because each server keeps the database's pages in its memory (see "Two writers: one guard, not two" below). We rest on the engine refusing the old owner's commits, and the lab's runs with a second owner notice if it stops doing so |
 | R2 | keep what it confirmed | Replies after storage has it | The test driver keeps its own list of confirmed outcomes and compares at the end |
 | R3 | make a transaction whole | SQLite on Rivet's storage | The journal (section 6) is written in the same transaction and must match the data |
 | R4 | say when a commit is unknown | It has a separate error, "may have completed, but its outcome is unknown", and closes the database | Treat **every** commit error as unknown: drop the call from memory and read its row again |
