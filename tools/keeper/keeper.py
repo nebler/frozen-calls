@@ -14,7 +14,8 @@ KNOWN = "3.1.4"      # the engine whose protocol 14 was read and tried
 LOOK_S = 0.25, 5     # how often the engine is asked which servers it has: in the first SOON_S after a start, and later
 ENGINE_S = 10        # how long a start waits for an engine that does not answer. Without it the server has nothing to do either
 VANISH_S = 3         # how long after the death its name may still be listed
-SETTLE_S = 0.03, 1   # how long a name that has gone is watched before it is told: if it is the only new one, and if there are others
+ALONE_S = 0.03       # how long a name that has gone is watched before it is told, if it is the only new one
+AMONG_S = 0.1, 1     # and if there are others: 3 times what the last request to the engine took, but at least and at most this
 SOON_S = 10          # a server that lived for less waits longer and longer before the next start, at most MOST_S
 FIRST_S, MOST_S = 0.1, 10
 
@@ -67,7 +68,7 @@ class Watch:
     """Finds out under which name the engine knows our server. Rivet makes the name up and does not hand it to anybody, so it is found by what
     happens: it was not there before our server started, it was connected, and right after the death it is not. Only if exactly one
     name fits is it told."""
-    def __init__(self, engine): self.engine, self.before, self.new = engine, None, set()
+    def __init__(self, engine): self.engine, self.before, self.new, self.took = engine, None, set(), 0
 
     async def start(self):    # before the server starts. Names seen here belong to others
         end = time.monotonic() + ENGINE_S
@@ -84,17 +85,24 @@ class Watch:
             if self.before is None: continue
             self.new = now - self.before
 
+    async def left(self):    # which of the new names have gone, and how long it took to ask
+        at = time.monotonic(); now = await self.engine.names(); self.took = time.monotonic() - at
+        return self.new - now
+
+    def settle(self): return ALONE_S if len(self.new) < 2 else min(max(AMONG_S[0], 3 * self.took), AMONG_S[1])
+
     async def dead(self):
         """Our server has ended. Its name, or why it is not known."""
         if self.before is None: return None, "the engine could not be asked before the server started"
         end = time.monotonic() + VANISH_S
         while time.monotonic() < end:
-            gone = self.new - await self.engine.names()
+            gone = await self.left()
             if gone:
                 # A second one that goes at the same moment? If other servers came after ours, the one that has gone may be a living one whose
                 # connection broke, while the engine has not noticed yet that ours is closed. Ours goes for certain, so waiting shows both.
-                await asyncio.sleep(SETTLE_S[len(self.new) > 1])
-                gone = self.new - await self.engine.names()
+                # The closing of its connection takes the way that our requests take, and left before them: a slow way needs a longer wait.
+                await asyncio.sleep(self.settle())
+                gone = await self.left()
             if len(gone) == 1: return gone.pop(), None
             if gone: return None, f"{len(gone)} servers went at the same moment"
             await asyncio.sleep(0.02)
