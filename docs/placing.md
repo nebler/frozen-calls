@@ -36,16 +36,16 @@ Two things follow from this choice:
 
 ## What it costs not to know who is full
 
-A machine with 1,000 open memory calls leaves with 30 s of notice; the calls are due over the next ten minutes. The two others of its kind are full for five minutes. A new machine joins after 30 s. *Simulated*, one seed, with the times for moving an actor that were measured on the real engine ([RESULTS](../tests/real/RESULTS.md) §18, one busy Mac):
+A machine with 1,000 open memory calls leaves with 30 s of notice; the calls are due over the next ten minutes. The two others of its kind are full for five minutes. A new machine joins after 30 s. *Simulated*, five seeds, with the times for moving an actor that were measured on the real engine ([RESULTS](../tests/real/RESULTS.md) §18, one busy Mac):
 
 | Who chooses | The latest due call is late by |
 |---|---|
-| Any machine of the right kind, at random | 300 s |
-| **As Rivet: of two at random, the one with fewer actors** | **300 s** |
-| The same, and a full server gives an actor back and lets its job start it again after 5 s | 97 s |
-| The same, and actors whose calls only wait are put to sleep before the machine is emptied | 62 s |
-| Told who is full; an actor stays in its rows as long as nobody has room | 36 s |
-| The same, and put to sleep first | 27 s |
+| Any machine of the right kind, at random | 301 to 302 s |
+| **As Rivet: of two at random, the one with fewer actors** | **301 to 302 s** |
+| The same, and a full server gives an actor back and lets its job start it again after 5 s | 86 to 101 s |
+| The same, and actors whose calls only wait are put to sleep before the machine is emptied | 42 to 68 s |
+| Told who is full; an actor stays in its rows as long as nobody has room | 37 to 42 s |
+| The same, and put to sleep first | 25 to 26 s |
 
 Counting actors does not help here, because in the first 30 s only full machines are there, and whoever is started on one waits behind its work. No call was lost or done twice in any of these runs: the checker judged all of them.
 
@@ -54,7 +54,7 @@ Counting actors does not help here, because in the first 30 s only full machines
 1. **Two actor names, one for each kind.** Machines without a hypervisor register only the name for frames. Machines with one register both, or only theirs if they should stay free. An actor for frames then refuses a program that can only be saved as memory. That is all A21 needs.
 2. **Do not rely on pools for this.** Use them beside the names, to keep products or tests apart.
 3. **A full server gives back what is just starting:** if all its places are taken and a queue stands, it sets the actor's job to the shortest period (5 s) and lets it sleep. Rivet then chooses again. It must *start and sleep*, not fail the start: after ten failed starts in a row Rivet gives the actor up (read: `FAILURE_RETRY_MAX`). Simulated only; nobody has built it.
-4. **Let actors sleep whose calls only wait**, and before a machine is emptied send `rest` to all of them ([sim/README.md](../sim/README.md), "Leaving when only some machines can take the calls").
+4. **Let actors sleep whose calls only wait**, and before a machine is emptied send `rest` to all of them ([sim/README.md](../sim/README.md), "Leaving when only some machines can take the calls"). At 8 ms each, 30 s of notice are enough for 3,000 to 5,500 actors; with 10,000 the gain was gone. So better let them sleep all the time while their calls wait.
 5. **Order the new machine when the old one is told to leave**, by our own tools. Rivet asks for one only when none is left.
 
 ## What is missing in Rivet
