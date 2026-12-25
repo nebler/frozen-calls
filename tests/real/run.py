@@ -667,25 +667,39 @@ def replayed():
     return go
 
 
-def outward_wrongly(hold):
+def once_each(asked):
+    """What a handler gets through `onceEach` of calls/client.mjs, if these events arrive one after the other: a list of their arguments."""
+    js = f"import {{ onceEach }} from {json.dumps(ROOT + '/calls/client.mjs')}; const got = []; const f = onceEach((...a) => got.push(a)); for (const a of JSON.parse(process.argv[1])) f(...a); console.log(JSON.stringify(got))"
+    return json.loads(subprocess.run(["node", "--input-type=module", "-e", js, json.dumps(asked)], capture_output=True, text=True, check=True).stdout)
+
+
+def outward_wrongly(hold, numbers=False, late=False):
     """The notice is wrong while a call sends something outside. Rivet's counter writes, sends an event to its client and asks for a scheduled job.
     Its server lives and is held just before it sends (`after_commit`) or just after (`before_end`). B takes the actor over and goes on with
-    the call, then the old server goes on, too. What does the client see, and how many jobs are there?"""
+    the call, then the old server goes on, too. What does the client see, and how many jobs are there? `numbers`: with FROZEN_EFFECTS=1, and what
+    a handler behind `onceEach` gets of it. `late`: B sends only when the client is connected again, so that it gets both."""
     async def go(l):
         l.plan(end_s=0, guard_gone=False)
-        more = dict(LAB_ALSO="at", LAB_ALSO_MS="600000", LAB_ALL="1")
+        more = dict(LAB_ALSO="at", LAB_ALSO_MS="600000", LAB_ALL="1", **({"FROZEN_EFFECTS": "1"} if numbers else {}))
         a = await Server(l, "A", **more, LAB_HOLD=hold).ready()
         name = (await a.envoy())["nodes"][0]["key"]
         view = asyncio.create_task(l.viewer("k", "countChanged", "counter"))
         try:
             if not await l.h.until("viewing", 20): raise RuntimeError("the client did not get in")
-            await Server(l, "B", **more).ready()
+            b = await Server(l, "B", **more, **({"LAB_HOLD": "before_send:1:stuck"} if late else {})).ready()
             await asyncio.sleep(0.5)
             job = asyncio.create_task(l.action("k", "increment", {"amount": 1}, 60, actor="counter"))
             if not await l.h.until("fault", 15, server="A"): raise RuntimeError("A never came there")
             await asyncio.sleep(0.5)
             await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
             l.h.write("told", wrongly=True)
+            if late:
+                if not await l.h.until("fault", 20, server="B"): raise RuntimeError("B never came to its sending")
+                end = time.time() + 20
+                while sum(x["event"] == "viewing" for x in l.h.lines()) < 2:
+                    if time.time() > end: raise RuntimeError("the client did not come back")
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.5); b.fault("go")
             taken = bool(await l.h.until("ended", 8, server="B"))    # or A has connected again before anybody asked, and has the actor still
             await asyncio.sleep(1)
             a.fault("go")
@@ -696,7 +710,16 @@ def outward_wrongly(hold):
         finally: view.cancel()
         count = lambda e, **m: sum(x["event"] == e and all(x[k] == v for k, v in m.items()) for x in l.h.lines())
         l.h.write("facts", taken_over=taken, sent_by_A=count("broadcast", server="A"), sent_by_B=count("broadcast", server="B"), events_seen=count("seen"), jobs=n, count=value, caller=str(heard)[:200])
-        l.h.write("numbered", accepted=1, stranded=0, bad=[] if value == 1 else [f"A3 the counter says {value}"])
+        bad = [] if value == 1 else [f"A3 the counter says {value}"]
+        if numbers:
+            seen = [e["value"]["args"] for e in l.h.lines() if e["event"] == "seen"]; once = once_each(seen)
+            sent = {(e["ask"], e["args"]) for e in l.h.lines() if e["event"] == "broadcast"}
+            l.h.write("facts", seen=seen, once=once, numbers_sent=len({n for n, _ in sent}))
+            if len(sent) != 1 or not all(n for n, _ in sent): bad.append(f"A22 the two servers sent {len(sent)} different events")
+            if late and len(seen) != 2: bad.append(f"lab: the client got {len(seen)} events, not both")
+            if len(once) != min(1, len(seen)): bad.append(f"A22 of {len(seen)} events the handler behind onceEach got {len(once)}")
+            if not taken or not count("broadcast", server="A") or not count("broadcast", server="B"): bad.append("lab: not both servers sent")
+        l.h.write("numbered", accepted=1, stranded=0, bad=bad)
     return go
 
 
@@ -733,21 +756,30 @@ def outward(also, kill=True, events=1, jobs=2, sends=2):
     return go
 
 
-def effects(hold=None, on="1", late=False, frames=None):
+def effects(hold=None, on="1", late=False, frames=None, numbered=False):
     """The same counter with FROZEN_EFFECTS=1: every event has a number and is saved before it is sent. A client that wants all events is connected;
     three writes, one after the other, and the server is killed at `hold`. `late`: the next server stops just before it sends again, until the
-    client is back, so that the client gets both attempts. How often did each number go out, from whom, and what has the client received?"""
+    client is back, so that the client gets both attempts. `numbered`: each write is a call with a number of its caller, who asks again until it has the answer. How often did each number go out, from whom, and what has the client received?"""
     async def go(l):
         l.plan(end_s=0, guard_gone=False)
         more = dict(FROZEN_EFFECTS=on, LAB_ALL="1", FROZEN_WAKE_MS="5000")
         a = await Server(l, "A", **more, **({"LAB_HOLD": hold} if hold else {})).ready()
         view = asyncio.create_task(l.viewer("k", "countChanged", "counter"))
+        answers = []
         views = lambda: sum(x["event"] == "viewing" for x in l.h.lines())
         try:
             if not await l.h.until("viewing", 20): raise RuntimeError("the client did not get in")
             await asyncio.sleep(0.5)
             async def writes():
                 for i in range(3):
+                    if numbered:    # the same number again until there is an answer
+                        for attempt in range(40):
+                            try: said = await l.action("k", "increment", {"amount": 1}, 20, actor="counter", number=f"w-{i}")
+                            except (asyncio.TimeoutError, OSError) as e: said = type(e).__name__
+                            l.h.write("answer", key="k", call=f"w-{i}", value=str(said)[:200], attempt=attempt + 1)
+                            if "answered" in str(said): break
+                            await asyncio.sleep(0.5)
+                        answers.append(str(said)); continue
                     try: l.h.write("answer", key="k", call=f"w-{i}", value=str(await l.action("k", "increment", {"amount": 1}, 20, actor="counter"))[:200])
                     except (asyncio.TimeoutError, OSError) as e: l.h.write("answer", key="k", call=f"w-{i}", value=type(e).__name__)
                     if a.p.poll() is not None: return
@@ -769,19 +801,22 @@ def effects(hold=None, on="1", late=False, frames=None):
             await asyncio.sleep(4)
             value = (await l.sql("k", "SELECT value FROM counter", "counter"))[0][0]
             left = (await l.sql("k", "SELECT COUNT(*) FROM _frozen", "counter"))[0][0]
+            calls = await l.sql("k", "SELECT number, state FROM _calls ORDER BY number", "counter") if numbered else []
         finally: view.cancel()
         x = l.h.lines()
         sent = [(e["ask"], e["args"], e["server"]) for e in x if e["event"] == "broadcast"]
         seen = [json.dumps(e["value"]["args"], sort_keys=True) for e in x if e["event"] == "seen"]
         asks_ = lambda t: json.loads(t)[-1].get("frozen_ask", "")
         count = {n[-6:] or "none": dict(sent=collections.Counter(z for m, _, z in sent if m == n), seen=sum(asks_(t) == n for t in seen)) for n in dict.fromkeys(m for m, _, _ in sent)}
-        l.h.write("facts", hold=hold, value=value, numbers=count, seen=[json.loads(t) for t in seen], left=left)
+        l.h.write("facts", hold=hold, value=value, numbers=count, seen=[json.loads(t) for t in seen], left=left, calls=calls, answers=answers, once=len(once_each([json.loads(t) for t in seen])))
         bad = []
         if len({m for m, _, _ in sent if m}) != value: bad.append(f"A22 {value} writes and {len({m for m, _, _ in sent if m})} numbers")
         if len({(m, c) for m, c, _ in sent}) != len({m for m, _, _ in sent}): bad.append("A22 one number with other bytes")
         if {asks_(t) for t in seen} - {m for m, _, _ in sent if m} or "" in {asks_(t) for t in seen}: bad.append("A22 the client got an event without a number")
         if not hold and [count[n]["seen"] for n in count] != [1] * 3: bad.append(f"A22 without a fault the client saw {count}")
         if late and max(c["seen"] for c in count.values()) != 2: bad.append("lab: the client did not get both attempts")
+        if len(once_each([json.loads(t) for t in seen])) != len({asks_(t) for t in seen}): bad.append("A22 a handler behind onceEach got an event twice, or missed one that came")
+        if numbered and ([c[1] for c in calls] != [1] * 3 or value != 3 or [("answered" in x) for x in answers] != [True] * 3): bad.append(f"A2 three calls with a number: the counter says {value}, rows {calls}, answers {answers}")
         if left: bad.append("A1 a call is left")
         l.h.write("numbered", accepted=3 if not hold else value, stranded=left, bad=bad)
     return go
@@ -1045,7 +1080,9 @@ def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=Non
             hands = [w[:2] for _, w in t["log"]]
             if (hands.count("H0"), hands.count("H3")) != (2 * len(steps),) * 2: bad.append(f"A3 {k}: {hands.count('H0')} calls with frames began and {hands.count('H3')} went on, of {2 * len(steps)}")
             names = {x[2]: x[3] for x in j if x[1] == "accepted"}
-            opened = {(x[3] or names.get(x[2])): x[6][0] for x in j if x[1] == "accepted" or x[1] == "effect" and str(x[3]).startswith("due:")}
+            opened = {}    # where did each call come in? A planned one with the commit that plans it
+            for x in j:
+                if x[1] in ("accepted", "row accepted") or x[1] == "effect" and str(x[3]).startswith("due:"): opened.setdefault(x[3] or names.get(x[2]), x[6][0])
             where = {c: at for c, at in ended if c}
             for c, at in opened.items():
                 if c[:2] in ("s-", "v-") and where.get(c) != at: bad.append(f"A1 the short call {c} began on {at} and ended on {where.get(c)}")
@@ -1074,9 +1111,9 @@ def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=Non
 
 
 # ---- how long does it take to give back the actors of a server that leaves?
-def give_back(n, asked=False, running=0, setup=None, wait=None, to=1, **more):
+def give_back(n, asked=False, running=0, setup=None, wait=None, to=1, far=False, **more):
     """`n` actors with one waiting call each, on a server that is told to leave; another one is there. `asked`: every actor is asked for at that moment. `running`: so many more actors
-    have a call that ends in 3 s and stay until then: do the others wait for them? `to`: so many servers are there to take them. To be run alone on the machine. All calls are due at the same time, long after the move."""
+    have a call that ends in 3 s and stay until then: do the others wait for them? `to`: so many servers are there to take them; `far`: the last of them is on the machine that connects to the port LAB_FAR (lab/far.py). To be run alone on the machine. All calls are due at the same time, long after the move."""
     setup, wait = setup or 15 + n // 40, wait or 20 + n // 25    # s
     short = 3000 + 9 * max(0, n - 100)    # ms: with 1,000 actors it takes 10 s until the last one is told to leave
     async def go(l):
@@ -1111,7 +1148,9 @@ def give_back(n, asked=False, running=0, setup=None, wait=None, to=1, **more):
         for i in range(running): jobs.append(asyncio.create_task(l.order(f"r{i}", f"o-r{i}", short, limit=60)))
         if running and not await until(lambda: sum(k[0] == "r" for k in at("A", "waiting")) == running, short / 1000 - 0.5): bad.append("T the running calls did not start in time")
         there = "BCDE"[:to]
-        for name in there: await Server(l, name, **more).ready()
+        other = None
+        if far: import far as far_; other = await far_.Far(int(os.environ["LAB_FAR"])).machine(60)
+        for name in there: await (other.server(l, name, **more) if other and name == there[-1] else Server(l, name, **more)).ready()
         t0 = l.h.write("fault", fault="drain", server="A")["wall_ns"] / 1e6; a.p.send_signal(signal.SIGTERM)
         visits = [asyncio.create_task(l.visit(k, 40, 30)) for k in keys] if asked else []
         gone = asyncio.create_task(a.gone(60))
@@ -1468,7 +1507,7 @@ def safe_first(how, at, n=8, watch=40):
     `watcher` the actors have no alarm of their own at all, and the watcher dies with them."""
     async def go(l):
         keys = [f"k{i}" for i in range(n)]
-        l.plan(end_s=watch - 2, expect=[] if "wrong" in how else ["a call continued by another life"], guard_gone=False)
+        l.plan(end_s=watch - 2, expect=[] if "wrong" in how or "late" in how else ["a call continued by another life"], guard_gone=False)
         more = safe(how) | (dict(LAB_OWN_WAKE="off", LAB_WAKE="cronfirst:5000") if how.startswith("watcher") else {"FROZEN_WAKE_MS": "5000"})
         a = await Server(l, "A", **more, LAB_HOLD=f"after_commit:{at}:kill").ready()
         if how.startswith("watcher"): await l.sql("watch", "CREATE TABLE _watch (key TEXT PRIMARY KEY, seq INTEGER)"); await asyncio.sleep(6)
@@ -2362,6 +2401,10 @@ PATCHED = {**{f"stored-order{i}": (FAST, safe_first("stored-order", 8, 24), "pas
 EFFECTS = {"effects": (FAST, effects(), "pass"), "effects-off": (FAST, effects("after_send:2:kill", "0"), "A22"),
     **{f"effects-{p.replace('_', '-')}{i}": (FAST, effects(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 3), ("after_commit", 3), ("before_send", 3), ("after_send", 3), ("before_end", 3)) for i in range(1, most + 1)},
     **{f"effects-twice{i}": (FAST, effects(f"after_send:{i}:stuck", late=True), "pass") for i in (1, 2, 3)}}
+EFFECTS |= {"effects-numbered": (FAST, effects(numbered=True), "pass"), **{f"effects-numbered-{n}{i}": (FAST, effects(f"{p}:{i}:{how}", late=late, numbered=True), "pass") for n, p, how, late in    # calls that have a number of their caller
+    (("before-send", "before_send", "kill", False), ("after-send", "after_send", "kill", False), ("twice", "after_send", "stuck", True)) for i in (1, 2, 3)}}
+WRONG |= {f"wrongly-told-events-{n}-{i}": (QUICK, outward_wrongly(f"{p}:1:stuck", True), "pass") for i in range(4) for n, p in (("before", "before_send"), ("after", "after_send"))}    # two living owners, and the events have numbers
+WRONG |= {f"wrongly-told-events-both-{i}": (QUICK, outward_wrongly("after_send:1:stuck", True, late=True), "pass") for i in range(4)}
 STORED = {**{f"server-stored{i}": (FAST, safe_first("server", i), "pass") for i in range(1, 17)}, "server-stored-lost": (FAST, safe_lost(how="server"), "pass"),
     "server-stored-again": (FAST, safe_lost(how="server", later=True), "pass"), **{f"server-stored-busy{i}": (FAST, safe_busy("server", i), "pass") for i in range(6)},
     **{f"server-passed{i}": (FAST, passed(i, "server"), "pass") for i in range(8)}, **{f"server-again{i}": (FAST, overlap("own-stored:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "pass") for i in range(8)},
@@ -2405,6 +2448,7 @@ TIMES = {"timed-30s": (FAST, timed(30000, n=8), "pass"), "timed-30s-numbered": (
     "timed-many": (FAST, timed(12000, times=12, n=4), "pass"), "timed-many-numbered": (FAST, timed(12000, True, times=12, n=4), "pass"),
     "timed-planted-early": (FAST, timed(9000, binary="planted-early"), "A11"), "timed-planted-blind": (FAST, timed(9000, stop=-4, binary="planted-blind"), "A22+A3")}
 GIVE |= {f"give-{n}-to{to}-{i}": ({}, give_back(n, to=to), "pass") for n in (100, 400) for to in (1, 2) for i in range(3)}    # is the time between two starts the engine's or the server's? One at a time.
+GIVE |= {"give-100-far": ({}, give_back(100, to=2, far=True), "pass")}    # one receiver on another machine
 K1, K2 = "5e" * 31 + "a7", "3c" * 31 + "19"
 _P = {"FROZEN_PLANS": "1"}
 OLD, BARE, BOTH, SEALED = ("old", {"FROZEN_KEY": ""}), ("server", {"FROZEN_KEY": ""} | _P), ("server", {"FROZEN_KEY": K1, "FROZEN_UNSEALED": "1"} | _P), ("server", {"FROZEN_KEY": K1} | _P)
@@ -2415,11 +2459,11 @@ SEALS = {f"seal-{n}-{how}": (FAST, stages(x, how, held=held), want) for how in (
     ("back", [BARE, BOTH, BARE, BOTH, SEALED], "C", "pass"),    # one step back while sealed calls are open: they wait
     ("skipped", [OLD, SEALED, BOTH, SEALED], "B", "pass"),    # straight to the key: old calls stand still until FROZEN_UNSEALED=1
     ("newkey", [key(K1), key(f"{K1},{K2}"), key(f"{K2},{K1}"), key(K2)], "", "pass"),    # "Replacing a key"
-    ("early", [OLD, BARE, SEALED], "C", "A1+A3"))}    # the third step without the second
+    ("early", [OLD, BARE, SEALED], "C", "A1+A3+A22"))}    # the third step without the second
 _F = {"FROZEN_FRAMES": "1"}; _K = {"FROZEN_KEY": K1, "FROZEN_UNSEALED": "1"}
 def rule(older, newer, how, a, b, **more): o, w = (older, a), (newer, _P | _F | b); return stages([o, w, o, w], how, older=older, **more)
 RULES = {f"rule-{n}-{keys}-{how}": (FAST, rule("older", n, how, a, b), "pass") for how in ("stop", "drain") for n in ("newer", "next") for keys, a, b in (("nokey", NO_KEY, NO_KEY), ("key", _K, _K), ("newkey", NO_KEY, _K))}    # an older build that leaves alone what it cannot judge
-RULES |= {f"rule-planted-{keys}": (FAST, rule("before", "newer", "stop", a, b), "A8+A3") for keys, a, b in (("key", _K, _K), ("newkey", NO_KEY, _K))}    # one that does not
+RULES |= {f"rule-planted-{keys}": (FAST, rule("before", "newer", "stop", a, b), "A8+A3+A11") for keys, a, b in (("key", _K, _K), ("newkey", NO_KEY, _K))}    # one that does not
 ENDING_ = f"{ROOT}/build/lab/servers/ending"    # lab/ending.sh: a call's last write can hold its end (docs/ending.md)
 ending = lambda hold, on, binary="server", frame="0": frames(hold, frame, binary=f"{ENDING_}/{binary}", FROZEN_JOIN_END=str(on))
 ENDING = {f"ending-{on}-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill", on), "pass") for on in (0, 1)

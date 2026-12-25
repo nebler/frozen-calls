@@ -348,6 +348,8 @@ The first row contains the start of a new server on a busy machine. When the kee
 
 Planted: 79 of 79 damages in five of these histories were noticed (one of the 80 is not possible in its run). Six mistakes planted in the keeper itself are noticed by `tools/keeper/test.py`, with a pretended engine.
 
+**With the keeper's present wait** (the version that keeps a name for 1 s, 26 December, `run.py 'kept-among-[0-4]'`, server of bb43c74, Linux, process wall): two more new servers in the pool, five kills. The engine was told 131 to 150 ms after the server's end (middle 149), the caller had stored state again after 335 to 379 ms, and each call ended once, 5 of 5. Not to be compared strictly with the table: another machine.
+
 **A second notice, or an old one.** Three notices at once for one dead server were all taken, and one more later changed nothing (5 of 5). An old notice for a name that is in use again (3 of 3) is a wrong notice, with the same effect. Rivet makes a new random name for every process (read), so this cannot come from a new server, only from one that was alive when it was reported.
 
 **What a living server notices when it is reported as dead** (3 runs of `replayed`, 6 of `told-quiet`):
@@ -367,7 +369,7 @@ Planted: 79 of 79 damages in five of these histories were noticed (one of the 80
 | held after it has sent; the other server took over (3) | 1 | 1 | 1 | **2** | 1 |
 | no takeover (2) | 1 | 0 | 1 | 1 | 1 |
 
-These events had no numbers (`FROZEN_EFFECTS` was off). Two servers that both have the actor, with numbered events, were **not run**.
+These events had no numbers (`FROZEN_EFFECTS` was off). For two servers that both have the actor, with numbered events, see section 25.
 
 So the state stays right, and what goes outside can go out twice. That is the same as after a kill at this point (section 6). Requests between actors carry a number, and there nothing was done twice (section 11).
 
@@ -381,7 +383,7 @@ Server of commit 5e8fd5b, engine 3.1.4 with the 7 s threshold. Busy Mac, no time
 
 **`FROZEN_ALARM_STORED=1`**, which needs `lab/patches/rivet-alarm-stored.patch` in Rivet's library and a server built with `LAB_FLAGS=-DALARM_STORED`: the server waits until the engine has the alarm before it says that a call is saved. Killed or cut off at 43 points (`server-*`): no saved call was left without an alarm. Three controls without the protection (`alarm-lost`, `alarm-lost-first`, `server-slept-off`) stranded calls, as they should; `server-beat-off` was expected to pass and did. For an actor that sleeps while its call waits, 8 kills with the setting pass; without it, 4 of the same 8 strand a call (`server-slept-off-waiting*`, together with `FROZEN_SLEEP_REMOVES_JOB=1`).
 
-**`FROZEN_EFFECTS=1`** (`run.py 'effects*'`), with a client that stays connected. Each event carries a number as its last argument. The calls themselves had no number of their caller; events of such calls were **not run**. The client is the lab's own, not `client.mjs`:
+**`FROZEN_EFFECTS=1`** (`run.py 'effects*'`), with a client that stays connected. Each event carries a number as its last argument. The calls themselves had no number of their caller; for events of such calls see section 25. The client is the lab's own, not `client.mjs`:
 
 | `kill -9` | Attempts to send | Bytes of the attempts |
 |---|---|---|
@@ -666,7 +668,7 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
   | `alarm-slept` (either result is allowed) | 15 s were too short on the busy machine; now 40 s | calls stranded | calls stranded |
   | `owner-split` | a new check of the judge asked for something that this scenario does not do | pass | pass |
 
-  `safe-watcher-late` lets a call be saved before its actor is registered with the watcher, and kills the server at the first confirmed save. That was a race: in the second run the actors whose calls were saved had been registered 0.1 s earlier, so nothing was stranded. The server was dead before any call ended, so the ending could not matter. The registration now comes 3 s late on purpose; not run yet.
+  `safe-watcher-late` lets a call be saved before its actor is registered with the watcher, and kills the server at the first confirmed save. That was a race: in the second run the actors whose calls were saved had been registered 0.1 s earlier, so nothing was stranded. The server was dead before any call ended, so the ending could not matter. The registration now comes 3 s late on purpose, and with that the stranded call is found with both endings (26 December, 4ebd52d, on Linux behind the process wall).
 
 ### Is it faster?
 
@@ -691,6 +693,99 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
 - **The two gains do not clearly add up.** The setting saves syncs with 64 at once (0.28 to 0.21 for a call, and 0.23 to 0.19 with the shorter ending), but no gain in time shows here. One round of it was far slower than the others (middle 183 ms).
 - One at a time the setting can save no sync, and it was slower in the mean. Whether it causes that or the machine did was not separated.
 
+## 23. Scheduled calls on the merged version
+
+`main` **bb43c74**, engine 3.1.4 with `node_lost_threshold` 7 s, 25 and 26 December. The scenarios of section 20: `run.py 'timed-*' 'pushed-*' plan-pushed-3`, servers and program from `lab/planned.sh bb43c74 8354942`. Three runs:
+
+| | Wall | Scenarios | As expected |
+|---|---|---|---|
+| Mac | **Apple's hypervisor, the real wall** | all but the two that plan 20 minutes ahead (that job was stopped to free the machine) | 114 of 114 |
+| Linux, ARM64 | the process wall, **a test wall** | all but `plan-pushed-3`, whose old server was not built there | 115 of 115 |
+| Linux, with `FROZEN_FRAMES=1` | the process wall, **a test wall** | a part, see the table | 39 of 39 |
+
+So the 20 minutes and `FROZEN_FRAMES=1` have run behind the test wall only. The planned call of the test program offers no frame, so with that setting too it is saved as memory; what the runs show is that the setting does no harm.
+
+Planned calls that ran exactly once, and the latest start after the time:
+
+| | Mac | Linux | Linux, `FROZEN_FRAMES=1` |
+|---|---|---|---|
+| 30 s ahead: without a number, with one, without `FROZEN_KEY` | 24 of 24, 0.08 s | 24 of 24, 0.04 s | 24 of 24, 0.04 s |
+| 20 min ahead, the actors asleep; in one of two runs their server is killed half-way | not run | 16 of 16, 0.26 s | not run |
+| 75 s ahead, all actors asleep, their server killed before the time | 12 of 12, 0.19 s | 12 of 12, 0.17 s | 12 of 12, 0.51 s |
+| 12 calls for each of 4 actors; without and with a number | 96 of 96, 0.02 s | 96 of 96, 0.18 s | 96 of 96, 0.08 s |
+| killed at 25 points, three times each (frames: 10 points once, 3 points three times) | 75 of 75, 16.3 s | 75 of 75, 18.5 s | 19 of 19, 7.2 s |
+| killed as the time comes, from 0.1 s before it to 1 s after it | 80 of 80, 20.0 s | 80 of 80, 15.7 s | 80 of 80, 17.2 s |
+
+- **Nothing was stranded** where all servers were of this version. A late start is the time until the engine gives up a killed server and starts the actor elsewhere.
+- **Going back to 8354942,** from before sealed rows, does the harm of section 20 again, with the same counts: with a key the calls end as damaged, without one they wait.
+- **Planted faults:** calls that start 0.2 s early and a start that does not look for planned rows were found in all three runs. `plan-pushed-3`, the old table, fails as it should (its job came 29 s after the time); on this version it comes after 2.0 to 2.1 s (Mac).
+- Both machines had other work. The times are for the shape, not for publishing.
+
+## 24. An older version meets newer rows, and the order for the key
+
+Linux, ARM64, **the process wall (a test wall)**, engine 3.1.4, 25 and 26 December.
+
+### The rule "a row that this build cannot judge stays as it is"
+
+`main` **b83f0d9**, the first version with the rule, and **bb43c74** take turns: old, new, old, new. `run.py 'rule-*'`, servers from `lab/rollback.sh bb43c74 b83f0d9 8354942`. The newer version has `FROZEN_PLANS=1` and `FROZEN_FRAMES=1`. In each stage each of 3 actors gets two calls of 5 s, two of 50 s, two whose places are frames, and from the newer version a planned one. The long ones end in the next stage. `next` is bb43c74 changed so that every place it saves carries a stage that no other build knows. Each case ran with the servers killed and with the servers told to leave.
+
+Of the 15 calls that were open when the older version came back (5 kinds, 3 actors each):
+
+| The newer version | Key | Went on on the older version | Stayed, named in its log, until the newer one was back |
+|---|---|---|---|
+| bb43c74 | none | with a number, without one, frames without a number | planned, frames with a number |
+| bb43c74 | both the same | without a number, frames without a number | planned, both kinds with a number |
+| bb43c74 | only the newer one | none | all 15 |
+| `next` | none, the same, only the newer one | none | all 15 |
+
+- **12 of 12 runs pass.** No row that the older version could not judge was ended or changed: its row is the same at the end of the stage. Each has a line in the log with its number and the reason.
+- **The actor's other calls went on:** the short calls of each stage ended in that stage.
+- **Every call ran exactly once** when the newer version was back: 78 in each run.
+- **Planted:** with 8354942, from before the rule, in the place of the older version, planned calls and calls with a number end as `call.damaged` (2 of 2 runs, found).
+- So b83f0d9 is a version one can go back to from bb43c74. **Safe does not mean unnoticed:** the calls in the last column stand still until a newer server has the actor again, and with a key that is every call with a number.
+
+### The order of `docs/seal.md`
+
+On bb43c74 with 8354942 as the build before; 3 actors, each stage with calls that end in the next one; servers killed and told to leave.
+
+| `run.py` | | Result |
+|---|---|---|
+| `seal-order-*` | the order as it is written: a build that knows sealed rows and has no key; the key with `FROZEN_UNSEALED=1`; `FROZEN_UNSEALED=0` | every call ran once, 2 of 2 runs |
+| `seal-keyed-*` | the build before had a key already | the same; its calls wait during the stage without a key, and are named |
+| `seal-skipped-*` | straight to the key with `FROZEN_UNSEALED=0`, then `=1` | the same; the old calls wait until `=1` |
+| `seal-back-*` | one step back while sealed calls are open | the same; the sealed calls wait during that stage, and are named |
+| `seal-newkey-*` | a key is replaced as "Replacing a key" says | every call ran once, none waited, 2 of 2 runs |
+| `seal-early-*` (planted) | `FROZEN_UNSEALED=0` while old rows are left | the old rows stand still, 9 of 9, each named as `no_seal`; found, 2 of 2 |
+
+### What was wrong with the lab first
+
+The first run of `rule-*` was red in all 14 scenarios, for reasons of the lab: a commit without a write counted as a missing step; the test program answered a call taken up from a frame with bytes that are no CBOR, which Rivet does not pass on (the caller got `internal_error`, the row had the answer); and the check of what stays had left out the calls with a number. The numbers above are from the run after that.
+
+## 25. Numbered events: two living owners, and calls with a number
+
+`FROZEN_EFFECTS=1` on bb43c74, Linux, ARM64, **the process wall (a test wall)**, engine 3.1.4, 26 December. The client is the lab's own; the events it got were then given in order to `onceEach` of `calls/client.mjs`.
+
+**Two servers that both have the actor** (`run.py 'wrongly-told-events-*'`): A lives and is reported dead. It is held just before or just after it sends the event of a call; B takes the actor over and sends the event of the same call; then A goes on.
+
+| | Runs | Sent by A | By B | The client got | Behind `onceEach` | The counter |
+|---|---|---|---|---|---|---|
+| A held before it sends | 4 | 1 | 1 | 0 | 0 | 1 |
+| A held after it has sent | 4 | 1 | 1 | 1 | 1 | 1 |
+| the same, and B sends only when the client is connected again | 4 | 1 | 1 | **2** | **1** | 1 |
+
+Both attempts had the same number and the same content in 12 of 12 runs. In the first row the client missed both: it was reconnecting when B sent, and what A sent after it had lost the actor reached nobody. **A number makes a repeat visible; it does not bring back what was missed.**
+
+**Calls with a number of their caller** (`run.py 'effects-numbered*'`): three writes, each a call with a number whose caller asks again until it has the answer; the server is killed at the 1st, 2nd or 3rd event.
+
+| Killed | Runs | That event was sent | The client got it | Behind `onceEach` |
+|---|---|---|---|---|
+| never | 1 | once | once | once |
+| before it is sent | 3 | once, by the next server | never: it was still reconnecting | 0 |
+| after it is sent, before that is recorded | 3 | twice, with the same number | 1, 0 and 1 times | the same |
+| the same, and the next server sends only when the client is connected again | 3 | twice, with the same number | **2, 2 and 2 times** | **once each** |
+
+In 10 of 10 runs the three calls ended once, the callers got their three answers and the counter was 3. **Control:** `effects-off`, without the setting, is found: its events have no number.
+
 ## Limits
 
-One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21, 23, 24 and 25 also on one Linux server). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

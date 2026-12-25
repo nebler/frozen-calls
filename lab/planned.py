@@ -7,7 +7,7 @@ table `log`. They write into the lab's journal inside the transaction of the com
 Two things to know when reading a verdict:
   - the time of a line is the clock of the database statement, which counts whole milliseconds, plus one. So a call that began up to 1 ms too early is not noticed;
   - a call without a number keeps its outcome nowhere if it succeeds: the gap KNOWN in judge.py."""
-import json, os, sys
+import base64, json, os, sys
 import export
 from export import H, UNKNOWN, TURNED_AWAY, hashed, value
 
@@ -42,14 +42,19 @@ def fault(code):
     return next((w for w in ("damaged", "deadline", "cancelled") if code == "call." + w), code)
 
 
+def bare(v):
+    """Rivet's JSON writes bytes as ["$Uint8Array", base64]; the journal has them as hex (export.cbor)."""
+    return base64.b64decode(v[1]).hex() if isinstance(v, list) and len(v) == 2 and v[0] == "$Uint8Array" else v
+
+
 def answer(b):
     """What a caller got: (value, fault), or None if it heard nothing that counts."""
     if isinstance(b, dict) and "output" in b:
         o = b["output"]
         if isinstance(o, dict) and "frozen_call" in o:
-            if o["frozen_call"] == "answered": return hashed(o.get("value")), None
+            if o["frozen_call"] == "answered": return hashed(bare(o.get("value"))), None
             return None if o["frozen_call"] in ("unknown", "waiting") else (None, str(o["frozen_call"]))
-        return hashed(o), None
+        return hashed(bare(o)), None
     code = b.get("code") if isinstance(b, dict) else None
     if code in TURNED_AWAY: return None, "refused"
     return None if code in UNKNOWN or code is None else (None, "%s.%s" % (b.get("group"), code))
@@ -70,7 +75,7 @@ def convert(raw):
 
     actors, lives, knows, begun, ends, undisturbed = [], {}, {}, {}, {}, {}    # knows: (server's life, number, step in the table) -> the lines of that commit
     for key, t in finals.items():
-        steps, names, waits, late, wrote, own, where = {}, {}, [], set(), [], {}, {}
+        steps, names, waits, late, wrote, own, where, empty = {}, {}, [], set(), [], {}, {}, []
         for pos, event, row, number, step, life, server, val, due, wall, more in t["journal"]:
             if event == "woke": lives[server] = life
             if event == "accepted" and row is not None: names[row] = number if number and number != "visit" else f"row-{row}"
@@ -102,6 +107,7 @@ def convert(raw):
             if wrote_ or not parts: parts.insert(0, ("saved", dict(value_hash=hashed([v for _, v in wrote] + [x["effect"] for x in waits]))))
             for x in waits: add("journal", "effect", call=call, step=at + 1, **x, **f)    # planned in the same commit
             for i in wrote_: where[i] = call, at + 1
+            if not wrote_ and parts[0][0] == "saved": empty.append((call, at + 1))    # a commit without a write, as after a statement that the database refused
             for word, g in parts:
                 steps[call] = n = steps.get(call, 0) + 1
                 add("journal", word, call=call, step=n, **g, **f)
@@ -112,7 +118,7 @@ def convert(raw):
             if call.startswith("due:"): u["steps"] = plan.get("planned_steps", {})
             waits, wrote = [], []
         if waits or wrote: problems.append(("L7", None, f"{key}: writes that belong to no commit: {waits} {wrote}", []))
-        data = {}
+        data = {x: [] for x in empty}
         for i, what in t["log"]:
             if ("log", i) in late: continue
             data.setdefault(where.get(i, ("nobody", 0)), []).append(what)

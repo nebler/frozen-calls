@@ -14,7 +14,9 @@ def change(f, *pairs):
     for a, b in pairs: assert s.count(a) == 1, (f, a, s.count(a)); s = s.replace(a, b)
     open(f, "w").write(s)
 change("runner/row.c", ("r->answered | r->effects << 8,", "r->answered | 8 | r->effects << 8,"), ("u answered = get(p + 64),", "u answered = get(p + 64) & ~8ull,"))
-change("tests/everypoint/guest.c", ("        else if (h.stage == 2)\n            wait_(200000000);", "        else if (h.stage == 2)\n            wait_(50000000000);"))    # `hand`, whose places are frames, waits as long as the others
+change("tests/everypoint/guest.c", ("        else if (h.stage == 2)\n            wait_(200000000);", "        else if (h.stage == 2)\n            wait_(50000000000);"),    # `hand`, whose places are frames, waits as long as the others
+    ("            v = v == ASKS ? asks(1) : hand(1);\n        } else\n            v = split(0, in + 8, n - 8);\n        o = out, at = 0;\n        num(0), num(9), out[at++] = 'S', num(v);",
+     "            v = v == ASKS ? asks(1) : hand(1);\n        } else\n            v = split(0, in + 8, n - 8);\n        o = out, at = 0;\n        num(0), num(9), out[at++] = 'H', num(v);"))    # 'S' and 8 bytes are no CBOR, and Rivet does not pass that on; 'H' and 8 bytes are
 Q
 make_ next
 python3 - <<'Q'

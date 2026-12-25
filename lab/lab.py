@@ -313,9 +313,9 @@ class Lab:
         self.h = History(folder, name)
         self.h.write("engine", settings=engine.pegboard)
 
-    async def action(self, key, action, arg=None, limit=20, pool=None, actor="waiter"):
+    async def action(self, key, action, arg=None, limit=20, pool=None, actor="waiter", number=None):    # `number`: of the caller
         q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": pool or self.name})
-        return await http(self.engine.port, "POST", f"/gateway/{actor}/action/{action}?{q}", {"args": [] if arg is None else [arg]}, limit)
+        return await http(self.engine.port, "POST", f"/gateway/{actor}/action/{action}?{q}", {"args": ([] if arg is None else [arg]) + ([{"frozen_call": number, "frozen_reply": "value"}] if number else [])}, limit)
 
     async def order(self, key, number, wait_ms, action="order", limit=30):
         """A caller. `number` is its call number; it is part of the text, because the server has no call numbers yet."""
