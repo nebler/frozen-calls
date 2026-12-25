@@ -61,6 +61,17 @@ def verdict(path):
     raw = export.read(path)
     bad, void = only_here(raw)
     if any(l["event"] == "broken_run" for l in raw): return "does not count", void, {}
+    if any(l["event"] == "planned_tables" for l in raw):    # planned calls: lab/planned.py
+        import planned
+        *shared, problems = planned.convert(raw)
+        v = check.judge(*shared)
+        nameless = {l["call"] for l in shared[1] if l["event"] == "accepted" and l["build"] == planned.OPEN}
+        new, _ = split(v)
+        new += [b for b in v.broken if b not in new and b[1] not in nameless]    # the outcome of a call in the server's table has to be there
+        own = [w for l in raw if l["event"] == "own_checks" for w in l["bad"]]
+        said = [f"{r} call {c}: {m}" for r, c, m, _ in new + problems + bad] + own
+        why = void + v.why
+        return "broken" if said else "does not count" if why else "pass", said + why, collections.Counter(KNOWN[b[0], b[2]] for b in v.broken if b not in new)
     for l in raw:    # numbered calls are judged by lab.py from the server's own table; check.py has nothing to look at
         if l["event"] == "numbered":
             void += [] if l["accepted"] else ["no call was accepted"]

@@ -412,7 +412,7 @@ static void tables(RT *rt, struct own *o) {
         "INSERT INTO _frozen (id, due, computer) VALUES (NEW.call, NEW.due, NEW.computer) ON CONFLICT (id) DO UPDATE SET due = excluded.due, "
         "computer = excluded.computer; UPDATE _journal SET computer = NULL WHERE pos = NEW.pos; END",
         "CREATE TRIGGER IF NOT EXISTS _journal_end AFTER INSERT ON _journal WHEN NEW.event = 'ended' BEGIN DELETE FROM _frozen WHERE id = NEW.call; END",
-        "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure)", "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY)"};
+        "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure, begun)", "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY)"};
     int many = getenv("LAB_PLANNED") ? 6 : 4;
     struct own *n = own(W_TABLES, o->a);
     n->id = o->id + 1, n->tx = o->tx, n->reply = o->reply;
@@ -446,10 +446,11 @@ static int row_of(uint64_t k, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_
     c->op = O_NONE, c->tx = 0;
     if ((k & 3) == 3 && starts(q, "UPDATE _watch_self SET ready")) c->op = O_PROOF, c->a = actor_of(ctx), c->id = 0, *c->number = 0;
     if ((k & 3) == 3 || !fresh && !starts(q, "UPDATE _calls SET state = ?")) return 1;
-    const rk_sql_value *z = v + (fresh ? 0 : 12);
+    int more = !fresh && starts(q, "UPDATE _calls SET state = ?, build = ?");    // since c6b17f5's table a planned call gets its build with its first commit
+    const rk_sql_value *z = v + (fresh ? 0 : 12 + more);
     if (!tx) c->a = actor_of(ctx);
     snprintf(c->number, sizeof c->number, "%.*s", (int)z->bytes.len, z->bytes.ptr);
-    c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1].integer, c->due = v[fresh ? 5 : 2].integer, c->ended = v[fresh ? 3 : 0].integer;
+    c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1 + more].integer, c->due = v[fresh ? 5 : 2 + more].integer, c->ended = v[fresh ? 3 : 0].integer;
     return 1;
 }
 // The commit with a call's row is with Rivet, and nobody knows yet what becomes of it.

@@ -19,6 +19,7 @@ After every change of version: `lab/all.sh`, then the scenarios named in the sec
 | 5 | After a commit with an unknown outcome the database can be read again, or its handle is closed for good | P5, P7: we read the row before we say "failed" | Ran: §2, `false-failure` | We could report a failure for a call that goes on |
 | 6 | One transaction changes at most 128 MiB | The size of a call and its write | Ran: §0, 127 MiB saved, 128 MiB refused whole; one of 120 MiB failed inside the engine. Read: `MAX_COMMIT_DIRTY_PAGES` in `engine/packages/rivet-sqlite-types/src/lib.rs`, `max_transaction_bytes` in `engine/packages/config/src/config/depot.rs` | A lower limit ends large calls with an error |
 | 7 | A namespace fork keeps the actor IDs of the original | P13: rows carry the namespace too | Read: `engine/packages/pegboard-gateway/src/routes.rs`, comment on `actor.not_found`. Not run | With other IDs our check would refuse the copies; they stand still either way |
+| 27 | When very many actors are **started at once**, the engine's storage can fail for some (`storage_failed`), and the engine stops those actors | How fast a deploy or a restart may start actors. Our lab starts at most 16 at a time | Ran: §18, on a busy Mac with a nearly full disk: 25 to 53 of 1,000 new actors failed with 64 on their way at a time, 10 to 26 with 16. The cause is not known, and a good machine was not tried. We did not look at whether such an actor can be started again | If it also happens on a good machine, starts need a limit |
 
 ## Waking an actor
 

@@ -333,10 +333,10 @@ def talking(rng, call, home):
     return ops
 
 
-def outward(seed, rules):
+def outward(seed, rules, by_rows=False):
     """Calls send things out of the system and schedule other calls. A service `mail` drops a number that it knows, `sms` does not. Each
     actor has two clients, which come and go; one drops repeats. Servers often stop right after sending and scheduling, some scheduled calls are cancelled just when they are due, and actors sleep."""
-    w = C.World(seed, rules, servers=5, lost_reply=0.04, lost_message=0.04)
+    w = C.World(seed, rules, servers=5, lost_reply=0.04, lost_message=0.04, by_rows=by_rows)
     w.keeps_numbers.update(mail=True, sms=False)
     actors = ["a%d" % i for i in range(6)]
     for actor in actors:
@@ -365,6 +365,12 @@ def outward(seed, rules):
             w.at(0, cancel_when_due, w, call, w.programs_to[call], 2000)
     faults(w, 40 * S, 3 * S, True)
     return finish(w, 40 * S, ["A22"], longer=60 * S)
+
+
+def planned(seed, rules):
+    """The same stories on a server like the one in `calls/`: it keeps scheduled calls to itself until they are due and sends requests to
+    somebody outside from the saved row. Its decisions hear `planned` and know nothing else of both."""
+    return outward(seed, rules, True)
 
 
 def end_by_hand_if_there(w, call, actor, tries=20):
@@ -586,7 +592,7 @@ def long_fault(w):
         w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers, forged, outward)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers, forged, outward, planned)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -613,6 +619,8 @@ MOMENTS = {
     "kinds": ["a stop during a call", "a call continued by another life", "a wait that ended in another life"],
     "outward": ["a broadcast sent by two lives", "a request sent by two lives", "a broadcast that nobody saw", "a broadcast seen twice", "a request seen twice",
                 "a scheduled call that ran", "a scheduled call that began in another life", "a scheduled call cancelled", "an actor slept", "a stop during a call"],
+    "planned": ["a broadcast sent by two lives", "a request sent by two lives", "a broadcast that nobody saw", "a broadcast seen twice", "a request seen twice",
+                "a scheduled call that ran", "a scheduled call that began in another life", "a scheduled call cancelled", "a stop during a call"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 
