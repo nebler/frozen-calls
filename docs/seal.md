@@ -73,7 +73,7 @@ A frame needs its own checks as well. The actor's code hands the frame out, and 
 
 The column `seal` holds the 40 bytes in place of a SHA-256. The text is what `seal()` in `calls/calls.c` hashes today: every other column, texts and blobs with their length before them. The verdicts are as for a row: with `other_key` the line stays and its caller hears "unknown". A row inside the column `place` keeps its own seal.
 
-The length is the mark: a server that knows only the plain sum (32 bytes) sees 40 and leaves the line as it is. Whoever changes what the seal covers takes another length.
+The length is the mark: a server with the rule of [calls/README.md](../calls/README.md), "Rows of a kind that this server does not know", leaves a line with a length it does not know as it is. One from before that rule ends an open call with such a line as damaged, for good. Whoever changes what the seal covers takes another length.
 
 ## In a message
 
@@ -96,7 +96,7 @@ The text of the seal: the first 33 bytes of the envelope; the receiver, 16 bytes
 
 **The reply** is a byte string: the seal, then the body. The text of its seal: the random 16 bytes of the request; the sender of the request, 16 bytes; the receiver, 16 bytes; the body. So a reply belongs to one request. This matters: an actor accepts calls because the watcher said "stored". A reply without a good seal counts as no reply, and the sender asks again.
 
-A server refuses to start with `FROZEN_WATCHER=1` and no key.
+Without a key the watcher (`FROZEN_WATCHER=1`) and requests between actors (`FROZEN_ASKS=1`) stay off. The server starts, and its log says why.
 
 ## Changing the secret
 

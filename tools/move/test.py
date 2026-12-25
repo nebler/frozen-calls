@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import move
 
 here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(1, os.path.dirname(here)); import atmost; atmost.programs(2000)    # a limit that refuses
 provider, program = sys.argv[1:3]
 count = sys.argv[3] if len(sys.argv) > 3 else "50"
 failed = 0

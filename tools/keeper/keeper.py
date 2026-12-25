@@ -21,7 +21,8 @@ SOON_S = 10          # a server that lived for less waits longer and longer befo
 FIRST_S, MOST_S = 0.1, 10
 
 
-def say(what): print("keeper:", what, file=sys.stderr, flush=True)
+def say(what):
+    print("keeper:", what, file=sys.stderr, flush=True); return what
 
 
 class Engine:
@@ -117,7 +118,7 @@ class Watch:
 
 
 async def report(engine, watch, code):
-    """Tells the engine, or says why not. Whatever goes wrong here, the engine's own wait still applies."""
+    """Tells the engine, or says why not, and returns what it said. Whatever goes wrong here, the engine's own wait still applies."""
     at = time.monotonic()
     try:
         v = await engine.version()
@@ -125,8 +126,8 @@ async def report(engine, watch, code):
         name, why = await watch.dead()
         if not name: return say(f"nothing told: {why}")
         await engine.tell(name)
-        say(f"told the engine that {name} is dead, {round((time.monotonic() - at) * 1000)} ms after its end")
-    except TROUBLE as e: say(f"nothing told: the engine cannot be reached or refuses ({type(e).__name__})")
+        return say(f"told the engine that {name} is dead, {round((time.monotonic() - at) * 1000)} ms after its end")
+    except TROUBLE as e: return say(f"nothing told: the engine cannot be reached or refuses ({type(e).__name__})")
 
 
 async def main(command, env=os.environ):

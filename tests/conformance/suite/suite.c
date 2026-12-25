@@ -734,6 +734,9 @@ int main(int c, char **v) {
     guest = v[1];
     if (c > 3) return keep(v[3], !strcmp(v[2], "keep"));
     if (c > 2) return one(v[2]);
+    // Each case is one start of this program with a third word. Without it, or with a copy as parent, nothing more is started.
+    if (getenv("SUITE_COPY")) return fprintf(stderr, "a copy of the suite does not start the suite\n"), 3;
+    setenv("SUITE_COPY", "1", 1);
     pid_t pid[N];
     int bad = 0, next = 0, running = 0;
     while (next < N || running) {

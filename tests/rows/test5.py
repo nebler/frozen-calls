@@ -12,6 +12,7 @@ import collections, hashlib, os, random, shutil, sqlite3, struct, subprocess, sy
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 sys.path.insert(0, root + "/tools/row"); sys.dont_write_bytecode = True
 import row5
+sys.path.insert(1, root + "/tools"); import atmost; atmost.programs(200)    # a limit that refuses
 # name: the call, the moment to stop at, what its table must say in the end
 STORIES = {"waits": ("wait:60000", "0", ["before", "after"]), "answered": ("swallow:1", "1", ["one", "two", "three"]), "last-answer": ("fail:1", "1", ["before"]),
            "clock": ("clock:70000", "0", ["clock ok"] * 3), "computes": ("burn:3", "1", ["burnt"] * 3), "large-request": ("ask:60000", "1", ["n" + "x" * 59926])}

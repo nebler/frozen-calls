@@ -57,13 +57,53 @@ Two things to know before switching it on. A change to how frames are checked or
 
 Two more settings came with it, both off by default: `FROZEN_ALARM_STORED=1` waits until the engine has an actor's alarm before the first save (it needs a patch to Rivet's library, `lab/patches/rivet-alarm-stored.patch`; with it no kill at 43 points left a saved call without an alarm), and `FROZEN_EFFECTS=1` gives every broadcast a number that a repeat carries again.
 
+## Calls for later, and a key (new, off by default)
+
+**Planning a call.** With `FROZEN_PLANS=1` (and `DURABLE=1` for calls without a number) a call can plan another call of its own actor. The code is Rivet's own; the function needs `rivet.Schedule`:
+
+```
+let _ = Reminders.after(60_000).send(Reminder { text: "Stand up" })?
+```
+
+`at_time` plans for a time of day. The planned call is ordinary Blood code too: it can write, wait, be frozen, and plan the next one.
+
+What is promised:
+
+- **It is planned exactly if the step that plans it is saved.** The planned call is a row in the actor's database. That row and the planning call's new place in its code are one transaction. The writes before it have their own transactions and stay, as always.
+- **It runs once, and never before its time** on the server's clock. If the server dies before the call's first save, the call starts again from the beginning, and nothing of the first try is left in the database. After that it continues like every saved call.
+- **There is no upper limit on how late it starts.** An actor that is awake has a timer. A sleeping one, or one whose server died, is woken by a repeating job, and after a kill Rivet first has to give up on the server.
+
+| Measured on Rivet's engine | Ran once | Started after its time |
+|---|---|---|
+| planned 30 s ahead | 24 of 24 | 0.04 s at most |
+| 20 minutes ahead, the actor asleep in between; in one of two runs its server was killed half-way | 16 of 16 | 0.35 to 0.45 s |
+| 75 s ahead, the actor asleep, its server killed before the time | 12 of 12 | 0.1 s |
+| server killed at 25 points around the saves of both calls, three times each | 75 of 75 | 46 within 1 s, the others at most 19.9 s |
+| server killed 0.1 s before the time, at it, or up to 1 s after it | 96 of 96 | 20.0 s at most |
+
+These runs are in [tests/real/RESULTS.md](tests/real/RESULTS.md), section 20: commit 7ec1d01, engine 3.1.4, one busy Mac, so the times show the size and are no benchmark. The engine was set to give up on a server after 7 s; with its usual, longer time a start after a kill comes later (not run). **The merged version (bb43c74) has not run on Rivet's engine yet.** The table of calls and the timing of the job have changed since 7ec1d01. Against the stand-in for Rivet, on a Linux server behind the process wall, 3,935 stories with stops went right and none wrong (`tests/calls/run.py later`, commit 8cdbf0a, part of the merge); the merged commit itself passed the short form of all checks there (`check.sh`, 52 of 52 parts).
+
+What is not there: repeating plans (`every`, `cron`; refused as `wall.not_offered`), listing or cancelling plans from a program, plans for another actor, and asking from outside what became of a planned call.
+
+**The key.** Without one, a saved call carries a sum that finds accidents, and whoever can write to the database can change a saved call unnoticed. With `FROZEN_KEY` every saved call and every line in the table of calls gets a seal that only a server with the key can make. A changed one ends as damaged and is not continued. A server that does not have the right key leaves the row as it is.
+
+Make a key with `openssl rand -hex 32` and give the same one to every server, from outside; it is never stored in a database. A new installation can start with it. If calls are already saved, go in this order, and let each step reach every server before the next:
+
+1. Run this version or a newer one everywhere, still without a key.
+2. Set `FROZEN_KEY` and `FROZEN_UNSEALED=1`. New rows are sealed, old ones still go on.
+3. Take `FROZEN_UNSEALED` away when no row without a seal is needed any more: the old open calls have ended, and the answers kept for calls with a number (7 days) have expired, which an actor notices only when it runs again. Whoever asks for such an answer after this step hears "unknown". Until this step the seal protects nothing.
+
+[docs/seal.md](docs/seal.md) has the details, how to replace a key, and what a seal does not stop: somebody can still put back an older sealed row of the same call, delete a row, or change the actor's own tables. `FROZEN_KEY` is also needed for two other settings, `FROZEN_WATCHER` and `FROZEN_ASKS` ([calls/README.md](calls/README.md)); without it they stay off and the log says why.
+
+**Read the rule about [going back to an older version](#known-problems) before you set either one.**
+
 ## Limits
 
-- After a crash, or when its server is told to stop, the caller gets an error, even though the call finishes later. There is no way to fetch the answer yet.
+- After a crash, or when its server is told to stop, the caller gets an error, even though the call finishes later. Only a call that was sent with a number can be asked for its answer later ([calls/README.md](calls/README.md)).
 - "Exactly once" holds only for the actor's own database. Events and requests to other services can repeat.
 - A frozen call only continues on the same build of the program. A new build leaves it saved and prints a message.
 - A frozen call keeps its actor awake. After a crash, a repeating job wakes the actor. The action name `_frozen` is taken for that.
-- The server offers database requests, events, the time and waiting. Transactions written by the user, schedules, connections, HTTP and WebSockets are missing.
+- The server offers database requests, events, the time and waiting. With a setting for each, a call can also plan single calls for later (`FROZEN_PLANS`), and a call with a number can ask another actor (`FROZEN_ASKS`). Repeating schedules, transactions written by the user, connections, HTTP and WebSockets are missing.
 - A call has 128 KB of working memory and 64 KB per request. One computer runs at a time per process.
 
 [docs/plan.md](docs/plan.md) says how these could be fixed, and in which order.
@@ -73,9 +113,10 @@ Two more settings came with it, both off by default: `FROZEN_ALARM_STORED=1` wai
 Still open:
 
 - **Not safe for code you don't trust.** The isolation has had no security review. An actor can write to its own database, so also to its saved calls. A forged one is checked and cannot name memory outside the call's computer, but nobody has attacked this yet.
-- **A repeated request runs again unless the caller gives the call a number.** With a number chosen by the caller (`calls/`, `tests/calls/`), the same number sent again gets the first answer, and the answer can be fetched after a restart; on Rivet's engine, callers whose server was killed each got their one outcome in 42 of 42 scenarios (`tools/pool/`). A call without a number still runs again: 84 of 111 cases in `run.py retry`. A request from one actor to another is saved with a number before it is sent (`calls/`, off unless `FROZEN_KEY` and the engine's address are set; tested against a stand-in, not yet on Rivet's engine). A broadcast is an attempt, not a delivery: a client can see an event twice or not at all. Broadcasts and scheduling requests are not covered yet: on the engine, a kill between sending and recording sent an event twice and made two jobs in 4 of 4 runs, and a one-time job whose server died at the handover never ran. Requests to outside services are not covered.
+- **A repeated request runs again unless the caller gives the call a number.** With a number chosen by the caller (`calls/`, `tests/calls/`), the same number sent again gets the first answer, and the answer can be fetched after a restart; on Rivet's engine, callers whose server was killed each got their one outcome in 42 of 42 scenarios (`tools/pool/`). A call without a number still runs again: 84 of 111 cases in `run.py retry`. A request from one actor to another is saved with a number before it is sent (`calls/`, off unless `FROZEN_KEY` and the engine's address are set; on Rivet's engine every order was done once at both ends in 72 of 72 runs with a kill at a save, `tests/real/RESULTS.md` section 11, main 80f49eb). A broadcast is an attempt, not a delivery: a client can see an event twice or not at all. On the engine, a kill between sending and recording sent an event twice in 4 of 4 runs; `FROZEN_EFFECTS=1` gives both the same number, so that a client can drop the second. Planned calls do not have this problem, because planning one sends nothing. Requests to outside services are not covered.
 - **Old calls need their old program.** With `FROZEN_IMAGES`, a folder that all servers see, a new build continues the calls of older ones on their own images. Calls with a number do the same (on Rivet's engine, builds A to B to C: 12 of 12 ended as in their own build with old servers told to leave, 12 of 12 with them killed). Without it, or when the image is missing, the call stays saved and its actor is woken again and again. There is no list of such calls and no way to end one, and nothing checks that changed tables still fit an old program.
-- **Rolling back can end saved calls.** From this version on, a saved row that a build cannot judge (a form, a stage or a kind of seal it does not know) stays as it is: it is not ended, not changed and not run, and the log names it. Builds from before that end such rows as damaged, for good: on Rivet's engine a build from before sealed rows ended every planned call it met when a key was set (8 of 8), and the newer build could not bring them back. So before any server gets a key or a build that plans calls, every server must run at least this version, and a rollback below it is not safe while such rows exist. Tested in the simulator in both directions (380 stories with the guard, 0 wrong; 208 wrong without); the run on the engine is still to come.
+- **Rolling back can end saved calls.** From this version on, a saved row that a build cannot judge (a form, a stage or a kind of seal it does not know) stays as it is: it is not ended, not changed and not run, and the log names it. Builds from before that end such rows as damaged, for good: on Rivet's engine a build from before sealed rows ended every planned call it met when a key was set (8 of 8), and every open call with a number (4 of 4), and the newer build could not bring them back. **So before any server gets `FROZEN_KEY` or `FROZEN_PLANS=1`, every server must run at least this version, and after that none may go back below it.** Going back to a version that has this rule is safe: such calls wait until a newer server has the actor again. To stop planning, set `FROZEN_PLANS=0` on the same version; what is planned still runs (4 of 4). Without a key an older build left planned calls alone, and they ran once, about a minute late, when the newer one came back (4 of 4; all these numbers: `tests/real/RESULTS.md` section 20, commit 7ec1d01 against 8354942). The rule itself was tested in both directions against the stand-in (380 stories with it, 0 wrong; 208 wrong without); no run of it on the engine is recorded yet.
+- **A planned call can be late, and in one case very late.** If a server dies just after the repeating job has fired and before it has set it again, the call waits for the job's next period: 15 s while another call is open, otherwise up to 10 minutes (`FROZEN_SLOW_WAKE_MS`). This follows from the code and is allowed for in the tests; how often it happens on the engine is not measured. A server that dies before Rivet's engine has the actor's alarm leaves a planned call waiting until somebody visits the actor, like any saved call; the watcher does not help, because it does not know calls that only wait for their time. All calls of an actor that are due at the same moment are read at once, each with its input; how many that can be is not measured.
 - **Continuing can take a while.** After a server dies, Rivet first has to give up on it: 45 s by default until a caller had stored state again, 6.4 s with the lowest settings (medians of 12 kills, shared machine, `tests/real/RESULTS.md` section 3). When the process that started the server tells the engine that it has ended ([tools/keeper/](tools/keeper/)), stored state was back after 0.52 s with other servers running and 1.6 s when the keeper's own next server had to start (medians of 30 kills, each call ended once). That uses an internal message of engine 3.1.4, does not help when the whole machine is lost, and a server reported wrongly lives on. What else rests on Rivet's engine is listed in [docs/rivet-assumptions.md](docs/rivet-assumptions.md). An actor that nobody visits is woken within `FROZEN_WAKE_MS`, 15 s unless set.
 - **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.
 - **A wait longer than `FROZEN_MAX_WAIT_MS` (one hour) ends the call** with `wall.wait_too_long`, because `sleep` has no way to tell the actor.

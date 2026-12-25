@@ -113,7 +113,7 @@ If seven commits or starts in a row stay without a clear answer, the actor stops
 
 ## The watcher
 
-`FROZEN_WATCHER=1` with a `FROZEN_KEY` switches it on. **It is off by default.** An earlier version closed the gap on Rivet's real engine, but its proof of the alarm below was wrong. This version ran against the stand-in and in the simulator only.
+`FROZEN_WATCHER=1` with a `FROZEN_KEY` switches it on. **It is off by default.** An earlier version closed the gap on Rivet's real engine, but its proof of the alarm below was wrong. The proof of this version ran there with `main` 80f49eb: 31 runs, never ready without an alarm ([tests/real/RESULTS.md](../tests/real/RESULTS.md), section 10).
 
 One small actor for each pool, `_frozen_watcher`, lives inside the server. It keeps the name of every actor with open calls. The rules are those of `sim/watcher.py`, proved in `model/wake`; `watch.c` holds them for both sides.
 
@@ -134,7 +134,7 @@ One small actor for each pool, `_frozen_watcher`, lives inside the server. It ke
 
 ## Calls that ask other actors
 
-`FROZEN_ASKS=1` with a `FROZEN_KEY` switches it on. **Off by default, and not run on Rivet's real engine yet.** Inside a call that has a number of its caller, a program uses Rivet's own client: `waiter.Waiter.at("w1").order(...)`. The computer is frozen until the other actor's outcome is saved here. The rules were proved in `model/between`.
+`FROZEN_ASKS=1` with a `FROZEN_KEY` switches it on. **Off by default.** Run on Rivet's real engine with `main` 80f49eb ([tests/real/RESULTS.md](../tests/real/RESULTS.md), section 11), not with the version of today. Inside a call that has a number of its caller, a program uses Rivet's own client: `waiter.Waiter.at("w1").order(...)`. The computer is frozen until the other actor's outcome is saved here. The rules were proved in `model/between`.
 
 - **Saved before it is sent.** The request and the call's place are one row in one commit. Every attempt sends the body in that row, under a new seal. A program that would compute another request the second time cannot.
 - **The number** is `ask:` and a hash of the namespace, the actor, the call's number and its step, see below. It says nothing about an attempt. The receiver runs it like any numbered call: once.
@@ -174,7 +174,7 @@ While a call asks, its place begins with a format number that older servers do n
 
 ## Planned calls
 
-With `FROZEN_PLANS=1` a program can plan a call of its own actor for later (Rivet's `schedule`), from calls with a number and without. The table's part is in [`planned.h`](planned.h). The runner's part, the request of the program and the repeating job, is in `runner/plan.c` and [docs/effects.md](../docs/effects.md). **Not run on Rivet's real engine yet.**
+With `FROZEN_PLANS=1` a program can plan a call of its own actor for later (Rivet's `schedule`), from calls with a number and without. The table's part is in [`planned.h`](planned.h). The runner's part, the request of the program and the repeating job, is in `runner/plan.c` and [docs/effects.md](../docs/effects.md). **Off by default.** Run on Rivet's real engine with commit 7ec1d01 ([tests/real/RESULTS.md](../tests/real/RESULTS.md), section 20), not with the version of today.
 
 - **The row is the truth.** A planned call is a row of `_calls` with state 4, saved in the transaction of the step that plans it. So it is there exactly if that step is. Its number is `due:` and the digits of an outward request: for a call with a number they follow from that number and the step, for one without from its ID and a counter in its row. So a step that is repeated names the same row, and the row stays as it was first saved. No caller can use such a number, for any of the actions.
 - **When it is due** the table reads the row and runs it like any other call. A server that is awake has a timer for the earliest row. Otherwise the next start or the next firing of the repeating job does it. While it is due and has saved nothing, the job has its shortest period, 5 s, and further plans do not move the next firing. Nothing is saved to begin with: if the server stops before the first save, the next one reads the same row again. From the first save on it is an open call.
@@ -264,4 +264,4 @@ So a server that writes another kind of seal may only run where going back stops
 
 The stand-in writes the history of each story, also of events with a number and of planned calls, and `history/check.py` judges it (`history/FORMAT.md`). The faults in `planted.py` whose names begin with "judged" count only if that checker names the broken rule.
 
-The stand-in is not Rivet. Of all this, only the table of calls and an earlier version of the watcher have run on Rivet's real engine ([tests/real/RESULTS.md](../tests/real/RESULTS.md)).
+The stand-in is not Rivet. On Rivet's real engine the table of calls, the watcher, requests between actors and planned calls have run, each with an earlier commit ([tests/real/RESULTS.md](../tests/real/RESULTS.md), sections 0, 7, 10, 11 and 20).
