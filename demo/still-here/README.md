@@ -47,3 +47,21 @@ Run `python3 verify.py` to check the records and `python3 -m unittest test_proof
 The separate [loopback rehearsal](rehearsal.json) clicked position 901, checked the marked hole before and after the blackout and received empty frames while the server was down. It exercises HTTP and the live driver. It does not check browser rendering or include the real photograph.
 
 The original deletion read the empty tables before the last scheduled wake. The [repeat after the deadline](late-deletion.json) used the same binaries and photo with a driver that waits past the latest stored deadline. All 48 jobs woke their actors, no call loaded and the frame still matched the noise. Reproduce this additional check with `./proof still-here "$image" --auto --saving off`. The current driver enforces that wait for every deletion. The default verifier checks both records.
+
+## Chrome rehearsal
+
+Run `node browser.mjs` here after building. It uses a temporary Chrome profile under `build/still/rehearsal`, draws a paper card there and saves five PNGs. It checks the painted centres of the dots as well as the counter and the page captions. A single black hole must appear at the click, disappear with the entire canvas during the stop, and return in the finished picture.
+
+[Chrome 159.0.8154.113](browser.json) on the Mac loaded all 3,072 calls. The deliberate division by zero at slot 1504 left one black hole. Both large, thick words on the simulated paper were legible at 64 by 48. This says little about small cursive or a camera photo. The shared checker still reports A2 for every successful call because its outcome is discarded.
+
+## Time after the kill
+
+`python3 dark.py` reads the three original automatic restart logs from the local build folder. Seconds from the driver's stop event to the replacement server confirming the first and last finished pixels follow. These are database confirmations. The automatic runs had no browser. Rivet 3.1.4, kit cfa0e60, Blood 0.0.19, repo 6ff8fdf, busy Mac. These times are unsuitable for publication.
+
+| Run | All 48 jobs fired | First pixel | Last pixel |
+| --- | ---: | ---: | ---: |
+| evliiyde | 18.908 | 31.865 | 39.073 |
+| p2lpycgs | 18.909 | 26.388 | 36.873 |
+| 8dzbfcel | 18.731 | 32.108 | 39.983 |
+
+The calls sleep until a common target 45 seconds after submission starts. All jobs fired before the first finished pixel in each run. The [engine notice experiment](../../tests/real/RESULTS.md) suggests that earlier reassignment could leave more room to shorten that target. The demo has no notice and these runs do not measure that change.

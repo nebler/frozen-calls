@@ -1,0 +1,67 @@
+/// One pass back and forth across a sheet. Darker samples make taller strokes.
+namespace waiter
+
+@derive(std.Json)
+pub struct Picture { pub call: str, pub shades: str, pub pause: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    fn draw(input: Picture) -> u64 fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 900_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS ink (n INTEGER PRIMARY KEY, x INTEGER, y INTEGER)"]
+    }
+}
+
+/// Same SQL and sleep requests as inside.RawDoors. Reuse two buffers because
+/// the freestanding kernel never reclaims a temporary allocation within a call.
+priv fn exchange(out: std.bytes.Bytes, mut reply: Vec<u8>) needs { inside.Door } fails { rivet.Error } {
+    let n = inside.Door.door(out.view_of())
+    inside.Door.take(mut reply)
+    if n < 8 || std.bytes.load_u64_le(reply.view_of(), 0) != 0 {
+        fail rivet.Error { group: "draw", code: "door", message: "request failed" }
+    }
+}
+
+pub layer WaiterLive: Waiter needs { inside.Door } {
+    fn draw(input: Picture) -> u64 fails { rivet.Error } {
+        let out = std.bytes.Bytes.with_capacity(160)
+        let reply: Vec<u8> = []
+        reply.resize_u8(8, 0)
+        let x: u64 = 0
+        let baseline: u64 = 10
+        let east = true
+        let up = true
+        let i: u64 = 0
+        while i < input.shades.len() {
+            let depth = input.shades.byte(i).to_u64() - 48
+            let y = if up { baseline - depth } else { baseline + depth }
+            out.clear()
+            inside.num(mut out, 26)
+            inside.text(mut out, "INSERT INTO ink (n,x,y) VALUES (?,?,?)")
+            inside.num(mut out, 3)
+            inside.num(mut out, 1)
+            inside.num(mut out, i + 1)
+            inside.num(mut out, 1)
+            inside.num(mut out, x)
+            inside.num(mut out, 1)
+            inside.num(mut out, y)
+            exchange(out, mut reply)?
+            i += 1
+            if i == input.shades.len() { break }
+            out.clear()
+            inside.num(mut out, 27)
+            inside.num(mut out, input.pause)
+            exchange(out, mut reply)?
+            if i % 64 == 0 {
+                east = !east
+                baseline += 20
+            } else if east { x += 1 } else { x -= 1 }
+            up = !up
+        }
+        i
+    }
+}
