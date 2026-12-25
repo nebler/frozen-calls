@@ -11,6 +11,7 @@
 #include "letter.h"
 #include "other.h"
 #include "place.h"
+#include "plan.h"
 #include "planned.h"
 #include "post.h"
 #include "watch.h"
@@ -1011,6 +1012,7 @@ const char *calls_ask(struct call *k, rk_str bytes) {
     free(to.p), pump(k->a);
     return 0;
 }
+const char *calls_step(struct call *k, u *step) { return *step = k->kept->row.n[C_STEP] + 1, k->kept->number; }
 void calls_due(struct call *k) {
     if (k == &k->a->table->timer) { planned_look(k->a); return; }
     if (k->at == AT_COMPUTE) { // once more from its saved place, as the same run
@@ -1087,13 +1089,15 @@ const char *calls_event(struct call *k, rk_str name, rk_str args) { // like a wr
 }
 void calls_written(struct call *k, const rk_completion *c) {
     if (store_event(c, AT_STATEMENT) == EV_BROKEN) { leave_tx(k, 1), failed(k->a); return; } // not the statement's fault
-    if (read_answer(c)) leave_tx(k, 1); // nothing of this transaction stays, also when its answer does not fit
+    if (k->plan && !c->status) {
+        if (plan_answer(k, c) == EV_BROKEN) { leave_tx(k, 1), failed(k->a); return; }
+    } else if (read_answer(c)) leave_tx(k, 1); // nothing of this transaction stays, also when its answer does not fit
     save(k);
 }
 static void begun(struct actor *a, const rk_op_result *r) { // the transaction is open: now the statement
     struct call *k = a->table->flying->k;
-    k->tx = r->handle, k->at = AT_STATEMENT;
-    enum event e = send_statement(k);
+    k->tx = r->handle, k->at = AT_STATEMENT, k->plan = 0;
+    enum event e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);
     if (e == EV_DONE) k->sent = 1;
     else {
         leave_tx(k, 1);
@@ -1117,9 +1121,11 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     struct call *k = e->k;
     if (what == O_SAVE && r && rows) {
         u me = op_new(a, O_COMMIT, 0);
+        if (k->plan) a->planned++; // from here on an answer about the earliest row may not know this one
         if (rk_sql_tx_commit(rt, k->tx, me, 0)) op_refused(me);
         return;
     }
+    if (what == O_COMMIT && r && k) planned_now(k); // if nobody knows whether it happened, the table is read again anyway
     leave_tx(k, what == O_SAVE);
     if (!r) {
         if (what != O_SAVE || store_event(c, AT_SAVE) != EV_WRONG) { failed(a); return; }

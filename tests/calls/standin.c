@@ -9,7 +9,7 @@
 //   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
 //                 lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
-//   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time
+//   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
 //   ARRIVE=n      at the first moment from n on the file ARRIVE_FROM is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LEAVE=n       SIGTERM at moment n, as in rivet.c: Rivet waits GRACE ms (15000) for the actor's calls, then cuts them off
@@ -39,6 +39,7 @@
 //   PHANTOM=n:ms  from moment n on the table is told once of a row in so many ms that nobody has written
 //   EARLY=1       the earliest waiting row is asked for before the table of calls has begun its start. LOG: early NUMBER | early none
 //   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
+//   TURNDOWN=n    the statement that writes the n-th planned row fails: the database says no to it
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
 #define rk_cq_wait base_cq_wait
@@ -156,6 +157,7 @@ static void sql_asked(sqlite3_context *c, int n, sqlite3_value **v) { // the has
     must(asked_read(&row, &x) && !request_read(x.request, &q), "a saved request that cannot be read");
     request_input(&q, h), sqlite3_result_text(c, h, 16, SQLITE_TRANSIENT);
 }
+static void sql_plays(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_result_int64(c, getenv("PLAN") != 0); } // the planning is played here, and not a step of its own
 static void sql_now(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_result_int64(c, sim_clock(0)); }
 // The journal is written by triggers, so inside the transaction of the commit it tells about, and the server knows nothing
 // of it. A write of the actor belongs to the call whose place is saved in the same transaction.
@@ -189,6 +191,7 @@ static const char *triggers[] = {
     "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3 AND OLD.state <> 4; END",
+    "_calls", "CREATE TEMP TRIGGER sim_plan AFTER INSERT ON _calls WHEN NEW.state = 4 AND NOT sim_plays() BEGIN INSERT INTO _sim_data (value_hash) SELECT sim_hash('planned ' || NEW.number); END",
     "_life", "CREATE TEMP TRIGGER sim_life AFTER INSERT ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "_life", "CREATE TEMP TRIGGER sim_life2 AFTER UPDATE ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "started", "CREATE TEMP TRIGGER sim_started AFTER INSERT ON started BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('started ' || NEW.name)); END",
@@ -493,7 +496,7 @@ rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_s
 }
 rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
     rk_sql_value v[2] = {{.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)name.ptr, name.len}}};
-    int64_t next = planned_next(*find(a)), ms = next / 1000000 - (int64_t)(sim_clock(0) / 1000000) + 1; // decided now, done later
+    int64_t next = getenv("PLAN") ? planned_next(*find(a)) : 0, ms = next / 1000000 - (int64_t)(sim_clock(0) / 1000000) + 1; // decided now, done later
     v[1] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = !next ? 0 : ms < 5000 ? 5000 : ms > 600000 ? 600000 : ms};
     return push(NOJOB, a, 0, (rk_str){"no job", 6}, v, 2, u);
 }
@@ -513,7 +516,7 @@ static int job(struct op *o) {
     char q[400];
     if (o->what == NOJOB && o->v[1].integer) snprintf(q, sizeof q, "UPDATE _sim_jobs SET every = %lld, next = %lld WHERE name = '%s'", (long long)o->v[1].integer, sim_clock(0) / 1000000 + (long long)o->v[1].integer, (char *)o->v[0].bytes.ptr), fprintf(lg, "slower\n"), fresh_job = said = 1;
     else if (o->what == NOJOB || nojobs) snprintf(q, sizeof q, "DELETE FROM _sim_jobs WHERE name = '%s'", (char *)o->v[0].bytes.ptr);
-    else snprintf(q, sizeof q, "INSERT INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0) ON CONFLICT (name) DO UPDATE SET action = excluded.action, every = excluded.every, next = excluded.next" /* an alarm that the engine knows stays until the new one replaces it */, (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
+    else snprintf(q, sizeof q, "INSERT INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0) ON CONFLICT (name) DO UPDATE SET action = excluded.action, every = excluded.every, next = CASE WHEN every = excluded.every THEN next ELSE excluded.next END" /* as in Rivet: only another period counts from now. An alarm that the engine knows stays until the new one replaces it */, (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
     if (o->what == JOB) fresh_job = said = 1;
     return sqlite3_exec(db, q, 0, 0, 0);
 }
@@ -535,6 +538,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     script(getenv("SCRIPT"));
     sqlite3_create_function(db, "sim_hash", 1, SQLITE_UTF8, 0, sql_hash, 0, 0);
     sqlite3_create_function(db, "sim_reply", 2, SQLITE_UTF8, 0, sql_reply, 0, 0), sqlite3_create_function(db, "sim_asked", 1, SQLITE_UTF8, 0, sql_asked, 0, 0);
+    sqlite3_create_function(db, "sim_plays", 0, SQLITE_UTF8, 0, sql_plays, 0, 0);
     sqlite3_create_function(db, "sim_now", 0, SQLITE_UTF8, 0, sql_now, 0, 0);
     must(!sqlite3_exec(db, journal, 0, 0, 0), "journal");
     watch(), told_all(), watch_open();
@@ -899,7 +903,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         } else going = 2, c->kind = RK_EV_ACTOR_ENDED;
         return 0;
     }
-    if (!limit) limit = clock_ns + 600000000000ll + atoll(getenv("FOR") ?: "0") * 1000000;
+    if (!limit) limit = clock_ns + (atoll(getenv("SETTLE") ?: "0") > 1 ? atoll(getenv("SETTLE")) : 600) * 1000000000ll + atoll(getenv("FOR") ?: "0") * 1000000;
     memset(c, 0, sizeof *c);
     *n = 1, c->actor = LIFE + 1;
     if (phase == READY) {
@@ -983,8 +987,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (!strncmp(how_lost, "lost", 4)) fail = 2; // it happens, and nobody hears it
             if (strstr(how_lost, "dead")) dead = 1;
         }
+        static int turned;
+        int no = o->what == RUN && o->tx && !strncmp(o->sql, "INSERT INTO _calls", 18) && getenv("TURNDOWN") && ++turned == atoi(getenv("TURNDOWN"));
+        if (o->what == ROLLBACK && !open_tx) fail = 1; // its transaction is over already
         if (o->what == COMMIT && !dead) lines("try");
-        if (fail == 1) {
+        if (no) ;
+        else if (fail == 1) {
             if (o->what == COMMIT) lines("save_unknown"), bad = sql("ROLLBACK");
             else if (open_tx) bad = sql("ROLLBACK");
             if (o->what == COMMIT || o->what == ROLLBACK || dead) open_tx = 0;
@@ -1010,6 +1018,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (o->what == ROLLBACK) nnew = 0; // after a commit in doubt the table is told all the same: the row may be there or not
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = fail ? 0 : &out;
         if (fail) set_err("sqlite", dead ? "closed" : "remote_indeterminate_result", "the stand-in lost the reply"), c->status = RK_STATUS_ERROR, c->error = &err;
+        if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }
     int left = 0;

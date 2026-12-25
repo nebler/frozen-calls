@@ -8,6 +8,7 @@
 #define PLANNED "../calls/planned.h"
 #endif
 #include PLANNED
+#include "../calls/calls.h"
 u plan_period(u due, u now, u longest) {
     u ms = due > now ? (due - now + 999999) / 1000000 : 0;
     return ms > longest ? longest : ms < 5000 ? 5000 : ms; // 5 s is the least that Rivet takes
@@ -19,6 +20,11 @@ u plan_beat(const struct actor *a) {
     if (!a->earliest || a->up && a->earliest <= now) // the second: it has started here, and the next one is asked for
         return set.wake_ms;
     return plan_period(a->earliest, now, set.wake_ms);
+}
+static void number_of(struct call *k, u counter, char *out) {
+    u step = 0;
+    const char *call = k->kept ? calls_step(k, &step) : 0; // its counter is the step, which its row has anyway
+    planned_number(&k->a->owner, call, k->id, call ? step : counter, out);
 }
 static enum event wrong(const char *code, const char *why) {
     deny(S("wall"), S(code), S(why));
@@ -36,7 +42,7 @@ enum event plan_send(struct call *k) {
     if (!args.len || (uint8_t)args.ptr[0] >> 5 != 4)
         return wrong("bad_arguments", "the arguments of a planned call have to be a CBOR array");
     char number[PLANNED_NUMBER + 1];
-    planned_number(&k->a->owner, 0, k->id, k->effects + 1, number);
+    number_of(k, k->effects + 1, number);
     k->plan = how == AT ? ms * 1000000 : day + ms * 1000000;
     const char *bad = planned_add(k, &(struct planned){{number, PLANNED_NUMBER}, k->plan, action, args}, (u)k);
     if (!bad)
@@ -49,7 +55,7 @@ enum event plan_answer(struct call *k, const rk_completion *c) {
     char number[PLANNED_NUMBER + 1];
     if (((const rk_op_result *)c->payload)->sql->row_count != 1) // a newer start has this actor
         return EV_BROKEN;
-    planned_number(&k->a->owner, 0, k->id, ++k->effects, number);
+    number_of(k, ++k->effects, number);
     ans.n = 0;
     num(&ans, 0);
     txt(&ans, number, PLANNED_NUMBER);

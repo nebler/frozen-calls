@@ -18,6 +18,7 @@ void calls_written(struct call *, const rk_completion *); // the statement was a
 void calls_wait(struct call *);                           // it asks for a wait until `due`
 const char *calls_ask(struct call *, rk_str);              // it asks another actor. Returns what is wrong with the request, or 0
 const char *calls_event(struct call *, rk_str name, rk_str args); // it sends an event. The same
+const char *calls_step(struct call *, u *step);              // its number, and which step it is making
 void calls_due(struct call *);                            // whose time has come: its wait is over, or it tries again after calls_broken
 void calls_broken(struct call *);                         // the machine under its computer failed: not its fault. Lets go of `call`
 void calls_over(struct call *);                           // it has ended: `pend` and `failed`

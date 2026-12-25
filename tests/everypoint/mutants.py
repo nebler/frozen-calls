@@ -126,7 +126,7 @@ MUTANTS = [
     ("the slower job is enough for a new call", "runner/dispatch.c", "x.act == DO_KEEP ? THERE : REMOVED", "THERE", [F, "wait for later"]),
     ("the job comes long after the call is due", "runner/plan.c", "return ms > longest ? longest", "return ms > 0 ? longest", [F, "wait for later"]),
     ("a row that is not there counts as written", "runner/plan.c", "sql->row_count != 1)", "sql->row_count > 1)", [F, "cannot be planned"]),
-    ("the beat stays where it was after planning", "runner/dispatch.c", "plan_saved(k)) // the second: it is planned, or planned again\n        beat(a, 0);", "plan_saved(k))\n        ;", [F, "wait for later"]),
+    ("the beat stays where it was after planning", "runner/dispatch.c", "    if (plan_saved(k))\n        beat(k->a, 0);", "    plan_saved(k);", [F, "wait for later"]),
     ("the job gets its usual period whatever waits", "runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms", [F, "never moves past"]),
     ("a start sets the job before it knows what waits", "runner/dispatch.c", "            beat(a, c->reply);", "            submit(newcall(a, c->reply), AT_WAKE_UP);", [F, "never moves past"]),
     ("two changes of the job at a time", "runner/dispatch.c", "sets_job(p) && a->setting)", "0)", [F, "one change of the job"]),

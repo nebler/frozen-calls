@@ -24,6 +24,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   leaves   the server is told to stop at every moment: the actor goes in order, soon, and its calls go on elsewhere
   large    inputs just below, at and above the most that fits, up to far more than Rivet lets through by itself: each gets a final answer
   planned  a call plans others for later in its own write: they start once and in time, also after a stop at every moment, with nobody there
+  later    the program itself plans calls (FROZEN_PLANS): the server's own planning and its repeating job (runner/plan.c, runner/dispatch.c)
+           with this table. By calls with a number and without; stopped at every moment, lost commits, a sleeping or leaving actor
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
   events   an event is saved with a number before it is sent (FROZEN_EFFECTS): stopped at every moment, and with every commit in doubt, it
@@ -162,6 +164,9 @@ class Story:
                 n = [s for s, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 want = list(range(3 if a.input["how"] in ("fine", "measure") else a.input["after"]))
                 if n != want: out.append("a failing call wrote twice" if len(n) > len(want) else "earlier writes of a failed call are missing" if n else "a failing call did not run")
+            if a.action == "remind" and "done" in has:
+                n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
+                if n and n != [0, 1]: out.append("a call that plans wrote twice, or stopped halfway")
             if a.action == "cry" and "done" in has:
                 n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 if n != [0, 1] and (n != [0] or "refused" not in str(ran_why.get(a.number))): out.append("a call that makes events did not write twice, or wrote again")
@@ -831,6 +836,68 @@ def m_planned():
             + [(h, "100000", k) for h in ("early", "copy", "due", "place", "input", "elsewhere", "fenced") for k in range(1, n["100000"] + 1, 3)]), play, ["asked before the start", "told of a row that is not there", "stopped while a row waits", "cancelled", "cancelled too late", "a damaged planned row", "a copy with a planned row", "taken up by another image", "cancelled by an old server", "refused"]
 
 
+def m_later():
+    WAITS = (0, 400, 30_000, 100_000, 900_000); on = dict(FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1)
+    def asks(ms, plain): return [Ask("n-a", "remind", "a", wait_ms=ms, after=3, how="fine"), Ask("n-b", "remind", "b", wait_ms=ms * 2, after=3, how="fine")]
+    def go(s, ms, plain, ask=True, **env): return s.run([s.send(a, numbered=not plain) for a in asks(ms, plain)] if ask else [], **on, **(dict(DURABLE=1) if plain else {}), **env)
+    def play(s, how, ms, plain, k, k2=0):
+        if how == "told":  # the test actor of tests/everypoint goes on after every refusal, and writes down what it hears
+            s.actor = "probe"; s.image = ROOT + "/build/images/probe.elf"; s.loose = ("n-p",); a = Ask("n-p", "badplan" if k == 9 else "plan", ""); a.input = "400"
+            s.run([s.send(a, numbered=not plain)], SETTLE=3600, **on, **({"TURNDOWN": k} if k in (1, 2) else {}), **(dict(DURABLE=1) if plain else {}))
+            db = sqlite3.connect(s.f + "/db"); said = [w for w, in db.execute("SELECT what FROM log ORDER BY id")]; db.close(); no = "told sqlite.remote_execution_failed"; s.moment_names = {"a plan that is refused"}
+            want = ["P0"] + (["told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] if k == 9 else [no if k == 1 else "P1", no if k == 2 else "P2"])
+            table = {r[0] for r in rows(s) if r[0].startswith("due:")}; numbers = {w[3:] for w in said if w[:2] in ("P1", "P2")}
+            return s.wrong + ["a refusal is not heard, or not as one"] * ([w if w[0] == "t" else w[:2] for w in said] != want) + ["the program has another number than the table"] * (table != numbers)
+        bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
+        def note():
+            db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
+            waits = [r for r in rows(s, "number, state, due") if r[1] == 4]; dues.update({r[0]: r[2] for r in waits}); jobs = q("SELECT every, next FROM _sim_jobs")
+            if waits and len(jobs) != 1: bad.append("a call waits for later and there is no job")
+            if waits: mine.add("stopped while a call waits")
+            if any(j[0] > 60_000 for j in jobs): mine.add("a job for much later")
+            nonlocal period; period = max([period] + [j[0] for j in jobs])
+            db.close()
+        if how in ("lost", "refused"): go(s, ms, plain, LOSE=f"{k}:{how}")
+        elif how == "leave": go(s, ms, plain, LEAVE=k)
+        elif how == "sleep": go(s, ms, plain, SLEEP=k)
+        elif how == "live": go(s, ms, plain, SETTLE=3600)
+        else: go(s, ms, plain, kill=k)
+        note()
+        if k2: go(s, ms, plain, False, kill=k2, SETTLE=3600); note()
+        go(s, ms, plain, False, SETTLE=3600); note()  # nobody visits: only the job wakes the actor
+        db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
+        if [r for r in rows(s) if r[1] in (0, 4)] or (plain and q("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and q("SELECT 1 FROM _frozen")): bad.append("a call was stranded")
+        if q("SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append("the repeating job was not removed")
+        db.close()
+        if not plain: go(s, ms, plain, SETTLE=3600); note()
+        ran = collections.defaultdict(list); db = sqlite3.connect(s.f + "/db")
+        for name, step in db.execute("SELECT name, step FROM done ORDER BY id").fetchall() if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'done'").fetchall() else []: ran[name].append(step)
+        db.close(); begun = [a for a in asks(ms, plain) if ran[a.input["text"]]]
+        if not plain and len(begun) < 2: bad.append("a call that plans did not run")
+        for a in begun:
+            if ran[a.input["text"]] != [0, 1]: bad.append("a call that plans did not end")
+            if ran[a.input["text"] + " later"] != [0, 1, 2]: bad.append(f"a planned call wrote {ran[a.input['text'] + ' later']}")
+        table = {r[0]: r[1] for r in rows(s)}; planned = {x for x in table if x.startswith("due:")}
+        if len(planned) != len(begun) or any(table[x] != 1 for x in planned): bad.append("not one planned row that has ended for each call that plans")
+        if not plain and planned != {planned_number(a.number, 2) for a in begun}: bad.append("a planned call has another number")
+        for l in s.lines:
+            if l["event"] == "accepted" and l["call"] in dues:
+                late = (l["wall_ns"] - dues[l["call"]]) / 1e9; s.late = max(getattr(s, "late", 0), late)
+                if late < 0: bad.append("a planned call started before its time")
+                most = 1 if how == "live" else max(34, period / 1000 + 2) if k2 else 17  # a server that dies just when the job has fired costs one period of the job, and that can be a long one
+                if late > most: bad.append(f"a planned call started more than {most} s late")
+        if not plain: bad += s.judge(asks(ms, plain) + [Ask(planned_number(a.number, 2), "work", a.input["text"] + " later", after=3, how="fine") for a in begun])
+        s.moment_names = set(getattr(s, "moment_names", ())) | mine; return bad + s.wrong
+    jobs = [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
+    for plain in (0, 1):
+        for ms in WAITS:
+            with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain, SETTLE=3600); n, c = s.moments(), int(s.log["commits"])
+            with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain); n1 = s.moments()
+            jobs += [("live", ms, plain, 0)] + [("stop", ms, plain, k) for k in range(1, n1 + 1, 3 if ms in (30_000, 900_000) else 1)]
+            if ms in (400, 100_000): jobs += [(h, ms, plain, k) for h in ("lost", "refused") for k in range(1, c + 1)] + [(h, ms, plain, k) for h in ("leave", "sleep") for k in range(1, n1 + 1)] + [("sleep", ms, plain, "idle")] + [("twice", ms, plain, k, j) for k in range(1, n1 + 1, 7) for j in range(1 + k % 5, 60, 5)]
+    return jobs, play, ["a plan that is refused", "stopped while a call waits", "a job for much later"]
+
+
 def m_deploys():
     n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.image = other; s.run([s.send(new)], SETTLE=1); theirs = int(sqlite3.connect(f + "/db").execute("SELECT build FROM _calls").fetchone()[0], 16)
@@ -884,7 +951,7 @@ def m_deploys():
     return [(k, "there") for k in ks] + [(k, "late", j) for k in ks[::2] for j in (4, 40)] + [(k, "back", j) for k in ks[::4] for j in range(3, 60, 6)] + [(k, w) for k in ks[::3] for w in ("names mine", "names none")] + [(k, "late damage", j) for k in ks[::3] for j in (20, 30, 40)] + [(k, "reopened", (at, n)) for k in ks[::8] for at in (8, 20, 32, 38) for n in (3, 4, 5)], play, ["left " + w for w in ("there", "late", "back", "names mine", "names none", "late damage", "reopened")]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, cancel=m_cancel)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, cancel=m_cancel)
 
 
 def main(name):

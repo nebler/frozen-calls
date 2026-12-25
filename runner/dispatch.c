@@ -238,7 +238,12 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     }
     case PLAN:
-        if (set.plans && k->id && !k->kept) {
+        if (set.plans && k->kept) { // an open call of the table has its job
+            frozen(k, 1);
+            calls_write(k);
+            return WAITING;
+        }
+        if (set.plans && k->id) {
             // A row that waits must have a job that is sure. A new call has one; one that goes on after a start may not
             // yet.
             k->planning = !can_wake(k->a);
@@ -497,6 +502,10 @@ static void beat_step(struct call *k, enum event e, const rk_completion *c) {
     } else
         beat_over(k);
 }
+void planned_now(struct call *k) {
+    if (plan_saved(k))
+        beat(k->a, 0);
+}
 // The computers that were frozen when this actor last ran, continued where they were.
 void started(struct actor *a) {
     a->up = 1;
@@ -539,9 +548,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) &&
-        plan_saved(k)) // the second: it is planned, or planned again
-        beat(a, 0);
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK)) // the second: it is planned, or planned again
+        planned_now(k);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
         if (!over)
