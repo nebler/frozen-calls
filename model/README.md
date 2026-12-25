@@ -27,6 +27,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `notice` | Two servers and their successors, one call with one request to the outside; somebody tells the engine that a server is gone: rightly, of a living one, twice, late, under a name in use again, or never | See "Telling the engine that a server is gone" below |
 | `due` | One actor, one call that schedules another; Rivet's jobs that are deleted before they run, are doubled by a second attempt, or are never told to the engine | See "Calls for later" below |
 | `later` | Up to two rows for later, one repeating job that is fast or slow; the times of jobs and alarms; a program from before all this comes back | See "The repeating job for calls for later" below |
+| `ending` | One call before its last write, two servers; a move, a stop or a lost reply at any moment; another call that changes the data; with a number and without, with a short wait before the answer | The end may go into the commit of the last write. After doubt, "no row" means "done" only for a call that had a row, and only for a server that is still the owner. The verdict on every assertion: [docs/ending-judged.md](../docs/ending-judged.md) |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.

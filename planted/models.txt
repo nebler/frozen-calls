@@ -163,3 +163,11 @@ later OnceCarriesTheCall
 later LateWithoutAStop
 later OneStopMakesItLate
 later OldProgramDeletesTheJob
+ending TellsBeforeTheCommit
+ending EndBeforeTheWrite
+ending DoubtIsDone
+ending DoubtIsLost
+ending TellsBeforeTheWait
+ending NoRowIsDone
+ending OldOwnerReads
+ending RecordedEndIsToldAtOnce
