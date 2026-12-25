@@ -25,7 +25,7 @@ Keep the 45-second target for the first take. It starts when submission begins. 
 2. Keep the terminal visible at the stop after point 3,258. “The keeper saw the process exit and told the engine.” Use this line only after confirming the keeper's notice in the run log. Leave the frozen endpoint in frame.
 3. Follow the first red mark from the last blue point. “The page only connects stored points. The slope sets how hard the pen presses.” Wait for **matched** before reporting all 6,144 points in the control order.
 
-A and B here are two processes on one Mac. For a separate remote take use the [remote instructions](one-line/README.md), omit the local keeper and show both machines. Never describe a process kill as cutting a machine's power.
+A and B here are two processes on one Mac. For a separate [two-machine take](one-line/README.md#choosing-a-server), show A on the Mac and B with the engine on Linux. Use `FAR=A TOLD=on`, stop A and continue on B. After verifying the notice, say “The Mac saw its server process exit and told the engine on Linux. The next point was drawn on Linux.” In the reverse direction, the notice stays on Linux. Both machines stayed powered on in both directions. Keep the full pause even if it lasts 15 seconds.
 
 ## Lights out
 
