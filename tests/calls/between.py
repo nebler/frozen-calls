@@ -418,12 +418,12 @@ def m_forged():
             m = {"visit": message("_visit", w1, v, key=foreign), "visit without": v, "visit for another": message("_visit", by_id("a1"), v), "visit by another number": message("_visit", w1, v).replace(v, v[:-1] + b"\x01"), "visit with the seal of another message": message("_remove", w1, v), "visit by the format": message("_visit", w1, v)}[how]
             t.run("w1", extra=[line("visit", "_visit", m)], letters=False, FROZEN_WATCHER=1, WATCHER="ok")
             if [r for _, _, r in t.heard] != (["f6"] if how == "visit by the format" else ["-not_allowed"]): t.bad.append(f"a visit was answered wrongly: {t.heard}"[:200])
-        elif how == "a saved request with another number":  # the row's own sum is right: that one needs no key
+        elif how == "a saved request with another number":  # the row's own seal is right, as if by somebody with the key
             db = sqlite3.connect(t.s["a1"].f + "/db"); cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"; row = list(db.execute(f"SELECT {cols} FROM _calls").fetchone())
             raw_ = lambda v: n8(v) if isinstance(v, int) else n8(len(v or b"")) + (v.encode() if isinstance(v, str) else v or b"")
-            if db.execute("SELECT seal FROM _calls").fetchone()[0] != hashlib.sha256(b"".join(map(raw_, row))).digest(): t.bad.append("the test does not know how a row is sealed")
+            if db.execute("SELECT seal FROM _calls").fetchone()[0] != seal("call", b"".join(map(raw_, row))): t.bad.append("the test does not know how a row is sealed")
             thief = "ask:" + "ab" * 32; row[6] = row[6].replace(child.encode(), thief.encode())
-            db.execute("UPDATE _calls SET place = ?, seal = ?", (row[6], hashlib.sha256(b"".join(map(raw_, row))).digest())); db.commit(); db.close()
+            db.execute("UPDATE _calls SET place = ?, seal = ?", (row[6], seal("call", b"".join(map(raw_, row))))); db.commit(); db.close()
             t.run("a1", SETTLE=1)
             if any(l[0] == thief for l in t.letters): t.bad.append("a request went out in the name of another call")
             if t.q("a1", "SELECT state, fault_code FROM _calls") != [(2, "damaged")]: t.bad.append("a request with a number of another call is not refused")

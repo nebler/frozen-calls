@@ -11,6 +11,7 @@
 #include "letter.h"
 #include "other.h"
 #include "place.h"
+#include "row.h"
 #include "plan.h"
 #include "planned.h"
 #include "post.h"
@@ -48,12 +49,20 @@ struct line { struct buf text[C_ALL]; int64_t n[C_ALL]; };
 static const char IS_TEXT[C_ALL] = {[C_NUMBER] = 1, [C_GROUP] = 1, [C_CODE] = 1, [C_MESSAGE] = 1, [C_BUILD] = 1}, IS_BLOB[C_ALL] = {[C_INPUT] = 1, [C_OWNER] = 1, [C_PLACE] = 1, [C_ANSWER] = 1, [C_SEAL] = 1};
 static void put(struct buf *b, const void *p, size_t n) { b->n = 0, raw(b, p, n); }
 static void line_free(struct line *l) { for (int i = 0; i < C_ALL; i++) free(l->text[i].p); }
-// The seal covers every column, so a damaged row is noticed. It does not protect from somebody who computes a new one.
-static void seal(struct line *l, uint8_t out[32]) {
+// The seal covers every other column. With FROZEN_KEY only a server can make it (docs/seal.md). Without one it is a plain sum: that
+// notices damage, but not somebody who computes a new one.
+static struct piece sealed_text(struct line *l) {
     static struct buf b;
     b.n = 0;
     for (int i = 0; i < C_SEAL; i++) if (IS_TEXT[i] || IS_BLOB[i]) txt(&b, l->text[i].p, l->text[i].n); else num(&b, l->n[i]);
-    sha256(b.p, b.n, out);
+    return (struct piece){b.p, b.n};
+}
+static void seal_line(struct line *l) { // its owner is there already
+    uint8_t s[SEAL_BYTES];
+    struct piece t = sealed_text(l);
+    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);
+    else sha256(t.p, t.n, s);
+    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);
 }
 struct kept { // a call in memory
     struct line row;   // as committed
@@ -65,6 +74,7 @@ struct kept { // a call in memory
     int broken;        // how often in a row the machine under its computer failed
     char child[CHILD + 1]; // the number of its request, as the row had it when it was read
     struct buf to;         // and whom it asks
+    const char *stays; // its row cannot be judged here (docs/seal.md), and why
     int early;         // its end was committed together with its last write
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
@@ -233,10 +243,19 @@ static void line_read(struct line *l, const rk_sql_value *v) {
         if (IS_TEXT[i] || IS_BLOB[i]) put(&l->text[i], v[i].bytes.ptr, v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB ? v[i].bytes.len : 0);
         else l->n[i] = v[i].kind == RK_SQL_INTEGER ? v[i].integer : 0;
 }
-static int line_whole(struct line *l) {
+// Whether the seal is right. `stays`: this server cannot judge it, and why. Then nobody may change the row or hear what it says.
+static int line_whole(struct actor *a, struct line *l, const char **stays) {
+    struct buf *seal = &l->text[C_SEAL];
+    struct piece t = sealed_text(l);
     uint8_t s[32];
-    seal(l, s);
-    return l->text[C_SEAL].n == 32 && !memcmp(l->text[C_SEAL].p, s, 32);
+    *stays = 0;
+    if (seal->n == SEAL_BYTES) {
+        enum seal_verdict v = seal_check(&row_keys, SEAL_CALL, a->owner.space, &t, 1, (uint8_t *)seal->p);
+        if (v == SEAL_OTHER_KEY) *stays = "other_key";
+        return v == SEAL_GOOD;
+    }
+    if (seal->n == 32 && row_keys.n && !row_unsealed) { *stays = "no_seal"; return 0; } // anybody can write such a row
+    return seal->n == 32 && (sha256(t.p, t.n, s), !memcmp(seal->p, s, 32));
 }
 static rk_sql_value cell(struct line *l, int i) {
     if (!IS_TEXT[i] && !IS_BLOB[i]) return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = l->n[i]};
@@ -248,7 +267,8 @@ static rk_sql_value cell(struct line *l, int i) {
 static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     struct line *l = &e->row;
     int64_t s = l->n[C_STATE] == ROW_PLANNED ? ROW_OPEN : l->n[C_STATE]; // it is only read when it is due
-    int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), whole = line_whole(l);
+    int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), whole = line_whole(a, l, &e->stays);
+    int elsewhere = row_keys.n && l->text[C_OWNER].n == 32 && memcmp(l->text[C_OWNER].p, a->owner.space, 16); // the key belongs to a namespace, so this server says nothing about the seal
     int built = s == ROW_OPEN && mine && whole && place_runs(&l->text[C_BUILD]); // here, or its image is in the store
     const char *why = 0;
     int stays = 0;
@@ -272,6 +292,8 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     if (l->text[C_INPUT].n == 32) hex((uint8_t *)l->text[C_INPUT].p, input);
     else if (!l->text[C_INPUT].n) r.input = 0; // cancelled before it came: whatever comes with this number is this call
     if (s == ROW_FORGOTTEN) r.state = FORGOTTEN;
+    else if (elsewhere) r.state = OPEN, e->stays = 0;
+    else if (e->stays) r.state = OPEN, r.due = 0;
     else if (!whole || why) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
     else if (s == ROW_ANSWERED) r.state = ENDED, r.value = "v";
     else if (s == ROW_FAILED) r.state = ENDED, r.fault = "f";
@@ -318,7 +340,7 @@ static struct line *after(struct table *t, struct kept *e, int steps) {
     n->n[C_STATE] = ROW_OPEN, n->n[C_STEP] += steps, n->n[C_DUE] = 0, n->n[C_LIFE] = t->life, n->n[C_SAVED] = wallclock();
     return n;
 }
-static void finish_line(struct kept *e) { uint8_t s[32]; seal(&e->next, s), put(&e->next.text[C_SEAL], s, 32); }
+static void finish_line(struct kept *e) { seal_line(&e->next); }
 static void end_line(struct kept *e) { // the end of the call: its outcome instead of its place
     struct line *n = &e->next;
     n->n[C_STATE] = e->failed ? ROW_FAILED : ROW_ANSWERED, n->n[C_ENDED] = n->n[C_SAVED];
@@ -385,6 +407,7 @@ int calls_open(struct actor *a) {
     return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
 }
 static void pump(struct actor *);
+static void told_stays(struct kept *e) { fprintf(stderr, "one: saved call %s refused: %s; it stays as it is\n", e->number, e->stays); }
 // ---- planned calls (planned.h)
 // Reads the rows that are due, and the next one after them, if the first is due by now. Otherwise the timer waits for it. A row stays
 // as it is until the call saves something, so a stop before that only means that another life reads it.
@@ -418,8 +441,9 @@ static void planned_came(struct actor *a, const rk_sql_result *q) {
             struct kept *e = kept_new(t, number);
             line_read(&e->row, v);
             struct entry r = known(a, e, input);
-            if (r.state != DAMAGED) put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1; // it has only its input so far: it starts on this server's own image
-            on_planned(t->d, r), pump(a);
+            if (e->stays) told_stays(e);
+            else if (r.state != DAMAGED) put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1; // it has only its input so far: it starts on this server's own image
+            on_planned(t->d, r), pump(a); // one that stays keeps the job, like an open one
         }
         free(number);
     }
@@ -453,7 +477,7 @@ const char *planned_add(struct call *k, const struct planned *p, u user_data) {
     txt(&h, p->action.ptr, p->action.len), raw(&h, p->args.ptr, p->args.len), sha256(h.p, h.n, d), free(h.p);
     put(&n.text[C_NUMBER], p->number.ptr, p->number.len), put(&n.text[C_INPUT], d, 32), put(&n.text[C_OWNER], &a->owner, 32), put(&n.text[C_BUILD], place_build(), 16);
     n.n[C_STATE] = ROW_PLANNED, n.n[C_DUE] = p->due < 1 ? 1 : p->due, n.n[C_LIFE] = t->life, n.n[C_ACCEPTED] = n.n[C_SAVED] = wallclock();
-    seal(&n, d), put(&n.text[C_SEAL], d, 32);
+    seal_line(&n);
     rk_sql_value v[C_ALL];
     for (int i = 0; i < C_ALL; i++) v[i] = cell(&n, i);
     rk_status bad = rk_sql_tx_execute(rt, k->tx, S("INSERT INTO _calls (" COLS ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
@@ -772,7 +796,7 @@ static void pump(struct actor *a) {
             free(whom.p);
             break;
         }
-        case A_REFUSE_ROW: fprintf(stderr, "one: saved call %s refused: damaged\n", x->call); break;
+        case A_REFUSE_ROW: if (!e || !e->stays) fprintf(stderr, "one: saved call %s refused: damaged\n", x->call); break;
         case A_SET_ALARM:
             t->wants_job = 1;
             if (set.watcher) seen_do(a, watched_alarm(&t->seen));
@@ -823,7 +847,6 @@ static void end_unknown(struct actor *a, struct want *w) {
 }
 static void begin(struct actor *a, struct want *w) {
     struct table *t = a->table;
-    if (w->kind == CANCEL) { want_add(&t->ends, w), pump(a); return; }
     if (w->kind == THANKS) { // the asker has saved this answer: it goes, the number stays
         rk_sql_value v[2] = {text_(w->number), count_(t->life)}, x[1] = {text_(w->number)};
         u me = op_new(a, O_THANKS, w);
@@ -832,6 +855,9 @@ static void begin(struct actor *a, struct want *w) {
                                        {S("DELETE FROM _askers WHERE number = ? AND number IN (SELECT number FROM _calls WHERE state = 3)"), x, 1}}, 2, me, 0)) op_refused(me);
         return;
     }
+    struct kept *e = kept_find(t, w->number);
+    if (e && e->stays && w->kind != NEEDED) { unknown(w); return; }
+    if (w->kind == CANCEL) { want_add(&t->ends, w), pump(a); return; }
     struct entry *r = w->kind == NEEDED ? 0 : decide_find(t->d, w->number);
     if (w->kind == SEND || (r && !over(r))) {
         if (w->kind == PEEK) { reply_word(w, "running", "this call has not ended yet"), want_done(w); return; }
@@ -872,7 +898,8 @@ static void looked(struct actor *a, struct want *w, const rk_completion *c) { //
     char input[65];
     line_read(&e.row, q->cells);
     struct entry r = known(a, &e, input);
-    if (r.state == FORGOTTEN) gone(w);
+    if (e.stays) told_stays(&e), unknown(w);
+    else if (r.state == FORGOTTEN) gone(w);
     else if (r.state == DAMAGED) fprintf(stderr, "one: saved call %s refused: damaged\n", w->number), unknown(w);
     else if (!r.mine) reply_word(w, "refused", "this actor is a copy and does not have this call; nothing was run"), want_done(w);
     else if (r.state == ENDED) outcome(w, e.failed, e.out);
@@ -893,7 +920,8 @@ static void opened(struct actor *a, const rk_sql_result *q) {
         if (child->bytes.len == CHILD) know(e, (rk_str){(const char *)child->bytes.ptr, CHILD}, (rk_str){(const char *)child[1].bytes.ptr, child[1].bytes.len});
         struct entry r = known(a, e, input);
         if (!r.mine) { kept_drop(t, e); continue; } // a copy stands still for what it inherited
-        if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", e->number, e->row.text[C_BUILD].p, place_build());
+        if (e->stays) told_stays(e);
+        else if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", e->number, e->row.text[C_BUILD].p, place_build());
         decide_row(t->d, r);
     }
     open_now(a);
@@ -1137,7 +1165,9 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     if (fresh && !(q->cells[C_LIFE].integer == t->life && q->cells[C_STATE].integer == ROW_OPEN && !q->cells[C_STEP].integer)) {
         char input[65]; // the number is taken: this is its row
         line_read(&e->row, q->cells), t->flying = 0;
-        on_found(t->d, t->ticket, known(a, e, input)), pump(a);
+        struct entry r = known(a, e, input);
+        if (e->stays) told_stays(e), r.state = DAMAGED; // who asked hears "unknown", and nothing is written
+        on_found(t->d, t->ticket, r), pump(a);
     } else committed(a);
 }
 static void again(struct actor *a) { // the start of a life is in doubt. Those who wait stay

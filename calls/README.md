@@ -60,11 +60,15 @@ A call without a number works as before and has none of these promises.
 | `answer`, `fault_group`, `fault_code`, `fault_message` | the outcome |
 | `life`, `build` | who wrote the row; the program image that continues it |
 | `accepted`, `saved`, `ended` | times of day |
-| `seal` | SHA-256 over all other columns: notices damage. An actor that writes to its own table can forge it, so the place is checked as well |
+| `seal` | with `FROZEN_KEY` the keyed seal of [docs/seal.md](../docs/seal.md) over all other columns, 40 bytes. Without a key SHA-256, which notices damage only: an actor that writes to its own table can forge it, so the place is checked as well |
 
 `_askers(number, whom, call, again, pause)`: for each request from another actor, the asker's ID and its call, and when to ask it next. The row comes in the transaction of the accept and goes with the answer.
 
 `_known(call, child, whom)`: for an open call that asks an actor by its name, the number of that request and the ID of the actor that has it, see "Who the receiver is". Old rows go at a start and about once a minute.
+
+**A row that this server cannot judge stays as it is:** one that is sealed with a key it does not have, or one without a seal while `FROZEN_UNSEALED` is 0. It is named in the log (`other_key`, `no_seal`), it keeps the job, and everybody who asks for its number hears "unknown". It goes on when a server has the key. A row of another namespace is told apart before its seal is looked at, because each namespace has its own key: a copy says "refused" as always.
+
+**Limits of the seal.** `_known` and `_askers` are not sealed: whoever can write there can send a request that is asked again to another actor of the namespace, or keep an answer from being thanked for. An answer under a key that is gone is still forgotten after the usual time. **A server from before this seal takes a sealed row for a damaged one and ends the call.** So every server needs this version before one of them has a key. If a key is set already (for the watcher or for requests), take it away for this deploy, or let the open calls end first.
 
 ## Transitions
 
@@ -189,7 +193,7 @@ Whoever may send actions can send any action. So `_store`, `_remove`, `_visit`, 
 
 **The limit:** until the first such reply the asker knows only the name. If the receiver takes the request, its server dies without a word, and it is destroyed and created again before the next attempt, the new actor runs the request again. The same holds if the reply that names the ID was not saved before the asker's server died. Do not destroy an actor that others may still be asking. `tests/calls/between.py recreated` shows both, what is prevented and the limit.
 
-`FROZEN_KEY` is read as `docs/seal.md` says: 64 hexadecimal digits, up to four keys with commas between, the first one seals. That page also says how to replace a key. Without a key the watcher and requests stay off, and the server says so when it starts. The table's own rows are not sealed with the key yet.
+`FROZEN_KEY` is read as `docs/seal.md` says: 64 hexadecimal digits, up to four keys with commas between, the first one seals. That page also says how to replace a key. Without a key the watcher and requests stay off, and the server says so when it starts.
 
 The key, the engine's address and its token stay in the server: `tests/calls/between.py secret` looks for them in every database, letter, history, log and message. A message can be sent again by somebody who has seen it: a repeated request finds its number, repeated thanks find nothing, a repeated `_remove` or `_visit` carries an old number, a repeated `_needed` costs a look.
 
