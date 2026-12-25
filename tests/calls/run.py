@@ -15,6 +15,10 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   told     stopped at every moment: whatever a caller has heard is in the database at that moment (the other modes check this too)
   copy     stopped at every moment, then the database is opened as another actor or in another namespace, as a fork does
   damaged  stopped at every moment, then one bit of a saved call is changed
+  unknown  stopped at every moment, then a saved call becomes one of a kind that this server does not know (its state, its seal, the
+           form of its place), as a newer server leaves it: it stays byte for byte, and the actor's other calls go on
+  back     stopped at every moment, then an older server (OLDER=file, build/bin/calls-older) has the actor for a minute, and then this one
+           again: no sealed row and no planned call is changed by the older one, and every call ends
   fenced   at every moment something else in the same database starts a new life, or changes a saved call: the server that still runs writes nothing over it. This is not two servers on Rivet, see calls/README.md
   clock    a call measures its own wait with the clock that only goes forward, stopped at every moment
   wall     the machine under the computers fails, once, some times or always, at every run of a computer: no call ends because of that
@@ -103,7 +107,7 @@ class Story:
         # Every server is another machine: its clock that only goes forward has started later than the one before.
         if "DURABLE" not in env: e.pop("DURABLE", None)
         if os.environ.get("TODAY"): e["DURABLE"] = "1"
-        p = subprocess.run([SERVER, self.image], env=e, capture_output=True, text=True, timeout=60)
+        p = subprocess.run([self.server, self.image], env=e, capture_output=True, text=True, timeout=60)
         if p.returncode not in (0, 137): raise RuntimeError(f"exit {p.returncode} {p.stderr[-600:]}")
         self.stderr = p.stderr; stopped = p.returncode == 137
         new = [json.loads(l) for l in open(hist)]
@@ -221,6 +225,7 @@ class Story:
         out += ["does not count: " + w for w in v.why if not (self.nothing and w == "no call was accepted")]
         return sorted(set(out))
 
+    server = SERVER
     nothing = False  # a story in which no call is ever accepted can be right too
 
 
@@ -468,7 +473,7 @@ def row_seal(row, secret=FIRST, use="call"):
     """The seal of a row of _calls, all columns before it in their order. Without a secret: the plain sum of a server that has no key."""
     b = b""
     for v in row:
-        if isinstance(v, int): b += v.to_bytes(8, "little")
+        if isinstance(v, int): b += v.to_bytes(8, "little", signed=True)
         else: t = v.encode() if isinstance(v, str) else v or b""; b += len(t).to_bytes(8, "little") + t
     return sealing.make(secret, use, SPACE, b) if secret else hashlib.sha256(b).digest()
 
@@ -507,6 +512,61 @@ def m_damaged():
         if (hit, "damaged") not in [(c, w.split()[0]) for c, w in s.refused]: bad.append("a damaged row was not reported")
         return bad
     return [(k, f) for k in range(1, n + 1) for f in fields], play, ["a damaged row"]
+
+
+def m_unknown():
+    n, _, known, _ = undisturbed(ORDERS); cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended, seal"; own = Ask("n-own", "order", "own")
+    def play(s, k, kind, which):
+        key = {} if k % 4 == 1 else dict(FROZEN_KEY=None); s.run(again(s, ORDERS), k, **key); names = {a.number: a for a in ORDERS}
+        table = lambda: rows(s, cols); was = {r[0]: r for r in table()}; hits = [r for r in was.values() if (r[3] in (1, 2)) == (which == "ended") and (kind != "place" or r[4] > 0 and r[3] == 0)]
+        if not hits: return s.wrong
+        old = hits[k % len(hits)]; hit = old[0]; row = list(old[:-1]); seal = None
+        if kind.startswith("state"): row[3] = int(kind.split()[1])
+        if kind == "place": row[6] = row[6][:4] + b"\7" + row[6][5:]
+        if "seal" in kind: seal = (hashlib.sha512(b"a kind that is not known").digest() * 2)[:int(kind.split()[-1])]
+        def put(row, seal):
+            db = sqlite3.connect(s.f + "/db"); db.execute(f"UPDATE _calls SET {', '.join(c + ' = ?' for c in cols.split(', '))} WHERE number = ?", (*row, seal, hit)); db.commit(); db.close()
+        put(row, seal or row_seal(row, FIRST if not key else None)); mine = lambda: [r for r in table() if r[0] == hit]; before = mine(); data = counts(s).get(names[hit].input["text"], 0); bad = []; at = len(s.lines)
+        def look(when):
+            if mine() != before: r = mine()[0]; bad.append(f"{when}: a row of a kind that is not known was changed: state {r[3]} {r[9] or ''}")
+            if counts(s).get(names[hit].input["text"], 0) != data: bad.append(f"{when}: its call ran")
+            if which == "open" and not int(s.log["jobs"]): bad.append(f"{when}: it lost its wake-up")
+        s.run([], **key); look("nobody asks")
+        if which == "open" and not any(c == hit and not w.startswith("damaged") for c, w in s.refused): bad.append("it is not named in the log, or as damaged")
+        others = [a for a in ORDERS if a.number != hit] + [own]; x = names[hit]
+        s.run([s.send(x), s.send(x.other()), s.send(x, 0, "attach"), s.send(x, 0, "peek"), s.send(x, 0, "cancel")] + [s.send(a) for a in others], **key); look("asked for")
+        said = [l for l in s.lines[at:] if l["event"] == "heard"]
+        for l in said:
+            if l["call"] == hit and not (l.get("fault") or "").startswith("unknown"): bad.append(f"its caller hears {(l.get('fault') or 'an answer').split(':')[0]}")
+        if not {a.number for a in others} <= {l["call"] for l in said if not l.get("fault")}: bad.append("another call of the actor does not end")
+        s.clock += 9 * DAY; s.run([s.send(own, 0, "peek")], **key); look("after the time that answers are kept")
+        s.moment_names = {f"{kind}, {which}"}
+        return bad + s.wrong
+    KINDS = ["state 5", "state -1", "state 9 and seal 40", "seal 40", "seal 33", "seal 31", "place"]
+    return [(k, kind, which) for kind in KINDS for which in ("open", "ended") if (kind, which) != ("place", "ended") for k in range(1, n + 1, 2)], play, [f"{kind}, open" for kind in KINDS] + ["seal 40, ended", "state 5, ended"]
+
+
+OLDER = os.environ.get("OLDER", ROOT + "/build/bin/calls-older")
+def m_back():
+    n, _, known, _ = undisturbed(ORDERS); all_ = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended, seal"
+    def play(s, k, what, key):  # `key`: the older server has it too, or has none
+        on = dict(FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1) if what == "plans" else {}; env = dict(FROZEN_KEY=KEY if key else None); first = dict(on) if what != "plain plans" else dict(FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, FROZEN_KEY=None)
+        asks = [Ask("n-a", "remind", "a", wait_ms=20_000, after=3, how="fine"), Ask("n-b", "remind", "b", wait_ms=40_000, after=3, how="fine")] if "plans" in what else ORDERS
+        if "plans" in what: s.actor = "careless"; s.used = ()
+        own = Ask("n-own", "work", "own", after=3, how="fine") if "plans" in what else Ask("n-own", "order", "own"); s.run(again(s, asks), k, **first); before = rows(s, all_); s.moment_names = set()
+        if not before: return s.wrong
+        theirs = [r for r in before if len(r[-1] or b"") == 40 or r[3] == 4]; at = len(s.lines); s.server = OLDER
+        s.run([], **env); s.clock += 60 * 10**9; s.run([s.send(own)], **env); s.server = SERVER
+        now = {r[0]: r for r in rows(s, all_)}; bad = []
+        for r in theirs:
+            if now[r[0]] != r: bad.append(f"the older server changed a row: state {r[3]} became {now[r[0]][3]} {now[r[0]][9] or ''}")
+        if not any(l["event"] == "heard" and l["call"] == own.number and not l.get("fault") for l in s.lines[at:]): bad.append("the older server does not run a new call")
+        if theirs: s.moment_names.add("an older server had " + ("a call for later" if any(r[3] == 4 for r in theirs) else "a sealed row"))
+        s.run([], SETTLE=3600 if on or "plain" in what else 1, **{**first, **(dict(FROZEN_UNSEALED=1) if first.get("FROZEN_KEY", 1) else {})})  # the newer one is back, and nobody asks
+        left = [r[0] for r in rows(s, all_) if r[3] in (0, 4) or r[9] == "damaged"]
+        if left: bad.append("a call did not end after the way back and forth")
+        return bad + s.wrong
+    return ([(k, what, key) for what in ("orders", "plans") for key in (0, 1) for k in range(1, n + 20, 2)] + [(k, "plain plans", 0) for k in range(1, n + 20, 2)]) if os.path.exists(OLDER) else [], play, ["an older server had a call for later", "an older server had a sealed row"]
 
 
 MEDDLE = dict(life="UPDATE _life SET life = life + 10, who = x'00'", step="UPDATE _calls SET step = step + 100 WHERE state = 0", state="UPDATE _calls SET state = 3 WHERE state = 0")
@@ -1105,7 +1165,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):

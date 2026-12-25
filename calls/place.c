@@ -44,6 +44,9 @@ const char *place_check(struct actor *a, const struct buf *build, const struct b
     *stays = why && row_stays(why);
     return why;
 }
+int place_unknown(const struct buf *place) {
+    return place->n >= 48 && !memcmp(place->p, "FRZN", 4) && !row_image(place->p, place->n);
+}
 void place_save(struct call *k, int64_t step, int64_t due, int answered, struct buf *out) {
     struct row r = {k->a->owner, step, due, k->c.cpu, k->clock, k->clock_at, answered, (char *)k->c.c, k->c.n, k->pend.p, answered ? k->pend.n : 0, k->c.image, k->c.frame, k->c.nframe};
     out->n = 0, room(out, row_size(&r)), row_write(&r, out->p), out->n = row_size(&r);

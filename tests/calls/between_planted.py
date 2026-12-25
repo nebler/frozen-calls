@@ -43,6 +43,7 @@ FAULTS = {
     "nobody says thanks": ("thanks", [(C, "if (from_text(&whom, x->to)) thank(", "if (0) thank("), (C, "if (over(&r) && r.mine) thank(", "if (0) thank(")]),
     "thanks are said before the reply is saved": ("stops", [(C, "            on_answer(a->table->d, e->number, child,", "            { struct request q; request_read(x.request, &q); thank(a, TO_NAMED, q.whom, child); }\n            on_answer(a->table->d, e->number, child,")]),
     "the number goes with the thanks": ("thanks", [(C, "        if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S(\"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL \"\n                                       \"WHERE number = ?", "        if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S(\"DELETE FROM _calls \"\n                                       \"WHERE number = ?")]),
+    "thanks change a row that is not known": ("forged", [(C, "WHERE number = ? AND state IN (1, 2) AND (SELECT life FROM _life) = ? AND \" JUDGED)", "WHERE number = ? AND state IN (1, 2) AND (SELECT life FROM _life) = ? AND (? + length(?) >= 0)\")")]),
     "thanks end a call that still runs": ("deadline", [(C, "\"WHERE number = ? AND state IN (1, 2) AND", "\"WHERE number = ? AND state IN (0, 1, 2) AND")]),
     "thanks are said once, and nobody asks": ("stops", [(C, "        ask_needed(a, q);\n", "")]),
     "an answer that came too late stays": ("deadline", [(C, "count_(set.asks ? ms : 0)", "count_(0)")]),
@@ -77,7 +78,7 @@ FAULTS = {
     "the token is in a message": ("secret", [(C, "        case A_REQUEST:\n", "        case A_REQUEST:\n            fprintf(stderr, \"asking with %s\\n\", getenv(\"RIVET_TOKEN\"));\n")]),
     "the address is in the saved row": ("secret", [(C, "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;", "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0, put(&n->text[C_MESSAGE], getenv(\"RIVET_ENDPOINT\"), 26);"), (C, "    if (!l->text[i].n && i != C_INPUT && l->n[C_STATE]", "    if (i == C_MESSAGE && l->n[C_STATE] == 0 && l->text[i].n) return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)l->text[i].p, l->text[i].n}};\n    if (!l->text[i].n && l->n[C_STATE]")]),
     "it goes on without a key": ("off", [(M, "        if (why) {", "        if (0) {")]),
-    "a call without a number asks": ("off", [(R, "const char *bad = !k->kept    ?", "const char *bad = 0 ?")]),
+    "a call without a number asks": ("off", [(R, "const char *bad = !k->kept    ?", "const char *bad = 0    ?")]),
     "it asks although the setting is off": ("off", [(R, ": !set.asks ?", ": 0 ?")]),
 }
 

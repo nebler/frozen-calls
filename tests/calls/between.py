@@ -475,6 +475,12 @@ def m_forged():
             t.run("a1", extra=[line(child, "_needed", b if how == "needed without" else message("_needed", by_id("a1"), b, key=foreign if how == "needed" else second))], letters=False)
             ok = how == "needed by the format"
             if [r for _, _, r in t.heard] != (["f6"] if ok else ["-not_allowed"]) or (len(t.letters) > n) != ok: t.bad.append(f"a question was answered wrongly: {t.heard}"[:200])
+        elif how == "honest thanks for a row with another kind of seal":  # a newer server's row stays, also when its answer is not needed any more
+            t.run("w1"); f = t.s["w1"].f + "/db"; good, = t.q("w1", "SELECT seal FROM _calls")[0]; b = b"\x81" + cbor(child)
+            def put(seal): db = sqlite3.connect(f); db.execute("UPDATE _calls SET seal = ?", (seal,)); db.commit(); db.close()
+            put(b"x" * 40); before = t.q("w1", "SELECT * FROM _calls"); t.run("w1", extra=[line(child, "_thanks", message("_thanks", me, b))], letters=False)
+            if t.q("w1", "SELECT * FROM _calls") != before: t.bad.append("thanks changed a row of a kind that is not known")
+            put(good)
         else:  # the answer is there, the asker does not have it yet
             t.run("w1"); before = t.q("w1", "SELECT * FROM _calls"); b = b"\x81" + cbor(child)
             t.run("w1", extra=[line(child, "_thanks", {"thanks": message("_thanks", me, b, key=foreign), "thanks without": b, "thanks to another": message("_thanks", by_name("waiter", "w2"), b), "the envelope of the request": b"\x82" + blob(b) + raw[-78:]}[how])], letters=False)
@@ -482,7 +488,7 @@ def m_forged():
             if [r for _, _, r in t.heard] != ["-not_allowed"]: t.bad.append("forged thanks were not refused")
         t.play(); return t.judge(["A10"]) + right(t, "orders")
     return [(h,) for h in REQUESTS + ["made by the format", "sealed with the next key", "sent to the ID", "thanks", "thanks without", "thanks to another", "the envelope of the request", "needed", "needed without", "needed by the format",
-        "reply that is changed", "reply without a seal", "reply to an earlier attempt", "reply with another key", "visit", "visit without", "visit for another", "visit by another number", "visit with the seal of another message", "visit by the format", "a saved request with another number"]], play, []
+        "reply that is changed", "reply without a seal", "reply to an earlier attempt", "reply with another key", "visit", "visit without", "visit for another", "visit by another number", "visit with the seal of another message", "visit by the format", "a saved request with another number", "honest thanks for a row with another kind of seal"]], play, []
 
 
 def m_secret():
