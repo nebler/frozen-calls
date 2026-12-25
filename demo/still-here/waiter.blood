@@ -1,0 +1,38 @@
+/// The lab routes calls to waiter. Each instance holds one scanline.
+namespace waiter
+
+@derive(std.Json)
+pub struct Dot { pub call: str, pub packed: u64, pub wait_ms: i64, pub salt: str }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    fn order(input: Dot) -> u64 fails { rivet.Error };
+}
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [
+            rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, name TEXT UNIQUE)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS arrivals (name TEXT PRIMARY KEY, destination INTEGER)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS bug (home INTEGER PRIMARY KEY)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS finished (id INTEGER PRIMARY KEY, name TEXT UNIQUE, first INTEGER)"
+        ]
+    }
+}
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
+    fn order(input: Dot) -> u64 fails { rivet.Error } {
+        let home = input.packed / 256
+        let light = input.packed % 256
+        rivet.sql"INSERT INTO started (name) VALUES (${input.call})".exec()?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        let divisor: Row = rivet.sql"INSERT INTO arrivals (name, destination) VALUES (${input.call}, ${home}) RETURNING (SELECT 1 - COUNT(*) FROM bug WHERE home = destination) AS n".one()?
+        let pixel = home * 256 + light / divisor.n
+        rivet.sql"INSERT INTO finished (name, first) VALUES (${input.call}, ${pixel})".exec()?
+        pixel
+    }
+}

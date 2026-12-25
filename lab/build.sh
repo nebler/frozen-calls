@@ -12,7 +12,9 @@ OUT=${LAB_BIN:-build/lab/server}; mkdir -p build/lab
 I=(-O2 -mcpu=native -w -Irunner -Ilab -I"$KIT/rivet/native")
 clang "${I[@]}" -c lab/shim.c -o build/lab/shim.o
 clang "${I[@]}" -c lab/clock.c -o build/lab/clock.o
-clang "${I[@]}" -include lab/shim.h $(cat runner/server.files) lab/peek.c build/lab/clock.o build/lab/shim.o "$LIB" -framework Hypervisor \
+# lab/post.c is for a server with the watcher of calls/watching.c; one without it has no calls/post.h.
+POST=; [ ! -e calls/post.h ] || { POST=build/lab/post.o; clang "${I[@]}" -c lab/post.c -o $POST; }
+clang "${I[@]}" -include lab/shim.h $(cat runner/server.files) lab/peek.c build/lab/clock.o build/lab/shim.o $POST "$LIB" -framework Hypervisor \
     -framework CoreFoundation -framework Security -framework SystemConfiguration -Wl,-U,_rk_actor_ctx_set_run_wake_at -Wl,-U,_rk_actor_ctx_wait_alarm_stored -Wl,-U,_rk_registry_engine_time -o "$OUT"
 codesign -s - --entitlements runner/ent.plist -f "$OUT" 2>/dev/null
 echo "built $OUT"

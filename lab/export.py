@@ -160,10 +160,14 @@ def convert(raw):
             elif e == "replied" and l["call"] != "visit" and l.get("told") != "wall.unknown":    # "unknown" is no answer
                 add(w, e, **f, call=l["call"], attempt=1, **(dict(value_hash=hashed(value(l["value"]))) if l["ok"] else dict(fault="refused" if l["told"] == "wall.not_saved" else l["told"])))
 
-    # the databases. An order writes `started` with its first commit and `finished` with its third.
+    # the databases. An order writes `started` with its first commit and `finished` with its third. A build of it whose plan says `reads`
+    # reads the number of its row after the wait and saves that answer as its third commit; `finished` is the fourth. A read leaves nothing in
+    # the database, so what the journal says stands in for it, and it must be the number that the row has.
+    fin = 4 if plan.get("reads") else 3
     for key, t in finals.items():
         data = []
-        for step, table in ((1, [(n, n) for _, n in t["started"]]), (3, [(n, f"{n}|{first}") for _, n, first in t["finished"]])):
+        for step, table in ((1, [(n, n) for _, n in t["started"]]), (fin, [(n, f"{n}|{first}") for _, n, first in t["finished"]]),
+                            *([(3, [(j[3], j[7]) for j in t["journal"] if j[1] == "saved" and j[4] == 3])] if fin == 4 else [])):
             for n, v in table:
                 if (key, n.strip("#"), step) not in cut: data.append(dict(call=n.strip("#"), step=step, value_hash=hashed(v)))
         done = {n for (k, n, s) in cut if k == key}
@@ -175,14 +179,16 @@ def convert(raw):
     # and answers with it and with the number of its row in `finished`.
     first = {n.strip("#"): i for t in finals.values() for i, n in t["started"]}
     last = {n.strip("#"): i for t in finals.values() for i, n, _ in t["finished"]}
+    words = next((l["words"] for l in raw if l["event"] == "builds"), {})    # after a deploy: the text of the call's own build (lab/variants.sh)
     calls = {}
     for l in raw:
         if l["event"] == "sent":
             n, u = f"#{l['call']}#", {"steps": {}}
             u["steps"]["1"] = hashed(n)
             if l["call"] in first:
-                u["steps"]["3"] = hashed(f"{n}|{first[l['call']]}")
-                if l["call"] in last: u["outcome"] = [hashed(dict(text=f"order {n} was number {first[l['call']]}", asked=last[l["call"]])), None]
+                u["steps"][str(fin)] = hashed(f"{n}|{first[l['call']]}")
+                if fin == 4: u["steps"]["3"] = hashed(str(first[l["call"]]))
+                if l["call"] in last: u["outcome"] = [hashed(dict(text=f"order {n}{words.get(l['call'], ' was number ')}{first[l['call']]}", asked=last[l["call"]])), None]
             calls[l["call"]] = u
     undisturbed = dict(calls=calls, moves=list(moves.values()))
     h = H.header(lines, run, plan.get("seed", 0), versions, plan.get("expect", ()), int(plan.get("end_s", 0) * 10**9))
