@@ -26,6 +26,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `effects` | One call that asks for two effects outside its actor; stops, losses, late and repeated messages; a receiver that keeps numbers and one that does not | See "Outward requests" below |
 | `notice` | Two servers and their successors, one call with one request to the outside; somebody tells the engine that a server is gone: rightly, of a living one, twice, late, under a name in use again, or never | See "Telling the engine that a server is gone" below |
 | `due` | One actor, one call that schedules another; Rivet's jobs that are deleted before they run, are doubled by a second attempt, or are never told to the engine | See "Calls for later" below |
+| `later` | Up to two rows for later, one one-time job each, one repeating job that is fast or slow; the times of jobs and alarms; a program from before all this comes back | See "The safety net for calls for later" below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -261,13 +262,30 @@ A scheduled call is a row with a due time, in the same transaction as the step t
 | The repeating job stays while a row waits, but only confirmed (`KeptButOnlyConfirmed`) | **Stranded** | The gap of the actor's first job |
 | **The repeating job stays while any row waits, and the engine has its alarm before anything is saved** | **Proved**, up to three stops, with two jobs for each row or none | |
 
-The second story needs both jobs to be due at once. That happens when the actor starts later than `FROZEN_WAKE_MS` after the first: 15 s, while a dead server is noticed after 46 s by default. If they are taken one after the other, it takes two stops.
+The second story needs both jobs to be due at once. That happens when the actor starts later than `FROZEN_WAKE_MS` after the first: 15 s, while a dead server is noticed after 46 s by default. If they are taken one after the other, it takes two stops (inferred).
 
 1. **A row that waits counts for the repeating job, also before it is due.** It need not count for the limit of open calls.
 2. **Then the one-time jobs are not needed.** One repeating job under one name, its interval set to the time until the earliest row, and back to `FROZEN_WAKE_MS` when that is due. Rivet does not delete a repeating job when it hands it over (ran, `fires-*`: 8 of 8). The model has this as "no other job"; setting the interval is not modelled and not tried on Rivet.
 3. **Wait for the engine's alarm** before the first save (`FROZEN_ALARM_STORED`, needs the patch), or use a watcher.
 4. Rows are read at every start and every beat, whatever job woke the actor (planted `JobCarriesTheCall`).
 5. The row and the step are one commit. Before it: an attempt that is repeated adds a second row (`RowBesideTheStep`). After it: the schedule can be lost (`RowAfterTheStep`).
+
+**The safety net for calls for later** (`later`, up to 388,618 states)
+
+As decided and as the Calls team builds it: one one-time job at the due time, no spare; one repeating job, fast (`FROZEN_WAKE_MS`) while a call is open or a row is due, slow (10 minutes, or the time to the earliest row) while rows only wait. Where a server deletes the job today, at a beat that finds nothing open, it asks for the earliest row first and changes the period instead. No watcher.
+
+| Asked | Answer |
+|---|---|
+| Does any story strand a row? | **No.** Proved for two rows with one stop and one row with three stops, with time passing at any moment, also while no server is there |
+| How late is a call at most? | Without a stop: on time. **One slow period for each stop** (proved for one and two stops, slow periods of 3 and 4 fast ones, rows due after 7 to 9). That comes on top of the time until the engine gives the actor to another server, which is zero in the model |
+| Is there a moment without a repeating job? | **No**, as long as the change is one statement. That was read in Rivet's source, not run |
+
+1. **A lost one-time job alone costs little.** The call is late only if the server also stops before the engine has the fast alarm: it has taken the jobs, told the engine the next beat, and dies.
+2. **The slow period need not be shortened** to the earliest row for this limit; it holds with a fixed one, too. It must have an upper limit: a period equal to the time that is left makes a lost job late by as much (planted `SlowWithoutLimit`).
+3. **What the table said at the beat counts only if no row was written since.** Otherwise a call that is accepted and ends in between leaves its row without the job (planted `OldAnswerCounts`).
+4. Two statements, delete and set, leave a gap (`ChangesInTwoSteps`). Counting only rows that are due strands one after one stop (`OnlyDueRowsCount`). So does no repeating job at all (`NoRepeatingJob`), and not waiting for the engine's alarm (`OnlyConfirmed`).
+5. **Every start and every beat reads the rows.** If only the one-time job did, a lost one would never run while the beats go on (`OnceCarriesTheCall`; this breaks A1 as a property of time, no state is stuck).
+6. **Rollback to a program from before all this strands rows, and no server has to die** (`OldProgramDeletesTheJob`): a row is written; the old program starts the actor; its beat finds no open call and deletes the job; it takes the one-time job, too, and knows no rows; the engine has no alarm; the new program comes back, and nothing wakes the actor. If the new program is back before the row is due, only the one-time job is left. *So the rule:* before such a rollback no row may wait, or a watcher must know the actors; afterwards every actor with rows must be visited once. (Inferred: a repeating job under a name of its own would survive an old program, which deletes only the name it knows.)
 
 **Calls with a number on an older image** (from `images`, `tables`, `store`, `table` and the scenarios `deploys`, `releases`, `takeovers`; no model of its own)
 

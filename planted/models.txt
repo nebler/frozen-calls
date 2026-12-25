@@ -151,3 +151,12 @@ due JobCarriesTheCall
 due RowBesideTheStep
 due RowAfterTheStep
 due BeatGoesWhenRead
+later OnlyConfirmed
+later ChangesInTwoSteps
+later OnlyDueRowsCount
+later OldAnswerCounts
+later NoRepeatingJob
+later SlowWithoutLimit
+later OnceCarriesTheCall
+later OneStopMakesItLate
+later OldProgramDeletesTheJob
