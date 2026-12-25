@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """A machine with a hypervisor is told to leave while many calls saved as memory are open on it. Where do they go, and how long does it take?
 
-  sim/leaving_full.py [--calls 1000] [--start 120] [--jobs 2] [--only TEXT]
+  sim/leaving_full.py [--calls 1000] [--start MS] [--lanes one|each] [--jobs 2] [--only TEXT]
 
 Every call waits, one in each actor, and is due at some moment of the ten minutes after the order to leave. "Awake": all actors are
 loaded on the machine at that moment, the worst case. The machine has 30 s of notice. A new one of its kind is ordered at once and
 joins after 30 s, if the row says so. "Full": all 64 places of a machine are taken by calls that compute, and as many
 more wait for a place: about five minutes of work for each machine.
 
-Assumed, not measured here: an actor's start takes 120 ms, or --start (on the real engine 81 to 151 ms for one that sleeps, tests/real/RESULTS.md),
-64 at once on a machine. All times are simulated and follow from that. Runs of up to 10,000 calls are judged by history/check.py. Larger
+Moving an actor, as the Real engine team measured it (one busy Mac, engine 3.1.4, a server that leaves with 100 and with 1,000 waiting actors):
+they are given back one after another, 6 ms each, and are up elsewhere 2.15 s after that, one every 16 ms. The last two numbers are the
+line through the two measured ends (3.75 s and 18.15 s). Whether the 16 ms belong to the engine (--lanes one) or to each receiving
+machine (--lanes each) is not known. An actor that slept is up after 120 ms (81 to 151 ms were measured), in the same line (assumed). More than 1,000 actors is a guess with the same line.
+With --start instead: all are given back at once, a start takes that many ms, 64 at once on a machine. All times are simulated and follow from that. Runs of up to 10,000 calls are judged by history/check.py. Larger
 ones keep no history, so there only the calls are counted."""
 import argparse
 import collections
@@ -23,6 +26,7 @@ import run
 from frames_economics import Apart
 
 START, NOTICE, DURING, PLACES, LEAST = 120 * MS, 30, 600, scale.LOADED, 5 * S
+GIVE, APART, EVERY = 6 * MS, 2150 * MS, 16 * MS  # measured: giving one back; from there to its start elsewhere; between two starts
 SIZES = (("memory, 7 KB", 7000), ("frame, 243 to 404 bytes", 404))
 
 
@@ -35,7 +39,7 @@ class Uncounted(collections.Counter):
 
 class Machine(scale.Worker):
     """Starting an actor takes a while, and only 64 are started at once."""
-    sleep_first, gives_back, start = False, False, START
+    sleep_first, gives_back, start, lanes = False, False, START, "one"  # start None: as measured
 
     def __init__(self, *args):
         self.coming, self.line_up, self.starting = {}, collections.deque(), 0
@@ -45,10 +49,15 @@ class Machine(scale.Worker):
     def on_start(self, actor, gen, default=None):
         if actor in self.actors or self.leaving is not None:
             return super().on_start(actor, gen, default)
-        if actor not in self.coming:
+        new, self.coming[actor] = actor not in self.coming, gen
+        if new and self.start is None:
+            lane = self if self.lanes == "each" else self.w
+            lane.next_free = max(self.w.now, getattr(lane, "next_free", 0)) + EVERY
+            self.after(lane.next_free - self.w.now + (APART if actor in self.w.handed else START), self.begin, actor)
+            self.w.handed.discard(actor)
+        elif new:
             self.line_up.append(actor)
-        self.coming[actor] = gen
-        self.next_start()
+            self.next_start()
 
     def next_start(self):
         while self.line_up and self.starting < scale.LOADED:
@@ -70,15 +79,42 @@ class Machine(scale.Worker):
             return self.do_asleep(actor, slot)  # all its calls are over: Rivet lets such an actor sleep
         super().tell(actor, id, event, **f)
 
+    def one_after_another(self, act, then):
+        """Whoever computes comes last: a call that is due in the meantime is not cut."""
+        actors = sorted(self.actors, key=lambda a: bool(self.actors[a]["runs"]))
+        for i, actor in enumerate(actors):
+            self.after(i * GIVE, act, actor)
+        self.after(len(actors) * GIVE, then)
+
+    def rest_one(self, actor):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.tell(actor, slot["id"], "rest", now=self.wall())
+
+    def drain_one(self, cut, actor):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.w.told(self.name, actor, cut)
+            self.w.handed.add(actor)
+            self.tell(actor, slot["id"], "drain", limit=cut)
+        elif slot:
+            self.drop(actor)
+
     def on_leave(self, cut=None):
         """With `sleep_first` an actor whose calls only wait goes to sleep before the machine is emptied: nobody starts it until it is due."""
         if self.sleep_first and self.leaving is None and not getattr(self, "asked_to_rest", False):
             self.asked_to_rest = True
             self.w.placement.leaving.add(self.name)
+            if self.start is None:
+                return self.one_after_another(self.rest_one, lambda: self.on_leave(cut))
             for actor, slot in list(self.actors.items()):
                 if slot["mind"]:
                     self.tell(actor, slot["id"], "rest", now=self.wall())
             self.after(2 * S, self.on_leave, cut)
+        elif self.start is None and self.leaving is None:
+            self.leaving = self.w.now
+            self.w.send(self.name, "placement", "beat", self.name, True)
+            self.one_after_another(lambda actor: self.drain_one(self.w.limits["cut"] if cut is None else cut, actor), self.maybe_leave)
         else:
             super().on_leave(cut)
 
@@ -136,6 +172,10 @@ CASES = {
 class World(C.World):
     kind = "memory"
 
+    def __init__(self, *args, **f):
+        self.handed = set()  # given back by the machine that leaves, and not started elsewhere yet
+        super().__init__(*args, **f)
+
     def is_memory(self, call):
         return self.kind == "memory"
 
@@ -166,10 +206,10 @@ def ask_until_saved(w, call, actor):
 
 
 def story(job):
-    name, calls, start = job
+    name, calls, start, lanes = job
     others, full, new, knows, sleep_first, awake, kind = CASES[name]
     decisions.Actor.most = 1000
-    Machine.start = start * MS
+    Machine.start, Machine.lanes = start and start * MS, lanes
     World.kind, Machine.sleep_first, Scheduler.informed, Scheduler.counts = kind, sleep_first, knows is True, knows in (COUNTS, RETURNS)
     Machine.gives_back = knows == RETURNS
     w = World(1, decisions, servers=1, server=Machine, full=100 if kind == "memory" else 0, placement=Scheduler,
@@ -196,16 +236,19 @@ def story(job):
     here = len(w.servers[first].actors)
     waiting = sum(r["state"] == "waiting" for a in w.storage.actors.values() for r in a["rows"].values())
     old = {a: x["life"] for a, x in w.storage.actors.items() if a[0] == "a"}
-    w.limits["rest_after"] = 2 * S
+    if start or sleep_first:
+        w.limits["rest_after"] = 2 * S
     if new:
         w.at(E.BOOT * S, w.add_server)
     w.leave(first, NOTICE * S, 5 * S)
     server, empty, back = w.servers[first], None, None
-    while w.now < told + (DURING + 900) * S and (w.now <= told + DURING * S or any(c not in w.ended_at for c in due)):
-        w.run(w.now + (100 * MS if empty is None else S))
+    while w.now < told + (DURING + 2400) * S and (w.now <= told + DURING * S or any(c not in w.ended_at for c in due)):
+        w.run(w.now + (100 * MS if empty is None or back is None and w.now < told + 60 * S else S))
         if empty is None and server.leaving is not None and not server.actors:
             empty = w.now - told
-        if back is None and empty is not None:
+        if server.leaving is not None and (empty is not None or not server.alive):
+            w.limits["rest_after"] = 2 * S  # not before: the server of today does not let such actors sleep
+        if back is None and (empty is not None or not server.alive):
             old = {a: n for a, n in old.items() if w.storage.actors[a]["life"] == n}
             back = None if old else w.now - told
     late = sorted((w.ended_at.get(c, w.now) - t) / S for c, t in due.items())
@@ -221,17 +264,18 @@ def story(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--calls", type=int, default=1000)
-    p.add_argument("--start", type=int, default=START // MS, help="what the start of an actor takes, in ms")
+    p.add_argument("--start", type=int, help="assume this many ms for the start of an actor instead of what was measured")
+    p.add_argument("--lanes", choices=("one", "each"), default="one", help="is the line for starts one for the engine, or one for each machine")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--only", default="")
     a = p.parse_args()
     names, bad = [n for n in CASES if a.only in n], 0
-    print("An actor starts in %d ms. %d open calls on the machine. All of them read anew: %s" % (a.start, a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
+    print("%s. %d open calls on the machine. All of them read anew: %s" % ("An actor starts in %d ms" % a.start if a.start else "Moves as measured, the line for starts: %s" % a.lanes, a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
     print("| %d calls | actors on it | empty after | all started elsewhere after | a due call is late: median | 99 of 100 | most | never ended |\n|" % a.calls + "---|" * 8)
     with multiprocessing.Pool(a.jobs) as pool:
-        for name, r in pool.imap(story, [(n, a.calls, a.start) for n in names]):
+        for name, r in pool.imap(story, [(n, a.calls, a.start, a.lanes) for n in names]):
             print("| %s | %d | %s | %s | %.1f s | %.1f s | %.1f s | %d |" % (name, r["here"], "%.1f s" % r["empty"] if r["empty"] is not None else "not in time",
-                  "%.0f s" % r["back"], *r["late"], r["missing"]), flush=True)
+                  "%.1f s" % r["back"] if r["back"] else "not seen", *r["late"], r["missing"]), flush=True)
             bad += bool(r["rules"]) or r["waiting"] != a.calls
             if r["rules"] or r["waiting"] != a.calls:
                 print("PROBLEM: rules %s, %d calls waited" % (r["rules"], r["waiting"]))
