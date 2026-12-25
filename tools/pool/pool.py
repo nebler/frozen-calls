@@ -284,7 +284,8 @@ async def scenario(r, undisturbed):
     if r.name != "calm": expect += ["a call continued by another life"]
     if r.name == "commit" or r.name in FIRST:
         await r.until("X stopped itself", lambda: a in r.t.gone, 90); r.write("stop", server=a)
-        expect += ["a stop during a call"]; b = await r.start(r.y)
+        b = await r.start(r.y)
+        if r.name != "first": expect += ["a stop during a call"]  # after the very first save X had no time to say that it had one
     elif r.name == "paused-commit":
         b = await r.start(r.y)
         await r.until("X stands still at its 8th commit", lambda: sum(l["event"] == "saving" and l["server"] == a for l in r.lines if l["writer"] == "server") >= 8, 90)
