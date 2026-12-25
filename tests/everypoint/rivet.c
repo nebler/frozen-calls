@@ -143,6 +143,45 @@ static rk_op_result out;
 static int is_job(const struct op *o) {
     return is_kind(o, "job") || is_kind(o, "unjob");
 }
+// With STORY: what the server did, for story.py. What happens in the database is written by triggers, in the same
+// transaction; the rest goes to DB.story, each line behind the last line of `_trace` that is committed by then.
+static void story(const char *what, const void *a, size_t na, const void *b, size_t nb) {
+    if (!getenv("STORY"))
+        return;
+    char path[1000];
+    snprintf(path, sizeof path, "%s.story", getenv("DB"));
+    sqlite3_stmt *s;
+    long long mark = 0;
+    if (!sqlite3_prepare_v2(other, "SELECT max(seq) FROM _trace", -1, &s, 0)) {
+        if (sqlite3_step(s) == SQLITE_ROW)
+            mark = sqlite3_column_int64(s, 0);
+        sqlite3_finalize(s);
+    }
+    FILE *f = fopen(path, "a");
+    fprintf(f, "%lld %s ", mark, what);
+    for (size_t i = 0; i < na; i++)
+        fprintf(f, "%02x", ((const uint8_t *)a)[i]);
+    fprintf(f, " ");
+    for (size_t i = 0; i < nb; i++)
+        fprintf(f, "%02x", ((const uint8_t *)b)[i]);
+    fprintf(f, "\n");
+    fclose(f);
+}
+static void sql_wall(sqlite3_context *c, int n, sqlite3_value **v) {
+    sqlite3_result_int64(c, sim_clock(CLOCK_REALTIME));
+}
+static void watch_tables(void) { // some of them are not there yet: then the next time
+#define TRACE(what) " BEGIN INSERT INTO _trace VALUES (NULL, " what ", sim_wall()); END"
+    static const char *t[] = {
+        "CREATE TRIGGER IF NOT EXISTS _t1 AFTER INSERT ON _frozen" TRACE("'save', NEW.id, NEW.computer, NEW.due"),
+        "CREATE TRIGGER IF NOT EXISTS _t2 AFTER UPDATE ON _frozen" TRACE("'save', NEW.id, NEW.computer, NEW.due"),
+        "CREATE TRIGGER IF NOT EXISTS _t3 AFTER DELETE ON _frozen" TRACE("'delete', OLD.id, NULL, 0"),
+        "CREATE TRIGGER IF NOT EXISTS _t4 AFTER INSERT ON log" TRACE("'log', NEW.what, NULL, 0"),
+        "CREATE TRIGGER IF NOT EXISTS _t5 AFTER INSERT ON _planned" TRACE(
+            "'plan', NEW.number, CAST(NEW.action || x'00' || NEW.args AS BLOB), NEW.due")};
+    for (int i = 0; getenv("STORY") && i < 5; i++)
+        sqlite3_exec(db, t[i], 0, 0, 0);
+}
 // Takes a request. Returns the status of a request that is refused at once.
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
     struct op *o = calloc(1, sizeof *o), **e = &ops;
@@ -442,9 +481,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             set_err("sqlite", closed || o->fail ? "remote_unavailable" : "transaction_terminal", "not done");
             if (o->fail && o->what == COMMIT) // it is over either way
                 sql("ROLLBACK"), open_tx = 0;
-        } else if (o->what == RUN)
+        } else if (o->what == RUN) {
             bad = execute(o);
-        else if (o->what == BATCH) {
+            if (strstr(o->sql, "CREATE TABLE"))
+                watch_tables();
+        } else if (o->what == BATCH) {
             bad = sql("BEGIN IMMEDIATE");
             for (struct op *i = o->more; i && !bad; i = i->next)
                 bad = execute(i);
@@ -470,6 +511,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (bad)
             c->status = RK_STATUS_ERROR, c->error = &err;
         point();
+        if (!bad)
+            story("known", 0, 0, 0, 0);
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out;
         return 0;
     }
@@ -505,6 +548,9 @@ static rk_status told(uint64_t reply, const char *how, const char *why) {
     }
     waits[reply - 100] = 0;
     point();
+    char said[40];
+    snprintf(said, sizeof said, "told %s", how);
+    story(said, 0, 0, 0, 0);
     fprintf(lg, "%s %s%s%s\n", how, names[reply - 100], *why ? " " : "", why);
     fflush(lg);
     open_replies--;
@@ -633,9 +679,15 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     sqlite3_exec(db,
                  "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"
                  "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure);"
+                 "CREATE TABLE IF NOT EXISTS _trace (seq INTEGER PRIMARY KEY, what, key, row, due, wall);"
                  "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
                  "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",
                  0, 0, 0);
+    sqlite3_create_function(db, "sim_wall", 0, SQLITE_UTF8, 0, sql_wall, 0, 0);
+    watch_tables();
+    char at[40];
+    snprintf(at, sizeof at, "start %llu", sim_clock(CLOCK_REALTIME));
+    story(at, 0, 0, 0, 0);
     return 0;
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {
@@ -717,6 +769,7 @@ void rk_buffer_free(rk_buffer *b) {
 rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b, rk_error **e) {
     char path[1000];
     snprintf(path, sizeof path, "%s.sent", getenv("DB"));
+    story("sending", n.ptr, n.len, b.ptr, b.len);
     point();
     FILE *f = fopen(path, "a");
     fprintf(f, "%.*s ", (int)n.len, n.ptr);
@@ -724,6 +777,7 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b
         fprintf(f, "%02x", b.ptr[i]);
     fprintf(f, "\n");
     fclose(f);
+    story("performed", n.ptr, n.len, b.ptr, b.len); // the client that hears everything
     point();
     return 0;
 }

@@ -7,6 +7,7 @@ Each test returns a list of what is wrong. Exits with 1 if any list is not empty
 import collections, hashlib, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
+import story
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT + "/tests/seal")
@@ -925,6 +926,27 @@ def an_event_has_one_number(a):
     if not repeats[0] or not repeats[1]: wrong.append(f"no event was ever sent twice: {repeats}")
     if stages != {0, 1, 2}: wrong.append(f"stages seen: {stages}")
     print("      stories with a repeated event:", {f"FROZEN_EFFECTS={k}": v for k, v in repeats.items()})
+    return wrong
+
+
+@test
+def the_history_of_requests_that_leave(a):
+    # history/check.py judges what the server really did (story.py), rule A22 among the others. Killed at every moment and once more.
+    wrong = []; checked = 0; reached = collections.Counter()
+    for call, action, sets in (("tells", "tells:1", dict(FROZEN_EFFECTS=1)), ("tells", "tells:1", dict(FROZEN_EFFECTS=1, FROZEN_FRAMES=1)), ("soon", "soon:9000000", dict(FROZEN_PLANS=1)), ("plan", "plan:9000000", dict(FROZEN_PLANS=1, FROZEN_EFFECTS=1))):
+        env = dict(image="probe", STORY=1, **sets); a.clean(); code = a.run(action, SEED=1, **env); bad, _, (_, _, _, plain) = story.judge(a.folder, call)
+        if code or bad: wrong.append(f"{action} undisturbed: exit {code}, {bad}"); continue
+        for again in (0, 5, 19):
+            for kill in range(1, 300):
+                a.clean(); code = first = a.run(action, KILL=kill, SEED=1, **env); wall = 0
+                begun = a.rows("SELECT 1 FROM sqlite_master WHERE name = '_trace'") and a.rows("SELECT 1 FROM _trace")
+                if code and begun and again: wall += 1000; code = a.run(KILL=again + kill % 7, SEED=2, WALL_S=wall, **env)
+                if code: a.run(SEED=3, WALL_S=wall + 1000, **env)
+                if not first: break
+                if not a.rows("SELECT 1 FROM _trace"): continue # it was never saved: nothing of it happened
+                bad, v, _ = story.judge(a.folder, call, plain); checked += v.checked["A22"]; reached.update(set(v.moments))
+                if bad: wrong.append(f"{action}, {sets}, killed at {kill}, then {again}: {bad[:3]}")
+    if checked < 1000 or not reached["a broadcast sent by two lives"]: wrong.append(f"{checked} requests checked, reached {dict(reached)}")
     return wrong
 
 

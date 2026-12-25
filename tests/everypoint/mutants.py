@@ -119,6 +119,7 @@ MUTANTS = [
     ("the request on the row is not sent", "runner/store.c", "    k->sending = r.answered == 2;", "    k->sending = 0;", [F, "one number"]),
     ("the largest event does not fit in a row", "runner/row.c", "len > WALL_BOX + SPARE", "len > WALL_BOX", [F, "one number"]),
     ("any request is sent from a row", "runner/row.c", " || get(p + at + 8) != BROADCAST", "", [F, "row with a request"]),
+    ("a request leaves before it is saved and after it", "runner/dispatch.c", "                submit(k, AT_SAVE_SEND);\n                return WAITING;", "                effect_send(k);\n                submit(k, AT_SAVE_SEND);\n                return WAITING;", [F, "history of requests"]),
     ("a request without a count", "runner/row.c", " || counted && !effects", "", [F, "row with a request"]),
     ("an unnumbered event", "runner/dispatch.c", "            deny(S(\"wall\"), S(\"bad_event\"), S(\"the arguments of an event have to be a CBOR array of a known length\"));\n            return ANSWERED;", "", [F, "row with a request"]),
     ("two planned calls get one number", "runner/plan.c", "++k->effects, number)", "k->effects + 1, number)", [F, "written once"]),
@@ -150,7 +151,7 @@ MUTANTS = [
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "calls", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("runner", "calls", "history", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
