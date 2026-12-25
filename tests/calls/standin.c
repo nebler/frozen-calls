@@ -83,19 +83,6 @@ int sqlite3_close(sqlite3 *);
 #include "life.h"
 #include "../calls/planned.h"
 #undef wall_slice_ns
-#ifdef __linux__ // the part of SQLite's stable interface that tools/server/include leaves out
-typedef struct sqlite3_context sqlite3_context;
-typedef struct sqlite3_value sqlite3_value;
-int sqlite3_create_function(sqlite3 *, const char *, int, int, void *, void (*)(sqlite3_context *, int, sqlite3_value **),
-                            void (*)(sqlite3_context *, int, sqlite3_value **), void (*)(sqlite3_context *));
-const void *sqlite3_value_blob(sqlite3_value *);
-const unsigned char *sqlite3_column_text(sqlite3_stmt *, int);
-int sqlite3_value_bytes(sqlite3_value *);
-long long sqlite3_value_int64(sqlite3_value *);
-void sqlite3_result_text(sqlite3_context *, const char *, int, void (*)(void *)), sqlite3_result_int64(sqlite3_context *, long long);
-#define SQLITE_UTF8 1
-#define SQLITE_TRANSIENT ((void (*)(void *)) - 1)
-#endif
 
 // ---- the history
 static FILE *hist;
