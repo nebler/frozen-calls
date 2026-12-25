@@ -62,3 +62,52 @@ export async function cancel(ask, number, how) {
 export async function look(ask, number, { attemptMs = 30_000 } = {}) {
   try { return read(await once(ask, "_peek", [number, AS_VALUE], attemptMs), number); } catch (error) { return { state: "unknown", error }; }
 }
+
+// ---- events
+const numberOf = (last) => last && typeof last === "object" && Object.keys(last).length === 1 && typeof last.frozen_ask === "string" && last.frozen_ask.startsWith("ask:") ? last.frozen_ask : undefined;
+/**
+ * Hears each event of a numbered call once: `conn.on("cried", onceEach((input) => ...))`. A server with FROZEN_EFFECTS=1 may send an
+ * event again after a restart, with the same number as its last argument. The handler gets the event without that argument. Events
+ * without a number always go through.
+ *
+ * Each handler remembers the last `most` numbers it has heard. A repeat that comes after so many other events is delivered again, and so
+ * is one after the page or process has started again: whoever must not act twice then saves the numbers. Use one wrapped handler for all
+ * connections, also after a reconnect: a new one remembers nothing. An event whose handler throws counts as heard.
+ */
+export function onceEach(handler, { most = 10_000 } = {}) {
+  const heard = new Set();
+  return (...args) => {
+    const number = numberOf(args.at(-1));
+    if (number === undefined) return handler(...args);
+    const known = heard.delete(number);
+    heard.add(number);
+    if (known) return;
+    if (heard.size > most) heard.delete(heard.keys().next().value); // a set keeps the order in which its entries came
+    return handler(...args.slice(0, -1));
+  };
+}
+/**
+ * Loads the state each time a connection opens, the first time and after every reconnect: `stateAtOpen(conn, () => conn.get(), show)`.
+ * An event is one attempt to tell those who are connected at that moment. It can be missed as well as repeated, and nothing says that one
+ * is missing. So a client that needs the state asks for it. Subscribe to the events first: what happens while the state is on its way is
+ * then not lost, but it can be in the state already. `show` gets only the state of the newest opening. A load that fails is repeated while
+ * that connection is the newest, and `onError` hears why. Returns a function that ends it. `conn`: a RivetKit connection, for its `onOpen`.
+ */
+export function stateAtOpen(conn, load, show, { pauseMs = 100, maxPauseMs = 5_000, onError = console.error } = {}) {
+  let turn = 0;
+  const off = conn.onOpen(async () => {
+    const mine = ++turn;
+    for (let pause = pauseMs; mine === turn; pause = Math.min(2 * pause, maxPauseMs)) {
+      let state;
+      try { state = await load(); } catch (e) {
+        onError(e);
+        await new Promise((go) => setTimeout(go, pause));
+        continue;
+      }
+      if (mine !== turn) return;
+      show(state);
+      return;
+    }
+  });
+  return () => { turn++, off(); };
+}
