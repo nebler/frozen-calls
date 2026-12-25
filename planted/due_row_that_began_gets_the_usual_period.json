@@ -1,0 +1,16 @@
+{
+ "what": "Once the call of a due row has started, the job gets its usual period back. The row is still there, and a server that stops now is noticed only at the next beat.",
+ "breaks": "the row goes on late after a stop",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/plan.py",
+   "old": [
+    "return usual if earliest is None else period(earliest, now, usual)"
+   ],
+   "new": [
+    "return usual if earliest is None or up and earliest <= now else period(earliest, now, usual)"
+   ]
+  }
+ ]
+}

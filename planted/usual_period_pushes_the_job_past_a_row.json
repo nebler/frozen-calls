@@ -6,7 +6,7 @@
   {
    "file": "sim/plan.py",
    "old": [
-    "return usual if earliest is None or up and earliest <= now else period(earliest, now, usual)"
+    "return usual if earliest is None else period(earliest, now, usual)"
    ],
    "new": [
     "return usual"

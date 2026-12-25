@@ -7,7 +7,7 @@
    "file": "sim/plan.py",
    "old": [
     "        if self.stamp != self.written:  # a row was written since: this answer may not know it",
-    "            return self.ask(\"ask_later\", \"beat\" if self.computing and why == \"rest\" else why, now)",
+    "            return self.ask(\"ask_later\", \"beat\" if self.computing and why == \"rest\" else why)",
     ""
    ],
    "new": [
@@ -18,7 +18,7 @@
    "file": "sim/plan.py",
    "old": [
     "            if self.stamp != self.written:",
-    "                self.ask(\"ask_later\", \"beat\", now)",
+    "                self.ask(\"ask_later\", \"beat\")",
     "            elif not any"
    ],
    "new": [
