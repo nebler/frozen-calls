@@ -200,10 +200,10 @@ Found while checking the models in `model/`. Code that breaks one of them fails 
 ## Scheduled calls (decided 2026-12-25, not built yet)
 
 - **The row is the truth.** A call that schedules another writes that call as a row with its due time, in the same transaction as its own write. Rivet's jobs only wake the actor. On Rivet's engine a one-time job whose server died at the handover never ran (0 of 8), and two attempts made two jobs (4 of 4); neither can lose or double a scheduled call when the row decides.
-- **Two jobs wake the actor:** a one-time job at the due time, for precision, and one repeating job as the safety net, kept while any row waits. Its period is `FROZEN_WAKE_MS` while a call is open or a row is due, and a slow period otherwise (default 10 minutes, at most the time to the earliest due row). A lost one-time job makes a call late by at most the slow period.
-- **Numbers** of scheduled calls start with `due:`; a caller cannot use them. A job is accepted only when Rivet says that it comes from a schedule.
+- **One repeating job wakes the actor**, kept while any row waits, always replaced and never copied. Its period is `FROZEN_WAKE_MS` while a call is open or a row is due; otherwise it is the time to the earliest waiting row, at most `FROZEN_SLOW_WAKE_MS` (10 minutes unless set) and at least 5 s, Rivet's shortest period. So a row due in less than 5 s can be up to 5 s late when its actor is asleep, and an actor that only holds rows for later wakes every 10 minutes. There is no one-time job: Rivet gives it a random name, so a start could not tell which ones are missing.
+- **Numbers** of scheduled calls start with `due:`; a caller cannot use them.
 - **A row that is not due yet does not count as an open call.**
-- **Rolling back** to a build from before this rule: that build deletes the repeating job when no call is open, so a waiting row is then woken only by its one-time job or the watcher.
+- **Rolling back** to a build from before this rule: that build deletes the repeating job when no call is open, so a waiting row is then woken only by the watcher or a visit.
 
 ## Telling the engine that a server has ended (decided 2026-12-25; `tools/keeper`)
 
