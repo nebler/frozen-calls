@@ -518,8 +518,8 @@ One waiting call per actor; SIGTERM to its server while another one is connected
 | nothing happens | 4 of 4 | 9.0 s |
 | planned by a call with a number, asked for twice | 4 of 4, planned once | 9.0 s |
 | planned 75 s ahead; all actors sleep; their server is killed 30 s before the time | 4 of 4 | 75.1 s |
-| killed at save 1, 2 or 3 of the planning call. 2 lies between the save of the plan and the change of the job | 3 of 3 | killed after the plan was saved: 16.5 and 17.4 s |
-| the same for a call with a number, at the rows 1 to 5; the fifth is a save of the planned call itself | 5 of 5 | killed after the plan was saved: 16.6 and 16.8 s; at the fifth 25.8 s, 16.8 s after the kill |
+| killed at save 1, 2 or 3 of the planning call. 2 lies between the save of the plan and the change of the job | 3 of 3 | killed after the plan was saved: 16.5 and 17.5 s |
+| the same for a call with a number, at the rows 1 to 5; the fifth is a save of the planned call itself | 5 of 5 | killed after the plan was saved: 16.7 and 16.8 s; at the fifth 25.8 s, 16.8 s after the kill |
 
 The lateness after a kill is the time until the engine starts the actor elsewhere. Killed before the plan was saved, the planning call went on there and planned anew.
 
