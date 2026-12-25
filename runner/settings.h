@@ -14,6 +14,7 @@ struct settings {
     u processes;         // FROZEN_PROCESSES: servers side by side, one for each core that calls may use
     u watcher;           // FROZEN_WATCHER: 1 if no call counts as saved before the watcher of the pool has its actor (calls/watch.h)
     u asks;              // FROZEN_ASKS: 1 if a call may ask other actors (calls/other.h)
+    u ask_ms;            // FROZEN_ASK_MS: how long a call waits for another actor when its program names no deadline
     u effects;           // FROZEN_EFFECTS: 1: an event of a saved call has a number and is saved before it is sent
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
     u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts

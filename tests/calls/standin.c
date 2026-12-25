@@ -33,6 +33,10 @@
 //   ABSENT=id     there is no actor with this ID: whoever sends to it hears that
 //   DENY=1        Rivet refuses every event
 //   VISIT=n       the watcher visits at moment n, whatever time it is
+//   PLAN=ms[,ms]  the scheduling of the runner, played here: the first write of an `order` plans one more `order` for each of these times, in
+//                 its own transaction, through calls/planned.h. While a row waits the repeating job is only made slower, never removed
+//   PROBE=n       at moment n the page of the waiting rows is asked, as somebody does who wants to remove the job
+//   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
 #define rk_cq_wait base_cq_wait
@@ -71,6 +75,11 @@ int sqlite3_close(sqlite3 *);
 #undef rk_actor_ctx_broadcast
 #include <stdarg.h>
 #include "walls/sha256.h"
+#define wall_slice_ns wall_slice_ns_ // rivet.c declares it with another word for the same type
+#include "../calls/calls.h"
+#include "life.h"
+#include "../calls/planned.h"
+#undef wall_slice_ns
 #ifdef __linux__ // the part of SQLite's stable interface that tools/server/include leaves out
 typedef struct sqlite3_context sqlite3_context;
 typedef struct sqlite3_value sqlite3_value;
@@ -168,6 +177,7 @@ static const char *triggers[] = {
     "_calls", "CREATE TEMP TRIGGER sim_accept AFTER INSERT ON _calls WHEN NEW.state = 0 BEGIN "
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns, elapsed_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now(), NULL); END",
     "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
+    "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) SELECT 'accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now() WHERE OLD.state = 4 AND NEW.state <> 3; " // a planned call counts from the moment it runs
     "INSERT INTO _sim_data (value_hash) SELECT sim_hash('event ' || NEW.number || NEW.step) WHERE " CRIES("NEW") "; "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns, elapsed_ns, due_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now(), NULL, NEW.due "
     "WHERE NEW.state = 0 AND NOT " ASKS("NEW") " AND NOT " ASKS("OLD") " AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); "
@@ -176,7 +186,7 @@ static const char *triggers[] = {
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns, elapsed_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now(), NULL FROM _sim_data WHERE call IS NULL; "
     "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
-    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3; END",
+    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3 AND OLD.state <> 4; END",
     "_life", "CREATE TEMP TRIGGER sim_life AFTER INSERT ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "_life", "CREATE TEMP TRIGGER sim_life2 AFTER UPDATE ON _life BEGIN INSERT INTO _sim_journal (event, life, wall_ns) VALUES ('woke', NEW.life, sim_now()); END",
     "started", "CREATE TEMP TRIGGER sim_started AFTER INSERT ON started BEGIN INSERT INTO _sim_data (value_hash) VALUES (sim_hash('started ' || NEW.name)); END",
@@ -480,8 +490,10 @@ rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_s
     return push(JOB, a, 0, (rk_str){"job", 3}, v, 3, u);
 }
 rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
-    rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)name.ptr, name.len}};
-    return push(NOJOB, a, 0, (rk_str){"no job", 6}, &v, 1, u);
+    rk_sql_value v[2] = {{.kind = RK_SQL_TEXT, .bytes = {(uint8_t *)name.ptr, name.len}}};
+    int64_t next = planned_next(*find(a)), ms = next / 1000000 - (int64_t)(sim_clock(0) / 1000000) + 1; // decided now, done later
+    v[1] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = !next ? 0 : ms < 5000 ? 5000 : ms > 600000 ? 600000 : ms};
+    return push(NOJOB, a, 0, (rk_str){"no job", 6}, v, 2, u);
 }
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) { stopped = 1; return 0; }
 static int said; // this life has set a job or run one, and so said its alarm
@@ -497,7 +509,8 @@ static void known(void) {
 }
 static int job(struct op *o) {
     char q[400];
-    if (o->what == NOJOB || nojobs) snprintf(q, sizeof q, "DELETE FROM _sim_jobs WHERE name = '%s'", (char *)o->v[0].bytes.ptr);
+    if (o->what == NOJOB && o->v[1].integer) snprintf(q, sizeof q, "UPDATE _sim_jobs SET every = %lld, next = %lld WHERE name = '%s'", (long long)o->v[1].integer, sim_clock(0) / 1000000 + (long long)o->v[1].integer, (char *)o->v[0].bytes.ptr), fprintf(lg, "slower\n"), fresh_job = said = 1;
+    else if (o->what == NOJOB || nojobs) snprintf(q, sizeof q, "DELETE FROM _sim_jobs WHERE name = '%s'", (char *)o->v[0].bytes.ptr);
     else snprintf(q, sizeof q, "INSERT INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0) ON CONFLICT (name) DO UPDATE SET action = excluded.action, every = excluded.every, next = excluded.next" /* an alarm that the engine knows stays until the new one replaces it */, (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
     if (o->what == JOB) fresh_job = said = 1;
     return sqlite3_exec(db, q, 0, 0, 0);
@@ -725,6 +738,88 @@ static int fire(rk_completion *c) { // a job is due: its action
     return 1;
 }
 static int is_commit(struct op *o) { return o->what == COMMIT || o->what == BATCH || (o->what == RUN && !o->tx && strncmp(o->sql, "SELECT", 6) && strncmp(o->sql, "CREATE", 6)); }
+// ---- planned calls (calls/planned.h): what the runner does for them
+enum { ADDED = 0x71, PAGE = 0x75, UNPLANNED = 0x79 };
+static int64_t new_due[8];
+static int nnew, unplanned, probed;
+static struct actor *awake_actor(void) { struct actor *a = *find(LIFE + 1); return a && a->table && !a->ended && !a->stopping ? a : 0; }
+static struct op *last_op(void) { // takes the request that was sent just now out of the queue
+    struct op **p = &ops, *o;
+    while ((*p)->next) p = &(*p)->next;
+    return o = *p, *p = 0, o;
+}
+static void plan(struct op *w) { // `w`: a write of the actor that was done in the open transaction
+    struct call *k = *find(LIFE + 1) ? (*find(LIFE + 1))->all : 0;
+    while (k && k->tx != w->tx) k = k->sister;
+    if (!getenv("PLAN") || !k || strncmp(w->sql, "INSERT INTO started", 19)) return;
+    char me[310], name[300], *ms = getenv("PLAN"); // the callers name a call after its text
+    snprintf(name, sizeof name, "%.*s", (int)w->v[0].bytes.len, (char *)w->v[0].bytes.ptr);
+    if (strstr(name, " later")) return; // a planned one plans nothing
+    snprintf(me, sizeof me, "n-%s", name);
+    for (int i = 1; ms; i++, ms = strchr(ms, ',') ? strchr(ms, ',') + 1 : 0) {
+        char number[PLANNED_NUMBER + 1], text[320];
+        uint8_t in[400] = {0x81, 0xa2};
+        size_t n = 2;
+        snprintf(text, sizeof text, "%s later%d", name, i);
+        n += text_(in + n, "text"), n += text_(in + n, text), n += text_(in + n, "wait_ms"), in[n++] = 0x18, in[n++] = 150;
+        planned_number(&k->a->owner, me, 0, i, number);
+        struct planned p = {S(number), .due = sim_clock(0) + atoll(ms) * 1000000, .action = S("order"), .args = {(char *)in, n}};
+        if (i == 1) { // what is refused sends nothing
+            static char large[3 << 20], long_[201];
+            memset(long_, 'x', 201), memcpy(large, (uint8_t[]){0x81, 0x5a, 0, 0x2f, 0, 0}, 6);
+            struct { rk_str number, action, args; const char *want; } wrong[] = {
+                {S("n-x"), p.action, p.args, "bad_number"}, {{number, PLANNED_NUMBER - 1}, p.action, p.args, "bad_number"}, {S("ask:0123456789012345678901234567890123456789012345678901234567890123"), p.action, p.args, "bad_number"},
+                {p.number, S(""), p.args, "bad_action"}, {p.number, S("_cancel"), p.args, "bad_action"}, {p.number, {long_, 201}, p.args, "bad_action"},
+                {p.number, p.action, S(""), "bad_action"}, {p.number, p.action, {p.args.ptr + 1, p.args.len - 1}, "bad_action"}, {p.number, p.action, {p.args.ptr, p.args.len - 1}, "bad_action"}, {p.number, p.action, {p.args.ptr, p.args.len + 1}, "bad_action"},
+                {p.number, p.action, {large, 6 + 0x2f0000}, "too_large"}};
+            for (size_t j = 0; j < sizeof wrong / sizeof *wrong; j++) {
+                struct planned x = {wrong[j].number, p.due, wrong[j].action, wrong[j].args};
+                struct op *was = ops;
+                const char *said = planned_add(k, &x, ADDED);
+                must(said && !strcmp(said, wrong[j].want) && ops == was, "a wrong plan is not refused with its word");
+            }
+        }
+        for (int twice = 0; twice < 2; twice++) {
+            const char *bad = planned_add(k, &p, ADDED);
+            must(!bad, bad ?: "");
+            struct op *o = last_op();
+            point(), must(!execute(o), "planned_add"), must(res.row_count == 1, "a planned row was not taken");
+            p.due += 1000; // the first one stays as it is
+        }
+        new_due[nnew++] = p.due - 2000;
+    }
+}
+// Before each event: the server has finished its turn, and nothing that waits may be in neither of its two answers.
+static void planned_turn(void) {
+    struct actor *a = awake_actor();
+    static int told;
+    if (!a || phase < REST || dead || open_tx) return;
+    for (int i = 0; i < nnew; i++) planned_saved(a, new_due[i]);
+    nnew = 0;
+    if (getenv("PLAN") && !told && !calls_open(a) && !planned_next(a) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0) told = 1, fprintf(lg, "stranded row\n"), fflush(lg);
+    char due_now[120];
+    snprintf(due_now, sizeof due_now, "SELECT count(*) FROM _calls WHERE state = 4 AND due <= %llu", sim_clock(0));
+    if (getenv("PLAN") && !told && !calls_open(a) && newest_life() && number(due_now) > 0) told = 1, fprintf(lg, "stranded due\n"), fflush(lg);
+    if (getenv("PROBE") && !probed && moment >= atol(getenv("PROBE")) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0) probed = 1, must(planned_page(a, 0, S(""), 1, PAGE), "planned_page");
+    if (getenv("UNPLAN") && !unplanned && moment >= atol(getenv("UNPLAN"))) {
+        sqlite3_stmt *s = ask("SELECT number FROM _calls WHERE number GLOB 'due:*' AND state IN (0, 4) ORDER BY due DESC, number LIMIT 1");
+        if (sqlite3_step(s) == SQLITE_ROW) {
+            struct call k = {.a = a};
+            rk_str which = {(const char *)sqlite3_column_text(s, 0), PLANNED_NUMBER};
+            unplanned = 1, fprintf(lg, "which %s\n", which.ptr), must(planned_cancel(&k, which, UNPLANNED), "planned_cancel");
+        }
+        sqlite3_finalize(s);
+    }
+}
+static int mine(struct op *o) { // the answer to a request of the lines above
+    struct actor *a = awake_actor();
+    if (o->user == UNPLANNED) fprintf(lg, "unplanned %d\n", (int)res.row_count);
+    else if (o->user == PAGE) {
+        fprintf(lg, "page %d\n", (int)res.row_count);
+        if (!res.row_count && a && !calls_open(a) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0) fprintf(lg, "stranded page\n");
+    } else return 0;
+    return fflush(lg), 1;
+}
 rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, uint64_t ms, size_t *n, uint64_t *id, rk_error **e) {
     if (stopped) { // the server gave the actor up: what is on its way fails, and this life is over
         struct op *o = ops;
@@ -734,6 +829,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->actor = LIFE + 1, c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err, *n = 1;
         return 0;
     }
+    planned_turn();
     static int meddled;
     static int arrived;
     if (getenv("ARRIVE") && !arrived && phase >= SEND && moment >= atol(getenv("ARRIVE"))) arrived = 1, must(!rename(getenv("ARRIVE_FROM"), getenv("ARRIVE_AS")), "nothing arrived");
@@ -780,6 +876,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (going) { // what the actor asked for and was not done comes back as an error, then its end, then the server's
         memset(c, 0, sizeof *c), *n = 1;
+        static int later_;
+        if (going == 2 && getenv("PLAN") && !later_++) return clock_ns += 40000000000ll, *n = 0, 0; // the server lives on without the actor, past the time of its planned calls
         if (going == 2) goto over;
         c->actor = LIFE + 1;
         struct op *o = ops;
@@ -881,7 +979,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         } else if (o->what == RUN) {
             bad = execute(o);
             if (!strncmp(o->sql, "CREATE", 6)) watch();
+            if (!bad && mine(o)) { point(); if (commit) lines(0), told_all(); *n = 0; return 0; }
             if (!bad) loaded();
+            if (!bad && o->tx && of_actor(o)) { rk_op_result r1 = out; rk_sql_result r2 = res; plan(o), out = r1, res = r2; }
         } else if (o->what == BEGIN) bad = sql("BEGIN IMMEDIATE"), out.kind = RK_OP_HANDLE, out.handle = open_tx = TX(1) + ++last_tx;
         else if (o->what == BATCH) {
             bad = sql("BEGIN IMMEDIATE");
@@ -895,6 +995,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (commit && !fail) lines(0);
         if (fail == 2) lines("save_unknown");
         if (commit) told_all();
+        if (o->what == COMMIT && fail || o->what == ROLLBACK) nnew = 0; // whether it is there is known at the next start
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = fail ? 0 : &out;
         if (fail) set_err("sqlite", dead ? "closed" : "remote_indeterminate_result", "the stand-in lost the reply"), c->status = RK_STATUS_ERROR, c->error = &err;
         return 0;

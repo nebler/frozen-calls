@@ -31,6 +31,7 @@ void settings_read(void) {
     set.processes = number("FROZEN_PROCESSES", 1, 1, MOST_PROCESSES);
     set.watcher = number("FROZEN_WATCHER", 0, 0, 1);
     set.asks = number("FROZEN_ASKS", 0, 0, 1);
+    set.ask_ms = number("FROZEN_ASK_MS", 3600000, 1, 10ull * 365 * 86400000);
     set.images = getenv("FROZEN_IMAGES");
     if (set.images && (!*set.images || strlen(set.images) > 1000)) {
         fprintf(stderr, "FROZEN_IMAGES has to name a folder\n");

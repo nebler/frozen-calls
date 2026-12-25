@@ -37,7 +37,7 @@ Without `frozen_reply`, the answer comes as the action returned it, and an error
 | `refused` | `call.refused` | this actor is a copy and inherited the number |
 | `not_found` | `call.not_found` | only when fetching: no such call here |
 | `too_large` | `call.too_large` | input over 65,472 bytes, counted with its names; nothing was run. Rivet's own limit for a message stands at four times that (`runner/server.c`), so up to there the table answers. Beyond it Rivet refuses the message (`message.incoming_too_long`) before any actor sees it, and `client.mjs` tells its caller the same word |
-| `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes, or it begins with `ask:`, which is for requests between actors |
+| `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes, or it begins with `ask:` (requests between actors) or `due:` (planned calls) |
 | `running`, `unknown` | `call.running`, `call.unknown` | not known now; ask again |
 
 A call without a number works as before and has none of these promises.
@@ -53,9 +53,9 @@ A call without a number works as before and has none of these promises.
 | `number` | primary key |
 | `input` | SHA-256 over the action's name and the bytes of its first argument. The same bytes are the same input |
 | `owner` | namespace and actor, as in `runner/owner.c`. A copy has another one |
-| `state` | 0 open, 1 answered, 2 failed, 3 forgotten |
+| `state` | 0 open, 1 answered, 2 failed, 3 forgotten, 4 planned for later |
 | `step` | how many saves the call has behind it |
-| `due` | when a wait ends, or 0 |
+| `due` | when a wait ends, or when a planned call starts, or 0 |
 | `place` | the frozen computer and what it gets when it goes on, in the form of `runner/row.c`. Before the first save: the input. Empty once the call has ended |
 | `answer`, `fault_group`, `fault_code`, `fault_message` | the outcome |
 | `life`, `build` | who wrote the row; the program image that continues it |
@@ -133,9 +133,9 @@ One small actor for each pool, `_frozen_watcher`, lives inside the server. It ke
 - **Saved before it is sent.** The request and the call's place are one row in one commit. Every attempt sends the body in that row, under a new seal. A program that would compute another request the second time cannot.
 - **The number** is `ask:` and a hash of the namespace, the actor, the call's number and its step, see below. It says nothing about an attempt. The receiver runs it like any numbered call: once.
 - **Silence is no failure,** and neither is a reply without a good seal. The same body goes again after 0.1 s, then twice as long each time up to about 13 s. One attempt waits up to 60 s for the outcome, so a call that takes hours is asked for again and again and still runs once.
-- **A deadline** is a header: `.with_header("frozen-deadline-ms", "5000")`. When it passes, the program gets `call.deadline`. That is the asker's own outcome and says nothing about the other side, which may still do the work. Without a deadline the call waits as long as it takes, also for an actor or an action that never comes.
-- **The answer is kept** at the receiver until the asker says that it is saved (`_thanks`), not for 7 days. Thanks can be lost, or come before the answer when a deadline has passed. So after ten minutes the receiver asks whether the answer is still needed (`_needed`), then after twice as long each time, at most a day. The asker says thanks again only if its call is over. The receiver does this when it is awake anyway: an answer whose own actor never starts again stays.
-- **While a call asks it does not have the turn**, so the actor can be asked back. Two calls that wait for each other's answers never end without a deadline.
+- **A deadline** is a header: `.with_header("frozen-deadline-ms", "5000")`. When it passes, the program gets `call.deadline`. That is the asker's own outcome and says nothing about the other side, which may still do the work. Without the header the time is `FROZEN_ASK_MS`, one hour unless it is set, so no call waits for ever, not even for an actor or an action that never comes. The time is saved with the request: a restart or another setting does not change it. A program that asks for work of many hours has to name a longer time.
+- **The answer is kept** at the receiver until the asker says that it is saved (`_thanks`), not for 7 days. Thanks can be lost, or come before the answer when a deadline has passed. So after ten minutes the receiver asks whether the answer is still needed (`_needed`), then after twice as long each time, at most a day. The asker says thanks again only if its call is over. The receiver does this at its next start, or when a new numbered call comes, and no job wakes it for that. So an answer whose actor never starts again, and gets no call, stays: it costs storage and nothing else, and this is accepted.
+- **While a call asks it does not have the turn**, so the actor can be asked back. Two calls that wait for each other's answers end when the first deadline passes.
 - **What the program hears** besides the other side's own errors: `call.deadline`; `call.too_large`; `call.gone`, `call.refused`; `wall.not_offered` when requests are off, the call has no number, or the client was given parameters, a create input or another header.
 - A server without this version, or without the key, gives no reply that counts: the asker asks until the deadline.
 - `FROZEN_ASKS` belongs on every server of the pool: one without it runs requests, but cannot ask about old answers.
@@ -158,11 +158,24 @@ While a call asks, its place begins with a format number that older servers do n
 
 `FROZEN_EFFECTS=1` gives every event of a numbered call (`rivet.Events.broadcast`) a number. **Off by default, and not run on Rivet's real engine yet.** Without it an event is sent at once, and a call that goes on after a restart can send it a second time with nothing that shows it.
 
-- **Saved before it is sent.** The event and the call's place are one row in one commit, one more than without the setting. Whenever the call is taken up from that row the event is sent, each time with the bytes of the row. So it arrives at least once for those who are connected, with the same number and the same content, and never with a new number.
-- **The number** is one more argument at the end, the map `{"frozen_ask": "ask:..."}`, made as described above from the step. Old clients ignore it. A client that must act once remembers the numbers it has seen.
+- **Saved before it is sent.** The event and the call's place are one row in one commit, one more than without the setting. Whenever the call is taken up from that row the event is sent, each time with the bytes of the row. Every attempt has the same number and the same content.
+- **The number** is one more argument at the end, the map `{"frozen_ask": "ask:..."}`, made as described above from the step. Old clients ignore it.
+- **Hearing an event once.** `onceEach(handler)` in [`client.mjs`](client.mjs) drops an event whose number the handler has already had, and takes the number away from the arguments. Each handler remembers the last 10,000 numbers (`most`), which took 1.6 MB in Node 24.22. A repeat that comes after 10,000 newer events is delivered again, and so is a repeat after the page or process has started again. Whoever must never act twice saves the numbers. A repeat comes when a server takes the call up again, so it is usually only the outage behind the first one.
 - **What the program hears** is what Rivet says to the last sending. Arguments that are no CBOR array of a known length are refused as `wall.bad_event`, and nothing is sent.
-- **Limits.** The number only makes a repeat visible, it does not prevent it. Whoever is not connected gets nothing, as always. A server without the setting still sends an event that is already saved, with its number.
+- **A broadcast is an attempt, not a delivery.** An event can be missed as well as repeated. On Rivet's real engine a server was killed between sending and recording 9 times: each time the event was sent twice under one number, and the connected client got it not at all in 4 runs, once in 2 and twice in 3 (the Real engine team's runs, with another version of the server). Nothing tells a client that it has missed one. **A client that needs the state asks for it after every reconnect**: `stateAtOpen(conn, load, show)` in `client.mjs` does that at each opening of the connection.
+- **Limits.** The number only makes a repeat visible, it does not prevent it. A server without the setting still sends an event that is already saved, with its number.
 - While an event is saved, the row begins with a format number of its own (1001), which older servers do not know. They leave the row alone.
+
+## Planned calls
+
+A program can plan a call of its own actor for later (Rivet's `schedule`). The table's part is in [`planned.h`](planned.h); the runner's part, the repeating job and the request of the program, is the runner's own work. **Not run on Rivet's real engine yet.**
+
+- **The row is the truth.** A planned call is a row of `_calls` with state 4, saved in the transaction of the step that plans it. So it is there exactly if that step is. Its number is `due:` and the digits of an outward request, so a step that is repeated names the same row, and the row stays as it was first saved. No caller can use such a number, for any of the actions.
+- **When it is due** the table reads the row and runs it like any other call. A server that is awake has a timer for the earliest row. Otherwise the next start or the next firing of the repeating job does it. Nothing is saved to begin with: if the server stops before the first save, the next one reads the same row again. From the first save on it is an open call.
+- **Nothing falls between.** Whoever wants to remove the repeating job asks `planned_next` first (does a row wait for later?) and then `calls_open` (is one open or due?), in one turn. Never the other way round: a row that becomes due between the two questions would be in neither. A row that waits is in the first, and from its due time on in the second too. So the job may become slower while a row waits, but it never goes.
+- **Which program.** It starts on the image of the server that takes it up, because it has only its input so far. After that it stays on this image like every call.
+- **Cancelling** (`planned_cancel`) works until the table reads the row to start it. The number stays and never runs. After that it answers that there is no such row.
+- **Limits.** A planned call is late when the actor sleeps and its job fires late, and the pool's watcher does not know rows that only wait. All rows that are due at one time are read at once, each with its input. Nobody can ask for the outcome from outside. A server from before this section takes a waiting row for a call whose image is missing: it leaves the row alone and names it in its log (read from its code, not run). So going back to an older version strands planned calls until a newer server takes the actor.
 
 ## Messages that only a server may send
 

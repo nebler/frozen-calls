@@ -2,7 +2,7 @@
 """Removes one check of the table of calls after another, in a copy, and shows the test that turns red. A check whose removal
 nothing notices is reported, and the exit code is 1.
 
-usage: planted.py [NAME]...     JOBS=n: so many at once (2)"""
+usage: planted.py [NAME | MODE]...     JOBS=n: so many at once (2)"""
 import os, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -87,6 +87,29 @@ FAULTS = {
     "an event keeps its old form": ("events", [(R, "if (k->kept && set.effects)", "if (0)")]),
     "the setting is not asked": ("events", [(R, "if (k->kept && set.effects)", "if (k->kept)")]),
     "a saved event may have any number": ("events", [(C, "!event_read(&l->text[C_PLACE], &v) || memcmp(v.number.ptr, number, CHILD)", "!event_read(&l->text[C_PLACE], &v)")]),
+    # planned calls (calls/planned.h)
+    "a start does not look for planned rows": ("planned", [(C, "t->first = rows && r->sql->cells[1].kind == RK_SQL_INTEGER ? r->sql->cells[1].integer : 0", "t->first = 0")]),
+    "a row that is due does not count as open": ("planned", [(C, " || (t->first && t->first <= (int64_t)wallclock()));", ");")]),
+    "a row that is being read does not count as open": ("planned", [(C, "    t->reading = 1, t->read = now;\n", "    t->reading = 1, t->read = now, t->first = 0;\n")]),
+    "nothing waits for the time of a planned row": ("planned", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
+    "the timer outlives its actor": ("planned", [(C, "    if (t->timer.slot) not_later(&t->timer);\n    t->closing", "    t->closing")]),
+    "a saved row is not looked at before the next start": ("planned", [(C, "    if (!t->first || due < t->first) t->first = due < 1 ? 1 : due;\n", "")]),
+    "the last planned row counts, not the earliest": ("planned", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
+    "the row after the due ones is not looked for": ("planned", [(C, "{ t->first = v[C_DUE].integer; continue; }", "continue;")]),
+    "planned rows are read like open ones at a start": ("planned", [(C, "WHERE state NOT IN (1, 2, 3) AND state <> 4 ORDER", "WHERE state NOT IN (1, 2, 3) ORDER")]),
+    "a planned row that has begun still looks as if it waits": ("planned", [(C, "n->n[C_STATE] = ROW_OPEN, n->n[C_STEP]", "n->n[C_STEP]")]),
+    "a planned row keeps the build of the one that planned it": ("planned", [(C, "put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1;", ";")]),
+    "a call on another image is saved under the old build": ("planned", [(C, "{C_STATE, C_BUILD, C_STEP,", "{C_STATE, C_STEP, C_STEP,"), (C, "SET state = ?, build = ?, step = ?", "SET state = ?, step = ?, step = ?")]),
+    "a damaged planned row is not ended": ("planned", [(D, "resume(d, decide_row(d, v))", "take_up(d, decide_row(d, v))")]),
+    "a copy runs what the original has planned": ("planned", [(C, "WHERE state = 4 AND owner = ? AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND owner = ?), 0))", "WHERE state = 4 AND ? <> '' AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND ? <> ''), 0))")]),
+    "a copy lists what the original has planned": ("planned", [(C, "WHERE state = 4 AND owner = ? AND (due > ?", "WHERE state = 4 AND ? <> '' AND (due > ?")]),
+    "a call that has started is cancelled as planned": ("planned", [(C, "state = 4 AND due > ? AND (SELECT life", "state = 4 AND due > min(0, ?) AND (SELECT life")]),
+    "an old server cancels a planned row": ("planned", [(C, "AND due > ? AND (SELECT life FROM _life) = ? RETURNING number", "AND due > ? AND 0 < ? RETURNING number")]),
+    "a row that is planned twice is changed": ("planned", [(C, 'ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING number"), v, C_ALL, user', 'ON CONFLICT (number) DO UPDATE SET due = excluded.due, seal = excluded.seal RETURNING number"), v, C_ALL, user')]),
+    "a planned row may have any number": ("planned", [(C, 'if (p->number.len != PLANNED_NUMBER || memcmp(p->number.ptr, PLANNED, 4)) return "bad_number";', "")]),
+    "a planned call may have any action": ("planned", [(C, "!p->action.len || p->action.len > 200 || *p->action.ptr == '_' || ", "")]),
+    "a planned call may have any arguments": ("planned", [(C, " || cbor_skip(args, p->args.len, 0) != p->args.len) return \"bad_action\"", ") return \"bad_action\"")]),
+    "a caller may use the number of a planned call": ("planned", [(C, "if (!good_number(number) || later || (between", "if (!good_number(number) || (between")]),
     # ending a call by its number
     "a call that is cancelled before it comes leaves no row": ("cancel", [(C, "    if (insert(t, a, &e, w, me)) op_refused(me);\n    line_free(n);", "    struct buf o[4] = {{0}, n->text[C_GROUP], n->text[C_CODE], n->text[C_MESSAGE]};\n    outcome(w, 1, o), a->calls--, free((void *)(me & ~1ull));")]),
     "a cancel does not wait for the commit on its way": ("cancel", [(C, "(t->d->ticket || t->d->queue || t->d->alarm != SET)", "0")]),
@@ -117,7 +140,7 @@ def one(name):
 
 
 if __name__ == "__main__":
-    t = time.time(); names = [n for n in FAULTS if not sys.argv[1:] or any(a in n for a in sys.argv[1:])]
+    t = time.time(); names = [n for n in FAULTS if not sys.argv[1:] or any(a in n or a == FAULTS[n][0] for a in sys.argv[1:])]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 2))) as pool: got = []; [(got.append(r), print(f"{'red  ' if r[2] else 'MISSED'} {r[0]}  ({r[1]}: {r[3]})", flush=True)) for r in pool.map(one, names)]
     missed = [r for r in got if not r[2]]
     print(f"{len(got)} faults, {len(missed)} missed, {time.time() - t:.0f} s"); sys.exit(bool(missed))
