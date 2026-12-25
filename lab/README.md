@@ -21,6 +21,8 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | [`../tools/keeper/`](../tools/keeper/README.md) | tells the engine that a server is dead, so that it does not wait for the threshold. `Kept` in `lab.py` runs a server under it |
 | `told.py` | the keeper's notice for one server of a test, without a next server. `far.py` uses it with `told=True`: the machine that started the process tells the engine. `test_told.py`: when it may, and four planted mistakes |
 | `planted.sh` | builds a server with one mistake in it: `ready` (the watcher says that it is ready as soon as it sets its alarm; `proof-stall*` must notice), `attempt` (each attempt of a request between actors has another number; `asks-asker` and `asks-asked` must notice) |
+| `commits.py`, `commits.c`, `knock.c` | what one commit costs in the engine and what the gateway adds: a server that only saves, a caller written in C, and the engine's own counters before and after (section 21 of the results) |
+| `ending.sh`, `rollback.sh` | build the servers for `ending-*` (a call's last write holds its end) and `rule-*` (an older build meets rows it cannot judge) from other commits, also with planted mistakes |
 | `steps.py` | the table of the times after a kill, from the runs `steps-*` |
 | `peek.c` | reads the outcome of a call from the server's memory, for the journal |
 | `clock.c` | gives the server and Rivet's library in it a wrong time of day (`LAB_CLOCK`); the history keeps the right one |

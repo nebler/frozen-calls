@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lights out</title>
+<style>
+body{margin:0;display:grid;place-items:center;min-height:100dvh;background:#101416;color:#f5f4ed;
+  font:500 clamp(14px,1.8vmin,22px)/1.4 system-ui;font-variant-numeric:tabular-nums}
+main{width:min(94vw,115dvh)}
+header,footer{display:flex;justify-content:space-between;padding:1.55vmin 0}
+canvas{display:block;width:100%}
+nav{display:flex;gap:2vmin}
+.off{color:#777;text-decoration:line-through}
+</style>
+<main>
+<header><strong>Lights out</strong><nav aria-label="Live processes"></nav></header>
+<canvas width="1200" height="880" aria-label="Two thousand strokes, coloured by server"></canvas>
+<footer><output aria-live="polite">Starting</output><span id="count"></span></footer>
+</main>
+<script>
+const g=document.querySelector('canvas').getContext('2d')
+const label=document.querySelector('output')
+const colours={A:'#75d8fe',B:'#ff9470',C:'#ffe781',D:'#82ebac',E:'#d0a6ff'}
+g.lineCap='round'
+async function refresh(){
+  try{
+    const {points,live,phase}=await (await fetch('/state',{cache:'no-store'})).json()
+    const seen=new Map()
+    let done=0
+    g.clearRect(0,0,1200,880)
+    for(const [n,x,y,server] of points){
+      seen.set(n,[x,y])
+      if(n%4===3)done++
+      if(n%4===0||!seen.has(n-1))continue
+      const previous=seen.get(n-1)
+      g.strokeStyle=colours[server]
+      g.lineWidth=.55+Math.abs(previous[1]-y)*.38
+      g.beginPath()
+      g.moveTo(...previous)
+      g.lineTo(x,y)
+      g.stroke()
+    }
+    document.querySelector('nav').replaceChildren(...Object.entries(colours).map(([name,colour])=>{
+      const tag=document.createElement('span')
+      tag.textContent=name
+      if(live.includes(name))tag.style.color=colour
+      else tag.className='off'
+      return tag
+    }))
+    label.textContent=phase
+    document.querySelector('#count').textContent=done.toLocaleString('en-US')+' / 2,000 lines'
+    if(phase==='Finished')return
+  }catch{label.textContent='Offline'}
+  setTimeout(refresh,300)
+}
+refresh()
+</script>
+</html>

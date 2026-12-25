@@ -1,0 +1,85 @@
+{
+  "run": "run-glmjlmdw",
+  "versions": {
+    "blood": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)",
+    "python": "3.15.0",
+    "commit": "9748557f82b490877bb91caab922b74b8310da35",
+    "kit": "cfa0e60b71921307729c703831f0da8b7ac1b2f0",
+    "engine": "Rivet 3.1.4",
+    "engine_sha": "3133b5a8bf493ff2",
+    "image_sha": "2f14c8e4d3434cc9",
+    "server_sha": "88cf5976a6960c0d",
+    "repo": "9748557"
+  },
+  "machine": {
+    "chip": "Apple M4 Pro",
+    "os": "26.6.1",
+    "arch": "arm64",
+    "memory": "25769803776"
+  },
+  "counts": {
+    "source": "K85565",
+    "clicked": 1536,
+    "waiting": 3072,
+    "destination": "K85575",
+    "woken": 48,
+    "ended": 3072,
+    "finished": 3071,
+    "restart": {
+      "first": 33.465106125,
+      "last": 39.361349917,
+      "source": "K85565",
+      "destination": "K85575",
+      "keeper": true
+    },
+    "sent": 3072,
+    "heard": 3072,
+    "caller_errors": 3072,
+    "loaded": 3072,
+    "accepted": 3072,
+    "failed": 1,
+    "matched": 3071,
+    "right": 3072,
+    "wrong": 0,
+    "lost": 0,
+    "still_waiting": 0
+  },
+  "photo_sha256": "f53a1e6a9af76e2c81b3eaf25b76eb632e17070863936877ccd6a70329cc1558",
+  "settings": {
+    "keeper": true,
+    "rows": 48,
+    "width": 64,
+    "wait_ms": 45000,
+    "wake_ms": 5000,
+    "engine": {
+      "node_lost_threshold": 7000,
+      "actor_stop_threshold": 7000,
+      "actor_stop_resend_ms": 200,
+      "gateway_start_poll_after_ms": 100,
+      "gateway_start_poll_interval_ms": 100
+    },
+    "saving": "on",
+    "control": false,
+    "auto": true
+  },
+  "started": 1798199790.0715609,
+  "status": "matched",
+  "timing": "busy Mac, not publishable",
+  "seconds": 58.503,
+  "history": "broken",
+  "known": {
+    "the outcome of a call that succeeded is not kept": 3071
+  },
+  "checked": {
+    "A1": 3072,
+    "A2": 3072,
+    "A3": 9215,
+    "A4": 15359,
+    "A8": 1,
+    "A9": 18527,
+    "A11": 3072,
+    "A12": 3072
+  },
+  "violations": {},
+  "missing": []
+}

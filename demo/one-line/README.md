@@ -36,3 +36,42 @@ On one Mac with Rivet 3.1.4, kit cfa0e60 and Blood 0.0.19, revision fbcbfe1, the
 Run `python3 verify_series.py` to check the records and `python3 -m unittest test_line test_series` for the planted errors. For the individual run logs, use `python3 ../../history/check.py RUN_DIRECTORY` and expect the raw verdict described above.
 
 An [extra Chrome run](browser.json) used `--seed 88 --against "$control"` without `--auto`. Chrome 159 showed the line stop at 1,630 points and finish with both colours at 3,072 points.
+
+## Pen and hatch
+
+The page draws only stored points and computes stroke width from the horizontal and vertical differences between consecutive points alone. The edge turn stays thin. With the default `--style hatch`, each sample drives two steps, one up and one down, for 128 columns and 6,144 points. Both still draw one continuous path. The page has no access to the sampled shades.
+
+Rebuild before changing from the old 64-column image. Run a control with the same style, then `node browser.mjs picture.png "$control" hatch` or use `--style pen` for the control and replace `hatch` with `pen`. Before the default changed, the [two controls and Chrome restarts](styles/) used the generated card. Both paths matched point for point. The pen makes heavier marks with half as many writes. Run `node test_paint.mjs` to check stroke contrast.
+
+## Choosing a server
+
+By default both processes run locally. Use `--keeper` for the local supervisor to start the replacement and notify the engine. The [paired runs](../TIMINGS.md) measure the pause until the first new point.
+
+For two machines, use the same checkout including the lab agent on both. Build each native server on its own host. Give both the **same** Blood ELF and its adjacent `.map` file. Override `LAB_IMAGE` and `LAB_BIN` with absolute paths if needed. The agent checks the ELF digest. The driver runs the engine and reads the picture. On ARM64 Linux, set `RIVET` to the kit's static library, `RIVET_H` to its header and `RIVET_ENGINE` to the engine executable. The Linux reader accepts a 64 by 48, 8-bit grayscale PNG without interlacing or transparency, such as the output of `../still-here/sample.py`. Linux uses the test wall in a process without isolation. Use trusted code and inputs only.
+
+On the agent host forward its loopback ports 27870 and 7610 to the same loopback ports on the driver over SSH. Keep the agent private. From the repository root on the agent run
+
+```sh
+LAB_BIN="$PWD/build/line/server" LAB_IMAGE="$PWD/build/line/line.elf" python3 lab/far.py worker
+```
+
+On the driver make a fresh uninterrupted control locally. Then run from this directory with the same card and style.
+
+```sh
+FAR=A TOLD=on ./proof one-line card.png --from A --to B --against "$control"
+FAR=A TOLD=settings ./proof one-line card.png --from B --to A --against "$control"
+```
+
+`FAR` selects A or B irrespective of direction. `LINE_PORT` sets the engine port (27870), with the page four ports higher. `FAR_PORT` sets the agent port (7610). Adjust the tunnel accordingly. The result records the agent identity and half the shortest ping round trip in nanoseconds as the clock uncertainty estimate.
+
+With `FAR`, `--keeper` means `TOLD=on`. The driver chooses the successor. Only the source's parent can report its death, after obtaining the exit code. Losing the connection cannot stand in for that confirmation. A stop with notices enabled needs exactly one successful notice for the source in the history. This mode needs `lab/told.py` on both hosts. It also works locally as `TOLD=on` without `--keeper`. The default `TOLD=settings` uses the same three shorter engine intervals (200, 100 and 100 ms) without sending a notice. `TOLD=off` omits those overrides.
+
+For a single-host transport check use `python3 -m unittest test_far test_line` and `python3 loopback.py card.png` after building. This checks both placements through the real agent on loopback. It cannot measure a network outage or a machine losing power.
+
+The loopback check defaults to `LINE_PORT=27910 FAR_PORT=27919`. The page unit test uses `LINE_PORT + 4` (default 27874). Set both variables explicitly on hosts with a restricted port range.
+
+## Two-machine results
+
+At `35bd346` the machines team ran A on a Mac under Apple's Hypervisor and B with the engine and driver on Linux behind the test process wall. The wall provides no security boundary. Both machines stayed running. In all 26 process kills the stored tables showed all 3,072 pen points exactly once, in order. The second server loaded the call once and drew the entire remaining path. Only the known A2 appeared.
+
+With the keeper's notice, all ten stops in each direction finished. The median gap to the first new point was 3.6 seconds from Mac to Linux and 5.3 seconds from Linux to Mac. With the same engine settings and no notice, three stops each way gave medians of 15.0 and 17.4 seconds respectively. **The notice did not help in two runs.** Their gaps were 14.8 and 15.5 seconds despite a confirmed notice in each. See the [ranges and possible explanation](../TIMINGS.md#one-line-on-two-machines). These shared-machine rehearsal times are unsuitable for publication.

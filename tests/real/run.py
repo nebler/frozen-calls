@@ -4,7 +4,7 @@
 usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; needs lab/build.sh first
        run.py --judge FOLDER    judges the histories of an earlier run again
 """
-import asyncio, collections, fnmatch, json, os, random, signal, subprocess, sys, time, urllib.parse
+import re, asyncio, collections, fnmatch, json, os, random, signal, subprocess, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
 from lab import ROOT, Engine, Kept, Lab, Server, Wire, http, now
 import judge, lab, planned
@@ -63,7 +63,7 @@ def owner(hold, move="wait", takeover=True, after=14, hung=2):
     Without B the actor returns to A: with `hung` longer than Rivet waits, as a new life in the same process as the old one."""
     async def go(l):
         stuck = hold.endswith("stuck")
-        l.plan(end_s=after - 1, expect=["pause"] + (["a call continued by another life"] if takeover or hung > 2 else []))
+        l.plan(end_s=after - 1, expect=["pause"] + (["a call continued by another life"] if takeover or hung > 2 else []), **({"old_reads": True} if takeover else {}))
         a = await Server(l, "A", LAB_HOLD=hold, LAB_PROBE="1").ready()
         if move == "reschedule": await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))    # so that B looks emptier
         job = asyncio.create_task(l.order("k", "o-1", 500, limit=60))
@@ -182,7 +182,7 @@ def refused(move=True):
     """The engine's own answer to an old owner. A's last commit is held back on the wire, so that nothing in A can stop it.
     B takes the actor over and finishes the call; then the engine gets A's commit. Without the move it must be accepted."""
     async def go(l):
-        l.plan(end_s=0, expect=["a call continued by another life"] if move else [])
+        l.plan(end_s=0, expect=["a call continued by another life"] if move else [], **({"old_reads": True} if move else {}))
         w = await Wire().start(l, l.engine.port, catch=b"#o-1#|1")    # the journal's copy of the last write, inside the database page
         await Server(l, "A", port=w.port, LAB_PROBE="1").ready()
         if move: await asyncio.gather(*(l.visit(f"load{i}") for i in range(8)))
@@ -984,10 +984,99 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
     return go
 
 
+def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=None):
+    """One kind of server after another, as in a deploy: each has (binary, settings). In each stage every actor gets one call with a number and one without, that wait `wait` s and so end in the next stage,
+    and, if the server can plan, a planned call for then. All have to run exactly once by the end. `how`: the server before is killed (stop) or leaves in good order (drain).
+    `held`: stages in which a call that is open already may stand still; the log has to name it. A call that begins there has to go on.
+    `older`: the build that meets rows it cannot judge (lab/rollback.sh). Then every stage also has two short calls, which have to end where they began, and two calls that are saved as frames.
+    On an older server every call that was open when it came either ends or is named in the log, and a row that is named is the same byte for byte at the end of the stage."""
+    TIMED = f"{ROOT}/build/lab/servers/{'rollback' if older else 'timed'}"
+    async def go(l):
+        l.plan(end_s=20, planned_steps=WAITS["steps"], guard_gone=False)
+        keys, bad, before, asks_ = [f"k{i}" for i in range(n)], [], None, []
+        want = dict.fromkeys(keys, 0)
+        async def ask(k, number, action, args, limit=wait + 40):
+            q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
+            l.h.write("asks", key=k, call=number, attempt=1, input=args)
+            try: said = (await http(l.engine.port, "POST", f"/gateway/probe/action/{action}?{q}", {"args": args}, limit))[1]
+            except (asyncio.TimeoutError, OSError) as e: said = None
+            l.h.write("asked", key=k, call=number, attempt=1, value=said)
+        servers, still = [], {}
+        async def rows(k):    # what the rows are, by the number that the log gives them
+            a = await l.sql(k, "SELECT number, state, step, due, ended, life, length(place), hex(seal) FROM _calls", actor="probe")
+            b = await l.sql(k, "SELECT id, due, length(computer), hex(substr(computer, -40)) FROM _frozen", actor="probe")
+            return {str(x[0]): x[1:] for x in a + b}
+        for i, (binary, more) in enumerate(steps):
+            start, name = time.time(), "ABCDEF"[i]
+            s = Server(l, name, image=f"{TIMED}/probe.elf", binary=f"{TIMED}/{binary}", RIVET_ENVOY_VERSION=str(i + 1), **more)
+            if how == "stop" and before: before.fault("stop")
+            await s.ready()
+            if how == "drain" and before: before.fault("drain"); await before.gone(30)
+            for k in keys:
+                await l.sql(k, "SELECT 1", actor="probe")    # the actor is on this server now
+                if not i:
+                    for r in planned.RECORD: await l.sql(k, r, actor="probe")
+            on = {x["key"].strip('[]"').rpartition("-")[2]: x["server"] for x in l.h.lines() if x["event"] == "starting"}
+            if any(on.get(k) != name for k in keys): bad.append(f"C stage {name}: the actors are on {on}")
+            if binary == older: still[name] = [{k: await rows(k) for k in keys}]
+            for k in keys:
+                if older:
+                    for c, action, args in (("s", "wait", ["5000#s-%s-%d#", True]), ("v", "wait", ["5000#v-%s-%d#"]), ("f", "hand", ["0#f-%s-%d#"]), ("g", "hand", ["0#g-%s-%d#", True])):
+                        args = [args[0] % (k, i)] + [{"frozen_call": f"{c}-{k}-{i}", "frozen_reply": "value"} for _ in args[1:]]
+                        asks_.append(asyncio.create_task(ask(k, f"{c}-{k}-{i}", action, args)))
+                    want[k] += 2
+                asks_.append(asyncio.create_task(ask(k, f"n-{k}-{i}", "wait", [f"{wait}000#n-{k}-{i}#", {"frozen_call": f"n-{k}-{i}", "frozen_reply": "value"}])))
+                asks_.append(asyncio.create_task(ask(k, f"u-{k}-{i}", "wait", [f"{wait}000#u-{k}-{i}#"]))); want[k] += 2
+                if binary not in ("old", "older", "before"): asks_.append(asyncio.create_task(ask(k, f"p-{k}-{i}", "soon", [f"{wait}000#p-{k}-{i}#", {"frozen_call": f"p-{k}-{i}", "frozen_reply": "value"}]))); want[k] += 1
+            before = s; servers.append(s)
+            await asyncio.sleep(max(0, start + (secs if i < len(steps) - 1 else secs + tail) - time.time()))
+            if binary == older: still[name].append({k: await rows(k) for k in keys})
+        await asyncio.gather(*asks_)
+        l.h.write("watch_over", keys=keys, visited=None)
+        for k in keys:
+            t = planned.tables(await l.sql(k, planned.READ, actor="probe")); l.h.write("planned_tables", key=k, tables=t)
+            wrote = [w for _, w in t["log"]]
+            if (wrote.count("before"), wrote.count("after")) != (want[k], want[k]): bad.append(f"A3 {k}: {wrote.count('before')} calls began and {wrote.count('after')} went on, of {want[k]}")
+            bad += [f"A8 {k}: {r[0][:12]} ended as {r[6]}" for r in t["calls"] if r[1] == 2]
+            j, life = t["journal"], {}    # in which stage did each call end?
+            ended = [(x[3] or names.get(x[2]), x[6][0]) for names in [{x[2]: x[3] for x in j if x[1] == "accepted"}] for x in j if x[1] in ("ended", "row ended")]
+            l.h.write("facts", key=k, ended_on={n_[:7]: at for n_, at in ended if n_}, seals=await l.sql(k, "SELECT substr(number, 1, 7), length(seal) FROM _calls ORDER BY accepted", actor="probe"))
+            if not older: continue
+            hands = [w[:2] for _, w in t["log"]]
+            if (hands.count("H0"), hands.count("H3")) != (2 * len(steps),) * 2: bad.append(f"A3 {k}: {hands.count('H0')} calls with frames began and {hands.count('H3')} went on, of {2 * len(steps)}")
+            names = {x[2]: x[3] for x in j if x[1] == "accepted"}
+            opened = {(x[3] or names.get(x[2])): x[6][0] for x in j if x[1] == "accepted" or x[1] == "effect" and str(x[3]).startswith("due:")}
+            where = {c: at for c, at in ended if c}
+            for c, at in opened.items():
+                if c[:2] in ("s-", "v-") and where.get(c) != at: bad.append(f"A1 the short call {c} began on {at} and ended on {where.get(c)}")
+            back = {str(v): k_ for k_, v in {names[x]: x for x in names if names[x]}.items()}
+            for s in servers[1:]:
+                if s.name not in still: continue
+                came = {c for c, at in opened.items() if ord(at) == ord(s.name) - 1 and where.get(c) != at}
+                log = open(f"{l.folder}/{l.name}.{s.name}.log", errors="replace").read()
+                named = {x: why for x, why in re.findall(r"one: saved call (\S+) refused: (.*)", log)} | {back[x]: why for why, x in re.findall(r"one: refused a saved call: (.*) \(number (\d+)\)", log) if x in back}
+                mine = {c: named[c] for c in named if c in opened}
+                l.h.write("facts", key=k, server=s.name, came=len(came), ended_there=sorted(c[:7] for c in came if where.get(c) == s.name), named={c[:7]: w[:70] for c, w in mine.items()})
+                bad += [f"C {c} did not go on on {s.name}, and its log does not name it" for c in came if where.get(c) != s.name and c not in named]
+                bad += [f"A8 {c} was refused on {s.name}, and it ended there" for c in mine if where.get(c) == s.name]
+                first, last = (x[k] for x in still[s.name])
+                ids = {c: v for v, c in back.items()}
+                for c in mine:
+                    row = c if c in first else ids.get(c)
+                    if row in first and first[row] != last.get(row): bad.append(f"A8 the row of {c} was changed on {s.name}: {first[row]} is now {last.get(row)}")
+        refused = {s.name: dict(collections.Counter(x.partition(" refused: ")[2].split(";")[0].strip() for x in open(f"{l.folder}/{l.name}.{s.name}.log", errors="replace") if " refused: " in x)) for s in servers}
+        l.h.write("facts", calls=sum(want.values()), refused=refused)
+        for s in servers if not older else []:
+            if (s.name in held) != bool(refused[s.name]): bad.append(f"C server {s.name} {'names no call that stands still' if s.name in held else 'refused calls: ' + str(refused[s.name])}")
+        l.h.write("own_checks", bad=bad)
+    go.limit = len(steps) * (secs + 40) + tail + 120
+    return go
+
+
 # ---- how long does it take to give back the actors of a server that leaves?
-def give_back(n, asked=False, running=0, setup=None, wait=None, **more):
+def give_back(n, asked=False, running=0, setup=None, wait=None, to=1, **more):
     """`n` actors with one waiting call each, on a server that is told to leave; another one is there. `asked`: every actor is asked for at that moment. `running`: so many more actors
-    have a call that ends in 3 s and stay until then: do the others wait for them? To be run alone on the machine. All calls are due at the same time, long after the move."""
+    have a call that ends in 3 s and stay until then: do the others wait for them? `to`: so many servers are there to take them. To be run alone on the machine. All calls are due at the same time, long after the move."""
     setup, wait = setup or 15 + n // 40, wait or 20 + n // 25    # s
     short = 3000 + 9 * max(0, n - 100)    # ms: with 1,000 actors it takes 10 s until the last one is told to leave
     async def go(l):
@@ -1006,7 +1095,8 @@ def give_back(n, asked=False, running=0, setup=None, wait=None, **more):
                 if ok(): return True
                 await asyncio.sleep(0.1)
             return False
-        at = lambda server, event: seen.get((server, event), {})
+        at = lambda server, event: seen.get((server, event), {}) if server != "B" else {k: v for name in there for k, v in seen.get((name, event), {}).items()}    # "B": all that take actors
+        there = "B"
         keys = [f"k{i}" for i in range(n)]
         a = await Server(l, "A", **more).ready()
         due, begun, jobs = time.time() + setup + wait, time.time(), []
@@ -1020,7 +1110,8 @@ def give_back(n, asked=False, running=0, setup=None, wait=None, **more):
         ready_s = time.time() - begun
         for i in range(running): jobs.append(asyncio.create_task(l.order(f"r{i}", f"o-r{i}", short, limit=60)))
         if running and not await until(lambda: sum(k[0] == "r" for k in at("A", "waiting")) == running, short / 1000 - 0.5): bad.append("T the running calls did not start in time")
-        await Server(l, "B", **more).ready()
+        there = "BCDE"[:to]
+        for name in there: await Server(l, name, **more).ready()
         t0 = l.h.write("fault", fault="drain", server="A")["wall_ns"] / 1e6; a.p.send_signal(signal.SIGTERM)
         visits = [asyncio.create_task(l.visit(k, 40, 30)) for k in keys] if asked else []
         gone = asyncio.create_task(a.gone(60))
@@ -1038,7 +1129,12 @@ def give_back(n, asked=False, running=0, setup=None, wait=None, **more):
                   each_ms=dict(left_to_started=sums({k: [steps["started_there"][k][0] - steps["has_left"][k][0]] for k in keys if k in steps["started_there"] and k in steps["has_left"]}, 0),
                                started_to_known=sums({k: [steps["call_known_there"][k][0] - steps["started_there"][k][0]] for k in keys if k in steps["call_known_there"] and k in steps["started_there"]}, 0)),
                   ended_after_due_ms=sums(at("B", "ended"), due * 1000))
-        once = sum(len(at("A", "ended").get(k, [])) + len(at("B", "ended").get(k, [])) == 1 for k in keys)
+        def spacing(d):    # between one start and the next, in ms
+            v = sorted(x[0] for k, x in d.items() if k in keys)
+            gaps = sorted(b - a for a, b in zip(v, v[1:]))
+            return dict(starts=len(v), mean=round((v[-1] - v[0]) / max(1, len(v) - 1), 1), middle=round(gaps[len(gaps) // 2], 1)) if gaps else dict(starts=len(v))
+        l.h.write("facts", ms_between_starts={"all": spacing(at("B", "starting"))} | {name: spacing(seen.get((name, "starting"), {})) for name in there})
+        once = sum(sum(len(at(name, "ended").get(k, [])) for name in ("A", "B")) == 1 and sum(k in seen.get((name, "ended"), {}) for name in there) <= 1 for k in keys)
         if once != n_ or mine(steps["call_known_there"]) < n_: bad.append(f"A1 {once} of {n_} calls ended once")
         late = sums(at("B", "loaded"))
         if not late or t0 + late["last"] > due * 1000: bad.append("T the last actor was there only after its call was due")
@@ -1334,7 +1430,7 @@ def alarm_slept(lose=True, n=8, quiet=45, watch=75, **more):
         w.lose = lose
         jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
         for k in keys:
-            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+            if not await l.h.until("waiting", 40, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
         await asyncio.sleep(0.5)
         l.h.write("alarms_lost", count=w.lost)
         a.fault("stop")
@@ -1343,6 +1439,7 @@ def alarm_slept(lose=True, n=8, quiet=45, watch=75, **more):
         l.h.write("watch_over", keys=keys, visited=None)
         await asyncio.gather(*jobs)
         await l.collect(keys)
+    go.limit = quiet + watch + 120
     return go
 
 
@@ -1551,7 +1648,7 @@ def alarm_lost(how, lose=True, n=8, first=False):
         w.lose = lose
         jobs = [asyncio.create_task(l.order(k, f"o-{k}-2", 2500)) for k in keys]
         for k in keys:
-            if not await l.h.until("waiting", 15, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
+            if not await l.h.until("waiting", 40, call=f"o-{k}-2"): raise RuntimeError("no order reached its wait")
         await asyncio.sleep(0.5)    # far longer than the message needs
         if w.lost != (n if lose else 0): raise RuntimeError(f"{w.lost} alarms were lost")
         a.fault("stop")
@@ -1720,13 +1817,13 @@ def kinds_of(rows): return sorted({r[0] for r in rows})    # 05000100: a frame; 
 VARIANTS = os.environ.get("LAB_FRAMES", "variants-frames")    # the folder in build/lab with three images that offer frames
 
 
-def frames(hold, frames="1", n=4, wait=4000):
+def frames(hold, frames="1", n=4, wait=4000, **also):
     """Calls that are saved as frames while they wait. The server is killed at `hold`, or while all of them wait; another server with the same
     build is there and has to finish them. Nobody asks. The rows are looked at in both servers. "drain": it is told to leave instead."""
     async def go(l):
         early = hold and hold.partition(":")[0] in ("before_commit", "after_commit", "before_reply", "before_end")    # perhaps before any call was saved
         l.plan(end_s=20, expect=["a planned move"] if hold == "drain" else [] if early else ["a call continued by another life"], guard_gone=False, reads=True)
-        more = dict(FROZEN_FRAMES=frames, FROZEN_WAKE_MS="5000")
+        more = dict(FROZEN_FRAMES=frames, FROZEN_WAKE_MS="5000") | also
         image, keys = f"{ROOT}/build/lab/{VARIANTS}/a.elf", [f"k{i}" for i in range(n)]
         a = await Server(l, "A", image=image, **more, **({"LAB_HOLD": hold} if hold and hold != "drain" else {})).ready()
         if hold == "drain": b = await Server(l, "B", image=image, **more).ready()
@@ -2307,7 +2404,29 @@ TIMES = {"timed-30s": (FAST, timed(30000, n=8), "pass"), "timed-30s-numbered": (
     "timed-off": (FAST, timed(30000, stop=-15, other=("server", {"FROZEN_PLANS": "0"}), over=45), "pass"),
     "timed-many": (FAST, timed(12000, times=12, n=4), "pass"), "timed-many-numbered": (FAST, timed(12000, True, times=12, n=4), "pass"),
     "timed-planted-early": (FAST, timed(9000, binary="planted-early"), "A11"), "timed-planted-blind": (FAST, timed(9000, stop=-4, binary="planted-blind"), "A22+A3")}
-ALL = TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+GIVE |= {f"give-{n}-to{to}-{i}": ({}, give_back(n, to=to), "pass") for n in (100, 400) for to in (1, 2) for i in range(3)}    # is the time between two starts the engine's or the server's? One at a time.
+K1, K2 = "5e" * 31 + "a7", "3c" * 31 + "19"
+_P = {"FROZEN_PLANS": "1"}
+OLD, BARE, BOTH, SEALED = ("old", {"FROZEN_KEY": ""}), ("server", {"FROZEN_KEY": ""} | _P), ("server", {"FROZEN_KEY": K1, "FROZEN_UNSEALED": "1"} | _P), ("server", {"FROZEN_KEY": K1} | _P)
+key = lambda k: ("server", {"FROZEN_KEY": k} | _P)
+SEALS = {f"seal-{n}-{how}": (FAST, stages(x, how, held=held), want) for how in ("stop", "drain") for n, x, held, want in (
+    ("order", [OLD, BARE, BOTH, SEALED], "", "pass"),    # docs/seal.md, "Switching it on"
+    ("keyed", [("old", {"FROZEN_KEY": K1}), BARE, BOTH, SEALED], "B", "pass"),    # the same, but the build before had a key already: its rows wait where there is none
+    ("back", [BARE, BOTH, BARE, BOTH, SEALED], "C", "pass"),    # one step back while sealed calls are open: they wait
+    ("skipped", [OLD, SEALED, BOTH, SEALED], "B", "pass"),    # straight to the key: old calls stand still until FROZEN_UNSEALED=1
+    ("newkey", [key(K1), key(f"{K1},{K2}"), key(f"{K2},{K1}"), key(K2)], "", "pass"),    # "Replacing a key"
+    ("early", [OLD, BARE, SEALED], "C", "A1+A3"))}    # the third step without the second
+_F = {"FROZEN_FRAMES": "1"}; _K = {"FROZEN_KEY": K1, "FROZEN_UNSEALED": "1"}
+def rule(older, newer, how, a, b, **more): o, w = (older, a), (newer, _P | _F | b); return stages([o, w, o, w], how, older=older, **more)
+RULES = {f"rule-{n}-{keys}-{how}": (FAST, rule("older", n, how, a, b), "pass") for how in ("stop", "drain") for n in ("newer", "next") for keys, a, b in (("nokey", NO_KEY, NO_KEY), ("key", _K, _K), ("newkey", NO_KEY, _K))}    # an older build that leaves alone what it cannot judge
+RULES |= {f"rule-planted-{keys}": (FAST, rule("before", "newer", "stop", a, b), "A8+A3") for keys, a, b in (("key", _K, _K), ("newkey", NO_KEY, _K))}    # one that does not
+ENDING_ = f"{ROOT}/build/lab/servers/ending"    # lab/ending.sh: a call's last write can hold its end (docs/ending.md)
+ending = lambda hold, on, binary="server", frame="0": frames(hold, frame, binary=f"{ENDING_}/{binary}", FROZEN_JOIN_END=str(on))
+ENDING = {f"ending-{on}-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill", on), "pass") for on in (0, 1)
+          for p, most in (("before_commit", 12), ("after_commit", 12), ("before_wait", 4), ("waiting", 4), ("before_end", 4), ("before_reply", 4)) for i in range(5 if p == "before_commit" else 1, most + 1)}
+ENDING |= {**{f"ending-{on}": (FAST, ending(None, on), "pass") for on in (0, 1)}, **{f"ending-1-frame-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill", 1, frame="1"), "pass") for p in ("before_end", "after_commit") for i in (1, 4)},
+    "ending-planted-early": (FAST, ending(None, 1, "planted-early"), "L6"), "ending-planted-kept": (FAST, ending(None, 1, "planted-kept"), "A1")}
+ALL = ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):

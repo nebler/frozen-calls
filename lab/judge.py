@@ -23,6 +23,8 @@ def only_here(raw):
     for l in raw:
         if l["event"] in ("probe_read", "probe_write") and l["server"] == "A" and took and l["mono_ns"] > took[0] and not l["status"]:
             bad.append(("L1", None, f"the old owner could still {l['event'][6:]} the database", [])); break
+    if any(l["event"] == "plan" and l.get("old_reads") for l in raw) and not any(l["event"] == "probe_read" and l["server"] == "A" and took and l["mono_ns"] > took[0] for l in raw):
+        void.append("never tried: a read by the old owner after the move")
     # the race that a run about removing the guard is for
     gone, met = set(), 0
     for l in raw:
@@ -48,6 +50,13 @@ def only_here(raw):
     for l in raw:
         if l["event"] == "ended" and l.get("writer") == "server" and l["row"] != "0": ends[l["key"], l["row"]].add(l["life"])
     bad += [("L5", None, f"{k} row {r}: Rivet confirmed its end in {len(v)} lives: {', '.join(sorted(v))}", []) for (k, r), v in ends.items() if len(v) > 1]
+    # an order that ended well has written its last line, also if nobody was there to hear its answer
+    for l in raw:
+        if l["event"] != "final" or not {"started", "finished"} <= l["tables"].keys(): continue
+        t = l["tables"]; begun, done = ([r[1] for r in t[x]] for x in ("started", "finished"))
+        for j in t["journal"]:
+            if j[1] == "ended" and not str(j[7]).startswith("!") and f"#{j[3]}#" in begun and f"#{j[3]}#" not in done:
+                bad.append(("L6", j[3], f"{l['key']}: it ended, and its last write is not there", []))
     # the repeating job must be gone at the end, when no saved call is left
     want = next((l.get("guard_gone") for l in raw if l["event"] == "plan"), None)
     for l in raw if want else []:
@@ -160,6 +169,10 @@ PLANTED = dict(drop_commit="A3 A4", written_twice="A3", lost_write="A3", wrong_m
 
 def planted(path):
     raw, ok = export.read(path), True
+    if any(l["event"] == "plan" and l.get("old_reads") for l in raw):    # in the lab's own notes: the old owner's reads work, and: it never reads
+        lets = "L1" in {b[0] for b in only_here([dict(l, status=0) if l["event"] == "probe_read" else l for l in raw])[0]}
+        none = any("never tried" in w for w in only_here([l for l in raw if l["event"] != "probe_read"])[1])
+        ok = lets and none; print(f"  planted old_owner_reads   {'noticed by L1' if lets else 'NOT NOTICED'}\n  planted no_read_tried     {'noticed: void' if none else 'NOT NOTICED'}")
     for name, want in PLANTED.items():
         h, L, f, u = copy.deepcopy(export.convert(raw))
         try: globals()["p_" + name](h, L, f, u)

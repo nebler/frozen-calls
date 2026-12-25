@@ -64,4 +64,4 @@ Run `node browser.mjs` here after building. It uses a temporary Chrome profile u
 | p2lpycgs | 18.909 | 26.388 | 36.873 |
 | 8dzbfcel | 18.731 | 32.108 | 39.983 |
 
-The calls sleep until a common target 45 seconds after submission starts. All jobs fired before the first finished pixel in each run. The [engine notice experiment](../../tests/real/RESULTS.md) suggests that earlier reassignment could leave more room to shorten that target. The demo has no notice and these runs do not measure that change.
+The calls sleep until a common target 45 seconds after submission starts. All jobs fired before the first finished pixel in each run. The [engine notice experiment](../../tests/real/RESULTS.md) suggests that earlier reassignment could leave more room to shorten that target. These original runs had no notice. Use `--keeper` to supervise the local process and notify the engine on exit. The [paired runs](../TIMINGS.md) kept the same wake target.

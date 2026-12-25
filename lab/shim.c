@@ -61,11 +61,11 @@ static int64_t wall_ms(void) { return lab_true_ns(CLOCK_REALTIME) / 1000000; }
 
 struct actor { int plain; uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, jobs, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; struct actor *next; };
 struct begin { uint64_t ctx, ms, k; rk_str name; struct begin *next; };    // a step that has to wait
-struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step; struct call *next; };
+struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step, joined, end; struct call *next; };    // joined: the commit on its way holds the call's end too, as step `end` (docs/ending.md)
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id, at; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
 enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK, O_ROW, O_PROOF };
-enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY };
+enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY, W_JOIN };
 void lab_outcome(uint64_t, char *, size_t);    // lab/peek.c
 static struct actor *actors;
 static struct call *calls;
@@ -192,8 +192,8 @@ static int act(const char *key, const char *action, const char *arg, char *out, 
     struct timeval limit = {.tv_sec = 5};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     n = snprintf(q, sizeof q, "POST /gateway/waiter/action/%s?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=%s&rvt-pool=%s HTTP/1.1\r\nHost: x\r\n"
-                 "Connection: close\r\nx-rivet-token: default\r\nAuthorization: Bearer default\r\nContent-Type: application/json\r\n"
-                 "Content-Length: %d\r\n\r\n%s", action, key, getenv("RIVET_POOL"), n, body);
+                 "Connection: close\r\nx-rivet-token: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\n"
+                 "Content-Length: %d\r\n\r\n%s", action, key, getenv("RIVET_POOL"), getenv("RIVET_TOKEN"), getenv("RIVET_TOKEN"), n, body);
     size_t have = 0;
     ssize_t r = -1;
     if (!connect(s, (void *)&to, sizeof to) && write(s, q, n) == n)
@@ -211,6 +211,7 @@ static void *tell(void *p) {
     char sql[300], watch[100], out[4000];
     snprintf(watch, sizeof watch, "%s-watch", getenv("LAB_RUN"));
     snprintf(sql, sizeof sql, "SQL:INSERT INTO _watch (key, seq) VALUES ('%s', %lld) ON CONFLICT (key) DO UPDATE SET seq = excluded.seq;;", e->key, e->seq);
+    if (safe_by("watcher-late")) usleep(3000000);    // the planted mistake is a save before this; without a pause the two race
     while (!act(watch, "lab_sql", sql, out, sizeof out)) usleep(100000);
     e->a->known = 1;
     free(e);
@@ -503,7 +504,7 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
 enum rk_status lab_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_t k, ER **e) {
     if (k & 1) return call_of(k)->op = O_NONE, rk_sql_begin_transaction(rt, ctx, ms, name, k, e);
     struct call *c = begun(k, ctx);
-    c->op = O_BEGIN, *c->value = 0;
+    c->op = O_BEGIN, *c->value = 0, c->joined = 0;
     if (getenv("LAB_SAFE") && c->a->safe != 2 && !strstr(c->a->key, "-watch\"")) {
         make_safe(rt, c->a);
         if (!safe_by("watcher-late")) {
@@ -519,6 +520,7 @@ enum rk_status lab_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value 
     struct call *c = call_of(k);
     c->op = O_WRITE;
     if (starts(q, "INSERT INTO _frozen")) c->op = O_SAVE, c->id = v[0].integer;
+    else if (starts(q, "DELETE FROM _frozen WHERE id =")) c->op = O_SAVE, c->id = v[0].integer, c->joined = 1;    // its last write is also its end; the journal gets a line for each
     else {    // what this step writes, for the journal: its values, with | between them
         size_t j = 0;
         for (size_t i = 0; i < n && j + 90 < sizeof c->value; i++)
@@ -623,13 +625,17 @@ static void big(RT *rt, struct own *o, const rk_completion *c) {
     int n = snprintf(t, sizeof t, "{\"ms\":%.1f,\"rows\":%zu,\"bytes\":%zu,\"wrong\":%zu,%s}", ms, q ? q->row_count : 0, bytes, wrong, why(c->status, c->error));
     answer(rt, o, t, n);
 }
+static void joined_end(struct actor *a, struct call *k, const char *event, const char *f) {
+    struct call z = {.id = k->id, .step = k->end};
+    say(event, a, &z, "\"joined\":true,%s", f);
+}
 // Returns 1 if the server should see this completion, 0 if it was the lab's own.
 static int mine(RT *rt, rk_completion *c, struct own *o) {
     struct call *k = o->k ? call_of(o->k) : 0;
     int pass = 0;
     const rk_sql_result *q = !c->status && c->payload ? ((const rk_op_result *)c->payload)->sql : 0;
     int step = q && q->row_count && q->column_count ? (int)q->cells[0].integer : -1;
-    if (o->what == W_ACCEPT || o->what == W_ROW) {
+    if (o->what == W_ACCEPT || o->what == W_ROW || o->what == W_JOIN) {
         ER *e = 0;
         int s = c->status;
         if (!s && o->what == W_ACCEPT) {
@@ -639,16 +645,28 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
             s = rk_sql_tx_execute(rt, o->tx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'saved', ?1, "
                 "(SELECT number FROM _journal WHERE call = ?1 LIMIT 1), (SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 "
                 "RETURNING step"), v, 4, (uint64_t)n, &e);
+        } else if (!s && o->what == W_ROW && k->joined) {
+            char was[400];
+            struct own *n = own(W_JOIN, o->a);
+            n->k = o->k, n->tx = o->tx, n->id = o->id, k->step = step;
+            lab_outcome(o->k, was, sizeof was);
+            rk_sql_value v[] = {I(k->id), T(o->a->life), T(was), I(wall_ns())};
+            s = rk_sql_tx_execute(rt, o->tx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'ended', ?1, "
+                "(SELECT number FROM _journal WHERE call = ?1 LIMIT 1), (SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 "
+                "RETURNING step"), v, 4, (uint64_t)n, &e);
         } else if (!s) {
-            k->step = step;
+            if (o->what == W_JOIN) k->end = step;
+            else k->step = step;
             say("saving", o->a, k, "\"first\":%s", o->id ? "true" : "false");
             reach("before_commit", o->a, k);
+            if (k->joined) reach("before_end", o->a, k), say("ending", o->a, k, "\"joined\":true");
             k->op = O_COMMIT;
             s = rk_sql_tx_commit(rt, o->tx, o->k, &e);
         }
         if (s) {
             say("save_unknown", o->a, k, "\"during\":\"%s\",%s", c->status || o->what == W_ACCEPT ? "journal" : "commit call",
                 c->status ? why(c->status, c->error) : why(s, e));
+            if (k->op == O_COMMIT && k->joined) joined_end(o->a, k, "end_failed", why(s, e));
             trouble(o->a);
             c->user_data = o->k;    // the server hears that its commit failed
             c->status = s;
@@ -725,11 +743,16 @@ static int seen(RT *rt, rk_completion *c) {
         k->op = O_NONE;
         if (c->status) trouble(k->a);
         const rk_sql_result *q = !c->status && c->payload ? ((const rk_op_result *)c->payload)->sql : 0;
-        if (op == O_COMMIT && c->status) say("save_unknown", k->a, k, "\"during\":\"commit\",%s", why(c->status, c->error));
+        if (op == O_COMMIT && c->status) {
+            say("save_unknown", k->a, k, "\"during\":\"commit\",%s", why(c->status, c->error));
+            if (k->joined) joined_end(k->a, k, "end_failed", why(c->status, c->error));
+        }
         else if (op == O_COMMIT) {
             reach("after_commit", k->a, k);
             if (k->a->gone) reach("saved_again", k->a, k);
             say("saved", k->a, k, 0);
+            if (k->joined) joined_end(k->a, k, "ended", why(0, 0));
+            if (k->joined && mistake("early")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
             arm(rt, k->a, 0);
             if (mistake("late") && !k->a->job) k->a->job = 1, job_set(rt, k->a, S("_frozen"), atoll(getenv("FROZEN_WAKE_MS")), S("_frozen"), (rk_bytes){0}, true, 0, 0, 0);
         } else if (op == O_ROW || op == O_PROOF) {

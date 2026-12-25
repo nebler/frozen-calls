@@ -47,7 +47,7 @@ def validate(raw,counts,total,off,control):
     heard=[x for x in raw if x['event']=='heard']
     counts.update(sent=sum(x['event']=='sent' for x in raw),heard=len(heard),
                   caller_errors=sum(not x['ok'] for x in heard),
-                  loaded=events['B','loaded'],accepted=events['A','accepting'],
+                  loaded=events[counts.get('destination','B'),'loaded'],accepted=events[counts.get('source','A'),'accepting'],
                   failed=sum(len(x['tables']['failed']) for x in raw if x['event']=='final'))
     if counts['sent']!=total or counts['accepted']!=total or counts['waiting']!=total:
         raise ValueError('incomplete call set')

@@ -509,6 +509,20 @@ One waiting call per actor; SIGTERM to its server while another one is connected
 - **Putting an actor to sleep until its call is due** instead of giving it back is not something this server can do.
 - Of 1,000 actors started with 64 on their way at a time, the engine's storage failed for 25 to 53 (`storage_failed`), and the engine stopped them. With 16 at a time it was still 10 to 26. They are not counted above.
 
+### Two servers that take the actors
+
+Do the starts come faster if two servers are there to take them? Commit 7ec1d01, engine 3.1.4, one waiting call per actor, nobody asks: `run.py give-100-to1-0`, `give-100-to2-0` and so on, one and two servers in turn within 12 minutes. Everything shared one busy Mac (load 33 to 46), so again only the comparison counts.
+
+| Mean time between one start and the next, each of three runs | One server takes them | Two servers take them | Each of the two |
+|---|---|---|---|
+| 100 actors | 19.8, 19.8, 23.9 ms | 20.2, 19.4, 19.8 ms | 32 to 48 ms |
+| 400 actors | 7.7, 35.2, 9.7 ms | 10.7, 34.2, 42.8 ms | 16 to 86 ms |
+
+- **A second server does not make it faster.** With 100 actors the starts come at the same pace, and each server gets about half of them (57, 61 and 59 of 100 on the first). So the receiving server does not set the pace.
+- **What does set it was not separated:** the engine, the server that leaves and the machine are shared by both. That needs receiving servers on machines of their own.
+- **It is not a fixed pause between two starts.** With 400 actors the mean went down to 7.7 ms, and in that run half of the starts came within 0.1 ms of the one before. The runs with 400 differ too much among themselves to compare one server with two.
+- Every call ended once: 1,500 of 1,500 with one server, 1,500 of 1,500 with two.
+
 ## 19. Planned calls from the save to their run: a first try
 
 **A smoke run on a commit that nobody had reviewed** (64bb9b3, the table of `calls/` with planned rows, `FROZEN_PLANS=1`), engine 3.1.4, once each, with no planted fault. It says that the way through exists, not that it is safe. The scenarios were called `later-*`; section 20 has their successors. Image: `tests/everypoint/guest.c`, whose action `later` writes two lines, so a second run would be seen. Each call is planned 9 s ahead, if nothing else is said; nobody asks for the actors after a kill.
@@ -561,6 +575,119 @@ The other server is `main` 8354942, which knows neither planned calls nor sealed
 ### What was wrong with the lab first
 
 The first run of the rollback for open calls killed the server after the calls had ended, so its four passes said nothing. The first planted early start had no effect. Six runs at the due time did not begin, because of a wrong pool name. All were corrected and run again; the numbers above are from the corrected runs. Not run: a stop of the engine itself, planned calls on two machines, a change of the key.
+
+## 21. What one commit costs in the engine
+
+Engine 3.1.4 and a server that does nothing but save (`lab/commits.c`, no runner), measured with `lab/commits.py`. The steps come from the engine's own counters. Three rounds; within a round the variants took turns. A commit is a row of 100 bytes in a transaction of its own, if nothing else is said. **The times are for comparing, not for publishing:** both machines had other work.
+
+- **Linux:** an ARM server with 1.5 CPUs allowed to us, load 7 to 18. In the first two runs engine, server and callers shared **one** CPU (`--pin one`).
+- **Mac:** load 40 to 95.
+
+### One commit after the other
+
+| | Linux, one CPU | Mac |
+|---|---|---|
+| commits | 600 | 600 |
+| what the server waits for, mean | 2.7 ms | 8.4 ms |
+| of that: the request to the engine's log | 1.6 ms | 6.1 ms |
+| in it, writing the file | 0.3 ms | 1.1 ms |
+| in it, the sync to the disk | 0.9 ms | 4.7 ms |
+| CPU time of the engine / of the server | 1.2 / 0.6 ms | 1.4 / 0.5 ms |
+
+- **Every commit has a sync of its own here:** 600 commits, 1.0 per sync. Nothing else is there to share it with.
+- **The sync is the largest step.** The rest is mostly CPU time of the two processes.
+- `BEGIN`, two statements and `COMMIT` as four requests: 0.2 ms for each of the first three on Linux, then the commit. The statements run in the server's own SQLite; only the commit goes to the engine.
+
+### Many actors at once: the engine does group
+
+Commits of different actors share a sync. One batch is being filled while the one before it is written; there is no timer (read: the log shard in the engine's source).
+
+| Commits per sync, each round | 8 actors | 64 actors | Mean wait at 64 |
+|---|---|---|---|
+| Mac | 2.6, 3.0, 2.5 | 14.9, 17.6, 11.2 | 43 ms |
+| Linux, 1.5 CPUs | 2.2, 2.2, 2.1 | 4.6, 4.2, 3.5 | 54 ms |
+| Linux, one CPU | 1.8, 1.6, 1.7 | 1.8, 1.5, 1.9 | 94 ms |
+
+(1,200 commits at 8 and 3,840 at 64 in each row.)
+
+- **How much is shared depends on the CPU.** The less CPU the engine has, the more its commits reach the log one by one, and each gets its own sync. This is probably why another measurement on that server saw almost no sharing.
+- **With 64 actors on one CPU the wait is CPU time and not the disk.** Engine and server used 1.47 ms of CPU for a commit; 64 of those are 94 ms, and 94 ms is what was measured. The same sum fits the three other settings below within 2 ms.
+
+### Settings
+
+64 actors, one statement, Linux on one CPU, 3,840 commits each. The first two and the last two were measured in two runs, a minute and a half apart.
+
+| Engine setting | Commits per sync | CPU for a commit, both processes | Mean wait | Safety |
+|---|---|---|---|---|
+| default (two requests to the log under way per worker) | 1.5 to 1.9 | 1.47 ms | 94 ms | |
+| `STORAGE__LOG_CLIENT_INFLIGHT_PER_WORKER=1` | 2.3 to 2.4 | 1.23 ms | 80 ms | the same: the answer still waits for the sync (read) |
+| the same, `=8` | 1.5 to 1.6 | 1.46 ms | 91 ms | the same |
+| `STORAGE__LOG_SHARD__PREALLOCATE_SEGMENTS=false` | 3.5 to 4.3 | 1.08 ms | 68 ms | the same, but a single commit waits longer: its sync took 2.3 ms and not 1.6 |
+
+- **With 1 instead of 2, more commits share a sync on both machines** (Mac: 19.9 to 24.6 for 11.2 to 17.6), and a single commit does not wait longer. It is the one setting worth trying. It was not run together with our server.
+- No setting was found that leaves the sync out. We would not recommend one.
+- **Planted fault:** the script is told to count one save more than there was; the run turns red.
+
+### The way through the gateway
+
+An action that saves nothing, Linux on one CPU, three rounds of 400 requests one after the other; the middle request of each round.
+
+| | Connection kept | A new one each time | CPU of the caller |
+|---|---|---|---|
+| the engine's `/health` | 53 to 56 µs | 194 to 207 µs | 22 / 95 µs |
+| an action, caller written in C | 962 to 1,009 µs | 1,167 to 1,289 µs | 40 / 138 µs |
+| the same, caller written in Python | | 1,983 to 2,159 µs | 793 µs |
+
+- **A new connection costs about 0.2 ms.** The way through the engine to an actor and back costs about 1 ms, nearly all of it CPU time: 0.5 ms in the engine and 0.5 ms in the server.
+- **A caller in Python adds about 0.9 ms to every request.** That is the measuring, not the system.
+- **A CPU of its own for the caller** did not make single requests faster: 1,260 to 1,310 µs with a kept connection. With 64 callers the middle request took 51 to 54 ms, and 52 to 63 ms on the shared CPU. On the Mac this cannot be set: macOS does not let a program choose its CPU.
+- With 64 callers on one CPU, 64 times the CPU time of one request is 54 ms: again a queue for the CPU.
+
+## 22. The end of a call in the commit of its last write
+
+`FROZEN_JOIN_END=1` on commit 42105e4 (a branch, not in `main`), engine 3.1.4. Built with `lab/ending.sh 42105e4`. On this branch 1 is the default; 0 is the ending as before.
+
+### Is it safe on the engine?
+
+`run.py 'ending-*'`: 4 calls in each run, a write, a wait of 4 s and two more writes. The server is killed before or after each commit, before the wait, while waiting, before the end and before the reply; another one finishes the calls.
+
+- **All 78 runs pass:** 37 with the ending as before, 37 with the shorter one, and 4 with the shorter one and saved frames.
+- **Two planted faults are found:** a server that takes a call for ended one write too early (its last write is missing, 4 of 4 calls), and one that tells the end and keeps the row (the calls never end, 4 of 4).
+- **The first fault passed at first.** The kill had taken every caller with it, so nobody was left to hear the empty answer. `lab/judge.py` now also looks for the last write of every order that ended. That names no other run among 414 histories.
+- **The other scenarios with the shorter ending:** 190 as expected and 12 not. **None of the 12 is the ending's doing.** They ran again after the corrections below, on commit 4ebd52d, with both settings within five minutes:
+
+  | | What was wrong the first time | Again: ending as before | Again: shorter |
+  |---|---|---|---|
+  | `safe-watcher1`, `3`, `8`, `safe-watcher-busy0` to `3` | the lab's own requests carried an old token, so no call was ever saved | pass, 7 of 7 | pass, 7 of 7 |
+  | `safe-watcher-late` (planted mistake) | the same | found | **not found**, see below |
+  | `guard-early`, `stale-remove-control` (planted mistakes) | the lab planted them only at an end with a commit of its own | found | found |
+  | `alarm-slept` (either result is allowed) | 15 s were too short on the busy machine; now 40 s | calls stranded | calls stranded |
+  | `owner-split` | a new check of the judge asked for something that this scenario does not do | pass | pass |
+
+  `safe-watcher-late` lets a call be saved before its actor is registered with the watcher, and kills the server at the first confirmed save. That was a race: in the second run the actors whose calls were saved had been registered 0.1 s earlier, so nothing was stranded. The server was dead before any call ended, so the ending could not matter. The registration now comes 3 s late on purpose; not run yet.
+
+### Is it faster?
+
+`lab/commits.py --only ending --rounds 4 --variants default,inflight-1`: a call of three rounds of "write, wait 1 ms", without a number, on the server without the lab in it. The four combinations took turns within two minutes. A Mac with other work (load 28 at the start), so only the comparison counts.
+
+| | Ending as before | Shorter ending | |
+|---|---|---|---|
+| syncs for a call, one at a time (400 calls) | 4.03 | 3.05 | one less, as designed |
+| time of a call, mean | 43.3 ms | 33.3 ms | 23 % less |
+| the middle call, each round | 29.2, 28.7, 45.8, 42.9 ms | 26.9, 24.1, 35.0, 25.5 ms | less in 4 of 4 rounds |
+| CPU time of the engine for a call | 6.2 ms | 4.6 ms | |
+| 64 at once (2,560 calls): mean | 126 ms | 110 ms | 13 % less |
+| the middle call, each round | 107, 95, 100, 115 ms | 82, 76, 106, 114 ms | less in 3 of 4 rounds |
+
+**Together with `STORAGE__LOG_CLIENT_INFLIGHT_PER_WORKER=1`** (section 21):
+
+| Mean time of a call | Ending as before | Shorter ending |
+|---|---|---|
+| one at a time: setting 2 (default) / 1 | 43.3 / 49.0 ms | 33.3 / 38.0 ms |
+| 64 at once: setting 2 (default) / 1 | 126 / 136 ms | 110 / 104 ms |
+
+- **The two gains do not clearly add up.** The setting saves syncs with 64 at once (0.28 to 0.21 for a call, and 0.23 to 0.19 with the shorter ending), but no gain in time shows here. One round of it was far slower than the others (middle 183 ms).
+- One at a time the setting can save no sync, and it was slower in the mean. Whether it causes that or the machine did was not separated.
 
 ## Limits
 
