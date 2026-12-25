@@ -10,6 +10,7 @@
 | `step.c` | what a call does next after each answer or failure of the storage. No clock, input or output |
 | `store.c` | the SQL: saving a call, reading it back, recording how it ended |
 | `effect.c` | the number of a request that leaves the actor, and sending it (`docs/effects.md`) |
+| `plan.c` | a call that is planned for later, and when the repeating job has to fire for it |
 | `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
@@ -41,6 +42,8 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_IMAGES` | none | the folder with the program images of all builds. Every server that can get an actor has to see the same one. Without it a saved call waits for a server of its own build |
 | `FROZEN_EFFECTS` | 0 | 1: an event that a call sends has a number of its own and is saved before it is sent, so an attempt that is repeated after a crash can be recognised (`docs/effects.md`). One more commit for each event, and one more argument at its end. Rows with such a request are continued with either value |
+| `FROZEN_PLANS` | 0 | 1: a call can plan another one for later (`docs/effects.md`). Needs a server built with a table of calls that knows such rows |
+| `FROZEN_SLOW_WAKE_MS` | 600000 | the longest period of the repeating job while no call is open and planned calls wait for their time |
 | `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. Calls with a number of their caller are always saved as memory |
 | `FROZEN_KEY` | none | the secret of this namespace, 64 hex digits, or up to four of them with commas between: every saved call gets a seal that only somebody with the secret can make (`docs/seal.md`). The first one seals, all are accepted. Without it a row has only a sum against accidents, and the server says so when it starts |
 | `FROZEN_UNSEALED` | 0 | 1, together with a key: saved calls without a seal are still continued. Only while a key is introduced |

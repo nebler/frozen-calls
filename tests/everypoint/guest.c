@@ -364,6 +364,25 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (tell(4, 65472 - 8 - 13 - 8 - 7) || tell(5, 0))
             note_error();
         v = 8;
+    } else if (is(act, alen, "plan") || is(act, alen, "badplan")) { // plans two calls, one v ms from now and one at a
+        // time of day. The numbers it is given go into the table. badplan: four requests that cannot be
+        static char line[80] = "P1 ";
+        int bad = *act == 'b';
+        note("P0", 0);
+        for (int i = 0; i < (bad ? 4 : 2); i++) {
+            o = ask, at = 0;
+            num(10), str("later"), num(2), o[at++] = bad && !i ? 0x21 : 0x81, o[at++] = i;
+            if (bad)
+                num(i == 1 ? 3 : i == 2 ? 1 : i ? 2 : 0), num(-1ull);
+            else
+                num(i ? 2 : 1), num(i ? 1900000000000 : v);
+            door();
+            if (gotnum(0))
+                note_error();
+            else
+                line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
+        }
+        v = 8;
     } else if (is(act, alen, "badtell")) { // these arguments are no array
         note("before", 0);
         o = ask, at = 0;

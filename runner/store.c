@@ -5,6 +5,7 @@
 #include "clock.h"
 #include "images.h"
 #include "life.h"
+#include "plan.h"
 #include "row.h"
 #include "settings.h"
 #include "store.h"
@@ -103,7 +104,8 @@ enum event store_send(struct call *k, enum place p) {
     if (p == AT_BEGIN)
         s = rk_sql_begin_transaction(rt, k->inv ? k->inv : k->a->h, 0, S("step"), (u)k, 0);
     else if (p == AT_STATEMENT) {
-        e = send_statement(k);
+        k->plan = 0;
+        e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
     } else if (p == AT_UNDO)
@@ -120,6 +122,11 @@ enum event store_send(struct call *k, enum place p) {
         s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)set.wake_ms, S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k, 0);
     else if (p == AT_ALARM_STORED)
         s = rk_actor_ctx_wait_alarm_stored(rt, k->a->h, (u)k, 0);
+    else if (p == AT_EARLIEST)
+        e = plan_earliest(k);
+    else if (p == AT_SLOWER)
+        s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)plan_period(k->due, wallclock(), set.slow_ms), S(WAKE_UP),
+                          (rk_bytes){0}, true, 0, (u)k, 0);
     else if (p == AT_NO_WAKE_UP)
         s = rk_cron_delete(rt, k->a->h, S(WAKE_UP), (u)k, 0);
     else if (p == AT_LOAD) {

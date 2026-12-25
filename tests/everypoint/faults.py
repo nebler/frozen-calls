@@ -951,6 +951,97 @@ def a_row_with_a_request(a):
     return wrong
 
 
+DAY0 = 1800000000000  # ms: the time of day of the stand-in when it starts
+AT = 1900000000000    # ms: when the second call of `plan` is due
+FAST = [("_frozen", 15000, "_frozen")]
+
+
+def planned(a): return a.rows("SELECT number, due, action, args FROM _planned ORDER BY due")
+
+
+def jobs(a): return a.rows("SELECT name, every_ms, action FROM _job")
+
+
+@test
+def a_planned_call_is_written_once(a):
+    # `plan` writes, plans two calls and writes down the number that it got for each. At every stop, and once more after the restart:
+    # what is planned has a job, a saved call has the job with its usual period, and at the end there are two rows, no more and no less.
+    wrong = []; slow = 0; calls = "plan:600000,sleep:idle,plan:700000,sleep:idle"; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1)
+    def look(where):
+        nonlocal slow
+        has = lambda t: a.rows("SELECT 1 FROM sqlite_master WHERE name = ?", t)
+        rows, job = planned(a), jobs(a); saved = a.rows("SELECT computer FROM _frozen") if has("_frozen") else []; lines = told(a) if has("log") else []
+        if (rows or saved) and len(job) != 1: wrong.append(f"{where}: {len(rows)} planned, {len(saved)} saved, jobs {job}")
+        if saved and job != FAST: wrong.append(f"{where}: a saved call with {job}")
+        slow += bool(rows and job and job != FAST)
+        numbers = [w[3:] for w in lines if w[0] == "P" and w != "P0"]
+        if len(set(numbers)) != len(numbers) or not set(numbers) <= {r[0] for r in rows}: wrong.append(f"{where}: {lines} with {rows}")
+        return rows, job, lines
+    for alarm, again in ((0, 1), (0, 7), (1, 3)):
+        for kill in range(1, 400):
+            a.clean(); code = first = a.run(calls, KILL=kill, SEED=1, FROZEN_ALARM_STORED=alarm, **env); where = f"alarm {alarm}, killed at {kill}"; look(where)
+            if code: code = a.run(KILL=kill % 50 + again, SEED=2, FROZEN_ALARM_STORED=alarm, **env); look(where + " and once more")
+            if code: code = a.run(SEED=3, **env)
+            rows, job, lines = look(where + ", at the end"); begun = lines.count("P0")
+            if code or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: exit {code}, {a.recorded()}, {a.err[-200:]}")
+            if len(rows) != 2 * begun or len(lines) != 3 * begun: wrong.append(f"{where}: {len(rows)} rows, {lines}")
+            if [r[1] for r in rows if r[3] == b"\x81\1"] != [AT * 10**6] * begun or any(r[2] != "later" or r[3] not in (b"\x81\0", b"\x81\1") for r in rows): wrong.append(f"{where}: {rows}")
+            if any(not (DAY0 + 600000) * 10**6 <= r[1] <= (DAY0 + 800000) * 10**6 for r in rows if r[3] == b"\x81\0"): wrong.append(f"{where}: due {rows}")
+            if not first: break
+    if slow < 20: wrong.append(f"only {slow} stops with the slower job")
+    return wrong
+
+
+@test
+def the_job_of_calls_that_wait_for_later(a):
+    # Its period ends when the earliest is due, and is never longer than the setting. With nothing left to wait for the job goes.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1) # asleep: once no call is open
+    for v, longest, least, most in ((60000, 600000, 55000, 60000), (2000, 600000, 5000, 5000), (9000000, 600000, 600000, 600000), (9000000, 20000, 20000, 20000)):
+        a.clean(); code = a.run(f"plan:{v},sleep:idle", FROZEN_SLOW_WAKE_MS=longest, **env); job = jobs(a)
+        if code or len(job) != 1 or not least <= job[0][1] <= most: wrong.append(f"due in {v} ms, longest {longest}: exit {code}, {job}")
+    a.rows("DELETE FROM _planned"); a.run("_frozen:x", **env)
+    if jobs(a): wrong.append(f"nothing waits: {jobs(a)}")
+    a.clean(); code = a.run("plan:60000,sleep:idle,hand:5", **env)
+    if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after the change: exit {code}, {jobs(a)}, {told(a)}")
+    # While a call is open, or when the actor starts, the next beat comes no later than the earliest call that waits.
+    a.clean(); code = a.run("plan:9000", **env); job = jobs(a)
+    if code or not 5000 <= job[0][1] <= 9000: wrong.append(f"the call before is just over: exit {code}, {job}")
+    due = lambda ms: a.rows("UPDATE _planned SET due = ? WHERE due < ?", (DAY0 + ms) * 10**6, AT * 10**6)
+    for ms, least, most in ((9000, 8000, 9000), (3000, 5000, 5000), (100000, 15000, 15000)):
+        due(ms); code = a.run(**env); job = jobs(a)
+        if code or not least <= job[0][1] <= most: wrong.append(f"at a start, due in {ms} ms: exit {code}, {job}")
+    due(9000); code = a.run(FAIL="earliest:1:before", **env)
+    if code or jobs(a) != FAST: wrong.append(f"at a start, nobody knows: exit {code}, {jobs(a)}")
+    # The storage fails while it is asked or the job is changed: a job stays, whatever it is.
+    for what in ("earliest:1", "earliest:2", "earliest:3", "earliest:4", "job:2", "job:3"):
+        for how in ("refuse", "before", "after"):
+            a.clean(); code = a.run("plan:60000,sleep:idle,hand:5", FAIL=f"{what}:{how}", **env)
+            if code or len(jobs(a)) != 1 or jobs(a)[0][1] > 15000 or told(a)[-2:] != HAND: wrong.append(f"{what} {how}: exit {code}, {jobs(a)}, {told(a)}")
+    return wrong
+
+
+@test
+def a_call_that_cannot_be_planned(a):
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1); full = ["P0", "P1", "P2"]; short = lambda: [w[:2] for w in told(a)]
+    a.run("badplan:1", **env)
+    if told(a) != ["P0", "told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] or planned(a): wrong.append(f"bad requests: {told(a)}, {planned(a)}")
+    a.clean(); a.run("plan:1000", image="probe")
+    if told(a) != ["P0"] + ["told wall.no_such_door"] * 2 or planned(a): wrong.append(f"without the setting: {told(a)}")
+    a.clean(); a.run("plan:1000", PLAN_SAYS="bad_action:1", **env)
+    if told(a)[1] != "told wall.bad_action" or len(planned(a)) != 1: wrong.append(f"the table refuses: {told(a)}, {planned(a)}")
+    for says in ("later:1", "later:3", "storage:2", "gone:1"): # the step starts again
+        a.clean(); code = a.run("plan:1000", PLAN_SAYS=says, **env)
+        if code or short() != full or len(planned(a)) != 2: wrong.append(f"{says}: exit {code}, {told(a)}, {planned(a)}")
+    for says in ("later:9999", "gone:9999"): # nothing half done: the call stays saved, and goes on when it can
+        a.clean(); a.run("plan:1000", PLAN_SAYS=says, **env); left = len(a.rows("SELECT 1 FROM _frozen")), short(), len(planned(a)); a.run(**env)
+        if left != (1, ["P0"], 0) or short() != full or len(planned(a)) != 2 or a.recorded(): wrong.append(f"{says}: {left}, then {told(a)}, {planned(a)}, {a.recorded()}")
+    for what in ("plan:1", "plan:2", "save:2", "commit:2", "commit:3"):
+        for how in ("refuse", "before", "after"):
+            a.clean(); code = a.run("plan:1000", FAIL=f"{what}:{how}", **env)
+            if code or short() != full or len(planned(a)) != 2: wrong.append(f"{what} {how}: exit {code}, {told(a)}, {planned(a)}")
+    return wrong
+
+
 @test
 def no_call_is_saved_before_the_engine_has_the_alarm(a):
     # The stand-in's engine has an alarm only when somebody waited for it. A saved call without one is stranded if the server dies there.

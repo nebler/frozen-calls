@@ -8,6 +8,7 @@
 #include "effect.h"
 #include "images.h"
 #include "life.h"
+#include "plan.h"
 #include "queue.h"
 #include "settings.h"
 #include "store.h"
@@ -175,7 +176,9 @@ static enum served serve(struct call *k) {
         return WAITING;
     }
     case 28: { // another actor (calls/other.h)
-        const char *bad = !k->kept ? "only a call with a number of its caller can ask another actor" : !set.asks ? "this server does not ask other actors (FROZEN_ASKS)" : 0;
+        const char *bad = !k->kept    ? "only a call with a number of its caller can ask another actor"
+                          : !set.asks ? "this server does not ask other actors (FROZEN_ASKS)"
+                                      : 0;
         if (!bad) {
             frozen(k, 1);
             bad = calls_ask(k, (rk_str){r.p + r.at, r.n - r.at});
@@ -185,6 +188,13 @@ static enum served serve(struct call *k) {
         deny(S("wall"), S("not_offered"), S(bad));
         return ANSWERED;
     }
+    case PLAN:
+        if (set.plans && k->id && !k->kept) {
+            submit(k, AT_BEGIN);
+            return WAITING;
+        }
+        deny(S("wall"), S("no_such_door"), S("this server does not offer that yet"));
+        return ANSWERED;
     case 22:
         num(&ans, wallclock());
         return ANSWERED;
@@ -378,8 +388,34 @@ static void read_again(struct actor *a) {
     a->last = 0;
     submit(newcall(a, 0), AT_LOAD);
 }
+// While a call is open the job keeps its usual period, and an actor that dies or sleeps now would be started for a call
+// that waits only at the next beat. So the next beat moves to the earliest of them, if that is sooner. Nothing depends
+// on it: if it fails, the job is as it was.
+static void beat(struct actor *a) {
+    if (!plans_known || a->ended || a->stopping || a->leaving)
+        return;
+    struct call *k = newcall(a, 0);
+    k->beat = 1;
+    k->at = AT_EARLIEST;
+    if (store_send(k, AT_EARLIEST) == EV_DONE)
+        k->sent = 1;
+    else
+        drop(k);
+}
+static void beat_at(struct call *k, const rk_completion *c) {
+    struct actor *a = k->a;
+    if (!c->status && plan_earliest_is(k, c) == EV_DONE) {
+        a->plans = 1;
+        u ms = plan_period(k->due, wallclock(), set.wake_ms);
+        if (ms < set.wake_ms && a->wake_up == THERE && !a->stopping && !a->ended)
+            rk_cron_every(rt, a->h, S(WAKE_UP), (int64_t)ms, S(WAKE_UP), (rk_bytes){0}, true, 0, 0, 0);
+    }
+    drop(k);
+}
 // The computers that were frozen when this actor last ran, continued where they were.
 void started(struct actor *a) {
+    if (!a->up)
+        beat(a);
     a->up = 1;
     for (struct call *k = a->all, *n; k; k = n) {
         n = k->sister;
@@ -416,6 +452,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
+    if (e == EV_DONE && k->at == AT_COMMIT && plan_saved(k))
+        beat(a);
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
         if (!over)
@@ -469,8 +507,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             calls_opening(a, k->reply);
         drop(k);
         return;
-    case DO_FORGET:
-        a->wake_up = REMOVED;
+    case DO_KEEP:
+    case DO_FORGET: // removed or slower: the next call sets it to its usual period before it starts
+        a->wake_up = x.act == DO_KEEP ? THERE : REMOVED;
         if (k->reply)
             rk_reply_unit(rt, k->reply, 0);
         for (struct call *i = a->all, *n; i; i = n) { // calls that came in the meantime
@@ -530,6 +569,10 @@ static void completed(struct call *k, const rk_completion *c) {
         calls_written(k, c);
         return;
     }
+    if (k->beat) {
+        beat_at(k, c);
+        return;
+    }
     enum event e = store_event(c, k->at);
     if (k->at == AT_BEGIN && !c->status)
         k->tx = o->handle;
@@ -538,6 +581,16 @@ static void completed(struct call *k, const rk_completion *c) {
             e = EV_WRONG; // it does not fit
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
+    }
+    if (k->at == AT_STATEMENT && k->plan && e == EV_DONE) {
+        e = plan_answer(k, c);
+        k->pend.n = 0;
+        raw(&k->pend, ans.p, ans.n);
+    }
+    if (k->at == AT_EARLIEST && e == EV_DONE) {
+        e = plan_earliest_is(k, c);
+        if (e == EV_NO_ROW && calls_open(k->a)) // its time has just come
+            e = EV_BROKEN;
     }
     if (k->at == AT_READ_BACK && !c->status)
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
@@ -555,7 +608,7 @@ static void no_wake_up(struct actor *a, u reply, int fired) {
         return;
     }
     a->wake_up = LEAVING;
-    submit(newcall(a, reply), AT_NO_WAKE_UP);
+    submit(newcall(a, reply), AT_EARLIEST);
 }
 // The repeating job has woken the actor: its saved calls go on by themselves, also one whose image has arrived since.
 static void woken(struct actor *a, const rk_completion *c) {
@@ -571,6 +624,8 @@ static void woken(struct actor *a, const rk_completion *c) {
         read_again(a);
     else
         no_wake_up(a, 0, 1);
+    if (a->plans && a->wake_up == THERE)
+        beat(a);
 }
 void need_job(struct actor *a) {
     if (a->ended || a->stopping || can_wake(a)) {
@@ -702,7 +757,11 @@ static void handle(const rk_completion *c, struct actor *a) {
 }
 void event(const rk_completion *c) {
     u what = c->kind == RK_EV_OP_COMPLETE ? c->user_data : 0;
-    struct actor *a = (what & 3) == 3 ? watching_actor(what) : what & 1 ? calls_actor(what) : what ? ((struct call *)what)->a : c->actor ? *find(c->actor) : 0;
+    struct actor *a = (what & 3) == 3 ? watching_actor(what)
+                      : what & 1      ? calls_actor(what)
+                      : what          ? ((struct call *)what)->a
+                      : c->actor      ? *find(c->actor)
+                                      : 0;
     if (a)
         a->busy++;
     handle(c, a);

@@ -31,6 +31,14 @@ void settings_read(void) {
         exit(1);
     }
 #endif
+    set.plans = number("FROZEN_PLANS", 0, 0, 1);
+#ifndef PLANNED
+    if (set.plans) {
+        fprintf(stderr, "FROZEN_PLANS needs a server whose table of calls knows planned calls\n");
+        exit(1);
+    }
+#endif
+    set.slow_ms = number("FROZEN_SLOW_WAKE_MS", 600000, 5000, 86400000);
     set.wake_ms = number("FROZEN_WAKE_MS", 15000, 5000, 86400000); // 5 s is the least that Rivet takes
     set.sleep_removes_job = number("FROZEN_SLEEP_REMOVES_JOB", 0, 0, 1);
     set.effects = number("FROZEN_EFFECTS", 0, 0, 1);

@@ -54,8 +54,9 @@ fi
 [ ! -e build/obj/waiter.a ] || image waiter 0x20000 build/obj/waiter.a
 for o in boot kernel guest1 guest2 guest3 $splits $order; do [ -e build/obj/$o.o ]; done
 # The real server, all of it; only its clock and Rivet are stand-ins. wall.c keeps the real clock, for its turns.
-mac everypoint -O2 -DALARM_STORED -Dserver_time=sim_clock tests/everypoint/rivet.c $(cat runner/server.files) &
-mac everypoint-checked -O1 -g -fsanitize=address -DALARM_STORED -Dserver_time=sim_clock tests/everypoint/rivet.c $(cat runner/server.files) &
+PLANNED='-DPLANNED="../tests/everypoint/planned.h"'
+mac everypoint -O2 -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
+mac everypoint-checked -O1 -g -fsanitize=address -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
 clang -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/steptest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/queuetest.c runner/queue.c -o build/bin/queuetest &
 mac rowtest -O1 -g -fsanitize=address,undefined tests/everypoint/rowtest.c runner/wall.c runner/row.c runner/seal.c runner/walls/sha256.c &
