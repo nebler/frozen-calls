@@ -15,11 +15,17 @@ struct actor {
     struct type *t;
     struct owner owner;
     int calls, ended, stopping;
+    int resting; // calls that only wait, and are saved as they are
+    int busy;    // this actor is being worked on: it may not go away yet
+    u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
-    int waiting;      // a saved call that this build cannot continue, but another can
-    long bytes;       // of its frozen calls
-    u last;           // the last saved call that was read while it starts
-    struct call *all; // its calls, linked by `sister`
+    int waiting;                           // a saved call that this build cannot continue, but another can
+    long bytes;                            // of its frozen calls
+    u last;                                // the last saved call that was read while it starts
+    struct table *table;                   // its calls with a number of their caller (calls/)
+    struct call *all;                      // its calls, linked by `sister`
+    struct call *ready_first, *ready_last; // those that are ready, linked by `next`
+    struct actor *after;                   // the actor whose turn is after this one
     struct actor *next;
 };
 // One event being worked on: an action in its computer, or the migrations of an actor that starts.
@@ -32,16 +38,20 @@ struct call {
     u wake; // when to take it from the heap: `due`, or the next try after a failure of the storage
     enum place at;
     int failures, saved, failed; // failed: `pend` holds an error as its outcome, not an answer
+    int resting;                 // counted in its actor's `resting`
     int sent, queued, again, dead,
         held; // sent: a request is on its way. again: taken from the heap, it sends once more
     // held: read from its row, continued when its actor has started
+    struct kept *kept; // a call of the table of calls (calls/)
+    int job;           // no call: it only sees to the repeating job, for the table of calls
     size_t mig, slot; // slot: its place in the heap, counted from 1
     long counted;     // bytes in frozen_bytes
     struct call *next, *sister, **me;
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
 struct counters {
-    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, refused, saves, saved_bytes;
+    u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, starts, refused, saves,
+        saved_bytes;
 };
 extern struct counters count;
 extern rk_runtime *rt;

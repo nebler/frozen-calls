@@ -2,15 +2,19 @@
 #pragma once
 #include "wall.h"
 struct settings {
-    u cpu_ns;      // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
-    u turn_ns;     // FROZEN_TURN_US: computing time before others get their turn
-    u max_wait_ns; // FROZEN_MAX_WAIT_MS: the longest single wait
-    u actor_calls; // FROZEN_ACTOR_CALLS: calls of one actor at the same time
-    u actor_bytes; // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
-    u wake_ms;     // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
-    u page;        // FROZEN_PAGE: saved calls that are read at once when an actor starts
+    u cpu_ns;            // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
+    u turn_ns;           // FROZEN_TURN_US: computing time before others get their turn
+    u max_wait_ns;       // FROZEN_MAX_WAIT_MS: the longest single wait
+    u actor_calls;       // FROZEN_ACTOR_CALLS: calls of one actor at the same time
+    u actor_bytes;       // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
+    u wake_ms;           // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
+    u sleep_removes_job; // FROZEN_SLEEP_REMOVES_JOB: 1 if an actor that sleeps with nothing saved takes its job along
+    u finish_ns;         // FROZEN_FINISH_MS: how long calls may go on when their actor has to leave this server
+    u leave_ns;          // FROZEN_LEAVE_MS: how long this server waits for Rivet when it has to stop
+    u processes;         // FROZEN_PROCESSES: servers side by side, one for each core that calls may use
+    u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };
-enum { MOST_CPU_S = 3600 };
+enum { MOST_CPU_S = 3600, MOST_PROCESSES = 64 };
 #define MOST_CPU_NS (MOST_CPU_S * 1000000000ull) // no saved call can have used more
 extern struct settings set;
 void settings_read(void); // ends the program when a setting makes no sense

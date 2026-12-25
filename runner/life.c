@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include "life.h"
 #include "queue.h"
+#include "../calls/calls.h"
 rk_runtime *rt;
 struct counters count;
 static struct actor *tab[1 << 16];
@@ -19,11 +20,18 @@ void frozen(struct call *k, int yes) {
     if (count.frozen_bytes > count.peak_bytes)
         count.peak_bytes = count.frozen_bytes;
 }
+// Counts the calls that hold nothing here but their place in the queue: all of it is in their row too.
+void rests(struct call *k, int yes) {
+    k->a->resting += yes - k->resting;
+    k->resting = yes;
+}
+// Lets go of the actor itself once it has ended and nothing here uses it.
 void actor_gone(struct actor *a) {
-    if (a->ended && !a->calls) {
+    if (a->ended && !a->calls && !a->busy) {
         struct actor **p = find(a->h);
         *p = a->next;
         rk_actor_ctx_release(rt, a->h, 0);
+        free(a->table);
         free(a);
     }
 }
@@ -45,6 +53,7 @@ struct call *newcall(struct actor *a, u reply) {
 // Lets go of a call. This sends nothing for it and changes nothing that is saved.
 void drop(struct call *k) {
     frozen(k, 0);
+    rests(k, 0);
     if (k->slot)
         not_later(k);
     if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back

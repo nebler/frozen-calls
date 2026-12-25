@@ -1,0 +1,13 @@
+--- a/calls/calls.c
++++ b/calls/calls.c
+@@ -224,8 +224,8 @@
+     for (int i = 0; i < C_ALL; i++) v[i] = cell(&e->next, i);
+     v[C_ALL] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = t->life};
+     // Looking and inserting are one statement. A row that is there comes back as it is.
+-    return rk_sql_execute(rt, a->h, S("INSERT INTO _calls (" COLS ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT life FROM _life) = ? "
+-                                      "ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING " COLS), v, C_ALL + 1, me, 0);
++    return rk_sql_execute(rt, a->h, S("INSERT OR REPLACE INTO _calls (" COLS ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT life FROM _life) = ? "
++                                      "RETURNING " COLS), v, C_ALL + 1, me, 0);
+ }
+ static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+     static const int I[] = {C_STATE, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_SEAL};

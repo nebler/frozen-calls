@@ -14,11 +14,19 @@ static void bad(const char *what, size_t at, int value) {
         printf("  %s (byte %zu, value %d)\n", what, at, value);
 }
 // Judged without the reader's own code: a row that is taken may only name places inside the computer, in rising order.
+// With the sum put right, as an actor could; and as it is, which must be refused unless nothing was changed.
 static void judge(const char *p, size_t n, size_t at, int value, int step) {
     char *exact = malloc(n);
     memcpy(exact, p, n);
     struct row r = mine;
     tried++;
+    if (value >= 0 && !row_read(exact, n, LIMIT, &r))
+        bad("damage was not noticed", at, value);
+    r = mine;
+    if (n >= 8) {
+        u sum = row_sum(exact, n - 8);
+        memcpy(exact + n - 8, &sum, 8);
+    }
     if (!row_read(exact, n, LIMIT, &r)) {
         taken++;
         long last = -1;
@@ -29,7 +37,7 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
                 bad("took a change outside the computer", at, value);
             last = c.i;
         }
-        if (104 + (size_t)r.n * 12 + 8 + r.len != n || r.len > 65472 || r.cpu > LIMIT)
+        if (104 + (size_t)r.n * 12 + 8 + r.len + 8 != n || r.len > 65472 || r.cpu > LIMIT)
             bad("took a wrong length", at, value);
         if (step && !wrong) {
             struct comp c = {.state = W_DOOR, .n = r.n, .cap = r.n, .cpu = r.cpu, .c = malloc(r.n * 12 + 1)};
@@ -84,13 +92,13 @@ int main(int argc, char **argv) {
         bad("the untouched row was refused", 0, -1);
     long before = taken;
     for (size_t k = 0; k < n; k++)
-        judge(row, k, k, -1, 0);
+        judge(row, k, k, 0, 0);
     for (int k = 1; k <= 16; k++)
-        judge(row, n + k, n + k, -1, 0);
+        judge(row, n + k, n + k, 0, 0);
     if (taken != before)
         bad("a row with another length was taken", 0, -1);
     // Every value of every byte is read. One changed bit per byte is also run.
-    for (size_t at = 0; at < n; at++) {
+    for (size_t at = 0; at < n - 8; at++) {
         char was = row[at];
         for (int x = 1; x < 256; x++) {
             row[at] = was ^ x;
@@ -99,15 +107,17 @@ int main(int argc, char **argv) {
         row[at] = was;
     }
     // Every place there is, in a row with one change of value 0.
-    char small[124] = {0};
+    char small[132] = {0};
     u count = 1;
     memcpy(small, row, 64), memcpy(small + 96, &count, 8);
     for (uint32_t place = 0; place < words + 300; place++) {
         struct row r = mine;
         struct chg c = {place, 0, 0};
         memcpy(small + 104, &c, 12);
+        u sum = row_sum(small, 124);
+        memcpy(small + 124, &sum, 8);
         int want = place >= 65536 / 8 && place < words; // memory after the box, and no register
-        if (!row_read(small, 124, LIMIT, &r) != want)
+        if (!row_read(small, 132, LIMIT, &r) != want)
             bad("wrong about a place", place, want);
         tried++;
     }

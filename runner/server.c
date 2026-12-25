@@ -7,7 +7,9 @@
 #include <unistd.h>
 #include "clock.h"
 #include "dispatch.h"
+#include "processes.h"
 #include "queue.h"
+#include "../calls/calls.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -26,6 +28,7 @@ static void on_stop(int s) {
 int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
     settings_read();
+    processes_run(argv);
     wall_slice_ns = set.turn_ns;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
@@ -55,13 +58,14 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 2, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 6, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "
                               "computer BLOB NOT NULL)");
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_failed (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, "
                               "code TEXT NOT NULL, message TEXT NOT NULL)");
+        calls_tables(t);
         for (u h = rn(&r); h--;)
             rt_(&r);
         rk_actor_config c = {.has_database = true,
@@ -88,24 +92,33 @@ int main(int argc, char **argv) {
                              .max_outgoing_message_size = -1,
                              .tracing_sampler = -1.0};
         uint64_t f = 0;
-        OK(rk_actor_factory_new(rt, cq, &c, 1ull << 0 | 1ull << 4 | 1ull << 7, &f, 0));
+        OK(rk_actor_factory_new(
+            rt, cq, &c, RK_CALLBACK_ON_MIGRATE | RK_CALLBACK_ON_WAKE | RK_CALLBACK_ACTION | RK_CALLBACK_ON_SLEEP, &f,
+            0));
         OK(rk_registry_register(rt, reg, t->name, f, 0));
         rk_actor_factory_release(rt, f, 0);
     }
     OK(rk_registry_serve(rt, reg, 0, 0, 0));
     OK(rk_registry_wait_ready(rt, reg, 0, 0));
-    u told = now(), last = 0;
+    u told = now(), last = 0, since = 0;
     int asked = 0;
     for (;;) {
-        if (stopping && !asked) {
+        if ((stopping || processes_alone()) && !asked) {
             asked = 1;
+            since = now();
             rk_registry_shutdown(rt, reg, 0, 0);
+        }
+        // Normally Rivet says when all actors have left, and the server ends there (dispatch.c).
+        if (asked && now() - since > set.leave_ns) {
+            fprintf(stderr, "one: Rivet does not end this server; it ends itself, and what is saved stays\n");
+            _exit(1);
         }
         rk_completion b[256];
         size_t n = 0;
         uint64_t id = 0;
-        u t = wallclock(), wait = any_ready() ? 0 : 200;
-        u w = next_due() <= t ? 0 : (next_due() - t) / 1000000 + 1;
+        // To Rivet 0 means for ever, so 1 ms is the least, also when there is work to do.
+        u t = wallclock(), wait = any_ready() ? 1 : 200;
+        u w = next_due() <= t ? 1 : (next_due() - t) / 1000000 + 1;
         if (w < wait)
             wait = w;
         if (rk_cq_wait(rt, cq, b, 256, wait, &n, &id, 0)) {
@@ -116,7 +129,11 @@ int main(int argc, char **argv) {
             event(b + i);
         if (n)
             rk_cq_release(rt, cq, id, 0);
-        run_some();
+        // Looking costs up to 1 ms when nothing has happened, so ready calls run for about one turn before the next
+        // look.
+        t = now();
+        for (int i = 0; i == 0 || i < 16 && any_ready() && now() - t < set.turn_ns; i++)
+            run_some();
         t = now();
         if (t - told > 1000000000 && (count.done != last || count.live)) {
             fprintf(stderr,
