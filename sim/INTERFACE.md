@@ -45,18 +45,20 @@ actions = on(actor, event, fields)
 | `committed` | `ticket`, `due` | The transaction happened. `due` for a wait or a request with a deadline, else null |
 | `fenced` | `ticket` | It was refused and **certainly did not happen**: another life, or the saved place has moved |
 | `unknown` | `ticket` | No answer in time, or an error that does not say whether it happened |
-| `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, and the call must not get the turn (planted `wait_ends_during_its_cancel`) |
+| `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, or a takeover, and the call must not get the turn (planted `wait_ends_during_its_cancel`). After a takeover or `kept`, ask for the time again (planted `time_lost_during_a_takeover`). So it can come twice for one `step`: a call that computes or has its turn already gets no second one (planted `time_told_twice_runs_twice`) |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
 | `thanks` | `call` | The asker has saved our answer |
 | `needed` | `call`, `child`, `to` | The actor `to` still keeps its answer to our request `child`. Say `thanks` only if `call` is **over**. "It does not wait for this" is not enough: another server may have the actor by now, and its row may be further than the memory here (planted `thanks_while_the_asker_is_open`) |
 | `forget` | `call` | The time to keep an outcome is over |
 | `image_back` | `call` | The missing image is here now |
+| `converted` | `call`, `step`, `payload` | The newest image has made a frame of its own from the frame saved at `step`: it can take the call over. Send it for every open call at the start, after a new default, and after a wait or a request was saved. If the call has moved on, computes, or has a commit on its way, nothing happens. Optional: only sent to a program that says so (`--takes`) |
+| `kept` | `ticket` | The transaction of this takeover changed nothing, because of the image or the tables. The life is still the newest. The call goes on with its old image |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
 | `cut` | | That time is over |
 | `left` | `conn`, `call` | The caller on this connection has gone. The call goes on. Optional, like `rest`: only sent to a program that says it knows `rest`, `left` and `again` (`--sleeps`) |
 | `rest` | `now` | Nothing has happened for this actor for a while. `now`: wall time. May be sent at any time, or never. Optional |
 
-Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
+Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a takeover also `kept`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
 
 `op` has `kind` and the new `payload`, and: `saved` (`value`: hash of the write), `waiting` (`wait`: ns), `outgoing` (`child`, `to`, `input`, and `wait`: ns until its deadline, or null), `ended` (`value` or `fault`, no payload).
 
@@ -97,7 +99,10 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `outgoing` | `child`, `to`, `input`, `wait`, `payload` | `asking`. The server computes `due` from `wait` once and saves it |
 | `incoming` | `child`, `value`, `fault` | `open`, with `reply`. The payload stays. The fault `deadline` is the asker's own: the time was over. A reply that comes later changes nothing |
 | `ended` | `value` or `fault`, and `successor` after `again` | `ended`, payload deleted. If there is no row yet (cancelled before it came), it is made. With `successor`: the fault is `cancelled`, and the **same transaction** makes the row of the successor, like `accepted`, with the old input and the newest image that can live with the actor's tables |
+| `taken_over` | `payload` | The state, `due`, `child` and `reply` stay as they are. New: the payload, `step`, and the image's name, which the server adds. All three in this one transaction |
 | `forgotten` | | `forgotten`: the number stays, everything else goes |
+
+A takeover has two more guards in its transaction. The new image is not closed in this actor (planted `takeover_into_a_closed_image`). And it can live with the actor's tables, or this call was the last one that held their change back; then the change is made in the same transaction (planted `takeover_ignores_the_tables`). If one of them says no: nothing is written, `kept`.
 
 In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, otherwise the row's step is `step` - 1, and a damaged row can only get `ended` with a fault, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
 

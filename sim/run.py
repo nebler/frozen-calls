@@ -335,6 +335,45 @@ def kinds(seed, rules):
     return finish(w, 45 * S)
 
 
+def takeovers(seed, rules):
+    """Five images within 20 s. Calls ask other actors and wait. Most new images say how they take over the saved frames of the last
+    one, some of all before; their function refuses one frame in five, and a memory image is never taken over. Some images change
+    the actors' tables. Old images are retired. In every third story some are deleted by force, and nobody asks another actor: whoever
+    waits for a call whose image is gone would wait for ever. A release is sometimes taken back for 2 s."""
+    w = C.World(seed, rules, servers=5, lost_reply=0.03, lost_message=0.03, payloads="mixed", releases=True, limits={"keep": 5 * S, "fetch": 500 * MS})
+    actors = ["a%d" % i for i in range(6)]
+    for i in range(35):
+        call, home, t = "c%d" % i, w.rng.choice(actors), w.rng.randrange(20 * S)
+        w.add_call(call, home, asking(w.rng, call, home, actors) if i % 2 and seed % 3 else program(w.rng))
+        w.at(t, w.ask, call, home, 1 if w.rng.random() < 0.3 else 20)
+        if w.rng.random() < 0.15:
+            w.at(t + w.rng.randrange(5 * S), w.cancel, call, home)
+    for i in range(6):  # these wait on their first frame while image after image comes
+        w.add_call("long%d" % i, "a%d" % i, [{"kind": "waiting", "compute": MS, "wait": w.rng.randint(12, 20) * S}, {"kind": "saved", "compute": MS}, {"kind": "ended", "compute": MS}])
+        w.at(w.rng.randrange(4 * S), w.ask, "long%d" % i, "a%d" % i, 20)
+    w.nowhere.add("nowhere")
+    tables, lives_with_newest = 1, ["b1"]
+    for i in range(1, 5):
+        image, old, t, kind = "b%d" % (i + 1), "b%d" % i, i * 4 * S + w.rng.randrange(S), w.rng.random()
+        tables += kind < 0.4
+        if kind < 0.2:
+            lives_with_newest = []
+        takes = ["b%d" % j for j in range(1, i + 1)] if w.rng.random() < 0.3 else [old] if w.rng.random() < 0.8 else []
+        w.at(t, w.release, image, tables, [tables], list(lives_with_newest), takes)
+        lives_with_newest.append(image)
+        if w.rng.random() < 0.25:
+            w.at(t + S, w.set_default, old)
+            w.at(t + 3 * S, w.set_default, image)
+        if w.rng.random() < 0.6 and seed % 3 == 0:
+            w.at(t + w.rng.randrange(3 * S), w.delete_by_force, old)
+        else:
+            w.at(t + w.rng.randrange(4 * S), w.retire, old, S)
+    faults(w, 24 * S, 1 * S, True)
+    for t in range(5, 24, 6):
+        w.at(t * S, damage_one, w, actors)
+    return finish(w, 24 * S, ["deploy"])
+
+
 def stop_at_start(w, times):
     """The next server that is told to start an actor stops before it does."""
     name = next((p["server"] for p in w.placement.at.values() if not p["started"] and p["server"] in w.servers), None)
@@ -455,7 +494,7 @@ def long_fault(w):
         w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds, takeovers)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -471,6 +510,8 @@ MOMENTS = {
     "releases": ["deploy", "an old image deleted", "an actor's tables changed", "calls of two images open in one actor", "a call started again",
                  "a cancelled call", "an actor slept", "a call continued by another life", "a wait that ended in another life"],
     "waking": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "an actor slept"],
+    "takeovers": ["a call taken over", "a call taken over while it asked", "a call taken over while it waited", "a call that outlived its image", "a call left without its build",
+                  "a call continued by another life", "a wait that ended in another life", "an actor's tables changed", "a lost reply to a commit that happened"],
     "forks": ["fork", "a damaged row refused", "a call continued by another life"],
     "failing": ["pause", "a call continued by another life", "a lost reply to a commit that did not happen", "a stop during a call"],
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
@@ -527,10 +568,11 @@ def main():
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
     p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest`, `left` and `again`")
     p.add_argument("--cleans", action="store_true", help="that program sends `ask_needed` and knows `needed`: no answer may stay for ever (A20)")
+    p.add_argument("--takes", action="store_true", help="that program knows `converted` and `kept`, so a newer image can take a call over")
     p.add_argument("--quiet", type=int, default=0, metavar="N", help="for new seeds: up to N stories may miss an expected moment by chance. They are named")
     a = p.parse_args()
     if a.decisions:
-        a.decisions = a.decisions, a.sleeps, a.cleans
+        a.decisions = a.decisions, a.sleeps, a.cleans, a.takes
     if a.until:
         for seed in range(a.first, a.first + a.seeds):
             _, _, rules, text, _, _, _ = one((a.scenario, seed, None, a.decisions))
@@ -548,7 +590,7 @@ def main():
             words, quiet = ["does not count" if w == "quiet" else w for w in words], 0
         moments = set().union(*[r[4] for r in results])
         checked = {rule: sum(r[5].get(rule, 0) for r in results) for rule in check.RULES}
-        missing = [m for m in MOMENTS[scenario] if m not in moments and not (m == "an actor slept" and a.decisions and not a.sleeps)]
+        missing = [m for m in MOMENTS[scenario] if m not in moments and not (a.decisions and (m == "an actor slept" and not a.sleeps or ("taken over" in m or "outlived" in m) and not a.takes))]
         print("%s, seeds %d to %d: %d pass, %d broken, %d do not count%s; %d lines" % (
             scenario, a.first, a.first + a.seeds - 1, words.count("pass"), words.count("broken"), words.count("does not count"),
             ", %d too quiet" % quiet if quiet else "",

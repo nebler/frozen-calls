@@ -1,0 +1,17 @@
+{
+ "what": "A wait is over as soon as another image has the call.",
+ "breaks": "A11",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        row.update(step=c[\"step\"], payload=c[\"payload\"], runnable=True)"
+   ],
+   "new": [
+    "        row.update(step=c[\"step\"], payload=c[\"payload\"], runnable=True)",
+    "        row[\"state\"] = \"open\" if row[\"state\"] == \"waiting\" else row[\"state\"]"
+   ]
+  }
+ ]
+}

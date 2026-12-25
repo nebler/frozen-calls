@@ -1,0 +1,20 @@
+{
+ "what": "The time of a wait comes while the takeover is on its way. It is dropped and not asked for again.",
+ "breaks": "A1",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        elif row[\"due\"] is not None:",
+    "            self.out.append((\"wake_at\", call, row[\"due\"], row[\"step\"]))",
+    "",
+    ""
+   ],
+   "new": [
+    "",
+    ""
+   ]
+  }
+ ]
+}

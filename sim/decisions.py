@@ -10,6 +10,7 @@ INTERFACE.md describes every event, action and row field exactly.
 
 Events:   opened; ask(conn, call, input, parent); alarm_set; effect(call, run, op); committed(ticket, due); fenced(ticket);
           unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); needed(call, child, to); forget(call); image_back(call);
+          converted(call, step, payload); kept(ticket);
           cancel(conn, call); again(conn, call, successor); drain(limit); cut; rest(now);
           left(conn, call)
 Actions:  ("commit", ticket, change)     send one transaction: checks life and place, writes, moves the place
@@ -36,6 +37,7 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
 OVER = ("ended", "forgotten")
 SLEEPS = True  # understands `rest` and `left`, so its actors may sleep
 AGAIN = True   # understands `again`
+TAKES = True   # understands `converted`, so a newer image can take a call over
 CLEANS = True  # asks with `ask_needed`, so no answer is kept for ever
 
 
@@ -96,9 +98,36 @@ class Actor:
         row = self.rows.get(call)
         if row and not row["runnable"]:
             row["runnable"] = True
-            if row["state"] in ("open", "waiting") and self.mine(row) and not self.draining:
+            if row["state"] in ("open", "waiting") and self.mine(row) and not self.draining and not self.busy(call):
                 self.take_up(call, row)
                 self.go_on()
+
+    def on_converted(self, call, step, payload):
+        """The newest image has made a frame of its own from the saved one. Taking over is one more step of the same call: its number,
+        its open request, its wait and its caller's connection stay. What moved on meanwhile, or computes, is left alone."""
+        row = self.rows.get(call)
+        if (row and row["step"] == step and row["state"] in ("open", "waiting", "asking") and self.mine(row) and not self.draining
+                and not self.busy(call) and not self.computes(call)):
+            if call in self.ready:
+                self.ready.remove(call)
+            self.change("taken_over", call, step + 1, payload=payload)
+
+    def on_kept(self, ticket):
+        """The transaction refused the takeover and changed nothing: the actor's tables or the image do not allow it."""
+        if self.flight and self.flight[0] == ticket:
+            call, self.flight = self.flight[1]["call"], None
+            self.resume(call)
+            self.go_on()
+
+    def resume(self, call):
+        """After a takeover, or its refusal. What came for the call while the commit was on its way was dropped, so ask for its time again."""
+        row = self.rows[call]
+        if self.draining or not row["runnable"]:
+            return
+        if row["state"] == "open":
+            self.ready.append(call)
+        elif row["due"] is not None:
+            self.out.append(("wake_at", call, row["due"], row["step"]))
 
     def on_ask(self, conn, call, input, parent=None):
         if self.draining:
@@ -208,7 +237,9 @@ class Actor:
             row = self.rows.setdefault(call, self.new_row(None, None))
             before = row["child"]
             apply(row, c, due)
-            if before:
+            if kind == "taken_over":
+                self.resume(call)
+            elif before:
                 self.out.append(("request_done", before["call"]))
             if kind == "saved" and self.running and not self.draining:
                 self.start(call)
@@ -238,6 +269,9 @@ class Actor:
     def new_row(self, input, parent):
         return {"step": 0, "input": input, "parent": parent, "state": "open", "due": None, "value": None, "fault": None, "payload": None,
                 "reply": None, "child": None, "of": self.me, "runnable": True}
+
+    def computes(self, call):
+        return bool(self.running) and self.running[0] == call
 
     def busy(self, call):
         return any(c["call"] == call for c in self.queue + ([self.flight[1]] if self.flight else []))
@@ -309,7 +343,7 @@ class Actor:
                 self.change("incoming", call, row["step"] + 1, child=row["child"]["call"], value=None, fault="deadline")
         elif self.busy(call):
             return  # somebody cancels it: that commit is on its way. If it fails, this life is over, and the next one asks for the time again
-        elif row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready:
+        elif row and row["state"] == "waiting" and row["runnable"] and not self.draining and call not in self.ready and not self.computes(call):
             self.stay()
             self.ready.append(call)
             self.go_on()
@@ -380,6 +414,9 @@ STATES = {"saved": "open", "waiting": "waiting", "outgoing": "asking", "incoming
 
 def apply(row, c, due=None):
     """What a commit makes of its row. The storage and the memory of the server use the same rule."""
+    if c["kind"] == "taken_over":  # the wait, the request and the reply stay as they are
+        row.update(step=c["step"], payload=c["payload"], runnable=True)
+        return
     row.update(step=c["step"], state=STATES[c["kind"]], due=due, child=None, reply=None)
     if "payload" in c:
         row["payload"] = c["payload"]

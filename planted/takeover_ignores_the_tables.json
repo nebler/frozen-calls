@@ -1,0 +1,19 @@
+{
+ "what": "The transaction does not ask whether the new image can live with the actor's tables.",
+ "breaks": "A18",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if a[\"tables\"] not in self.w.lives[c[\"wants\"]]:",
+    "            row[\"build\"] = old",
+    "            return False",
+    ""
+   ],
+   "new": [
+    ""
+   ]
+  }
+ ]
+}
