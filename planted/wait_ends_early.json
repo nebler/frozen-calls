@@ -6,10 +6,10 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "self.after(max(0, due - self.wall()), self.due"
+    "self.while_there(max(0, due - self.wall()), self.due"
    ],
    "new": [
-    "self.after(max(0, due - self.wall()) // 2, self.due"
+    "self.while_there(max(0, due - self.wall()) // 2, self.due"
    ]
   },
   {
