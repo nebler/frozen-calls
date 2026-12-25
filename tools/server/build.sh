@@ -10,23 +10,25 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 RIVET=${RIVET:-}; [ -n "$RIVET" ] && OUT=${OUT:-build/bin/server} || OUT=${OUT:-build/bin/everypoint}; mkdir -p "$(dirname "$OUT")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-cp -R runner "$T/runner"; R=$T/runner
+for d in runner calls; do [ ! -d "$d" ] || cp -R "$d" "$T/"; done; R=$T/runner
 for p; do patch -s -d "$T" -p1 <"$p"; done
 tools/server/header.sh
 C="${CC:-clang} -O2 -w -Ibuild/include"; J=""; JO=""
 [ -z "${JOURNAL:-}" ] || J="-include tools/pool/journal.h"
+[ ! -d calls ] || C="$C -DNUMBERS" # calls with numbers of their callers
 [ -n "$RIVET" ] && CLOCK="" || CLOCK=-Dserver_time=sim_clock
 if [ "$(uname -s)" = Darwin ]; then
     WALL="-framework Hypervisor"; SQL=-lsqlite3; NEEDS="-framework CoreFoundation -framework Security -framework SystemConfiguration"
 else
-    P=tests/conformance/pretend-apple; C="$C -std=gnu11 -D_GNU_SOURCE"
+    P=$T/tests/conformance/pretend-apple; mkdir -p "$T/tests/conformance"; cp -R tests/conformance/pretend-apple "$P" # it includes the copy of the wall
+    C="$C -std=gnu11 -D_GNU_SOURCE"
     $C -I$P -c $P/pretend.c -o "$T/pretend.o" # apart: the runner's elf.h must not hide the system's
     C="$C -I$P -include Hypervisor/Hypervisor.h" # also the names of macOS that the clocks use
     WALL="$T/pretend.o -pthread"; NEEDS="-lm -ldl"
     SQL=$(ls /usr/lib/*/libsqlite3.so /usr/lib/*/libsqlite3.so.0 2>/dev/null | head -1 || true)
 fi
 C="$C -I$R"
-FILES=$(cat "$R/server.files"); FILES=${FILES//runner\//$R/}
+FILES=$(for f in $(cat "$R/server.files"); do echo "$T/$f"; done)
 [ -z "$J" ] || { $C -c tools/pool/journal.c -o "$T/journal.o"; $C -c tools/pool/outcome.c -o "$T/outcome.o"; JO="$T/journal.o $T/outcome.o"; }
 if [ -n "$RIVET" ]; then
     $C $J $CLOCK $FILES $JO "$RIVET" $WALL $NEEDS -o "$OUT.new"

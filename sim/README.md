@@ -7,6 +7,7 @@ sim/run.py --seeds 250                                 # all scenarios
 sim/run.py leaving --first 17 --seeds 1 --keep out     # one story, with its files
 sim/measure.py --seeds 3                               # machines taken away at a steady rate
 sim/test_payload.py && sim/test_remote.py              # the payload does not matter; the interface over a pipe
+sim/wake.py --seeds 16                                 # ways to close the gap in the wake-up
 planted/gate.py --models                               # every planted mistake must be found
 ./check.sh                                             # all of this and the models, in short form; --full for the night
 ```
@@ -26,6 +27,7 @@ planted/gate.py --models                               # every planted mistake m
 | `resting` | Calls wait for up to a minute; their actors sleep meanwhile, without a server. 5% of messages lost |
 | `clocks` | The machines' clocks are up to ten minutes apart and jump by ten minutes. Servers use the placement service's time |
 | `releases` | Twelve days, a new image every day, calls that wait for up to a week. Tables change, sometimes so that old images cannot live with them. Rollbacks for six hours, images deleted two days after their replacement if nothing needs them, new server programs, calls cancelled or started again |
+| `waking` | The placement service hears of a confirmed wake-up up to 0.1 s later. Servers die just after the first save of a call, some together with the watcher's server. Nobody asks twice. The three ways that are proved in `model/wake` take turns |
 
 Then the faults end, **nobody asks any more**, and every accepted call must end within 90 s, or within twice its undisturbed length plus 30 s if that is more (`releases`: twelve days). Only after that may callers fetch what they missed.
 
@@ -139,6 +141,30 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - **An actor must sleep while its calls wait.** The rules of the first rounds kept every actor with an open call on a server, and the repeating job of [LAB.md](LAB.md) would wake each one every 5 s. With a million waiting actors that is 200,000 starts a second. Now the actor sets the alarm to its earliest due time, waits until that is confirmed, and gives the server back. Proved in `model/sleep`.
 - **One actor is slow**, because it sends one commit at a time: about 70 calls a second at 0.2 to 3 ms for each message. Many calls belong into many actors, or several calls into one commit (not tried).
 - 64 calls that compute for a long time fill a server's 64 places. Then a quiet call waits for one of them to save. Nothing here protects against that.
+
+## A wake-up that is confirmed too early
+
+`sim/wake.py --seeds 16`, simulator 6. Rivet confirms a wake-up job before its engine has the alarm. 20 actors, 30 calls, one hour, nobody asks twice. In the lower half six servers die within milliseconds of a call's first save. "Kept" means: the job is moved to every 10 minutes and never removed. How late the engine hears of a job is an assumption: 1 ms in three of four cases, otherwise up to 100 ms. So the number of stranded calls is no forecast; that there are any, or none, is the result. Simulated times.
+
+| way | servers killed | stranded | starts per call | job writes per call | watcher commits per call | visits per call | ask to first save, median | 99 of 100 | longest |
+|---|---|---|---|---|---|---|---|---|---|
+| today: the job is confirmed | none | 0 of 480 | 0.98 | 3.05 | 0.00 | 0.00 | 15 ms | 21 ms | 0.0 s |
+| a: the job is kept | none | 0 of 480 | 3.94 | 8.82 | 0.00 | 0.00 | 15 ms | 22 ms | 0.0 s |
+| b: wait for the engine | none | 0 of 480 | 0.98 | 2.03 | 0.00 | 0.00 | 18 ms | 113 ms | 0.1 s |
+| c: a watcher | none | 0 of 480 | 0.98 | 2.08 | 2.01 | 0.00 | 18 ms | 24 ms | 0.0 s |
+| a and c: kept, a watcher for new actors | none | 0 of 480 | 4.15 | 8.51 | 2.52 | 0.88 | 17 ms | 24 ms | 0.0 s |
+| today: the job is confirmed | 6 | 14 of 480 | 1.24 | 3.24 | 0.00 | 0.00 | 15 ms | 21 ms | 0.0 s |
+| a: the job is kept | 6 | 12 of 480 | 4.00 | 8.83 | 0.00 | 0.00 | 15 ms | 21 ms | 0.0 s |
+| b: wait for the engine | 6 | 0 of 480 | 1.27 | 2.41 | 0.00 | 0.00 | 18 ms | 114 ms | 0.1 s |
+| c: a watcher | 6 | 0 of 478 | 1.35 | 2.66 | 2.49 | 0.12 | 18 ms | 12015 ms | 20.0 s |
+| a and c: kept, a watcher for new actors | 6 | 0 of 479 | 4.39 | 8.82 | 2.34 | 0.97 | 17 ms | 10020 ms | 16.0 s |
+
+- **Only waiting for the engine (b) or a watcher (c) strands nothing.** Keeping the job (a) helps an actor that was used before, not a new one.
+- **(b) is the cheapest:** no write and no start more than today. The first save waits for one more round trip, 3 ms at the median here, and for the time that the message stands in the server.
+- **(c) costs two commits for each call that finds its actor idle**, fewer when several come at once, because the watcher puts all that has come into one commit. **It is also one more thing that can be away:** when its server dies, new calls of idle actors are first saved after 14 to 16 s (loss deadline 7 s). Calls that are already saved are not affected. Several watchers, each for a part of the actors, make such a pause smaller, not rarer.
+- **(a) costs starts for ever:** a million actors that were ever used, each every 10 minutes, are 1,667 starts a second with nothing to do. And a lost message makes a call late by up to that interval.
+- So: (b) as soon as the C interface offers the acknowledgement for one actor. Until then (c). (a) together with (c) saves no commits here and has the costs of both.
+- Not covered: an engine that loses an alarm it had. Then only (c) helps.
 
 ## Clocks (C15)
 

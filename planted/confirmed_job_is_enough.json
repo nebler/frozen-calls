@@ -1,0 +1,16 @@
+{
+ "what": "Today's way: a call is saved as soon as the wake-up job is confirmed, before the engine has heard of it.",
+ "breaks": "A1",
+ "scenario": "waking",
+ "edits": [
+  {
+   "file": "sim/wake.py",
+   "old": [
+    "GOOD = [w for name, w in WAYS.items() if name[0] in \"bc\" or \" and c\" in name]"
+   ],
+   "new": [
+    "GOOD = [WAYS[\"today: the job is confirmed\"]]"
+   ]
+  }
+ ]
+}

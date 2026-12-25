@@ -2,14 +2,14 @@
 """One machine of the test. agent.py NAME [HOST:PORT]   (default 127.0.0.1:7610, the driver, directly or through a tunnel)
 
 Connects to pool.py and does what it says with one program only, build/bin/server-journal: start it, stop it (kill -9),
-pause it, let it go on. Sends back each line of its history. When there is no driver, or a test is over, it stops everything it
-started and waits for the next driver, as long as it takes. Ctrl+C ends it."""
-import json, os, platform, signal, socket, subprocess, sys, threading, time
+pause it, let it go on, tell it to leave (SIGTERM). Sends back each line of its history. When there is no driver, or a test is
+over, it stops everything it started and waits for the next driver, as long as it takes. Ctrl+C ends it."""
+import hashlib, json, os, platform, signal, socket, subprocess, sys, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVER = os.environ.get("SERVER", ROOT + "/build/bin/server-journal")
 IMAGE = os.environ.get("IMAGE", ROOT + "/build/move/waiter.elf")
-SETTINGS = {"POOL_RUN", "POOL_SEED", "POOL_KILL", "RIVET_POOL", "FROZEN_WAKE_MS"}
-HOW = {"stop": signal.SIGKILL, "pause": signal.SIGSTOP, "heal": signal.SIGCONT}
+SETTINGS = {"POOL_RUN", "POOL_SEED", "POOL_KILL", "POOL_STOP", "RIVET_POOL", "FROZEN_WAKE_MS"}
+HOW = {"stop": signal.SIGKILL, "pause": signal.SIGSTOP, "heal": signal.SIGCONT, "drain": signal.SIGTERM}
 
 
 def one_test(name, where):
@@ -34,12 +34,13 @@ def one_test(name, where):
                 f.write(line); f.flush()
                 if line.startswith("one: serving"): tell(ready=server)  # Rivet's library says it is registered
 
-    tell(name=name, system=platform.system(), machine=platform.machine(), release=platform.release())
+    tell(name=name, system=platform.system(), machine=platform.machine(), release=platform.release(), image=hashlib.sha256(open(IMAGE, "rb").read()).hexdigest()[:16])
     met = False
     try:
         for m in map(json.loads, s.makefile()):
             if not met: met = True; print(f"{name}: the driver answers", flush=True)
-            if "start" in m:
+            if "ping" in m: tell(pong=m["ping"], wall=time.time_ns())
+            elif "start" in m:
                 r, w = os.pipe()
                 env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "POOL_"))}
                 env |= {k: str(v) for k, v in m["env"].items() if k in SETTINGS}
@@ -65,7 +66,7 @@ def main(name, where="127.0.0.1:7610"):
     said = False
     while True:
         try: why = one_test(name, where)
-        except OSError as e: why = None
+        except (OSError, ValueError): why = None  # ValueError: the connection was cut in the middle of a line
         if why: print(f"{name}: {why}", flush=True); said = False
         if not said: print(f"{name}: waiting for a driver on {where}", flush=True); said = True
         time.sleep(3)

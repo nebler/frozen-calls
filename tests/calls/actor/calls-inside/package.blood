@@ -1,0 +1,4 @@
+Package { name: "calls-inside", deps: [Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "inside", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "waiter", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "careless", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }], ffi: Ffi { symbols: ["cell_call", "wall_door", "wall_take"] } }

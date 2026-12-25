@@ -1,0 +1,245 @@
+/// "The job is confirmed" and "the engine has the alarm" are two steps. In between, the alarm is a message in the memory of the
+/// server, and it dies with the server. The engine starts a lost actor only for an alarm that it has, or when somebody asks.
+///
+/// One actor that gets up to two calls, one after the other, so that both the first job of its life and a job after a removal occur.
+/// Candidates: `keep` (the job is never removed, only moved to a long interval), `ack` (nothing is accepted until the engine has the
+/// alarm), `watch` (one watching actor for the pool stores the actor's name before the first save, and visits it until it answers
+/// that nothing is open). With `Newcomers` the watcher is told only of actors that no alarm of their own has ever started.
+/// A stop takes a server with all messages it had not sent. The watcher's server can stop too, or be given up on and go on acting.
+namespace wake.tests
+
+@derive(Eq, Copy)
+priv enum Watch { Nobody, Everybody, Newcomers }
+@derive(Eq, Copy)
+priv enum Bug {
+    None, OldAckCounts, WatcherTrustsItsFirstJob, WatcherRepliesBeforeItsCommit, VisitRemovesTheRow, RemovalWithoutNumber,
+    OldReplyCounts, KnownWhenConfirmed, SavesBeforeTheWatcherKnows, SameNumberAgain, ReplyToAnotherLife,
+}
+@derive(Copy)
+priv struct Way { priv keep: bool, priv ack: bool, priv watch: Watch, priv bug: Bug }
+
+/// Alarms, in the engine and in the queue. NO in the engine: nobody will start the actor. In the queue: an empty place.
+priv const NO: u8 = 0
+priv const CLEAR: u8 = 1
+priv const LONG: u8 = 2
+priv const SHORT: u8 = 3
+@derive(Eq, Ord, Hash, Copy)
+priv enum Call { Absent, Open, Done }
+/// `told`: what this life has told the engine last. `q1`, `q2`: messages to the engine that have not left the server.
+/// `known` (saved): an alarm of its own has started this actor once, so the engine had one. `nr`: the watcher's number for the row of
+/// this actor, as far as this life knows it. `gone`: the last number that this life has taken back.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Actor {
+    priv up: bool, priv request: bool, priv call: Call, priv told: u8, priv q1: u8, priv q2: u8, priv engine: u8, priv known: bool, priv nr: u8, priv gone: u8,
+}
+/// `ready` (saved): its own alarm has started the watcher once. `row` and `last` (saved): the number of the row, 0 without one.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Watcher { priv up: bool, priv stale: bool, priv queued: bool, priv engine: bool, priv ready: bool, priv row: u8, priv last: u8 }
+/// Between the two: a request to be stored (1, or 2 from a life that is over), its reply, and "nothing is open any more".
+@derive(Eq, Ord, Hash, Copy)
+priv struct State { priv a: Actor, priv w: Watcher, priv store: u8, priv reply: u8, priv remove: u8, priv asks: u8, priv stops: u8, priv repeats: u8 }
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Ask, SetJob, Accept, Run, RestJob, Sleep, Deliver, Alarm, Stop,
+    Register, RegisterAgain, Store, Reply, Unregister, Remove, Visit, StaleVisit,
+    WSetJob, WDeliver, WSleep, WAlarm, WAsk, WStop, WLost, End,
+}
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Open, Done }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+
+priv fn open(s: State) -> bool { s.a.call is .Open }
+priv fn busy(s: State) -> bool { s.a.request || open(s) }
+priv fn say(a: Actor, what: u8) -> Option<Actor> {
+    let n = a
+    if a.q1 == NO { n.q1 = what } else if a.q2 == NO { n.q2 = what } else { return .None }
+    n.told = what
+    .Some(n)
+}
+priv fn start(a: Actor) -> Actor { let n = a; n.up = true; n.told = NO; n }
+/// Everything that was only in memory is gone.
+priv fn down(a: Actor) -> Actor { let n = a; n.up = false; n.request = false; n.told = NO; n.q1 = NO; n.q2 = NO; n.nr = 0; n.gone = 0; n }
+/// `store` 2: the request of a life that is over. It may still be stored, but its reply finds nobody.
+priv fn life_ends(c: Way, s: State) -> State {
+    let n = s
+    n.a = down(s.a)
+    if !(c.bug is .ReplyToAnotherLife) { n.reply = 0; if s.store == 1 { n.store = 2 } }
+    n
+}
+priv fn wants_watcher(c: Way, s: State) -> bool { c.watch is .Everybody || (c.watch is .Newcomers && !s.a.known) }
+
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        // A caller asks. That starts a sleeping actor. After a stop the caller gives up: it was told nothing.
+        .Ask => {
+            if s.asks == 0 || busy(s) { return .None }
+            n.asks -= 1
+            if !s.a.up { n.a = start(s.a) }
+            n.a.request = true
+            if s.a.call is .Done { n.a.call = .Absent }
+        },
+        .SetJob => {
+            if !s.a.up || !busy(s) || s.a.told == SHORT { return .None }
+            match say(s.a, SHORT) { .Some(a) => { n.a = a }, .None => { return .None } }
+            if c.bug is .KnownWhenConfirmed { n.a.known = true }
+        },
+        // The first save of a call. From here on it must end although nobody asks again.
+        .Accept => {
+            if !s.a.up || !s.a.request || s.a.told != SHORT { return .None }
+            if c.ack && s.a.q1 != NO && !(c.bug is .OldAckCounts && s.asks == 0 && s.a.q2 == NO) { return .None }
+            if wants_watcher(c, s) && s.a.nr == 0 && !(c.bug is .SavesBeforeTheWatcherKnows) { return .None }
+            n.a.request = false
+            n.a.call = .Open
+        },
+        .Run => { if !s.a.up || !open(s) { return .None }; n.a.call = .Done },
+        .RestJob => {
+            let rest = if c.keep { LONG } else { CLEAR }
+            if !s.a.up || busy(s) || s.a.told == rest { return .None }
+            match say(s.a, rest) { .Some(a) => { n.a = a }, .None => { return .None } }
+        },
+        .Sleep => {
+            if !s.a.up || busy(s) || s.a.told == NO || s.a.told == SHORT || s.a.q1 != NO || (s.a.nr != 0 && may_leave(c, s)) { return .None }
+            return .Some(life_ends(c, n))
+        },
+        // The engine carries out an actor's messages in their order.
+        .Deliver => {
+            if s.a.q1 == NO { return .None }
+            n.a.engine = if s.a.q1 == CLEAR { NO } else { s.a.q1 }
+            n.a.q1 = s.a.q2
+            n.a.q2 = NO
+        },
+        // The alarm stays until the started actor has set another. (Beats of a long job that find nothing to do are left out.)
+        .Alarm => {
+            if s.a.up || s.a.engine == NO || (s.a.engine == LONG && !open(s) && s.a.known) { return .None }
+            n.a = start(s.a)
+            n.a.known = true
+        },
+        .Stop => { if !s.a.up || s.stops == 0 { return .None }; n.stops -= 1; return .Some(life_ends(c, n)) },
+
+        .Register => { if !s.a.up || !s.a.request || !wants_watcher(c, s) || s.a.nr != 0 || s.store != 0 || s.reply != 0 { return .None }; n.store = 1 },
+        .RegisterAgain => { if s.repeats == 0 || !s.a.up || !s.a.request || s.store != 0 || s.a.nr != 0 || !wants_watcher(c, s) { return .None }; n.repeats -= 1; n.store = 1 },
+        // The request starts the watcher if it sleeps. It says yes only if its own alarm is known to work.
+        .Store => {
+            if s.store == 0 { return .None }
+            if s.w.stale && c.bug is .WatcherRepliesBeforeItsCommit { n.store = 0; n.reply = s.w.last + 1; return .Some(n) }
+            if !s.w.up || !(s.w.ready || c.bug is .WatcherTrustsItsFirstJob) { return .None }
+            n.store = 0
+            // Always a new number, also for a row that is there: a removal of the time before may still be on its way.
+            if s.w.row == 0 || !(c.bug is .SameNumberAgain) { n.w.last += 1; n.w.row = n.w.last }
+            if s.a.up && s.store == 1 { n.reply = n.w.row }
+        },
+        // A reply that names a number which this life has taken back since is an old one.
+        .Reply => {
+            if s.reply == 0 { return .None }
+            n.reply = 0
+            if s.a.up && (s.reply > s.a.gone || c.bug is .OldReplyCounts) { n.a.nr = s.reply }
+        },
+        .Unregister => {
+            if !s.a.up || s.a.nr == 0 || !may_leave(c, s) || s.remove != 0 { return .None }
+            n.remove = s.a.nr
+            n.a.gone = s.a.nr
+            n.a.nr = 0
+        },
+        .Remove => {
+            if s.remove == 0 || !s.w.up { return .None }
+            n.remove = 0
+            if s.remove == s.w.row || c.bug is .RemovalWithoutNumber { n.w.row = 0 }
+        },
+        // The watcher asks every actor in its list how it is, and names the number of the row. That starts the actor.
+        .Visit => {
+            if !s.w.up || s.w.row == 0 || (s.a.up && (s.a.nr == s.w.row || s.a.gone == s.w.row || s.a.request)) || s.remove != 0 { return .None }
+            if !s.a.up { n.a = start(s.a) }
+            n.a.nr = s.w.row
+            if c.bug is .VisitRemovesTheRow { n.w.row = 0 }
+        },
+        // A watcher that was replaced still visits. It can store nothing.
+        .StaleVisit => { if !s.w.stale || s.a.up { return .None }; n.w.stale = false; n.a = start(s.a) },
+
+        .WSetJob => { if !s.w.up || s.w.queued || s.w.engine { return .None }; n.w.queued = true },
+        .WDeliver => { if !s.w.queued { return .None }; n.w.queued = false; n.w.engine = true },
+        // Before the pool takes calls: the watcher sleeps and must be woken by its own alarm.
+        .WSleep => { if !s.w.up || s.w.ready || !s.w.engine || s.w.row != 0 { return .None }; n.w.up = false },
+        .WAlarm => { if s.w.up || !s.w.engine { return .None }; n.w.up = true; n.w.ready = true },
+        // Whoever starts the pool asks the watcher until it is ready. Nobody does later.
+        .WAsk => { if s.w.up || s.w.engine || s.w.ready || s.w.row != 0 { return .None }; n.w.up = true },
+        .WStop => { if !s.w.up || s.stops == 0 { return .None }; n.stops -= 1; n.w.up = false; n.w.queued = false },
+        .WLost => { if !s.w.up || s.stops == 0 || s.w.stale { return .None }; n.stops -= 1; n.w.up = false; n.w.queued = false; n.w.stale = true },
+        .End => {},
+    }
+    if !(c.watch is .Nobody) || !is_watcher(act) { .Some(n) } else { .None }
+}
+priv fn is_watcher(a: Act) -> bool { match a { .WSetJob | .WDeliver | .WSleep | .WAlarm | .WAsk | .WStop | .WLost | .Store | .Remove | .Visit | .StaleVisit => true, _ => false } }
+/// May this actor tell the watcher to forget it?
+priv fn may_leave(c: Way, s: State) -> bool { if c.watch is .Newcomers { s.a.known } else { !busy(s) } }
+priv const ALL: [Act; 23] = [
+    Act.Ask, .SetJob, .Accept, .Run, .RestJob, .Sleep, .Deliver, .Alarm, .Stop, .Register, .RegisterAgain, .Store, .Reply, .Unregister, .Remove, .Visit,
+    .StaleVisit, .WSetJob, .WDeliver, .WSleep, .WAlarm, .WAsk, .WStop,
+]
+/// Steps that come without a caller and without a fault.
+priv fn by_itself(a: Act) -> bool { match a { .Ask | .Stop | .WStop | .WLost | .RegisterAgain | .StaleVisit | .End => false, _ => true } }
+
+impl verify.Model<State, Act> for Way {
+    fn init(_c: Self, mut out: Vec<State>) {
+        out.push(State {
+            a: Actor { up: false, request: false, call: .Absent, told: NO, q1: NO, q2: NO, engine: NO, known: false, nr: 0, gone: 0 },
+            w: Watcher { up: false, stale: false, queued: false, engine: false, ready: false, row: 0, last: 0 },
+            store: 0, reply: 0, remove: 0, asks: 2, stops: 2, repeats: 1,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) {
+        for a in ALL { if next(c, s, a) is .Some(_) { out.push(a) } }
+        if next(c, s, .WLost) is .Some(_) { out.push(.WLost) }
+        if out.len() == 0 { out.push(.End) }
+    }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        // A1: an accepted call never stands where only a caller could help it.
+        if open(s) {
+            let moves = false
+            for a in ALL { if by_itself(a) && next(c, s, a) is .Some(_) { moves = true } }
+            if !moves { broken.push(verify.FailureId.invariant("wake", verify.FailureKind.Custom("a saved call is stranded"))) }
+        }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Way {
+    fn holds(_c: Self, p: Pred, s: State) -> bool { match p { .Open => open(s), .Done => !open(s) } }
+    fn law(_c: Self, a: Act) -> Option<Law> { if by_itself(a) { .Some(.Go) } else { .None } }
+    fn law_bit(_c: Self, _l: Law) -> u8 { 0 }
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Open, response: .Done })
+        fair.push(.Weak { law: .Go })
+    }
+}
+
+priv fn way(keep: bool, ack: bool, watch: Watch, bug: Bug) -> Way { Way { keep: keep, ack: ack, watch: watch, bug: bug } }
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let sp = verify.spec<Way, State, Act>(c)
+    let space = sp.try_explore(.{ name: "wake", deadlock: true, max_states: .Some(5_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name:"; for x in steps { line = "$line $x" }; line }, _ => "$name: not proved" })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: "wake" }).assert_proved()
+}
+test "proof: the save waits for the engine" { holds(way(false, true, .Nobody, .None), "ack") }
+test "proof: a watcher knows every actor with open calls" { holds(way(false, false, .Everybody, .None), "watcher") }
+test "proof: the job is kept, and a watcher knows the newcomers" { holds(way(true, false, .Newcomers, .None), "keep and newcomers") }
+
+priv fn planted(c: Way, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: "wake", deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail after ${steps.len()} steps", _ => "$name: other" })
+    v.assert_violated()
+}
+// What is there today, and the first remedy alone.
+test "planted: ConfirmedIsEnough" { planted(way(false, false, .Nobody, .None), "ConfirmedIsEnough") }
+test "planted: KeptJobAlone" { planted(way(true, false, .Nobody, .None), "KeptJobAlone") }
+test "planted: OldAckCounts" { planted(way(false, true, .Nobody, .OldAckCounts), "OldAckCounts") }
+test "planted: WatcherTrustsItsFirstJob" { planted(way(false, false, .Everybody, .WatcherTrustsItsFirstJob), "WatcherTrustsItsFirstJob") }
+test "planted: WatcherRepliesBeforeItsCommit" { planted(way(false, false, .Everybody, .WatcherRepliesBeforeItsCommit), "WatcherRepliesBeforeItsCommit") }
+test "planted: VisitRemovesTheRow" { planted(way(false, false, .Everybody, .VisitRemovesTheRow), "VisitRemovesTheRow") }
+test "planted: RemovalWithoutNumber" { planted(way(false, false, .Everybody, .RemovalWithoutNumber), "RemovalWithoutNumber") }
+test "planted: OldReplyCounts" { planted(way(false, false, .Everybody, .OldReplyCounts), "OldReplyCounts") }
+test "planted: SavesBeforeTheWatcherKnows" { planted(way(false, false, .Everybody, .SavesBeforeTheWatcherKnows), "SavesBeforeTheWatcherKnows") }
+test "planted: KnownWhenConfirmed" { planted(way(true, false, .Newcomers, .KnownWhenConfirmed), "KnownWhenConfirmed") }
+test "planted: SameNumberAgain" { planted(way(false, false, .Everybody, .SameNumberAgain), "SameNumberAgain") }
+test "planted: ReplyToAnotherLife" { planted(way(false, false, .Everybody, .ReplyToAnotherLife), "ReplyToAnotherLife") }

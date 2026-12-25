@@ -18,13 +18,13 @@ class M:
 
 
 class T:
-    engine, stamp, versions = 0, "t", {"test": "stand-in"}
+    numbers, open, engine, stamp, versions, end, stop, gone, gone_at = False, "SELECT id FROM _frozen", 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
 
 
 class Story(pool.Run):
     def __init__(self, folder, calls):
         self.t = T(); self.t.out = folder
-        super().__init__(self.t, "sim", M("X"), M("Y")); self.folder, self.numbers, self.ids = folder, [f"{c}-a0" for c in calls], {"a0": ""}
+        super().__init__(self.t, "sim", M("X"), M("Y")); self.folder, self.numbers, self.ids, self.visited = folder, [f"{c}-a0" for c in calls], {"a0": ""}, 1 << 62
 
     def serve(self, name, kill=0, first=False, **more):
         f = self.folder; r, w = os.pipe()
@@ -75,6 +75,24 @@ def waits(off):
         return set(v.rules) | ({"does not count"} if v.why else set())
 
 
+def leaves(empty, woke, after=None):
+    """A server is told to leave. It says that the actor is empty after `empty` seconds, and the actor starts elsewhere after
+    `woke`. The clocks of the two machines are 5 s before and 3 s behind the driver's, known to 1 ms: that must not matter."""
+    with tempfile.TemporaryDirectory() as f:
+        s = Story(f, ["tour"]); x, y = M("X"), M("Y"); x.clock, y.clock = (5 * 10**9, 10**6), (-3 * 10**9, 10**6)
+        s.write("sent", namespace="default", actor="a0", call="tour-a0", attempt=1); s.serve("run-X1", 0, True)
+        s.write("gave_up", namespace="default", actor="a0", call="tour-a0", attempt=1)
+        for l in s.lines:
+            if l["writer"] == "server": l["wall_ns"] += x.clock[0]; l["at"] = 0
+        s.servers = {"run-X1": x, "run-Y1": y}; s.write("drain", server="run-X1"); told = s.lines[-1]["wall_ns"]
+        last = [l for l in s.lines if l["writer"] == "server"][-1]
+        def line(server, m, event, at, n): s.lines.append(dict(last, server=server, event=event, seq=n, wall_ns=told + int(at * 1e9) + m.clock[0], mono_ns=last["mono_ns"] + n)); [s.lines[-1].pop(k, None) for k in ("call", "step", "value_hash", "fault")]
+        if empty: line("run-X1", x, "emptied", empty, last["seq"] + 1)
+        if after: s.lines.append(dict(last, seq=last["seq"] + 2, mono_ns=last["mono_ns"] + 10**9))
+        if woke: line("run-Y1", y, "woke", woke, 1); s.lines[-1]["at"] = 1 << 62
+        return set(check.judge(*H.read(asyncio.run(s.finish(["a0"], ["A16", "A17"] if woke else ["A17"], {})))).rules) & {"A15", "A16", "A17"}
+
+
 def values(journal):
     out = {}
     for l in journal:
@@ -123,6 +141,10 @@ def main():
     for off, want in ((0, set()), (10**18, {"A11"})):
         got = waits(off); ok = got == want; bad += not ok
         print(f"{'ok ' if ok else 'BAD'} {'planted: a wait ends before its time' if off else 'a wait ends in time, history read from its folder':46} broken: {','.join(sorted(got)) or 'nothing'}")
+    for name, how, want in (("told to leave, empty, then elsewhere", (1, 1.1), set()), ("planted: elsewhere before it is empty", (1, 0.9), {"A16"}), ("planted: it never says that it is empty", (0, 0), {"A17"}),
+                            ("planted: it needs too long", (20, 21), {"A17"}), ("planted: it goes on after it is empty", (1, 1.1, True), {"A15"})):
+        got = leaves(*how); ok = got == want; bad += not ok
+        print(f"{'ok ' if ok else 'BAD'} {name:46} broken: {','.join(sorted(got)) or 'nothing'}")
     print("TEST", "FAILED" if bad else "passed"); return bad
 
 

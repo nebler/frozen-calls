@@ -34,7 +34,7 @@ MUTANTS = [
     ("a copied namespace continues the calls", "runner/row.c", "if (memcmp(p + 8, r->owner.space, 16))", "if (0)", [F, "belong to"]),
     ("a row stands in for another", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 56) != r->due)", [F, "belong to"]),
     ("a changed time goes unnoticed", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 48) != r->id)", [F, "belong to"]),
-    ("a nameless actor starts", "runner/dispatch.c", "if (durable && owner_ask(rt, a->h, &a->owner))", "if (durable && owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
+    ("a nameless actor starts", "runner/dispatch.c", "if (owner_ask(rt, a->h, &a->owner))", "if (owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
     ("no wake-up at the start", "runner/dispatch.c", "submit(newcall(a, c->reply), AT_WAKE_UP);", "submit(newcall(a, c->reply), AT_LOAD), a->wake_up = THERE;", [F, "wake up"]),
     ("the wake-up is not put back", "runner/dispatch.c", "durable && a->wake_up != THERE", "0", [F, "wake up"]),
     ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
@@ -60,8 +60,8 @@ MUTANTS = [
     ("commit forgets the save", "runner/step.c", "return go_to(DO_SEND, AT_SAVE, failures);", "return go_to(DO_SEND, AT_COMMIT, failures);", [F, "decisions"]),
     ("storage failures shown to the actor", "runner/store.c", "                   ? EV_BROKEN\n", "                   ? EV_WRONG\n", [F, "each request not done"]),
     ("a failure vanishes", "runner/store.c", "    if (!k->failed)\n        return rk_sql_execute", "    if (1)\n        return rk_sql_execute", [F, "after a write"]),
-    ("answer before it is recorded", "runner/dispatch.c", "    if (k->saved)\n        submit(k, AT_RECORD);", "    if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n    if (k->saved)\n        submit(k, AT_RECORD);", [F, "nobody hears"]),
-    ("answer before it is recorded, stopped between", "runner/dispatch.c", "    if (k->saved)\n        submit(k, AT_RECORD);", "    if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n    if (k->saved)\n        submit(k, AT_RECORD);", [F, "of an end"]),
+    ("answer before it is recorded", "runner/dispatch.c", "    else if (k->saved)\n        submit(k, AT_RECORD);", "    else if (k->saved) {\n        if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n        submit(k, AT_RECORD);\n    }", [F, "nobody hears"]),
+    ("answer before it is recorded, stopped between", "runner/dispatch.c", "    else if (k->saved)\n        submit(k, AT_RECORD);", "    else if (k->saved) {\n        if (k->reply) rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0), k->reply = 0;\n        submit(k, AT_RECORD);\n    }", [F, "of an end"]),
     ("damage is not noticed", "runner/row.c", "if (get(p + size) != row_sum(p, size))", "if (0)", [F, "harms"]),
     ("the sum leaves out the end", "runner/row.c", "    memcpy(&w, p, n);\n    h =", "    h =", [F, "every damaged"]),
     ("long wait cut", "runner/dispatch.c", "if (ns > set.max_wait_ns) {", "if (ns > set.max_wait_ns) ns = set.max_wait_ns; if (0) {", [F, "hour"]),
@@ -90,7 +90,7 @@ MUTANTS = [
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("runner", "calls", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False

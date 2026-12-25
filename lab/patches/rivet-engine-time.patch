@@ -1,0 +1,215 @@
+diff --git a/engine/sdks/rust/envoy-client/src/connection/mod.rs b/engine/sdks/rust/envoy-client/src/connection/mod.rs
+index 5f53c10..9437446 100644
+--- a/engine/sdks/rust/envoy-client/src/connection/mod.rs
++++ b/engine/sdks/rust/envoy-client/src/connection/mod.rs
+@@ -428,6 +428,7 @@ async fn forward_to_envoy(shared: &SharedContext, session: u64, message: protoco
+ 		protocol::ToEnvoy::ToEnvoyPing(ping) => {
+ 			let now = crate::time::now_millis();
+ 			shared.last_ping_ts.store(now, Ordering::Release);
++			note_engine_time(shared, ping.ts);
+ 			shared.last_contact_ms.store(now, Ordering::Release);
+ 			ws_send(
+ 				shared,
+@@ -455,11 +456,17 @@ async fn forward_to_envoy(shared: &SharedContext, session: u64, message: protoco
+ 	}
+ }
+ 
++fn note_engine_time(shared: &SharedContext, unix_ms: i64) {
++	*shared.engine_time.lock().expect("engine time lock") =
++		Some((unix_ms, std::time::Instant::now()));
++}
++
+ /// Records a ping and encodes its pong, for a transport that writes pongs ahead of its queue.
+ #[cfg(feature = "native-transport")]
+ fn encode_pong(shared: &SharedContext, ping: protocol::ToEnvoyPing) -> Option<Vec<u8>> {
+ 	let now = crate::time::now_millis();
+ 	shared.last_ping_ts.store(now, Ordering::Release);
++	note_engine_time(shared, ping.ts);
+ 	shared.last_contact_ms.store(now, Ordering::Release);
+ 	let pong = protocol::ToRivet::ToRivetPong(protocol::ToRivetPong {
+ 		ts: ping.ts,
+diff --git a/engine/sdks/rust/envoy-client/src/context.rs b/engine/sdks/rust/envoy-client/src/context.rs
+index 9412e50..3e399d5 100644
+--- a/engine/sdks/rust/envoy-client/src/context.rs
++++ b/engine/sdks/rust/envoy-client/src/context.rs
+@@ -64,6 +64,8 @@ pub struct SharedContext {
+ 	/// `EnvoyHandle::is_ping_healthy` to surface a dead engine link to upstream health checks.
+ 	/// Zero means no ping has been received yet.
+ 	pub last_ping_ts: AtomicI64,
++	/// The engine's time in the latest ping, and when that ping was read, on a clock nobody sets.
++	pub engine_time: StdMutex<Option<(i64, std::time::Instant)>>,
+ 	/// The envoy's last contact with the engine before a connection was installed, recorded
+ 	/// before that connection reads any frame and kept at the earliest such contact until the
+ 	/// envoy loop takes it while handling an init. Zero when nothing is pending.
+diff --git a/engine/sdks/rust/envoy-client/src/envoy.rs b/engine/sdks/rust/envoy-client/src/envoy.rs
+index 5fec8fb..da25bcb 100644
+--- a/engine/sdks/rust/envoy-client/src/envoy.rs
++++ b/engine/sdks/rust/envoy-client/src/envoy.rs
+@@ -608,6 +608,7 @@ fn start_envoy_sync_inner(config: EnvoyConfig) -> EnvoyHandle {
+ 		protocol_metadata: Arc::new(tokio::sync::Mutex::new(None)),
+ 		shutting_down: std::sync::atomic::AtomicBool::new(false),
+ 		last_ping_ts: std::sync::atomic::AtomicI64::new(0),
++		engine_time: std::sync::Mutex::new(None),
+ 		contact_before_install_ms: std::sync::atomic::AtomicI64::new(0),
+ 		last_contact_ms: std::sync::atomic::AtomicI64::new(0),
+ 		hosted_actors: std::sync::atomic::AtomicU32::new(0),
+diff --git a/engine/sdks/rust/envoy-client/src/handle.rs b/engine/sdks/rust/envoy-client/src/handle.rs
+index 469d8a4..2773770 100644
+--- a/engine/sdks/rust/envoy-client/src/handle.rs
++++ b/engine/sdks/rust/envoy-client/src/handle.rs
+@@ -140,6 +140,14 @@ impl EnvoyHandle {
+ 		crate::time::now_millis() - last < Self::PING_HEALTHY_THRESHOLD_MS
+ 	}
+ 
++	/// The engine's wall clock in unix milliseconds, as its latest ping said, and how long ago that
++	/// ping was read. The sum is the engine's time now, late by the ping's way here. None before
++	/// the first ping. This process's own wall clock is not used.
++	pub fn engine_time(&self) -> Option<(i64, std::time::Duration)> {
++		let (unix_ms, read) = (*self.shared.engine_time.lock().expect("engine time lock"))?;
++		Some((unix_ms, read.elapsed()))
++	}
++
+ 	pub fn get_envoy_key(&self) -> &str {
+ 		&self.shared.envoy_key
+ 	}
+diff --git a/rivetkit-blood/rivet/native/rivetkit.h b/rivetkit-blood/rivet/native/rivetkit.h
+index 523a730..c1a4d31 100644
+--- a/rivetkit-blood/rivet/native/rivetkit.h
++++ b/rivetkit-blood/rivet/native/rivetkit.h
+@@ -853,6 +853,17 @@ enum rk_status rk_registry_wait_ready(struct rk_runtime *runtime,
+                                       uint64_t user_data,
+                                       struct rk_error **out_error);
+ 
++// The engine's time of day, from its latest ping: `out_unix_ms` is what the ping
++// said, `out_age_ns` how long ago it was read, by a clock that nobody sets. Their
++// sum is the engine's time now, late only by the ping's way here. This process's
++// own time of day is not used. Before the first ping `out_unix_ms` is 0. Answers
++// at once; pings come every few seconds.
++enum rk_status rk_registry_engine_time(struct rk_runtime *runtime,
++                                       uint64_t registry,
++                                       int64_t *out_unix_ms,
++                                       uint64_t *out_age_ns,
++                                       struct rk_error **out_error);
++
+ // Trips the shutdown token, drains a serverless runtime if one is live, and
+ // completes with `RK_REGISTRY_SHUTDOWN_DONE`. Idempotent.
+ enum rk_status rk_registry_shutdown(struct rk_runtime *runtime,
+diff --git a/rivetkit-go/internal/ffi/include/rivetkit.h b/rivetkit-go/internal/ffi/include/rivetkit.h
+index 523a730..c1a4d31 100644
+--- a/rivetkit-go/internal/ffi/include/rivetkit.h
++++ b/rivetkit-go/internal/ffi/include/rivetkit.h
+@@ -853,6 +853,17 @@ enum rk_status rk_registry_wait_ready(struct rk_runtime *runtime,
+                                       uint64_t user_data,
+                                       struct rk_error **out_error);
+ 
++// The engine's time of day, from its latest ping: `out_unix_ms` is what the ping
++// said, `out_age_ns` how long ago it was read, by a clock that nobody sets. Their
++// sum is the engine's time now, late only by the ping's way here. This process's
++// own time of day is not used. Before the first ping `out_unix_ms` is 0. Answers
++// at once; pings come every few seconds.
++enum rk_status rk_registry_engine_time(struct rk_runtime *runtime,
++                                       uint64_t registry,
++                                       int64_t *out_unix_ms,
++                                       uint64_t *out_age_ns,
++                                       struct rk_error **out_error);
++
+ // Trips the shutdown token, drains a serverless runtime if one is live, and
+ // completes with `RK_REGISTRY_SHUTDOWN_DONE`. Idempotent.
+ enum rk_status rk_registry_shutdown(struct rk_runtime *runtime,
+diff --git a/rivetkit-rust/packages/rivetkit-core/src/registry/host/mod.rs b/rivetkit-rust/packages/rivetkit-core/src/registry/host/mod.rs
+index a03ac5a..259b337 100644
+--- a/rivetkit-rust/packages/rivetkit-core/src/registry/host/mod.rs
++++ b/rivetkit-rust/packages/rivetkit-core/src/registry/host/mod.rs
+@@ -115,6 +115,12 @@ impl HostRegistry {
+ 		}
+ 	}
+ 
++	/// The engine's wall clock at its latest ping and the time since; None before the first ping
++	/// and when nothing is served.
++	pub fn engine_time(&self) -> Option<(i64, std::time::Duration)> {
++		self.serving_envoy.lock().as_ref()?.engine_time()
++	}
++
+ 	/// Registers a factory. Registration runs before any async work, so the
+ 	/// phase lock must be free; contention is reported rather than awaited.
+ 	pub fn register(&self, name: &str, factory: Arc<crate::ActorFactory>) -> Result<()> {
+diff --git a/rivetkit-rust/packages/rivetkit-core/src/registry/mod.rs b/rivetkit-rust/packages/rivetkit-core/src/registry/mod.rs
+index 28d5b89..d170096 100644
+--- a/rivetkit-rust/packages/rivetkit-core/src/registry/mod.rs
++++ b/rivetkit-rust/packages/rivetkit-core/src/registry/mod.rs
+@@ -143,6 +143,11 @@ impl CoreEnvoyHandle {
+ 		self.handle.is_stopped()
+ 	}
+ 
++	/// See `EnvoyHandle::engine_time`.
++	pub fn engine_time(&self) -> Option<(i64, std::time::Duration)> {
++		self.handle.engine_time()
++	}
++
+ 	/// Resolves after the Engine sends the envoy initialization message.
+ 	pub async fn started(&self) -> anyhow::Result<()> {
+ 		self.handle.started().await
+diff --git a/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h b/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
+index 523a730..c1a4d31 100644
+--- a/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
++++ b/rivetkit-rust/packages/rivetkit-ffi/include/rivetkit.h
+@@ -853,6 +853,17 @@ enum rk_status rk_registry_wait_ready(struct rk_runtime *runtime,
+                                       uint64_t user_data,
+                                       struct rk_error **out_error);
+ 
++// The engine's time of day, from its latest ping: `out_unix_ms` is what the ping
++// said, `out_age_ns` how long ago it was read, by a clock that nobody sets. Their
++// sum is the engine's time now, late only by the ping's way here. This process's
++// own time of day is not used. Before the first ping `out_unix_ms` is 0. Answers
++// at once; pings come every few seconds.
++enum rk_status rk_registry_engine_time(struct rk_runtime *runtime,
++                                       uint64_t registry,
++                                       int64_t *out_unix_ms,
++                                       uint64_t *out_age_ns,
++                                       struct rk_error **out_error);
++
+ // Trips the shutdown token, drains a serverless runtime if one is live, and
+ // completes with `RK_REGISTRY_SHUTDOWN_DONE`. Idempotent.
+ enum rk_status rk_registry_shutdown(struct rk_runtime *runtime,
+diff --git a/rivetkit-rust/packages/rivetkit-ffi/src/registry.rs b/rivetkit-rust/packages/rivetkit-ffi/src/registry.rs
+index ae07384..7f4fb9a 100644
+--- a/rivetkit-rust/packages/rivetkit-ffi/src/registry.rs
++++ b/rivetkit-rust/packages/rivetkit-ffi/src/registry.rs
+@@ -735,6 +735,37 @@ pub unsafe extern "C" fn rk_registry_wait_ready(
+ 	})
+ }
+ 
++/// The engine's time of day, from its latest ping: `out_unix_ms` is what the ping
++/// said, `out_age_ns` how long ago it was read, by a clock that nobody sets. Their
++/// sum is the engine's time now, late only by the ping's way here. This process's
++/// own time of day is not used. Before the first ping `out_unix_ms` is 0. Answers
++/// at once; pings come every few seconds.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rk_registry_engine_time(
++	runtime: *mut rk_runtime,
++	registry: u64,
++	out_unix_ms: *mut i64,
++	out_age_ns: *mut u64,
++	out_error: *mut *mut rk_error,
++) -> rk_status {
++	enter(runtime, out_error, |runtime| {
++		let registry = runtime
++			.slab
++			.get::<FfiRegistry>(registry, HandleKind::Registry)?;
++		let (unix_ms, age) = registry.host.engine_time().unwrap_or_default();
++		// SAFETY: the caller promises both pointers are writable or null.
++		unsafe {
++			if !out_unix_ms.is_null() {
++				*out_unix_ms = unix_ms;
++			}
++			if !out_age_ns.is_null() {
++				*out_age_ns = u64::try_from(age.as_nanos()).unwrap_or(u64::MAX);
++			}
++		}
++		Ok(())
++	})
++}
++
+ /// Trips the shutdown token, drains a serverless runtime if one is live, and
+ /// completes with `RK_REGISTRY_SHUTDOWN_DONE`. Idempotent.
+ #[unsafe(no_mangle)]
