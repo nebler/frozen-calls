@@ -32,7 +32,19 @@ def verify(runs):
                 check(c['ended']==c['loaded']==3072 and c['failed']==1 and c['woken']==48,'recovery')
                 check(c['caller_errors']>0,'no original caller error')
 
+def verify_late(control,late):
+    for key in ('engine_sha','image_sha','server_sha','blood','kit'):
+        check(control['versions'][key]==late['versions'][key],'different runtime')
+    check(control['photo_sha256']==late['photo_sha256'],'different picture')
+    c=late['counts']
+    check(c['after_last_due_ns']>0,'observation before the last wake')
+    check(c['waiting']==3072 and c['woken']==48 and c['finished']==c['loaded']==0,'restored deleted call')
+    check(late['status']=='noise' and c['noise_unchanged'] and late['violations']=={'A1':3072},'late deletion')
+
 if __name__=='__main__':
     folder=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('results')
-    verify([json.loads(f.read_text()) for f in folder.glob('*.json')])
+    runs=[json.loads(f.read_text()) for f in folder.glob('*.json')]
+    verify(runs)
+    if len(sys.argv)==1:
+        verify_late(runs[0],json.loads((folder.parent/'late-deletion.json').read_text()))
     print('verified the uninterrupted control, three recoveries and the deletion')

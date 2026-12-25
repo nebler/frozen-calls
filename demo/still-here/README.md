@@ -45,3 +45,5 @@ The [control](results/1b6jg6yn.json) finished all 3,072 calls. In [one](results/
 Run `python3 verify.py` to check the records and `python3 -m unittest test_proof` for the corruptions. Run `python3 rehearsal.py "$image"` to exercise the page endpoints with a different click. The rehearsal does not launch a browser.
 
 The separate [loopback rehearsal](rehearsal.json) clicked position 901, checked the marked hole before and after the blackout and received empty frames while the server was down. It exercises HTTP and the live driver. It does not check browser rendering or include the real photograph.
+
+The original deletion read the empty tables before the last scheduled wake. The [repeat after the deadline](late-deletion.json) used the same binaries and photo with a driver that waits past the latest stored deadline. All 48 jobs woke their actors, no call loaded and the frame still matched the noise. Reproduce this additional check with `./proof still-here "$image" --auto --saving off`. The current driver enforces that wait for every deletion. The default verifier checks both records.

@@ -17,3 +17,14 @@ class TestProof(unittest.TestCase):
         with self.assertRaises(ValueError): verify(runs[:-1])
         runs[0]['versions']['kit']='different'
         with self.assertRaises(ValueError): verify(runs)
+
+    def test_deadline(self):
+        import json
+        from pathlib import Path
+        from verify import verify_late
+        base=Path(__file__).parent
+        control=json.loads((base/'results/1b6jg6yn.json').read_text())
+        late=json.loads((base/'late-deletion.json').read_text())
+        verify_late(control,late)
+        late['counts']['after_last_due_ns']=-1
+        with self.assertRaises(ValueError): verify_late(control,late)
