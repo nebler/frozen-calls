@@ -274,7 +274,7 @@ static void broken(struct call *k) {
 }
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
-    k->c.frames = set.frames && k->id; // a call with a number of its caller is saved by calls/, which knows only memory
+    k->c.frames = set.frames && (k->id || k->kept);
     frozen(k, 0);
     rests(k, 0);
     for (int asked = 1;; asked++) {

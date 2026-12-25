@@ -1,6 +1,6 @@
 // The saved form of a call that has not ended. The table of calls stores it as bytes and does not look into it: calls.c knows
-// that a call can be saved, read, continued and run ahead, not how. Today there is one form, the changed memory of the call's
-// computer (runner/row.c). A second one, for example a compiler's frame of a few bytes, needs its branch in place.c and nothing in calls.c or decide.c.
+// that a call can be saved, read, continued and run ahead, not how. There are two forms, the changed memory of the call's
+// computer and a frame of a few bytes that its program offered (runner/row.c, docs/frames.md). calls.c and decide.c know neither.
 #pragma once
 #include <stdbool.h>
 #include "call.h"

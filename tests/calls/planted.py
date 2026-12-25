@@ -13,7 +13,12 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 FAULTS = {
     "only a server's own image is taken": ("deploys", [(P, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
     "an old call runs in the new image": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),
-    "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image};", " : 0};")]),
+    "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image, ", " : 0, 0, ")]),
+    "numbered calls are offered no frames": ("frames", [(R, "(k->id || k->kept)", "k->id")]),
+    "a frame is saved as if it were memory": ("frames", [(P, "k->c.image, k->c.frame, k->c.nframe}", "k->c.image}")]),
+    "a saved frame is a form nobody knows": ("frames", [(P, ", .takes_frames = 1", "")]),
+    "a call goes on from a frame without it": ("frames", [(P, "k->c.nframe = r.nframe, k->c.frame = copy(r.frame, r.nframe);", ";")]),
+    "a run ahead uses up the call's own frame": ("frames", [(P, "    if (c.frame) c.frame = copy(k->c.frame, c.nframe);", "")]),
     "nobody looks for a missing image again": ("deploys", [(C, "else if (a->table->phase == READY && !a->table->pumping) images_back(a);", ";")]),
     "a missing image is remembered for ever": ("deploys", [(C, "if (!looked++) images_look_again();", ";")]),
     "a place may name another program": ("deploys", [(P, "row_image(place->p, place->n) != wall_image_id(program(build))", "0")]),

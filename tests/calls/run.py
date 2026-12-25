@@ -25,7 +25,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   large    inputs just below, at and above the most that fits, up to far more than Rivet lets through by itself: each gets a final answer
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
-  frames   calls that offer frames (docs/frames.md), stopped twice; the later servers want frames or not. Needs guest.elf, which
+  frames   calls that offer frames (docs/frames.md), stopped twice; the later servers want frames or not. Needs probe.elf, which
            tests/everypoint/build.sh makes
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
@@ -40,7 +40,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.pat
 sys.path[:0] = [HERE, os.environ.get("CHECKER", ROOT + "/history")]
 import check, history
 
-SERVER = os.environ.get("SERVER", ROOT + "/build/bin/calls"); IMAGE = os.environ.get("IMAGE", ROOT + "/build/images/calls.elf"); GUEST = ROOT + "/build/images/guest.elf"
+SERVER = os.environ.get("SERVER", ROOT + "/build/bin/calls"); IMAGE = os.environ.get("IMAGE", ROOT + "/build/images/calls.elf"); GUEST = ROOT + "/build/images/probe.elf"
 START = 1_800_000_000_000_000_000; DAY = 86_400_000_000_000; WAIT = 150_000_000
 STEP = int(os.environ.get("STEP", 9)); SHARD = [int(x) for x in os.environ.get("SHARD", "0/1").split("/")]
 
