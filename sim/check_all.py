@@ -103,7 +103,7 @@ def run_part(p, logs=LOGS):
         # A session of its own, so that everything the part has started ends with it.
         limited = ("sh", "-c", 'ulimit -v %d; exec "$@"' % MEMORY, "sh") if p.command[0] == PY else ()
         process = subprocess.Popen(limited + tuple(p.command), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
-        RUNNING[process] = (p.name, began)
+        RUNNING[process] = (p.name, began, p.command)
         try:
             code = process.wait(p.seconds)
         except subprocess.TimeoutExpired:
@@ -116,6 +116,7 @@ def run_part(p, logs=LOGS):
         text = f.read()
     lines = [x for x in text.splitlines() if x.strip()]
     if code is None:
+        drop_store(p.command)
         return "FAILED", took, "did not end within %d s, see %s" % (p.seconds, os.path.relpath(log, ROOT))
     if code:
         return "FAILED", took, "exit %d: %s, see %s" % (code, lines[-1].strip()[:90] if lines else "no output", os.path.relpath(log, ROOT))
@@ -126,7 +127,7 @@ def run_part(p, logs=LOGS):
     return "ok", took, (found[0].group(0).splitlines()[-1].strip() if not times else "%d lines as they must be" % times)[:90]
 
 
-RUNNING = {}  # process: name of its part, when it began
+RUNNING = {}  # process: name of its part, when it began, its command
 
 
 MADE = []  # folders that go when the gate ends, whatever ends it
@@ -139,17 +140,24 @@ def own_folder():
 
 
 def clean():
-    """Also the models' stores, 30 to 50 MB each: a part removes its own, but not if it was killed."""
-    stores = os.path.join(ROOT, "model", ".blood")
-    left = [] if os.environ.get("KEEP_STORES") or not MADE or not os.path.isdir(stores) else [e.path for e in os.scandir(stores) if e.is_dir()]
-    for folder in MADE + left:
+    for folder in MADE:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def drop_store(command):
+    """A model part removes its own store (30 to 50 MB), but not if it was killed. Never touch the others: somebody may be using them."""
+    if command[0].endswith("model/run.sh"):
+        shutil.rmtree(os.path.join(ROOT, "model", ".blood", command[1].replace(":", "-").replace(" ", "_")), ignore_errors=True)
 
 
 def stop(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
         pass
 
 
@@ -169,10 +177,11 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
                 say("%-7s %-34s %5.0f s  %s" % (word, p.name, took, text))
         except KeyboardInterrupt:
             pool.shutdown(wait=False, cancel_futures=True)
-            for process, (name, since) in list(RUNNING.items()):
+            for process, (name, since, command) in list(RUNNING.items()):
                 stop(process)
+                drop_store(command)
                 say("FAILED  %-34s %5.0f s  still ran when the gate was stopped from outside" % (name, time.time() - since))
-            missing = [p.name for p in todo if p.name not in results and p.name not in {n for n, _ in RUNNING.values()}]
+            missing = [p.name for p in todo if p.name not in results and p.name not in {n for n, _, _ in RUNNING.values()}]
             say("RED: stopped from outside. Not run: %s" % (", ".join(missing) or "none"))
             clean()
             os._exit(1)
@@ -189,7 +198,10 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
 
 def stop_when_told():
     """`timeout 300 ./check.sh` ends with the names of the parts that were still running."""
-    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+    def told(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # `timeout` sends it twice, and the second one must not end the cleaning
+        signal.raise_signal(signal.SIGINT)
+    signal.signal(signal.SIGTERM, told)
 
 
 def main():
