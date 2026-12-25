@@ -1,0 +1,16 @@
+{
+ "what": "The table answers the question for rows that wait only with those that are not due yet. One that is just due, and whose call has not saved anything, is seen by nobody.",
+ "breaks": "the row begins late",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/test_plan.py",
+   "old": [
+    "(after is None or r[0] > after)), default=None)"
+   ],
+   "new": [
+    "r[0] > self.now), default=None)"
+   ]
+  }
+ ]
+}

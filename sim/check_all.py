@@ -67,6 +67,8 @@ def parts(full):
         Part("gate-itself", 60, gate_proof(no_limit()), PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
         Part("watcher", 60, r"^[1-9]\d* stories of the watcher: all as the table says", PY, sim + "/test_watcher.py", "20000" if full else "3000"),
+        Part("sim-repeating-job", 120, r"^[1-9]\d* stories, .*: all rows began on time$", PY, sim + "/test_plan.py", "30000" if full else "6000"),
+        Part("sim-planned-on-time", 60, r"^40 stories: every scheduled call began on time$", PY, sim + "/test_rows.py"),
         Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", *(["2"] if full else ["1", "", "releases"])),
         Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", *(["2"] if full else ["1", "releases"])),
     ]
@@ -97,6 +99,7 @@ def parts(full):
         out.append(Part("sim-measure", 900, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5", "--jobs", "1"))
         out.append(Part("sim-economics", 1800, r"rules broken: none", PY, sim + "/economics.py", "--quick", "--seeds", "1", "--jobs", "1"))
         out.append(Part("sim-scale-wakes", 900, r"all limits hold", PY, sim + "/scale.py", "wakes"))
+    out.append(Part("job-to-runner", 60, r"^([1-9]\d* questions about the repeating job, 0 answered otherwise|left out: .*)$", PY, sim + "/plan_check.py", os.path.join(ROOT, "build", "check", "plan"), needs=compiler))
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
     decide = os.path.join(ROOT, "build", "check", "decide")

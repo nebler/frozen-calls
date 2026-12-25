@@ -1,0 +1,20 @@
+{
+ "what": "The server sends a request to somebody outside when the call asks for it, before the row is saved.",
+ "breaks": "A22",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        slot[\"commits\"][ticket] = c",
+    ""
+   ],
+   "new": [
+    "        slot[\"commits\"][ticket] = c",
+    "        if c.get(\"sends\"):",
+    "            self.do_send(actor, slot, c[\"call\"], c[\"sends\"][\"effect\"], c[\"sends\"][\"how\"], c[\"sends\"][\"to\"], c[\"sends\"][\"input\"])",
+    ""
+   ]
+  }
+ ]
+}

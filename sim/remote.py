@@ -56,6 +56,8 @@ class Far:
         if "op" in f:
             f["op"] = self.remote.hide(f["op"])
         f = self.remote.hide(f)
+        if "row" in f:  # in the form of the rows of `new`
+            f["row"] = dict(self.remote.hide(f["row"]), call=f["call"])
         actions = self.remote.call(dict(f, actor=self.id, event=event))
         for a in actions:
             if a[0] in ("reply", "unknown"):
@@ -81,6 +83,9 @@ def serve():
         else:
             if "conn" in m:
                 m["conn"] = tuple(m["conn"])
+            if "row" in m:
+                m["row"]["of"] = tuple(m["row"]["of"])
+                del m["row"]["call"]
             out = actors[id].on(m.pop("event"), **m)
         print(json.dumps(out), flush=True)
 

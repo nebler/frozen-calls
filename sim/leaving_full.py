@@ -22,7 +22,7 @@ from run import MS, S, C, check, decisions
 import run
 from frames_economics import Apart
 
-START, NOTICE, DURING, PLACES = 120 * MS, 30, 600, scale.LOADED
+START, NOTICE, DURING, PLACES, LEAST = 120 * MS, 30, 600, scale.LOADED, 5 * S
 SIZES = (("memory, 7 KB", 7000), ("frame, 243 to 404 bytes", 404))
 
 
@@ -35,7 +35,7 @@ class Uncounted(collections.Counter):
 
 class Machine(scale.Worker):
     """Starting an actor takes a while, and only 64 are started at once."""
-    sleep_first, start = False, START
+    sleep_first, gives_back, start = False, False, START
 
     def __init__(self, *args):
         self.coming, self.line_up, self.starting = {}, collections.deque(), 0
@@ -57,7 +57,11 @@ class Machine(scale.Worker):
 
     def begin(self, actor):
         self.starting -= 1
-        super().on_start(actor, self.coming.pop(actor))
+        gen = self.coming.pop(actor)
+        if self.gives_back and actor[0] == "a" and self.loaded + len(self.queue) >= PLACES:
+            self.after(LEAST, self.release, actor, gen)  # the shortest period of a job on Rivet. Then the engine chooses again
+        else:
+            super().on_start(actor, gen)
         self.next_start()
 
     def tell(self, actor, id, event, **f):
@@ -82,7 +86,7 @@ class Machine(scale.Worker):
 class Scheduler(Apart):
     """The engine chooses among all machines of the right kind and does not know which are full. With `informed` it is told, and it leaves an
     actor in its rows as long as no machine has a free place."""
-    informed = False  # `knows` is something else in cluster.py
+    informed = counts = False  # `knows` is something else in cluster.py
 
     def ensure(self, actor):
         before = self.leaving
@@ -91,6 +95,12 @@ class Scheduler(Apart):
             self.leaving = set(self.seen) - {others[int(actor[4:]) % len(others)]} if others else before
         elif self.informed:
             self.leaving = before | {n for n in self.seen if n in self.w.servers and self.w.servers[n].loaded + len(self.w.servers[n].queue) >= PLACES}
+        elif self.counts:  # what Rivet's engine does (read, docs/placing.md): two at random, and of these the one with fewer actors
+            able = sorted(n for n in self.seen if n not in before and n not in self.w.only_frames and n in self.w.servers)
+            if able:
+                two = self.w.rng.choices(able, k=2)
+                best = min(two, key=lambda n: len(self.w.servers[n].actors) + len(self.w.servers[n].coming))
+                self.leaving = set(self.seen) - {best}
         super().ensure(actor)
         self.leaving = before
 
@@ -102,7 +112,8 @@ class NoHistory:
         return {}
 
 
-# name: (others with a hypervisor, are they full, a new one comes, the scheduler knows who is full, actors sleep first, awake, kind)
+# name: (others with a hypervisor, are they full, a new one comes, the scheduler knows who is full (or COUNTS: how many actors each has), actors sleep first, awake, kind)
+COUNTS, RETURNS = "counts", "counts, and a full machine gives the actor back"
 CASES = {
     "memory; two others have room": (2, False, True, False, False, True, "memory"),
     "memory; two others have room; put to sleep first": (2, False, True, False, True, True, "memory"),
@@ -110,6 +121,10 @@ CASES = {
     "memory; the others are full": (2, True, True, False, False, True, "memory"),
     "memory; the others are full; put to sleep first": (2, True, True, False, True, True, "memory"),
     "memory; the others are full; the scheduler knows": (2, True, True, True, False, True, "memory"),
+    "memory; the others are full; as Rivet chooses": (2, True, True, COUNTS, False, True, "memory"),
+    "memory; the others are full; as Rivet chooses, put to sleep first": (2, True, True, COUNTS, True, True, "memory"),
+    "memory; the others are full; as Rivet chooses, a full one gives back": (2, True, True, RETURNS, False, True, "memory"),
+    "memory; the others are full; as Rivet chooses, a full one gives back, put to sleep first": (2, True, True, RETURNS, True, True, "memory"),
     "memory; the others are full; both": (2, True, True, True, True, True, "memory"),
     "memory; it was the only one": (0, False, True, False, False, True, "memory"),
     "memory; it was the only one; put to sleep first": (0, False, True, False, True, True, "memory"),
@@ -155,7 +170,8 @@ def story(job):
     others, full, new, knows, sleep_first, awake, kind = CASES[name]
     decisions.Actor.most = 1000
     Machine.start = start * MS
-    World.kind, Machine.sleep_first, Scheduler.informed = kind, sleep_first, knows
+    World.kind, Machine.sleep_first, Scheduler.informed, Scheduler.counts = kind, sleep_first, knows is True, knows in (COUNTS, RETURNS)
+    Machine.gives_back = knows == RETURNS
     w = World(1, decisions, servers=1, server=Machine, full=100 if kind == "memory" else 0, placement=Scheduler,
               limits={"beat": S, "lost_after": 46 * S, "keep": 10**6 * S, "commit": 30 * S, "patience": 3 * S, "rest_after": 10**6 * S if awake else 2 * S, "open_again": 60 * S, "skew": 0})
     judged = calls <= 10_000
