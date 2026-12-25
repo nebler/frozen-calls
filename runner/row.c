@@ -68,6 +68,15 @@ u row_image(const void *p, size_t size) {
 int row_stays(const char *why) {
     return !strcmp(why, "format") || !strcmp(why, "no_seal") || !strncmp(why, "other_", 6);
 }
+// Whether the row, without its seal or sum, is as long as its own fields say. Needs no key: a row that was cut has no
+// seal at its end, only bytes that name no key. A stage that this build does not know may have another form, so it says
+// nothing.
+static int whole(const char *p, size_t size, int frame, int counted) {
+    u stage = counted ? get(p + 64) & 255 : get(p + 64), n = get(p + 96), one = frame ? 1 : CHANGE;
+    if (stage > 1 + (u)counted)
+        return 1;
+    return n <= (size - HEAD - 8) / one && get(p + HEAD + n * one) == size - HEAD - n * one - 8;
+}
 const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r) {
     const char *p = bytes;
     if (size < 8)
@@ -92,10 +101,12 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
             return "other_namespace";
         enum seal_verdict v =
             seal_check(&row_keys, SEAL_ROW, r->owner.space, &(struct piece){p, size}, 1, (const uint8_t *)p + size);
+        if (v == SEAL_OTHER_KEY && !whole(p, size, frame, counted))
+            return "length";
         if (v != SEAL_GOOD)
             return v == SEAL_OTHER_KEY ? "other_key" : "seal";
     } else if (row_keys.n && !row_unsealed) // whoever can write to the database can write such a row
-        return "no_seal";
+        return whole(p, size, frame, counted) ? "no_seal" : "length";
     else if (get(p + size) != row_sum(p, size))
         return "sum";
     // Whose it is comes first: "not yours" matters more than "you cannot run it".
