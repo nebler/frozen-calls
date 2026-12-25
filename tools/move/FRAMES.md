@@ -76,7 +76,7 @@ The process wall is still not locked down and is for tests.
 
 ## Size
 
-The same generated function with the same seed, at each of its four waits, on Linux with the process wall:
+The same generated function with the same seed, at each of its four waits, the same on Linux and on a Mac:
 
 | | Bytes |
 |---|---:|
@@ -88,13 +88,12 @@ A memory row of format 1 holds 808 bytes of registers. For comparison, rows of a
 
 ## Results
 
-Generated code with build number `eefe72c2…`, clang 21.1.8, Linux ARM64:
+Generated code with build number `eefe72c2…`, Linux ARM64 with clang 21.1.8, and a Mac:
 
-- 1,000 calls saved without a wall and continued in the wall, and 1,000 the other way: all right. The payloads were equal byte for byte.
-- Four frames that a Mac had saved with the same code, one for each wait, continued here in both ways. Their labels were made here.
-- Code with another position number refused all 1,000 as `build`.
-- The Mac's wall on the pretend hypervisor continued all 1,000 too.
-- **Not run yet:** `frame.py` on a Mac, and a file made here continued there.
+- **Mac to Linux and Linux to Mac:** 1,000 calls saved on each side without a wall and 1,000 in the wall. Each file was continued on the other machine without a wall and in the wall (Apple's hypervisor on the Mac, the process wall on Linux): eight imports, each `right=1000 wrong=0 lost=0 refused=0`.
+- The payloads in all four files were equal byte for byte.
+- `test.py` and `test-frame.py` passed on both machines, with and without a wall. The sizes above were the same on the Mac.
+- Code with another position number refused all 1,000, also those of the Mac, as `build`.
 
 ## Open
 
