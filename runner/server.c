@@ -11,6 +11,9 @@
 #include "processes.h"
 #include "queue.h"
 #include "../calls/calls.h"
+#include "../calls/post.h"
+#include "../calls/letter.h"
+#include "../calls/watching.h"
 #include "settings.h"
 static uint64_t cq, reg;
 static volatile sig_atomic_t stopping;
@@ -30,6 +33,14 @@ int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
     settings_read();
     processes_run(argv);
+    letter_keys(); // before any computer starts
+    if (set.watcher || set.asks) {
+        const char *why = letter_ready() ? post_ready() : "FROZEN_KEY is not set";
+        if (why) {
+            fprintf(stderr, "one:%s%s stay off: %s\n", set.watcher ? " the watcher" : "", set.asks ? (set.watcher ? " and requests between actors" : " requests between actors") : "", why);
+            set.watcher = set.asks = 0;
+        }
+    }
     wall_slice_ns = set.turn_ns;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
@@ -61,7 +72,7 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 6, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 2 + CALLS_TABLES, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "
@@ -71,6 +82,10 @@ int main(int argc, char **argv) {
         calls_tables(t);
         for (u h = rn(&r); h--;)
             rt_(&r);
+    }
+    if (set.watcher)
+        types[ntypes++] = watching_type();
+    for (struct type *t = types; t < types + ntypes; t++) {
         rk_actor_config c = {.has_database = true,
                              .state_save_interval_ms = -1,
                              .create_state_timeout_ms = -1,
@@ -91,7 +106,7 @@ int main(int argc, char **argv) {
                              .max_queue_size = -1,
                              .max_schedules = -1,
                              .max_queue_message_size = -1,
-                             .max_incoming_message_size = -1,
+                             .max_incoming_message_size = 4 * WALL_BOX, // the table of calls says itself what is too large
                              .max_outgoing_message_size = -1,
                              .tracing_sampler = -1.0};
         uint64_t f = 0;
@@ -124,6 +139,8 @@ int main(int argc, char **argv) {
         u w = next_due() <= t ? 1 : (next_due() - t) / 1000000 + 1;
         if (w < wait)
             wait = w;
+        if ((w = post_wait()) < wait)
+            wait = w;
         if (rk_cq_wait(rt, cq, b, 256, wait, &n, &id, 0)) {
             fprintf(stderr, "queue failed\n");
             return 1;
@@ -132,6 +149,8 @@ int main(int argc, char **argv) {
             event(b + i);
         if (n)
             rk_cq_release(rt, cq, id, 0);
+        post_run();
+        watching_run();
         // Looking costs up to 1 ms when nothing has happened, so ready calls run for about one turn before the next
         // look.
         t = now();

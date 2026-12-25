@@ -165,4 +165,24 @@ pub layer EventsRaw: rivet.Events needs { Door } {
     }
 }
 
-pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleDoor, ActorsDoor, ContextDoor, ClockDoor }
+/// Asks another actor. The server saves the request before it sends it, and this computer is frozen until the answer is saved.
+/// Of the headers the server knows one, `frozen-deadline-ms`.
+pub layer ActorsRaw: rivet.Actors needs { Door } {
+    fn send(actor: rivet.ActorRef, action: str, json: str) -> str fails { rivet.Error } {
+        if actor.params != "null" || actor.input != "null" { fail rivet.Error.new("wall", "not_offered", "parameters and a create input cannot be sent from inside an actor yet") }
+        let out = none()
+        text(mut out, actor.name)
+        num(mut out, actor.key.len())
+        for part in actor.key { text(mut out, part) }
+        text(mut out, actor.id)
+        num(mut out, if actor.may_create { 1 } else { 0 })
+        text(mut out, action)
+        blob(mut out, encode_cbor(from_json(json)))
+        num(mut out, actor.headers.len())
+        for (name, value) in actor.headers { text(mut out, name); text(mut out, value) }
+        let r = ask(28, out)?
+        to_json(decode_cbor(r.blob()))
+    }
+}
+
+pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleDoor, ActorsRaw, ContextDoor, ClockDoor }

@@ -1,0 +1,75 @@
+/// Calls that ask calls of other actors.
+namespace buyer
+
+/// `key`: whom to ask. `deadline_ms`: 0 for none.
+@derive(std.Json)
+pub struct Wish { pub text: str, pub wait_ms: i64, pub key: str, pub deadline_ms: u64 }
+
+/// `there` is asked next, and asks `here` back, until `depth` is 0.
+@derive(std.Json)
+pub struct Round { pub text: str, pub depth: u64, pub here: str, pub there: str }
+
+@derive(std.Json)
+pub struct Got { pub text: str, pub n: u64 }
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Buyer {
+    /// One write, an order at a waiter, a second write with what came back, also if that was a failure.
+    fn buy(input: Wish) -> Got fails { rivet.Error };
+    /// Two orders in a row, without a write of its own between them, and one write.
+    fn both(input: Wish) -> Got fails { rivet.Error };
+    /// A chain of calls that comes back to an actor that waits.
+    fn ring(input: Round) -> Got fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS finished (id INTEGER PRIMARY KEY, name TEXT NOT NULL, first INTEGER NOT NULL)"]
+    }
+}
+
+fn begin(name: str) -> u64 needs { rivet.Sql } fails { rivet.Error } {
+    let row: Row = rivet.sql"INSERT INTO started (name) VALUES (${name}) RETURNING id AS n".one()?
+    row.n
+}
+
+fn end(name: str, first: u64) -> u64 needs { rivet.Sql } fails { rivet.Error } {
+    let row: Row = rivet.sql"INSERT INTO finished (name, first) VALUES (${name}, ${first}) RETURNING id AS n".one()?
+    row.n
+}
+
+fn order(input: Wish, text: str) -> str needs { rivet.Actors } {
+    let there = waiter.Waiter.at(input.key)
+    if input.deadline_ms > 0 { there = there.with_header("frozen-deadline-ms", "${input.deadline_ms}") }
+    let answer = there.order(waiter.Question { text: text.clone(), wait_ms: input.wait_ms }) catch { e => return "${e.group}.${e.code}" }
+    answer.text.clone()
+}
+
+pub layer BuyerLive: Buyer needs { rivet.Sql, rivet.Actors } {
+    fn buy(input: Wish) -> Got fails { rivet.Error } {
+        let first = begin(input.text)?
+        let said = order(input, "for ${input.text}")
+        let n = end("${input.text}: $said", first)?
+        Got { text: said, n }
+    }
+    fn both(input: Wish) -> Got fails { rivet.Error } {
+        let one = order(input, "${input.text} 1")
+        let two = order(input, "${input.text} 2")
+        let n = begin("$one, $two")?
+        Got { text: "$one, $two", n }
+    }
+    fn ring(input: Round) -> Got fails { rivet.Error } {
+        let first = begin("${input.text} ${input.depth}")?
+        let said = "home"
+        if input.depth > 0 {
+            let next = buyer.Buyer.at(input.there).ring(buyer.Round { text: input.text.clone(), depth: input.depth - 1, here: input.there.clone(), there: input.here.clone() })?
+            said = "${next.text} ${input.depth}"
+        }
+        let n = end("${input.text} ${input.depth}", first)?
+        Got { text: said, n }
+    }
+}

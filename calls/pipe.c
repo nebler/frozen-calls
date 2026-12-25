@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "decide.h"
+#include "watch.c" // included, so that the command that builds this program stays as it is
 // The text of the value at p, and where it ends. Trusts its input: it comes from remote.py.
 static char *end_of(char *p) {
     int deep = 0;
@@ -56,7 +57,7 @@ static void print_row(struct entry *r) {
 }
 static void print_acts(struct decide *d) {
     static const char *const NAME[] = {"commit", "run", "kill", "reply", "unknown", "wake_at", "forget_at", "request", "request_done", "thanks", "refuse_row",
-                                       "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty", "alarm_at", "asleep"};
+                                       "set_alarm", "drop_alarm", "cut_at", "reopen", "gone", "empty", "alarm_at", "asleep", "ask_needed"};
     printf("[");
     int i = 0;
     for (struct todo *a; (a = decide_next(d)); decide_done(a)) {
@@ -72,6 +73,7 @@ static void print_acts(struct decide *d) {
         case A_FORGET_AT: case A_REFUSE_ROW: printf(", %s", a->call); break;
         case A_REQUEST: printf(", %s, %s, %s, %s", a->call, a->child, T(a->to), T(a->input)); break;
         case A_REQUEST_DONE: printf(", %s", a->child); break;
+        case A_ASK_NEEDED: printf(", %s, %s", a->call, a->to); break;
         case A_THANKS: printf(", %s, %s", a->child, T(a->to)); break;
         case A_CUT_AT: case A_ALARM_AT: printf(", %lld", n); break;
         default: break;
@@ -99,6 +101,54 @@ static struct decide *new_actor(char *n) {
     }
     return d;
 }
+// The watcher and the watched actor's side of it (watch.h), for tests/calls/watch.py. False if the message is for the calls.
+static int watch(char *line, char *e) {
+    static struct { struct watcher *w; struct watched *a; } all[1 << 20];
+    long long id = num(line, "actor") & 0xfffff;
+    char *w = get(line, "watcher"), *a = get(line, "watched"), *whom = get(line, "whom"), *conn = get(line, "conn"), *t;
+    int64_t nr = num(line, "nr");
+    if (w) {
+        t = get(w, "ready"), all[id].w = watcher_new(num(w, "last"), *t == 't');
+        for (char *p = get(w, "rows") + 1; *p == '{'; p = *end_of(p) == ',' ? end_of(p) + 2 : end_of(p)) t = cut(p), watcher_row(all[id].w, get(t, "whom"), num(t, "nr"), num(t, "due"));
+        return puts("[]"), fflush(stdout), 1;
+    }
+    if (a) return all[id].a = calloc(1, sizeof *all[id].a), all[id].a->ok = true, puts("[]"), fflush(stdout), 1;
+#define IS(x) !strcmp(e, "\"" x "\"")
+    if (all[id].a) {
+        int idle = *(t = get(line, "idle")) == 't';
+        struct watched *o = all[id].a;
+        struct watched_do d = IS("alarm") ? watched_alarm(o) : IS("again") ? watched_again(o) : IS("job") ? watched_job(o) : IS("stored") ? watched_stored(o, nr, idle) : IS("visit") ? watched_visit(o, nr, idle) : watched_idle(o);
+        printf("[%s", d.store ? "[\"store\"]" : "");
+        if (d.remove) printf("[\"remove\", %lld]", (long long)d.remove);
+        printf("%s]\n", d.set ? d.store || d.remove ? ", [\"alarm_set\"]" : "[\"alarm_set\"]" : "");
+        return fflush(stdout), 1;
+    }
+    if (!all[id].w) return 0;
+    struct watcher *o = all[id].w;
+    if (IS("opened")) watch_opened(o);
+    else if (IS("alarm_set")) watch_alarm_set(o);
+    else if (IS("store")) watch_store(o, conn, whom, num(line, "due"));
+    else if (IS("remove")) watch_remove(o, whom, nr);
+    else if (IS("committed")) watch_committed(o);
+    else if (IS("fenced")) watch_fenced(o);
+    else if (IS("unknown")) watch_unknown(o);
+    else if (IS("tick")) watch_tick(o, num(line, "now"), num(line, "again"));
+    else if (IS("drain")) watch_drain(o);
+    printf("[");
+    int i = 0;
+    for (struct watch_act *x; (x = watch_next(o)); watch_done(x)) {
+        static const char *const NAME[] = {"set_alarm", "asleep", "keep", "stored", "visit", "gone", "reopen", "empty"};
+        printf("%s[\"%s\"", i++ ? ", " : "", NAME[x->what]);
+        if (x->what == W_KEEP) {
+            printf(", %lld, [", (long long)x->nr);
+            for (struct post *r = o->flight.first; r; r = r->next) r->nr ? printf("%s[%s, [%lld, %lld]]", r->prev ? ", " : "", r->whom, (long long)r->nr, (long long)r->due) : printf("%s[%s, null]", r->prev ? ", " : "", r->whom);
+            printf("], %lld", (long long)o->flight_last);
+        } else if (x->what == W_STORED) printf(", %s, %s, %lld", x->conn, x->whom, (long long)x->nr);
+        else if (x->what == W_VISIT) printf(", %s, %lld", x->whom, (long long)x->nr);
+        printf("]");
+    }
+    return puts("]"), fflush(stdout), 1;
+}
 int main(void) {
     DAMAGED_FAULT = "\"damaged\"", CANCELLED_FAULT = "\"cancelled\"", CONFLICT_FAULT = "\"conflict\"", REFUSED_FAULT = "\"refused\"", GONE_FAULT = "\"gone\"", BUSY_FAULT = "\"busy\"", DEADLINE_FAULT = "\"deadline\"";
     decide_always_alarm = getenv("LIKE_THE_REFERENCE") != 0;
@@ -109,7 +159,7 @@ int main(void) {
     while (getline(&line, &cap, stdin) > 0) {
         struct decide **d = &actors[num(line, "actor") & 0xfffff];
         char *n = get(line, "new"), *e = get(line, "event"), *call = get(line, "call"), *conn = get(line, "conn");
-#define IS(x) !strcmp(e, "\"" x "\"")
+        if (watch(line, e)) continue;
         if (n) *d = new_actor(n);
         else if (IS("opened")) on_opened(*d);
         else if (IS("ask")) on_ask(*d, conn, call, get(line, "input"), get(line, "parent"));
@@ -125,6 +175,7 @@ int main(void) {
         else if (IS("left")) on_left(*d, conn, call);
         else if (IS("answer")) on_answer(*d, call, get(line, "child"), get(line, "value"), get(line, "fault"));
         else if (IS("thanks")) on_thanks(*d, call);
+        else if (IS("needed")) on_needed(*d, call, get(line, "child"), get(line, "to"));
         else if (IS("forget")) on_forget(*d, call);
         else if (IS("image_back")) on_image_back(*d, call);
         else if (IS("drain")) on_drain(*d, num(line, "limit"));
