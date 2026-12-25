@@ -97,7 +97,7 @@ The calls ended 31 to 32 s after the kill: the watcher visits after 30 s. The wa
 | `deploy-low`: the rollback has B's old version number, 2, not 4 | 16 of 16, three times. But its four new orders went to **C**, as long as C was connected |
 | `deploy-alone`, the control: no shared folder | 8 of 16, twice: those of build B. The others stand still |
 
-All 16 ended on the last server, so calls of C went on after the rollback to B. Planted: a history in which one call should have ended in another build is refused for exactly that call. **A rollback needs a higher `RIVET_ENVOY_VERSION` than the build it replaces**: the engine gives new and waking actors to the highest version that is connected. Not run: calls with a number, which wait for their own build (see the main README).
+All 16 ended on the last server, so calls of C went on after the rollback to B. Planted: a history in which one call should have ended in another build is refused for exactly that call. **A rollback needs a higher `RIVET_ENVOY_VERSION` than the build it replaces**: the engine gives new and waking actors to the highest version that is connected. Calls with a number are in section 7.
 
 **Large values** (`big`, two complete rounds and one broken off, server and engine on one Mac, values that cannot be compressed):
 
@@ -195,6 +195,27 @@ A caller asks all the time, four actors, three runs.
 
 So it is the threshold plus about 6 s, and a paused server costs 13 to 15 s more, because its connection must first be found dead. The "15 s" in documents is that connection check (`node_ping_timeout`, read), not the whole time. With nobody asking and no alarm, it never happens.
 
+### Where the seconds go
+
+One actor with a saved call, a caller that asks for stored state all the time, `kill -9`, a second server connected already. Twelve kills per row, times in ms after the kill: the middle value, and the largest in brackets. `run.py 'steps-*'` with the lab's server of main 2698eae, engine 3.1.4, then `lab/steps.py`. The Mac was shared with other jobs, so these numbers show the order of size and are not for publication.
+
+| Engine settings | The engine asks the dead server to stop | It gives the server up | Another server starts the actor | Database open | Saved call read | Saved call finished | **The caller has stored state** |
+|---|---|---|---|---|---|---|---|
+| default (40 s) | 4 (19) | 45,007 (45,021) | 45,053 (45,062) | 45,061 (45,072) | 45,069 (45,079) | 45,091 (45,104) | **45,096 (45,110)** |
+| 7 s | 16 (92), 10 of 12 | 12,022 (12,401) | 12,102 (13,435) | 12,119 (13,451) | 12,139 (13,464) | 12,206 (13,548) | **12,212 (13,558)** |
+| lowest: 1 s | 14 (262), 11 of 12 | 6,030 (7,075) | 6,199 (7,210) | 6,260 (7,240) | 6,291 (7,278) | 6,381 (7,337) | **6,383 (7,341)** |
+| the same, and the next server is only started after the kill | 68 (1,347), 11 of 12 | 6,065 (7,352) | 6,235 (7,498) | 6,261 (7,520) | 6,288 (7,578) | 6,348 (7,637) | **6,361 (7,641)** |
+| default, and the engine is told | told at 80 (121) | 99 (143) | 2,111 (2,277) | 2,120 (2,318) | 2,142 (2,337) | 2,183 (2,410) | **2,187 (2,464)** |
+| two waits lowered, and told | told at 83 (171) | 106 (192) | 249 (396) | 277 (454) | 300 (464) | 356 (499) | **356 (508)** |
+| the same, and the next server is only started after the kill | told at 70 (124) | 106 (188) | 556 (837) | 568 (847) | 586 (859) | 623 (896) | **624 (902)** |
+
+- **Nearly all of it is waiting to be sure.** The engine sees the broken connection within milliseconds. A closed connection does not prove a dead process, so it waits `node_lost_threshold` and a fixed 5 s more (read: `STOP_LOST_MARGIN_MS` and `ENVOY_GONE_MARGIN_MS` in `pegboard/src/actor_machine/mod.rs`). Our own part, from the actor's start to the finished call, is 40 to 180 ms. The image is not a step: a server loads it once, when it starts.
+- **With settings alone the floor is about 6 s.** The threshold can go down to about 1 s, the 5 s cannot. A threshold of 1 s also has a price that was not measured: a server or a network that pauses for a second loses all its actors.
+- **Telling the engine** (`lab/notice.py`) needs no change to the engine. Whoever started the server learns from the system that the process has ended. It connects once under the dead server's name, says "I hold nothing, I am stopping" and hangs up. These are messages that every server sends when it leaves. The engine then has its proof and moves the actor for the next request. The two waits are `actor_stop_resend_ms` 200 and `gateway_start_poll_after_ms` / `_interval_ms` 100; without them the gateway looks again only after 2 s.
+- **What the notice cannot do:** when the whole machine or its network is gone, nobody can tell, and the threshold applies. It is an internal message of engine 3.1.4 (envoy protocol 14), not a promised interface. Nobody has asked Rivet about it.
+- **A wrong notice** (`wrongly-told-*`, 6 of 6): the server said to be dead was alive, three times waiting in a call and three times just before a commit. The other server had the actor at once, the old one's commit was refused, each call finished once. What a living server sends to others meanwhile is not stopped by this.
+- **An engine patch** that makes the 5 s a setting would bring the floor of the settings from about 6 s to about 1 s (inferred, not built). For a killed process the notice is better, and for a lost machine the threshold, not the 5 s, decides what is safe. So no patch was written.
+
 ## 4. What happens when a server is told to leave?
 
 Ten actors, orders arriving, seven actors with short waits and three with waits of 12 s; SIGTERM to one of two servers; nobody visits.
@@ -215,7 +236,65 @@ Ten actors, orders arriving, seven actors with short waits and three with waits 
 
 Eight runs with seeds 0 to 7 (`random0` to `random7`): a kill, a pause and a network split in random order, at random moments and for 1 to 15 s, while eight actors get orders; servers with the guard, no visits. 150 calls were accepted, 40 of them went on in another life, and all ended once. Four more seeds (`guard-random`) kill the server around the moment when the guard is removed.
 
-## 6. Planted mistakes
+## 6. What the engine does not keep: requests to the outside, and jobs
+
+`run.py 'outward-*' 'fires-*'`, lab's server of main 2698eae, engine 3.1.4 with the 7 s threshold. A call sends one event to a connected client and asks for one scheduled job; the server is killed around that moment, and another server continues the call. Four runs per row, all four the same.
+
+| The kill | Event sent | Client saw it | Scheduled jobs in the table |
+|---|---|---|---|
+| none | 1 | 1 | 1 |
+| after sending, before the step is recorded | **2** | 1 | **2** |
+| the same, job under a fixed name (`rk_cron_every`) | 2 | 1 | 1 |
+| after the step is recorded, before sending | 1 | **0** | 1 |
+
+- **Both kinds of request repeat.** That the client saw the event once is luck: the second one went out about 11 ms before the client was connected again. A call that takes longer to send again can show it twice (inferred). In the last row the client was not there when the event went out, and nobody sends it later. So an event is a hint: a client that comes back has to read the state, and a number in the event lets it drop a repeat.
+- **No request number** (read): `rk_schedule_after` and `rk_schedule_at` make a random id for every request. A repeating job with a fixed name replaces the one before. The smallest change would be `rk_schedule_at` with an id from the caller and "insert, or ignore". That would not help once the first job has fired, because its row is gone by then.
+- **A one-time job can be lost.** Rivet deletes the job and only then starts its action (read: `take_due_schedule_dispatches`).
+
+| `fires-*`, 8 actors each | The action ran | Jobs left in the table |
+|---|---|---|
+| server killed after Rivet handed the job over, before the action (two rounds) | **0 of 8, 0 of 8** | 0 |
+| server killed before the job is due (two rounds) | 8 of 8, 8 of 8 | 0 |
+| as in the first row, but a repeating job with a name (two rounds) | 8 of 8, 8 of 8 | 8, it repeats |
+
+- So a scheduled call belongs in a row of our own with its due time, written in the transaction of the step that asks for it, and the job only wakes the actor.
+- `has_scheduled_fire` was false for a request from outside (one such call per scenario; also read) and true for a job's action. It tells the two apart.
+- The runner has no operation for schedules yet. In these runs the lab's shim made the request at the moment of the broadcast.
+
+## 7. Numbered calls across three builds, and two machines
+
+**A to B to C** (`abc*`, server of 578d92e, images that answer with the name of their build): calls that wait while two deploys happen. Each accepted call has to end once, with the answer of the build that began it, and its caller has to hear it.
+
+| | Ended with the answer of their own build |
+|---|---|
+| servers told to leave | 12 of 12 |
+| servers killed | 12 of 12 |
+| control: killed, without the image store | 4 of 12, the other 8 stranded |
+
+**Two machines** (a Mac and a Linux server, recorded by the team that runs them, judged here with `history/check.py`): of 602 complete histories 601 pass, and 1 does not count, because the moment it was meant to test never came. 3,571 of the 4,873 calls ran on both machines. Five mistakes planted in the passing histories (a lost row, a double row, a changed answer, a call that never ended, a wrong answer heard) were noticed 2,767 of 2,767 times. Another 22 recordings broke off and cannot be judged: 14 times a server had not registered with the engine, 3 times an actor could not be read, and 5 never got to the moment they were made for. They are no passes. 22 of the 602 were made with a build that had uncommitted changes.
+
+## 8. Calls saved as frames
+
+`run.py 'frames-*'`, server of commit 0fa8e2a with `FROZEN_FRAMES=1`, engine 3.1.4 with the 7 s threshold, one run each. The images are three builds of a small compiled program that is not in this repository. Each kill run sends four calls to four actors; the server is killed at the point named, a second server with the same build has to finish the calls, and nobody visits. "Accepted" counts the calls that were saved before the kill; the others were answered with an error and left nothing behind.
+
+| `kill -9` | Accepted | Continued on the second server | Ended once |
+|---|---|---|---|
+| all four are waiting | 4 | 4 | 4 |
+| before the third call begins to wait | 3 | 3 | 3 |
+| the first call has just begun to wait, its frame is stored | 1 | 1 | 1 |
+| the third call has just begun to wait | 4 | 4 | 4 |
+| before the sixth commit | 4 | 4 | 4 |
+| after the sixth commit | 4 | 4 | 4 |
+| before the third call ends | 4 | 2, the other two had ended | 4 |
+| **together** | **24** | **22** | **24** |
+
+- **Another build refuses, by name.** Build B without the image store met four frames of build A. It wrote `refused a saved call: other_build (number ...)` for each, and the four rows were the same to the last byte afterwards. When A came back it finished 4 of 4.
+- **With the image store**, A to B to C and back to B with a kill at each change: 16 of 16 ended. The control without the store stranded 8 of 16.
+- With `FROZEN_FRAMES=0` the same server saves the whole memory, and 4 of 4 went on. That the rows really were frames, or memory, was read from their first bytes in three runs (`waiting`, `other`, `memory`); in the others it follows from the setting.
+- The 16 planted mistakes were noticed in all ten passing histories.
+- Not run: frames under a pause or a network split, more than one run per point, and a call that was saved as memory and goes on as a frame.
+
+## 9. Planted mistakes
 
 `python3 lab/judge.py --planted` damages a passing history in 16 ways; `history/check.py` notices each of them. Two mistakes are planted in the server itself: `guard-early` and `guard-late` strand calls, and A1 says so. Of the 11 damages that the lab's own old judge knew, all have a counterpart there. What the shared format cannot carry is listed in [lab/README.md](../../lab/README.md).
 

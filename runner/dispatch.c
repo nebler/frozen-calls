@@ -12,6 +12,8 @@
 #include "settings.h"
 #include "store.h"
 #include "../calls/calls.h"
+#include "../calls/letter.h"
+#include "../calls/watching.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
@@ -98,9 +100,9 @@ static int soon(struct actor *a) {
 }
 // After any work on an actor. When it has to leave and all its calls wait for longer than they may stay, it goes at
 // once.
-static void settled(struct actor *a) {
+void settled(struct actor *a) {
     if (a->leaving && !a->ended)
-        calls_leave(a);
+        calls_leave(a), watching_leave(a);
     if (a->leaving && a->resting == a->calls && !soon(a))
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
@@ -171,6 +173,17 @@ static enum served serve(struct call *k) {
         else
             wait_until(k, k->due, 0);
         return WAITING;
+    }
+    case 28: { // another actor (calls/other.h)
+        const char *bad = !k->kept ? "only a call with a number of its caller can ask another actor" : !set.asks ? "this server does not ask other actors (FROZEN_ASKS)" : 0;
+        if (!bad) {
+            frozen(k, 1);
+            bad = calls_ask(k, (rk_str){r.p + r.at, r.n - r.at});
+        }
+        if (!bad)
+            return WAITING;
+        deny(S("wall"), S("not_offered"), S(bad));
+        return ANSWERED;
     }
     case 22:
         num(&ans, wallclock());
@@ -570,7 +583,9 @@ void need_job(struct actor *a) {
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
-        if (c->user_data & 1)
+        if ((c->user_data & 3) == 3)
+            watching_done(c);
+        else if (c->user_data & 1)
             calls_done(c);
         else if (c->user_data)
             completed((void *)c->user_data, c);
@@ -585,6 +600,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             if (types[i].name.len == s->name.len && !memcmp(types[i].name.ptr, s->name.ptr, s->name.len))
                 a->t = types + i;
         *find(a->h) = a;
+        letter_own(s->name, s->key_json, a->named);
         if (c->reply)
             rk_reply_unit(rt, c->reply, 0);
         return;
@@ -599,6 +615,10 @@ static void handle(const rk_completion *c, struct actor *a) {
         const rk_ev_action *v = c->payload;
         if (v->conn)
             rk_conn_release(rt, v->conn, 0);
+        if (watching_is(a)) {
+            watching_action(c, a, v);
+            return;
+        }
         if (v->name.len == strlen(WAKE_UP) && !memcmp(v->name.ptr, WAKE_UP, v->name.len)) {
             woken(a, c);
             return;
@@ -630,6 +650,10 @@ static void handle(const rk_completion *c, struct actor *a) {
         free(in.p);
         return;
     }
+    if (c->kind == RK_EV_ON_WAKE && a && watching_is(a)) {
+        watching_opening(a, c->reply);
+        return;
+    }
     if (c->kind == RK_EV_ON_WAKE && a) {
         if (owner_ask(rt, a->h, &a->owner)) { // a start that fails is tried again
             fprintf(stderr, "one: Rivet cannot name the actor yet: it does not start\n");
@@ -639,6 +663,10 @@ static void handle(const rk_completion *c, struct actor *a) {
             submit(newcall(a, c->reply), AT_WAKE_UP);
         else
             calls_opening(a, c->reply);
+        return;
+    }
+    if (c->kind == RK_EV_ON_SLEEP && a && watching_is(a)) {
+        watching_slept(a, c->reply);
         return;
     }
     if (c->kind == RK_EV_ON_SLEEP && a && set.sleep_removes_job) { // the storage works until this is answered
@@ -652,6 +680,7 @@ static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_ACTOR_ENDED && a) { // its calls stop here; what is saved may go on elsewhere
         a->ended = 1;
         calls_closing(a);
+        watching_closing(a);
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
             drop(k);
@@ -673,7 +702,7 @@ static void handle(const rk_completion *c, struct actor *a) {
 }
 void event(const rk_completion *c) {
     u what = c->kind == RK_EV_OP_COMPLETE ? c->user_data : 0;
-    struct actor *a = what & 1 ? calls_actor(what) : what ? ((struct call *)what)->a : c->actor ? *find(c->actor) : 0;
+    struct actor *a = (what & 3) == 3 ? watching_actor(what) : what & 1 ? calls_actor(what) : what ? ((struct call *)what)->a : c->actor ? *find(c->actor) : 0;
     if (a)
         a->busy++;
     handle(c, a);

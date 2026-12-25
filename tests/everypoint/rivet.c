@@ -551,6 +551,9 @@ rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *r, uint64_t a, uint64_t u, 
     const char *q = "INSERT OR REPLACE INTO _engine SELECT 'alarm' FROM _job";
     return push(RUN, a, 0, (rk_str){q, strlen(q)}, 0, 0, u);
 }
+rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) {
+    return 0;
+} // only the watcher of calls/ asks for it, and it is not here
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
     fprintf(lg, "stopped\n");
     fflush(lg);

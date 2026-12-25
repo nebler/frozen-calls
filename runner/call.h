@@ -17,21 +17,23 @@ struct actor {
     u h;
     struct type *t;
     struct owner owner;
+    uint8_t named[16]; // who it is for those who know only its name and key (calls/letter.h)
     int calls, ended, stopping;
     int resting; // calls that only wait, and are saved as they are
     int busy;    // this actor is being worked on: it may not go away yet
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
-    int alarm_stored;    // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
-    int up;              // it has started: its saved calls are known
-    int waiting, room;   // how many saved calls are in `left`, and how many fit
-    struct left *left;   // those that could not be continued here
-    int nwas, at;        // while they are read once more: how many there were, and the next one
-    struct left *was;    // and which
-    long bytes;          // of its frozen calls
-    u last;              // the last saved call that was read while it starts
-    struct table *table; // its calls with a number of their caller (calls/)
-    struct call *all;    // its calls, linked by `sister`
+    int alarm_stored;          // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
+    int up;                    // it has started: its saved calls are known
+    int waiting, room;         // how many saved calls are in `left`, and how many fit
+    struct left *left;         // those that could not be continued here
+    int nwas, at;              // while they are read once more: how many there were, and the next one
+    struct left *was;          // and which
+    long bytes;                // of its frozen calls
+    u last;                    // the last saved call that was read while it starts
+    struct watching *watching; // only in the watcher of the pool (calls/)
+    struct table *table;       // its calls with a number of their caller (calls/)
+    struct call *all;          // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`
     struct actor *after;                   // the actor whose turn is after this one
     struct actor *next;

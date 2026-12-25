@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ulimit -c 0
+ulimit -n 8192
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS=2
+D=$(cd "$(dirname "$0")" && pwd)
+export LAB_IMAGE="$D/../../build/still/dot.elf" LAB_BIN="$D/../../build/still/server"
+exec python3 -u "$D/still.py" "$@"

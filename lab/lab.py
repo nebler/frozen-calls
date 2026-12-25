@@ -4,6 +4,7 @@ Every line of the history is one JSON object (docs/contract.md, section 6). The 
 the faults, each server writes what it did (lab/shim.c), and at the end the driver copies in the actors' journals and tables.
 """
 import asyncio, hashlib, json, os, shutil, signal, socket, subprocess, time, urllib.parse
+import ws
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.environ.get("FC_BUILD", ROOT + "/build")
@@ -107,7 +108,7 @@ class Engine:
 class Server:
     """One process of build/lab/server. `more` are the LAB_ settings of lab/shim.c."""
     def __init__(self, lab, name, port=0, image=None, pool=None, **more):
-        self.lab, self.name = lab, name
+        self.lab, self.name, self.pool = lab, name, pool or lab.name
         self.go = f"{lab.folder}/{lab.name}.{name}.go"
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
         env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN="default", RIVET_POOL=pool or lab.name,
@@ -116,6 +117,11 @@ class Server:
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
         lab.h.write("started", server=name, pid=self.p.pid, settings=more, image=os.path.basename(image or IMAGE), pool=pool or lab.name)
+
+    async def envoy(self):
+        """What the engine lists for this server's pool. The server must be the only one in it."""
+        code, b = await http(self.lab.engine.port, "GET", f"/pools/{self.pool}/nodes?namespace=default")
+        return b
 
     async def ready(self):
         if not await self.lab.h.until("registry", 20, server=self.name, what=2): raise RuntimeError(f"{self.name} did not become ready")
@@ -253,9 +259,9 @@ class Lab:
         self.h = History(folder, name)
         self.h.write("engine", settings=engine.pegboard)
 
-    async def action(self, key, action, arg=None, limit=20, pool=None):
+    async def action(self, key, action, arg=None, limit=20, pool=None, actor="waiter"):
         q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": pool or self.name})
-        return await http(self.engine.port, "POST", f"/gateway/waiter/action/{action}?{q}", {"args": [] if arg is None else [arg]}, limit)
+        return await http(self.engine.port, "POST", f"/gateway/{actor}/action/{action}?{q}", {"args": [] if arg is None else [arg]}, limit)
 
     async def order(self, key, number, wait_ms, action="order", limit=30):
         """A caller. `number` is its call number; it is part of the text, because the server has no call numbers yet."""
@@ -322,10 +328,23 @@ class Lab:
             await asyncio.sleep(0.2)
         self.h.write("visit_failed", key=key, last=last)
 
-    async def sql(self, key, q):
+    async def viewer(self, key, event, actor):
+        """A client that wants every event of this name. When the connection is lost it comes back. Each event is a line `seen`."""
+        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{self.name}-{key}", "rvt-pool": self.name})
+        while True:
+            try:
+                s = await ws.Socket().open(self.engine.port, f"/gateway/{actor}/connect?{q}", ["rivet", "rivet_token.default", "rivet_encoding.json"])
+                s.send(json.dumps({"body": {"tag": "SubscriptionRequest", "val": {"eventName": event, "subscribe": True}}}).encode(), 1)
+                while True:
+                    b = json.loads(await s.next())["body"]
+                    self.h.write({"Init": "viewing", "Event": "seen"}.get(b["tag"], "viewer_told"), key=key, value=b["val"])
+            except (OSError, EOFError) as e: self.h.write("view_lost", key=key, why=str(e)[:200])
+            await asyncio.sleep(0.2)
+
+    async def sql(self, key, q, actor="waiter"):
         for _ in range(40):
             try:
-                code, b = await self.action(key, "lab_sql", "SQL:" + q + ";;", 10)
+                code, b = await self.action(key, "lab_sql", "SQL:" + q + ";;", 10, actor=actor)
                 if isinstance(b, dict) and "output" in b: return json.loads(b["output"])
             except (asyncio.TimeoutError, OSError): b = "no answer"
             await asyncio.sleep(0.25)
