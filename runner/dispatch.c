@@ -163,6 +163,17 @@ static enum served serve(struct call *k) {
             wait_until(k, k->due, 0);
         return WAITING;
     }
+    case 28: { // another actor (calls/other.h)
+        const char *bad = !k->kept ? "only a call with a number of its caller can ask another actor" : !set.asks ? "this server does not ask other actors (FROZEN_ASKS)" : 0;
+        if (!bad) {
+            frozen(k, 1);
+            bad = calls_ask(k, (rk_str){r.p + r.at, r.n - r.at});
+        }
+        if (!bad)
+            return WAITING;
+        deny(S("wall"), S("not_offered"), S(bad));
+        return ANSWERED;
+    }
     case 22:
         num(&ans, wallclock());
         return ANSWERED;

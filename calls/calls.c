@@ -8,19 +8,21 @@
 #include "cbor.h"
 #include "clock.h"
 #include "decide.h"
+#include "other.h"
 #include "place.h"
 #include "post.h"
 #include "watch.h"
 #include "dispatch.h"
 #include "life.h"
 #include "queue.h"
+#include "seal.h"
 #include "settings.h"
 #include "store.h"
 #include "walls/sha256.h"
 #define COLS "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended, seal"
 enum { C_NUMBER, C_INPUT, C_OWNER, C_STATE, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_BUILD, C_ACCEPTED, C_SAVED, C_ENDED, C_SEAL, C_ALL };
 enum { ROW_OPEN, ROW_ANSWERED, ROW_FAILED, ROW_FORGOTTEN }; // `state` in the database
-enum { O_LIFE = 1, O_ROWS, O_SWEEP, O_LOOK, O_ONE, O_BEGIN, O_SAVE, O_COMMIT };
+enum { O_LIFE = 1, O_ROWS, O_SWEEP, O_LOOK, O_ONE, O_BEGIN, O_SAVE, O_COMMIT, O_THANKS };
 enum { MANY_DOUBTS = 7 }; // so many commits in a row whose result nobody knows: the actor stops, and starts again
 static bool over(struct entry *r) { return r->state == ENDED || r->state == FORGOTTEN; }
 void calls_tables(struct type *t) {
@@ -51,12 +53,17 @@ struct kept { // a call in memory
     struct buf in;     // what the computer gets when it goes on
     int64_t run;
     int broken;        // how often in a row the machine under its computer failed
+    char child[CHILD + 1]; // the number of its request, as the row had it when it was read
+    struct buf to;         // and whom it asks
     int early;         // its end was committed together with its last write
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
+    struct buf request;      // what its computer asks of another actor, until that is saved
+    struct buf said;         // the other actor's reply, as the computer will get it, until that is saved
+    struct sending *sending; // the saved request is under way
     struct kept *after;
 };
-enum { SEND, ATTACH, PEEK };
+enum { SEND, ATTACH, PEEK, THANKS };
 struct want { // somebody who waits for a reply
     char conn[24], input[65], *number;
     int kind, value; // value: the outcome is told as a value, also an error
@@ -81,6 +88,12 @@ struct table {
     char *id;                 // our name for others
     struct want *late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
 };
+// ---- the saved form of a call that has not ended: its place, and while it asks another actor the request in front of it (other.h)
+static struct buf place_of(struct line *l) {
+    struct asked x;
+    return asked_read(&l->text[C_PLACE], &x) ? x.place : l->text[C_PLACE];
+}
+static int from_actor(const char *number) { return !strncmp(number, ASKED, 4); }
 // ---- operations: each has a small record, and its address with the lowest bit set is the user_data
 struct op_ { int what; struct actor *a; int64_t epoch; struct want *w; };
 static u op_new(struct actor *a, int what, struct want *w) {
@@ -163,12 +176,13 @@ static void drop_call(struct kept *e) { // its computer goes away; its row stays
     e->k = 0;
     if (k) k->kept = 0, drop(k);
 }
+static void stop_sending(struct kept *);
 static void kept_drop(struct table *t, struct kept *e) {
     struct kept **p = &t->kept;
     while (*p != e) p = &(*p)->after;
     *p = e->after;
     if (t->flying == e) t->flying = 0;
-    drop_call(e);
+    drop_call(e), stop_sending(e), free(e->request.p), free(e->said.p), free(e->to.p);
     line_free(&e->row), line_free(&e->next), free(e->in.p), free(e->number);
     for (int i = 0; i < 4; i++) free(e->out[i].p);
     free(e);
@@ -179,7 +193,7 @@ static struct call *computer(struct actor *a, struct kept *e) { // from its save
     k->kept = e, e->k = k, e->in.n = 0;
     rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
     if (!e->row.n[C_STEP]) raw(&e->in, e->row.text[C_PLACE].p, e->row.text[C_PLACE].n);
-    else place_resume(k, &e->row.text[C_PLACE], e->row.n[C_STEP], e->row.n[C_DUE], &e->in);
+    else { struct buf p = place_of(&e->row); place_resume(k, &p, e->row.n[C_STEP], e->row.n[C_DUE], &e->in); }
     return k;
 }
 
@@ -207,14 +221,23 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, place_build(), 16);
     const char *why = 0;
     int stays = 0;
-    if (s == ROW_OPEN && mine && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_PLACE], l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built = 0, why = 0; // a later runner's form of a place
-    struct entry r = {.call = e->number, .input = input, .step = l->n[C_STEP], .due = l->n[C_DUE], .mine = mine, .runnable = built, .payload = "p"};
+    struct buf place = place_of(l);
+    struct asked x;
+    struct request q;
+    int asks = s == ROW_OPEN && asked_is(&l->text[C_PLACE]);
+    if (asks && mine) { // its number follows from the call. Another one would ask in the name of a call that never asked this
+        child_number(&a->owner, e->number, l->n[C_STEP], e->child);
+        if (!asked_read(&l->text[C_PLACE], &x) || memcmp(x.child.ptr, e->child, CHILD)) why = "request";
+    }
+    if (!why && s == ROW_OPEN && mine && built && l->n[C_STEP] && (why = place_check(a, &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built = 0, why = 0; // a later runner's form of a place
+    struct entry r = {.call = e->number, .input = input, .step = l->n[C_STEP], .due = l->n[C_DUE], .mine = mine, .runnable = built, .payload = "p", .parent = from_actor(e->number) ? e->number : 0};
     *input = 0;
     if (l->text[C_INPUT].n == 32) hex((uint8_t *)l->text[C_INPUT].p, input);
     if (s == ROW_FORGOTTEN) r.state = FORGOTTEN;
     else if (!line_whole(l) || why) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
     else if (s == ROW_ANSWERED) r.state = ENDED, r.value = "v";
     else if (s == ROW_FAILED) r.state = ENDED, r.fault = "f";
+    else if (asks) request_read(x.request, &q), to_text(&e->to, q.whom), r.state = ASKING, r.child = e->child, r.to = e->to.p, r.child_input = "i";
     else r.state = l->n[C_DUE] ? WAITING : OPEN;
     e->failed = s == ROW_FAILED;
     for (int i = 0; i < 4; i++) put(&e->out[i], l->text[C_ANSWER + i].p, l->text[C_ANSWER + i].n);
@@ -324,7 +347,7 @@ void calls_leave(struct actor *a) { // decide.c says when nothing computes and n
     if (a->calls == a->resting + late) tell_late(t);
 }
 void calls_woken(struct actor *a) { if (a->table && a->table->phase == CLOSED && !a->stopping && !a->ended && !a->leaving) opening(a, 1); } // open calls must not wait for a visitor
-static int sweep(struct actor *a) { // answers that were kept long enough go; their numbers stay. 0: not now
+static int sweep(struct actor *a) { // answers that were kept long enough go; their numbers stay. 0: not now. Those for other actors stay until they are confirmed
     struct table *t = a->table;
     u w = wallclock();
     if (w <= keep_ns() || (t->swept && w - t->swept < 60000000000ull)) return 0;
@@ -332,7 +355,7 @@ static int sweep(struct actor *a) { // answers that were kept long enough go; th
     rk_sql_value v[2] = {{.kind = RK_SQL_INTEGER, .integer = w - keep_ns()}, {.kind = RK_SQL_INTEGER, .integer = t->life}};
     u me = op_new(a, O_SWEEP, 0);
     if (rk_sql_execute(rt, a->h, S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
-                                   "WHERE state IN (1, 2) AND ended <= ? AND (SELECT life FROM _life) = ?"), v, 2, me, 0)) op_refused(me);
+                                   "WHERE state IN (1, 2) AND ended <= ? AND number NOT GLOB '" ASKED "*' AND (SELECT life FROM _life) = ?"), v, 2, me, 0)) op_refused(me);
     return 1;
 }
 // ---- the watcher's knowledge of this actor (watch.h decides). An alarm counts only when the watcher has our name.
@@ -352,12 +375,16 @@ static void answered(void *me, int ok, const uint8_t *p, size_t n) { // the row'
     if (!a->table->asking && watched_again(&a->table->seen).store) ask_watcher(a, nr > 0 ? 0 : nr ? ASK_AGAIN_MS : NOT_READY_MS + arc4random() % NOT_READY_MS); // apart, or it never gets to sleep
     settled(a);
 }
+static void sealed(struct buf *b, const char *what, struct actor *a, int64_t x) {
+    struct buf s = {0};
+    seal_words(&s, what, &a->owner, S(a->table->id), x), cbor_text(b, s.p, s.n), free(s.p);
+}
 static void ask_watcher(struct actor *a, u after_ms) {
     struct table *t = a->table;
     struct buf b = {0};
     forget_asking(t);
     *(t->asking = malloc(sizeof *t->asking)) = (struct asking){a};
-    raw(&b, "\x82", 1), cbor_text(&b, t->id, strlen(t->id)), cbor_count(&b, VISIT_AFTER_MS);
+    raw(&b, "\x83", 1), cbor_text(&b, t->id, strlen(t->id)), cbor_count(&b, VISIT_AFTER_MS), sealed(&b, "store", a, VISIT_AFTER_MS);
     post(TO_WATCHER, (rk_str){0}, "_store", (uint8_t *)b.p, b.n, after_ms, answered, t->asking), free(b.p);
 }
 static void seen_do(struct actor *a, struct watched_do d) {
@@ -365,7 +392,7 @@ static void seen_do(struct actor *a, struct watched_do d) {
     if (d.store) ask_watcher(a, 0);
     if (d.remove) {
         struct buf b = {0};
-        raw(&b, "\x82", 1), cbor_text(&b, t->id, strlen(t->id)), cbor_count(&b, d.remove);
+        raw(&b, "\x83", 1), cbor_text(&b, t->id, strlen(t->id)), cbor_count(&b, d.remove), sealed(&b, "remove", a, d.remove);
         post(TO_WATCHER, (rk_str){0}, "_remove", (uint8_t *)b.p, b.n, 0, 0, 0), free(b.p);
     }
     if (d.set) on_alarm_set(t->d), pump(a);
@@ -375,6 +402,37 @@ static void visited(struct actor *a) { // once the rows are read it is known whe
     if (!t->visit || t->phase != READY) return;
     int64_t nr = t->visit;
     t->visit = 0, seen_do(a, watched_visit(&t->seen, nr, nothing_open(t)));
+}
+// ---- requests to other actors. What is sent is read from the committed row, each time
+struct sending { struct actor *a; struct kept *e; int tries; };
+static void heard(void *, int, const uint8_t *, size_t);
+static void send_request(struct sending *s, u after_ms) {
+    struct asked x;
+    struct request q;
+    if (!asked_read(&s->e->row.text[C_PLACE], &x) || request_read(x.request, &q)) return; // does not happen: it was checked when it was read
+    struct buf b = {0};
+    request_args(&b, &q, x.child, &s->a->owner);
+    char *action = strndup(q.action.ptr, q.action.len);
+    post(TO_NAMED, q.whom, action, (uint8_t *)b.p, b.n, after_ms, heard, s), free(b.p), free(action);
+}
+static void stop_sending(struct kept *e) { if (e->sending) post_drop(e->sending), free(e->sending), e->sending = 0; }
+static void heard(void *me, int ok, const uint8_t *p, size_t n) {
+    struct sending *s = me;
+    struct actor *a = s->a;
+    struct kept *e = s->e;
+    struct buf b = {0};
+    int how = ok ? reply_read(p, n, &b) : 0;
+    a->busy++;
+    if (how) {
+        struct asked x;
+        if (asked_read(&e->row.text[C_PLACE], &x)) {
+            char child[CHILD + 1] = "";
+            memcpy(child, x.child.ptr, CHILD);
+            free(e->said.p), e->said = b, b = (struct buf){0};
+            on_answer(a->table->d, e->number, child, how == 1 ? "v" : 0, how == 2 ? "f" : 0), pump(a);
+        }
+    } else send_request(s, (100ull << (s->tries < 7 ? s->tries++ : 7)) + arc4random() % 100); // silence is no failure: the same bytes again
+    free(b.p), settled(a);
 }
 static void commit(struct actor *a, struct todo *x) {
     struct table *t = a->table;
@@ -405,6 +463,22 @@ static void commit(struct actor *a, struct todo *x) {
         struct line *n = after(t, e, 1);
         n->n[C_DUE] = e->k->due;
         place_save(e->k, n->n[C_STEP], n->n[C_DUE], 0, &n->text[C_PLACE]);
+        finish_line(e);
+    } else if (c->kind == OUTGOING) { // the request and the place are one row: neither is there without the other
+        struct line *n = after(t, e, 1);
+        struct buf place = {0};
+        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;
+        place_save(e->k, n->n[C_STEP], n->n[C_DUE], 0, &place);
+        asked_write(&n->text[C_PLACE], S(c->child), (rk_str){e->request.p, e->request.n}, &place), free(place.p);
+        finish_line(e);
+    } else if (c->kind == INCOMING) {
+        struct call *k = computer(a, e);
+        if (k->slot) not_later(k); // its deadline
+        k->pend.n = 0;
+        if (c->fault && !strcmp(c->fault, DEADLINE_FAULT)) failure(&k->pend, "call", "deadline", "the other actor has not answered in time; it may still do what it was asked");
+        else raw(&k->pend, e->said.p, e->said.n);
+        struct line *n = after(t, e, 1);
+        place_save(k, n->n[C_STEP], 0, 1, &n->text[C_PLACE]);
         finish_line(e);
     }
     t->flying = e;
@@ -448,6 +522,21 @@ static void pump(struct actor *a) {
             frozen(k, 1), later(k);
             break;
         }
+        case A_REQUEST:
+            if (e && !e->sending) *(e->sending = malloc(sizeof *e->sending)) = (struct sending){a, e}, send_request(e->sending, 0);
+            break;
+        case A_REQUEST_DONE:
+            for (struct kept *i = t->kept; i; i = i->after) {
+                struct asked q;
+                if (i->sending && (!asked_read(&i->row.text[C_PLACE], &q) || !memcmp(q.child.ptr, x->child, CHILD))) stop_sending(i);
+            }
+            break;
+        case A_THANKS: { // once. If it is lost, the other side keeps its answer
+            struct buf whom = {0}, b = {0};
+            if (from_text(&whom, x->to)) thanks_args(&b, S(x->child), &a->owner), post(TO_NAMED, (rk_str){whom.p, whom.n}, "_thanks", (uint8_t *)b.p, b.n, 0, 0, 0);
+            free(whom.p), free(b.p);
+            break;
+        }
         case A_REFUSE_ROW: fprintf(stderr, "one: saved call %s refused: damaged\n", x->call); break;
         case A_SET_ALARM:
             t->wants_job = 1;
@@ -456,7 +545,7 @@ static void pump(struct actor *a) {
             break;
         case A_DROP_ALARM: if (set.watcher) seen_do(a, watched_idle(&t->seen)); break; // the job goes when it fires and calls_open says no
         case A_REOPEN: case A_GONE: case A_EMPTY: left = x->what; break;
-        default: break; // A_FORGET_AT: sweep. The rest is for calls between actors
+        default: break; // A_FORGET_AT: sweep
         }
     }
     t->pumping = 0;
@@ -485,12 +574,19 @@ void calls_job(struct actor *a, int ok) {
 // ---- requests
 static void begin(struct actor *a, struct want *w) {
     struct table *t = a->table;
+    if (w->kind == THANKS) { // the asker has saved this answer: it goes, the number stays
+        rk_sql_value v[2] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)w->number, strlen(w->number)}}, {.kind = RK_SQL_INTEGER, .integer = t->life}};
+        u me = op_new(a, O_THANKS, w);
+        if (rk_sql_execute(rt, a->h, S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
+                                       "WHERE number = ? AND state IN (1, 2) AND (SELECT life FROM _life) = ?"), v, 2, me, 0)) op_refused(me);
+        return;
+    }
     struct entry *r = decide_find(t->d, w->number);
     if (w->kind == SEND || (r && !over(r))) {
         if (w->kind == PEEK) { reply_word(w, "running", "this call has not ended yet"), want_done(w); return; }
         want_add(&t->wants, w);
         sweep(a);
-        on_ask(t->d, w->conn, w->number, w->kind == SEND ? w->input : r->input, 0);
+        on_ask(t->d, w->conn, w->number, w->kind == SEND ? w->input : r->input, from_actor(w->number) ? w->number : 0);
         pump(a);
         return;
     }
@@ -545,38 +641,34 @@ static void enter(struct actor *a, struct want *w) {
 }
 
 // ---- the number in a request: the second argument of the action, {"frozen_call": "the number"}
-static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { // in a map: is there `name`, and which text (empty: none)
-    size_t at = 1, k;
-    if (!n || p[0] >> 5 != 5) return 0;
-    if ((p[0] & 31) >= 24 && p[0] != 0xbf) at += 1u << ((p[0] & 31) - 24);
-    while (at < n && p[at] != 0xff && (k = cbor_skip(p + at, n - at, 0))) {
-        rk_str key;
-        size_t m = at + k < n ? cbor_skip(p + at + k, n - at - k, 0) : 0;
-        if (!m) break;
-        if (cbor_text_at(p + at, k, &key) && cbor_is(key, name)) {
-            if (!cbor_text_at(p + at + k, m, out)) out->len = 0;
-            return 1;
-        }
-        at += k + m;
-    }
-    return 0;
+static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { // is there `name`, and which text (empty: none)
+    rk_str v;
+    if (!cbor_field(p, n, name, &v)) return 0;
+    if (!cbor_text_at((const uint8_t *)v.ptr, v.len, out)) out->len = 0;
+    return 1;
 }
 static int good_number(rk_str s) { return s.len && s.len <= 200 && !memchr(s.ptr, 0, s.len); }
 static void let_go(const rk_completion *c) {
     if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel) rk_cancel_token_release(rt, c->cancel, 0);
 }
+static void bad_seal(const rk_completion *c) { // without a mark: between servers it can mean that one does not have the new key yet
+    rk_reply_error(rt, c->reply, S("call"), S("bad_seal"), S("only a server of this namespace may send this"), (rk_str){0}, 0), let_go(c);
+}
 int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
     const uint8_t *p = (const uint8_t *)v->args.ptr;
     size_t n = v->args.len;
     if (set.watcher && cbor_is(v->name, "_visit")) { // that it has started is most of it. The number says which row the watcher may drop
         static const uint8_t null = 0xf6;
-        int64_t nr = n && p[0] == 0x81 ? cbor_number(p + 1, n - 1) : -1;
+        rk_str s = {0}, id = a->table && a->table->id ? S(a->table->id) : (rk_str){0};
+        size_t k = n && p[0] == 0x82 ? cbor_skip(p + 1, n - 1, 0) : 0;
+        int64_t nr = k ? cbor_number(p + 1, k) : -1;
+        if (!k || !cbor_text_at(p + 1 + k, n - 1 - k, &s) || !seal_good(s, "visit", &a->owner, id, nr)) { bad_seal(c); return 1; }
         rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0), let_go(c);
         if (nr > 0 && a->table && !a->stopping) a->table->visit = nr, calls_woken(a), visited(a);
         return 1;
     }
-    int kind = cbor_is(v->name, "_attach") ? ATTACH : cbor_is(v->name, "_peek") ? PEEK : SEND, count = 0;
+    int kind = cbor_is(v->name, "_attach") ? ATTACH : cbor_is(v->name, "_peek") ? PEEK : cbor_is(v->name, "_thanks") ? THANKS : SEND, count = 0;
     rk_str number = {0};
     const uint8_t *arg[2] = {0};
     size_t len[2] = {0};
@@ -591,8 +683,16 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
     } else if (count < 2 || !option(arg[1], len[1], "frozen_call", &number)) return 0; // an ordinary call
     rk_str how = {0};
     int value = count == 2 && option(arg[1], len[1], "frozen_reply", &how) && cbor_is(how, "value");
-    if (!good_number(number)) {
-        reply_marked(c->reply, value, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes; nothing was run"), "bad_number");
+    if (kind == THANKS && !(count == 2 && cbor_text_at(arg[1], len[1], &how) && number.len == CHILD && seal_good(how, "thanks", &a->owner, number, 0))) { bad_seal(c); return 1; }
+    int asked = kind == SEND && option(arg[1], len[1], "frozen_seal", &how);
+    if (asked) { // the seal is over the number and the input. So nobody can use the number of a request between actors before it comes
+        struct request q = {.action = v->name, .args = {(const char *)arg[0], len[0]}};
+        char both[CHILD + 1 + 65];
+        if (number.len == CHILD) memcpy(both, number.ptr, CHILD), both[CHILD] = ' ', request_input(&q, both + CHILD + 1);
+        if (number.len != CHILD || memcmp(number.ptr, ASKED, 4) || !seal_good(how, "ask", &a->owner, S(both), 0)) { bad_seal(c); return 1; }
+    }
+    if (!good_number(number) || (kind != THANKS && !asked && number.len >= 4 && !memcmp(number.ptr, ASKED, 4))) {
+        reply_marked(c->reply, value, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes that does not begin with ask:; nothing was run"), "bad_number");
         let_go(c);
         return 1;
     }
@@ -624,6 +724,21 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
 // ---- a call computes
 void calls_write(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){SAVED, .payload = "p"}), pump(k->a); }
 void calls_wait(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){WAIT, .payload = "p"}), pump(k->a); }
+// It asks another actor: `bytes` as door 28 has them. Returns what is wrong with that; then nothing was asked.
+const char *calls_ask(struct call *k, rk_str bytes) {
+    struct kept *e = k->kept;
+    struct table *t = k->a->table;
+    struct request q;
+    const char *bad = request_read(bytes, &q);
+    if (bad) return bad;
+    char child[CHILD + 1];
+    struct buf to = {0};
+    child_number(&k->a->owner, e->number, e->row.n[C_STEP] + 1, child), to_text(&to, q.whom);
+    e->request.n = 0, raw(&e->request, bytes.ptr, bytes.len);
+    on_effect(t->d, e->number, e->run, (struct change){OUTGOING, .payload = "p", .child = child, .to = to.p, .input = "i", .dated = q.deadline_ms > 0, .wait = q.deadline_ms * 1000000});
+    free(to.p), pump(k->a);
+    return 0;
+}
 void calls_due(struct call *k) {
     if (k->at == AT_COMPUTE) { // once more from its saved place, as the same run
         struct buf in = k->kept->in;
@@ -753,6 +868,7 @@ void calls_done(const rk_completion *c) {
     const rk_op_result *r = c->status ? 0 : c->payload;
     int rows = r && r->kind == RK_OP_SQL_RESULT ? r->sql->row_count : 0;
     if (o.what == O_LOOK) looked(a, o.w, c);
+    else if (o.what == O_THANKS) { static const uint8_t null = 0xf6; rk_reply_bytes(rt, o.w->reply, (rk_bytes){&null, 1}, 0), want_done(o.w); }
     else if (o.epoch != t->epoch) {
         if (o.what == O_BEGIN && r) {
             if (!a->ended) rk_sql_tx_rollback(rt, r->handle, 0, 0);

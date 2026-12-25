@@ -11,6 +11,7 @@
 #include "queue.h"
 #include "../calls/calls.h"
 #include "../calls/post.h"
+#include "../calls/seal.h"
 #include "../calls/watching.h"
 #include "settings.h"
 static uint64_t cq, reg;
@@ -30,11 +31,15 @@ static void on_stop(int s) {
 int main(int argc, char **argv) {
     durable = getenv("DURABLE") != 0;
     settings_read();
-    if (set.watcher && !post_there()) {
-        fprintf(stderr, "FROZEN_WATCHER=1 needs a way to reach other actors, and this server has none\n");
-        return 1;
-    }
     processes_run(argv);
+    seal_read(); // before any computer starts
+    if (set.watcher || set.asks) {
+        const char *why = seal_there() ? post_ready() : "FROZEN_KEY is not set";
+        if (why) {
+            fprintf(stderr, "one:%s%s stay off: %s\n", set.watcher ? " the watcher" : "", set.asks ? (set.watcher ? " and requests between actors" : " requests between actors") : "", why);
+            set.watcher = set.asks = 0;
+        }
+    }
     wall_slice_ns = set.turn_ns;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
@@ -130,6 +135,8 @@ int main(int argc, char **argv) {
         u t = wallclock(), wait = any_ready() ? 1 : 200;
         u w = next_due() <= t ? 1 : (next_due() - t) / 1000000 + 1;
         if (w < wait)
+            wait = w;
+        if ((w = post_wait()) < wait)
             wait = w;
         if (rk_cq_wait(rt, cq, b, 256, wait, &n, &id, 0)) {
             fprintf(stderr, "queue failed\n");

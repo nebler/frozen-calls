@@ -1,0 +1,2 @@
+Package { name: "buyer", deps: [Dep { name: "rivet", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "waiter", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }] }

@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """The watcher of a pool (calls/watching.c) as an actor of the real server, against the stand-in for Rivet.
 
-usage: watcher.py [first] [work] [doubt] [leaves] [fenced]
+usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged]
   first    a new pool: the server is stopped at every moment until the watcher takes actors. Requests keep coming, and the engine may
            never have heard of its job. It says "stored" only when its own alarm would start it again
   work     names come, come again, and go, some by an old number; the server is stopped at every moment. Afterwards exactly the
            names that were told "stored" and did not go are visited, in time and again, by their present number
   doubt    the reply to every commit is lost, or the commit is refused
   leaves   the server is told to go at every moment
+  forged   somebody without the key sends: no row comes and none goes
   fenced   another server starts a new life of it at every moment: this one writes nothing more and says stored to nobody
 The stand-in itself breaks off if "stored" is said without a row, or before the engine has the alarm.   JOBS=n (4), SERVER=file, STEP=n: every n-th story"""
 import os, re, sqlite3, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run import SERVER, IMAGE, START, cbor
+from run import SERVER, IMAGE, START, KEY, cbor
 
 
 class Pool:
@@ -23,10 +24,10 @@ class Pool:
         self.n += 1; script = f"{self.f}/{self.n}.script"
         with open(script, "w") as o:
             for i, (when, action, whom, x) in enumerate(asks):
-                args = b"\x82" + cbor(whom) + (b"" if isinstance(x, str) else cbor(x))
+                args = b"\x83" + cbor(whom) + (b"" if isinstance(x, str) else cbor(x))
                 o.write("\t".join([str(when), "raw", whom, str(i), action, args.hex(), x if isinstance(x, str) else "-"]) + "\n")
         open(self.f + "/log", "w").close()
-        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=self.f + "/hist", SERVER=f"s{self.n}", CLOCK=str(self.clock), ACTOR="_frozen_watcher", FROZEN_WATCHER="1", WATCHER="ok", **{k: str(v) for k, v in env.items()})
+        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=self.f + "/hist", SERVER=f"s{self.n}", CLOCK=str(self.clock), ACTOR="_frozen_watcher", FROZEN_WATCHER="1", FROZEN_KEY=KEY, WATCHER="ok", **{k: str(v) for k, v in env.items()})
         p = subprocess.run([SERVER, IMAGE], env=e, capture_output=True, text=True, timeout=20); self.log = open(self.f + "/log").read()
         if p.returncode not in (0, 137): self.bad.append((p.stderr.strip().splitlines() or ["?"])[-1][:200])
         for l in re.findall(r" at (\d+)", self.log): self.clock = max(self.clock, int(l) * 10**6)
@@ -92,6 +93,14 @@ def play(job):
             if "z" not in p.told(): p.bad.append("a watcher that is ready does not take an actor")
             return job, p.bad
         p = begin(f); env = dict(FOR=300)
+        if kind == "forged":  # somebody without the key: no row comes and none goes
+            rows = lambda: (lambda db: (db.execute("SELECT * FROM _watch ORDER BY whom").fetchall(), db.close())[0])(sqlite3.connect(f + "/db"))
+            p.run([(0, "_store", "a", 30000)], FOR=300); before = rows()
+            if "a" not in p.told(): p.bad.append("a good seal was refused")
+            p.run([(0, "_store", "e", 30000)] if x == "_store" else [(0, "_remove", "a", "last")], FORGE=1, FOR=300)
+            if rows() != before or p.told(): p.bad.append(f"a forged {x} was taken")
+            if not re.search(f"answer {x} . error", p.log): p.bad.append(f"a forged {x} was not refused")
+            return job, p.bad
         if kind == "doubt": env["LOSE"] = f"{k}:{x}"
         if kind == "leaves": env = dict(LEAVE=k, FOR=30000)  # longer than Rivet waits before it cuts
         if kind == "fenced":  # what is in the tables when the other life begins is what must be there at the end
@@ -117,11 +126,11 @@ def main(name):
     global x_commits
     t = time.time(); m = counts("m"); x_commits = counts("c")
     jobs = {"first": [("first", k, x) for k in range(1, 60) for x in (300, 4900)], "work": [("work", k, 0) for k in range(0, m + 1)],
-            "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)]}[name][::int(os.environ.get("STEP", 1))]
+            "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)]}.get(name, [("forged", 0, "_store"), ("forged", 0, "_remove")])[::int(os.environ.get("STEP", 1)) if name != "forged" else 1]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool: got = list(pool.map(play, jobs))
     bad = [g for g in got if g[1]]; print(f"{name}: {'RED' if bad else 'green'}, {len(got)} stories, {len(bad)} went wrong in {time.time() - t:.0f} s")
     for j, b in bad[:3]: print("   ", *j, "->", "; ".join(b)[:300])
     return bool(bad)
 
 
-if __name__ == "__main__": sys.exit(max([main(n) for n in sys.argv[1:] or ("first", "work", "doubt", "leaves", "fenced")]))
+if __name__ == "__main__": sys.exit(max([main(n) for n in sys.argv[1:] or ("first", "work", "doubt", "leaves", "fenced", "forged")]))

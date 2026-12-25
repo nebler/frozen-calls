@@ -44,3 +44,16 @@ int cbor_text_at(const uint8_t *p, size_t n, rk_str *out) { // a text of known l
     return 1;
 }
 int cbor_is(rk_str s, const char *t) { return s.len == strlen(t) && !memcmp(s.ptr, t, s.len); }
+int cbor_field(const uint8_t *p, size_t n, const char *name, rk_str *value) {
+    size_t at = 1, k;
+    if (!n || p[0] >> 5 != 5) return 0;
+    if ((p[0] & 31) >= 24 && p[0] != 0xbf) at += 1u << ((p[0] & 31) - 24);
+    while (at < n && p[at] != 0xff && (k = cbor_skip(p + at, n - at, 0))) {
+        rk_str key;
+        size_t m = at + k < n ? cbor_skip(p + at + k, n - at - k, 0) : 0;
+        if (!m) break;
+        if (cbor_text_at(p + at, k, &key) && cbor_is(key, name)) { *value = (rk_str){(const char *)p + at + k, m}; return 1; }
+        at += k + m;
+    }
+    return 0;
+}

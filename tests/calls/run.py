@@ -47,8 +47,11 @@ def cbor(v):
     return head(5, len(v)) + b"".join(cbor(k) + cbor(x) for k, x in v.items())
 
 
-def word(fault): return "damaged" if (fault or "").startswith("call.damaged") else fault  # the reason as the shared history names it
+def word(fault): return next((w for w in ("damaged", "deadline") if (fault or "").startswith("call." + w)), fault)  # the reason as the shared history names it
 def short(b): return hashlib.sha256(b).hexdigest()[:16]
+
+
+KEY = "7:" + "5ec4e7" * 11 + ",3:" + "0ddba11" * 10  # two keys: 7 seals, 3 is still accepted
 
 
 class Ask:
@@ -79,7 +82,7 @@ class Story:
         self.servers += 1; name = f"s{self.servers}"; hist = f"{self.f}/{name}.hist"; script = f"{self.f}/{name}.script"
         with open(script, "w") as o: o.write("".join(r + "\n" for r in requests))
         for p in (hist, self.f + "/log"): open(p, "w").close()
-        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, **{k: str(v) for k, v in env.items()})
+        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, **{k: str(v) for k, v in dict(dict(FROZEN_KEY=KEY), **env).items()})
         # Every server is another machine: its clock that only goes forward has started later than the one before.
         if "DURABLE" not in env: e.pop("DURABLE", None)
         if os.environ.get("TODAY"): e["DURABLE"] = "1"

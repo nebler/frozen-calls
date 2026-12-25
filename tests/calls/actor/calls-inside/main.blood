@@ -1,11 +1,11 @@
-/// The actors of tests/calls: the waiter of the stop-at-every-moment test, and one whose calls fail.
+/// The actors of tests/calls: the waiter of the stop-at-every-moment test, one whose calls fail, and one that asks others.
 namespace calls_inside
 
 @export("cell_call")
 pub fn cell_call(input: [u8], mut output: [u8]) -> u64 {
     provide {
         inside.RawDoors, rivet.App.Empty,
-        waiter.WaiterLive, waiter.Waiter.Host(waiter.config()), careless.CarelessLive, careless.Careless.Host(careless.config()),
+        waiter.WaiterLive, waiter.Waiter.Host(waiter.config()), careless.CarelessLive, careless.Careless.Host(careless.config()), buyer.BuyerLive, buyer.Buyer.Host(buyer.config()),
     } {
         let out = inside.answer(input)
         let bytes = out.view_of()

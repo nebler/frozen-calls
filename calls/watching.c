@@ -10,6 +10,7 @@
 #include "dispatch.h"
 #include "life.h"
 #include "post.h"
+#include "seal.h"
 #include "settings.h"
 #include "store.h"
 #include "watch.h"
@@ -121,7 +122,9 @@ static void pump(struct actor *a) {
         case W_STORED: say(strtoull(x->conn, 0, 10), x->nr); break;
         case W_VISIT: {
             struct buf b = {0};
-            raw(&b, "\x81", 1), cbor_count(&b, x->nr);
+            struct buf s = {0};
+            seal_words(&s, "visit", &a->owner, S(x->whom), x->nr);
+            raw(&b, "\x82", 1), cbor_count(&b, x->nr), cbor_text(&b, s.p, s.n), free(s.p);
             post(TO_ACTOR, (rk_str){x->whom, strlen(x->whom)}, "_visit", (uint8_t *)b.p, b.n, 0, 0, 0), free(b.p);
             break;
         }
@@ -137,6 +140,7 @@ static void pump(struct actor *a) {
 void watching_opening(struct actor *a, u reply) {
     struct watching *w = a->watching = calloc(1, sizeof *w);
     arc4random_buf(w->who, 16), w->start = reply, w->since = now(), here = a;
+    if (owner_ask(rt, a->h, &a->owner)) { stop(a, "Rivet cannot name it yet"); return; }
     opening(a, 0);
 }
 void watching_closing(struct actor *a) { if (a->watching) shut(a); if (here == a) here = 0; }
@@ -202,12 +206,14 @@ void watching_action(const rk_completion *c, struct actor *a, const rk_ev_action
         if (w && w->w && !w->asked && !w->w->ready && !w->proving) w->proving = 1, note(a, O_READY, S("UPDATE _watch_self SET ready = 1 WHERE life = ?"));
         return;
     }
-    if (w) w->asked = 1;
-    if ((store || take) && p < end && *p++ == 0x82) {
-        size_t k = cbor_skip(p, end - p, 0);
-        if (k && cbor_text_at(p, k, &whom)) x = cbor_number(p + k, end - p - k);
+    if ((store || take) && p < end && *p++ == 0x83) {
+        rk_str s;
+        size_t k = cbor_skip(p, end - p, 0), m = k ? cbor_skip(p + k, end - p - k, 0) : 0;
+        if (m && cbor_text_at(p, k, &whom)) x = cbor_number(p + k, m);
+        if (x >= 0 && !(cbor_text_at(p + k + m, end - p - k - m, &s) && seal_good(s, store ? "store" : "remove", &a->owner, whom, x))) x = -1;
     }
     if (x < 0 || !whom.len || whom.len > 200 || memchr(whom.ptr, 0, whom.len)) { rk_reply_error(rt, c->reply, S("wall"), S("bad_request"), S("only the server itself calls the watcher"), (rk_str){0}, 0); return; }
+    if (w) w->asked = 1; // a stranger cannot keep its job from proving the alarm
     if (!w || !w->w || a->stopping || a->leaving) { say(c->reply, -1); return; }
     if (store && !w->w->ready) { say(c->reply, 0); return; }
     char *name = strndup(whom.ptr, whom.len), conn[24];

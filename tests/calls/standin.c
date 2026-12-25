@@ -21,6 +21,10 @@
 //                 mute:N (they are carried out, but the answer gets lost) | shy:N (it does not take actors yet)
 //   ACTOR=_frozen_watcher   the pool's watcher itself (tests/calls/watcher.py). KIND raw: ACTION with ARGS as they are; NUMBER "last" or
 //                 "first": ARGS is only the name, and the number is the last or first one that this name was told
+//   POST=file     there is a post office for requests to other actors. Each letter goes to this file: CHILD NAME KEY ACTION ARGS(hex)
+//   ANSWERS=file  what the others have replied so far: CHILD REPLY(hex). A letter whose answer is not there meets silence
+//   ODD=n:how     the n-th letter is: lost (nobody gets it) | mute (it arrives, the reply is lost) | error (an error comes back) | broken (half a reply)
+//                 KIND letter in SCRIPT: ACTION with ARGS as they are; the reply goes to HEARD=file: CALL REPLY(hex), or "-" for an error
 //   FOR=ms        the server ends after this time
 //   VISIT=n       the watcher visits at moment n, whatever time it is
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
@@ -35,7 +39,9 @@
 #define rk_actor_ctx_stop_with_error base_stop
 #define rk_actor_ctx_sleep base_sleep
 #define rk_actor_factory_new base_factory_new
+#define cbor_text base_cbor_text
 #include "../everypoint/rivet.c"
+#undef cbor_text
 #undef test_run
 int test_run(uint64_t c) {
     static long runs, from = -1;
@@ -65,6 +71,7 @@ int sqlite3_create_function(sqlite3 *, const char *, int, int, void *, void (*)(
 const void *sqlite3_value_blob(sqlite3_value *);
 const unsigned char *sqlite3_column_text(sqlite3_stmt *, int);
 int sqlite3_value_bytes(sqlite3_value *);
+long long sqlite3_value_int64(sqlite3_value *);
 void sqlite3_result_text(sqlite3_context *, const char *, int, void (*)(void *)), sqlite3_result_int64(sqlite3_context *, long long);
 #define SQLITE_UTF8 1
 #define SQLITE_TRANSIENT ((void (*)(void *)) - 1)
@@ -105,15 +112,43 @@ static void say(const char *writer, const char *event, const char *f, ...) {
 static void sql_hash(sqlite3_context *c, int n, sqlite3_value **v) {
     sqlite3_result_text(c, hash(sqlite3_value_blob(v[0]), sqlite3_value_bytes(v[0])), -1, SQLITE_TRANSIENT);
 }
+#define wall_slice_ns wall_slice_ns_ // rivet.c has a declaration of its own
+#include "../../calls/cbor.h"
+#undef wall_slice_ns
+#include "../../calls/other.h"
+#include "../../calls/seal.h"
+static void sql_reply(sqlite3_context *c, int n, sqlite3_value **v) { // the reply that a place holds: its hash, or as a fault
+    const char *p = sqlite3_value_blob(v[0]);
+    uint64_t changes, len;
+    struct rd r = {0};
+    if (sqlite3_value_bytes(v[0]) >= 112 && (memcpy(&changes, p + 96, 8), memcpy(&len, p + 104 + changes * 12, 8), 1)) r = (struct rd){p + 112 + changes * 12, 0, len};
+    int fault = rn(&r) != 0;
+    rk_str a = rt_(&r), b = rt_(&r), m = rt_(&r);
+    char x[600];
+    if (fault != sqlite3_value_int64(v[1])) return;
+    if (fault) snprintf(x, sizeof x, "%.*s.%.*s: %.*s", (int)a.len, a.ptr, (int)b.len, b.ptr, (int)m.len, m.ptr);
+    sqlite3_result_text(c, fault ? x : hash(a.ptr, a.len), -1, SQLITE_TRANSIENT);
+}
+static void sql_asked(sqlite3_context *c, int n, sqlite3_value **v) { // the hash of the saved request's input
+    struct buf row = {(char *)sqlite3_value_blob(v[0]), sqlite3_value_bytes(v[0])};
+    struct asked x;
+    struct request q;
+    char h[65];
+    must(asked_read(&row, &x) && !request_read(x.request, &q), "a saved request that cannot be read");
+    request_input(&q, h), sqlite3_result_text(c, h, 16, SQLITE_TRANSIENT);
+}
 static void sql_now(sqlite3_context *c, int n, sqlite3_value **v) { sqlite3_result_int64(c, sim_clock(0)); }
 // The journal is written by triggers, so inside the transaction of the commit it tells about, and the server knows nothing
 // of it. A write of the actor belongs to the call whose place is saved in the same transaction.
 static const char *journal =
-    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns);"
+    "CREATE TABLE IF NOT EXISTS _sim_journal (pos INTEGER PRIMARY KEY, event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns, parent_call);"
+    "CREATE TABLE IF NOT EXISTS _sim_sent (child TEXT PRIMARY KEY, args BLOB);"
     "CREATE TABLE IF NOT EXISTS _sim_data (n INTEGER PRIMARY KEY, call, step, value_hash);"
     "CREATE TABLE IF NOT EXISTS _sim_told (whom, nr);"
     "CREATE TABLE IF NOT EXISTS _sim_jobs (name TEXT PRIMARY KEY, action, every, next, known);";
-#define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE call = NEW.number)"
+#define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE coalesce(parent_call, call) = NEW.number)"
+#define ASKS(row) "(" row ".state = 0 AND substr(" row ".place, 1, 8) = X'46525A4EE8030000')"
+#define CHILD_OF(row) "CAST(substr(" row ".place, 17, 68) AS TEXT)"
 #define ENDED "SELECT 'ended', NEW.number, " NEXT ", NEW.life, NEW.build, CASE NEW.state WHEN 1 THEN sim_hash(NEW.answer) END, " \
     "CASE NEW.state WHEN 2 THEN NEW.fault_group || '.' || NEW.fault_code || ': ' || NEW.fault_message END, sim_now(), NULL"
 static const char *triggers[] = {
@@ -121,7 +156,9 @@ static const char *triggers[] = {
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns, elapsed_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now(), NULL); END",
     "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns, elapsed_ns, due_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now(), NULL, NEW.due "
-    "WHERE NEW.state = 0 AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); "
+    "WHERE NEW.state = 0 AND NOT " ASKS("NEW") " AND NOT " ASKS("OLD") " AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); "
+    "INSERT INTO _sim_journal (event, call, parent_call, step, life, build, value_hash, fault, wall_ns) SELECT 'incoming', " CHILD_OF("OLD") ", NEW.number, " NEXT ", NEW.life, NEW.build, sim_reply(NEW.place, 0), sim_reply(NEW.place, 1), sim_now() WHERE NEW.state = 0 AND " ASKS("OLD") "; "
+    "INSERT INTO _sim_journal (event, call, parent_call, step, life, build, input_hash, wall_ns, due_ns) SELECT 'outgoing', " CHILD_OF("NEW") ", NEW.number, " NEXT ", NEW.life, NEW.build, sim_asked(NEW.place), sim_now(), CASE WHEN NEW.due > 0 THEN NEW.due END WHERE " ASKS("NEW") "; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns, elapsed_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now(), NULL FROM _sim_data WHERE call IS NULL; "
     "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state; "
@@ -159,7 +196,7 @@ static void watch(void) { // puts the triggers on every table that exists by now
 }
 static long long seen_to; // journal rows up to here were told to the server
 static void lines(const char *event) { // the server's lines for the commits it is about to make, or was just told about
-    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault, coalesce(due_ns, -1), coalesce(elapsed_ns, -1) FROM _sim_journal WHERE pos > ? ORDER BY pos");
+    sqlite3_stmt *s = ask("SELECT event, coalesce(call, ''), coalesce(step, -1), life, coalesce(build, ''), input_hash, value_hash, fault, coalesce(due_ns, -1), coalesce(elapsed_ns, -1), parent_call FROM _sim_journal WHERE pos > ? ORDER BY pos");
     sqlite3_bind_int64(s, 1, seen_to);
     while (sqlite3_step(s) == SQLITE_ROW) {
         const char *e = (const char *)sqlite3_column_text(s, 0), *call = (const char *)sqlite3_column_text(s, 1), *build = (const char *)sqlite3_column_text(s, 4);
@@ -172,6 +209,7 @@ static void lines(const char *event) { // the server's lines for the commits it 
         if (sqlite3_column_type(s, 7) != 5) n += snprintf(x + n, sizeof x - n, ",\"fault\":\"%s\"", esc((const char *)sqlite3_column_text(s, 7)));
         if (sqlite3_column_int64(s, 8) >= 0) n += snprintf(x + n, sizeof x - n, ",\"due_ns\":%lld", sqlite3_column_int64(s, 8));
         if (sqlite3_column_int64(s, 9) >= 0) n += snprintf(x + n, sizeof x - n, ",\"elapsed_ns\":%lld", sqlite3_column_int64(s, 9));
+        if (sqlite3_column_type(s, 10) != 5) n += snprintf(x + n, sizeof x - n, ",\"parent_call\":\"%s\"", esc((const char *)sqlite3_column_text(s, 10)));
         if (event && !*call) continue;
         say("server", event ? (!strcmp(event, "try") ? (!strcmp(e, "accepted") ? "accepting" : "saving") : event) : e, ",\"life\":%lld%s", sqlite3_column_int64(s, 3), x);
     }
@@ -196,7 +234,7 @@ static void loaded(void) {
 }
 
 // ---- the callers
-struct req { long at; double ms; char kind[8], call[64], action[32], num[256]; uint8_t *args; size_t nargs; int attempt, tries, sent, value; struct req *next; };
+struct req { long at; double ms; char kind[8], call[80], action[32], num[256]; uint8_t *args; size_t nargs; int attempt, tries, sent, value; struct req *next; };
 static int64_t most_incoming; // Rivet refuses a longer request, and the server never hears of it
 rk_status rk_actor_factory_new(rk_runtime *r, uint64_t q, const rk_actor_config *c, uint64_t m, uint64_t *o, rk_error **e) {
     most_incoming = c->max_incoming_message_size < 0 ? 65536 : c->max_incoming_message_size;
@@ -266,6 +304,14 @@ static void heard_raw(struct req *r, uint64_t reply, rk_bytes b, int ok) {
     open_req[reply - 100] = 0, open_replies--;
     point();
 }
+static struct owner *myself(void) { static struct owner o; must(!owner_ask(0, LIFE + 1, &o), "no name"); return &o; }
+static size_t sealed_(uint8_t *p, const char *what, const char *text, int64_t nr) { // FORGE: by somebody without the key
+    struct buf s = {0};
+    seal_words(&s, what, myself(), S(text), nr);
+    if (getenv("FORGE")) s.p[s.n - 1] ^= 1;
+    *p = 0x78, p[1] = s.n, memcpy(p + 2, s.p, s.n);
+    return s.n + 2;
+}
 static void deliver(struct req *r, rk_completion *c) {
     static uint8_t b[300000];
     size_t k = 0;
@@ -276,9 +322,16 @@ static void deliver(struct req *r, rk_completion *c) {
             uint64_t nr = told_number(r->call, *r->num == 'f');
             for (int i = 7; i >= 0; i--) b[k++] = nr >> 8 * i;
         }
+        size_t whom = 1 + cbor_skip(b + 1, k - 1, 0);
+        k += sealed_(b + k, r->action + 1, r->call, cbor_number(b + whom, k - whom));
         fprintf(lg, "ask %s %s at %llu\n", r->action, r->call, sim_clock(0) / 1000000), fflush(lg);
         open_req[nreq] = r, r->sent = 1, open_replies++;
         c->kind = RK_EV_ACTION, c->reply = 100 + nreq++, ev_act = (rk_ev_action){.name = {r->action, strlen(r->action)}, .args = {b, k}}, c->payload = &ev_act;
+        return;
+    }
+    if (!strcmp(r->kind, "letter")) {
+        open_req[nreq] = r, r->sent = 1, open_replies++;
+        c->kind = RK_EV_ACTION, c->reply = 100 + nreq++, ev_act = (rk_ev_action){.name = {r->action, strlen(r->action)}, .args = {r->args, r->nargs}}, c->payload = &ev_act;
         return;
     }
     int send = !strcmp(r->kind, "send"), numbered = strcmp(r->num, "-");
@@ -301,6 +354,17 @@ static void deliver(struct req *r, rk_completion *c) {
     c->kind = RK_EV_ACTION, c->reply = 100 + nreq++;
     ev_act = (rk_ev_action){.name = {name, strlen(name)}, .args = {b, k}};
     c->payload = &ev_act;
+}
+static int is_letter(uint64_t reply) { return reply >= 100 && open_req[reply - 100] && !strcmp(open_req[reply - 100]->kind, "letter"); }
+static void letter_heard(uint64_t reply, rk_bytes b, rk_str code) {
+    static FILE *o;
+    if (!o) must((o = fopen(getenv("HEARD"), "a")) != 0, "HEARD");
+    point();
+    fprintf(o, "%s\t%s\t", open_req[reply - 100]->call, open_req[reply - 100]->action);
+    for (size_t i = 0; i < b.len; i++) fprintf(o, "%02x", b.ptr[i]);
+    fprintf(o, b.len ? "\n" : "-%.*s\n", (int)code.len, code.ptr), fflush(o);
+    open_req[reply - 100] = 0, open_replies--;
+    point();
 }
 static rk_status hear(uint64_t reply, const char *value, const char *fault) {
     if (reply < 100) {
@@ -345,6 +409,7 @@ static rk_str told_text(const uint8_t **p, const uint8_t *end) { // one text of 
 }
 static int same_text(rk_str a, const char *b) { return a.len == strlen(b) && !memcmp(a.ptr, b, a.len); }
 rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) {
+    if (is_letter(reply)) return letter_heard(reply, b, (rk_str){0}), 0;
     if (reply >= 100 && open_req[reply - 100] && !strcmp(open_req[reply - 100]->kind, "raw")) return heard_raw(open_req[reply - 100], reply, b, 1), 0;
     if (reply < 100 || !open_req[reply - 100]->value) return hear(reply, hash(b.ptr, b.len), 0);
     static char x[600];
@@ -365,6 +430,7 @@ rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e
     return hear(reply, 0, x);
 }
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
+    if (is_letter(reply)) return letter_heard(reply, (rk_bytes){0}, c), 0;
     if (reply >= 100 && open_req[reply - 100] && !strcmp(open_req[reply - 100]->kind, "raw")) return heard_raw(open_req[reply - 100], reply, (rk_bytes){0}, 0), 0;
     if (reply < 100) stopped = 1; // a start that fails ends the actor
     if (reply >= 100 && newest_life() > 0 && strcmp(open_req[reply - 100]->num, "-")) { // a caller with a number must see what kind of error it is
@@ -422,6 +488,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     if (l) must(sscanf(l, "%ld:%19s", &lose, how_lost) == 2, "LOSE");
     script(getenv("SCRIPT"));
     sqlite3_create_function(db, "sim_hash", 1, SQLITE_UTF8, 0, sql_hash, 0, 0);
+    sqlite3_create_function(db, "sim_reply", 2, SQLITE_UTF8, 0, sql_reply, 0, 0), sqlite3_create_function(db, "sim_asked", 1, SQLITE_UTF8, 0, sql_asked, 0, 0);
     sqlite3_create_function(db, "sim_now", 0, SQLITE_UTF8, 0, sql_now, 0, 0);
     must(!sqlite3_exec(db, journal, 0, 0, 0), "journal");
     watch(), told_all(), watch_open();
@@ -431,7 +498,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
 // ---- the pool's watcher, as an actor sees it: calls/post.h, carried out by this program
 #include "../../calls/post.h"
 static sqlite3 *watch_db;
-static struct letter { enum post_to to; char action[16], whom[80]; int64_t x; double at; int stage; void (*then)(void *, int, const uint8_t *, size_t); void *me; struct letter *next; } *letters;
+static struct letter { enum post_to to; char action[16], whom[80]; int64_t x; char child[80]; uint8_t *reply; size_t len; double at; int stage; void (*then)(void *, int, const uint8_t *, size_t); void *me; struct letter *next; } *letters;
 static long watch_said, visits;
 static long long watch_number(const char *q, const char *whom) {
     sqlite3_stmt *s;
@@ -441,7 +508,61 @@ static long long watch_number(const char *q, const char *whom) {
     sqlite3_finalize(s);
     return n;
 }
-int post_there(void) { return getenv("WATCHER") != 0; }
+const char *post_ready(void) { return getenv("WATCHER") || getenv("POST") ? 0 : "the test has no post office"; }
+uint64_t post_wait(void) { return ~0ull; }
+void post_drop(void *me) {
+    for (struct letter **e = &letters, *l; (l = *e);) if (l->then && l->me == me) *e = l->next, free(l->reply), free(l); else e = &l->next;
+}
+// A letter to another actor. What it says must be in the committed row, and the same each time.
+static void letter(rk_str whom, const char *action, const uint8_t *p, size_t n, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
+    static long said;
+    static FILE *out;
+    struct letter *l = calloc(1, sizeof *l), **e = &letters;
+    struct rd r = {whom.ptr, 0, whom.len};
+    rk_str name = rt_(&r), child, v;
+    must(rn(&r) == 1, "a key of one part"); // that is what the tests use
+    rk_str key = rt_(&r);
+    int thanks = !strcmp(action, "_thanks");
+    size_t first = 1 + cbor_skip(p + 1, n - 1, 0);
+    must(*p == 0x82 && cbor_skip(p, n, 0) == n, "a letter that is no pair");
+    if (thanks) must(cbor_text_at(p + 1, first - 1, &child), "thanks for nothing");
+    else must(cbor_field(p + first, n - first, "frozen_call", &v) && cbor_text_at((uint8_t *)v.ptr, v.len, &child), "a request without a number");
+    must(child.len == CHILD && !open_tx, "a letter in the middle of a commit");
+    snprintf(l->child, sizeof l->child, "%.*s", CHILD, child.ptr);
+    char q[400];
+    snprintf(q, sizeof q, "SELECT count(*) FROM _calls WHERE state = 0 AND substr(place, 1, 8) = X'46525A4EE8030000' AND CAST(substr(place, 17, 68) AS TEXT) = '%s'", l->child);
+    must(number(q) == !thanks, thanks ? "thanks for a reply that is not saved" : "a request that is sent before it is saved");
+    if (!thanks) {
+        sqlite3_stmt *s = ask("INSERT INTO _sim_sent VALUES (?, ?) ON CONFLICT (child) DO UPDATE SET args = CASE WHEN args = excluded.args THEN args END RETURNING args IS NULL");
+        sqlite3_bind_text(s, 1, l->child, -1, SQLITE_TRANSIENT), sqlite3_bind_blob(s, 2, p, n, SQLITE_TRANSIENT);
+        must(sqlite3_step(s) == SQLITE_ROW && !sqlite3_column_int64(s, 0), "another request under the same number"), sqlite3_finalize(s);
+    }
+    long at = 0;
+    char how[20] = "";
+    if (getenv("ODD")) sscanf(getenv("ODD"), "%ld:%19s", &at, how);
+    int odd = ++said == at;
+    if (!out) must((out = fopen(getenv("POST"), "a")) != 0, "POST");
+    if (!odd || *how != 'l') {
+        fprintf(out, "%s\t%.*s\t%.*s\t%s\t", l->child, (int)name.len, name.ptr, (int)key.len, key.ptr, action);
+        for (size_t i = 0; i < n; i++) fprintf(out, "%02x", p[i]);
+        fprintf(out, "\n"), fflush(out);
+    }
+    fprintf(lg, "letter %s %s\n", action, l->child), fflush(lg);
+    l->to = TO_NAMED, l->then = then, l->me = me, l->stage = 3, l->at = clock_ns + after_ms * 1e6 + 5e9;
+    static char line[600000];
+    FILE *a = getenv("ANSWERS") ? fopen(getenv("ANSWERS"), "r") : 0;
+    while (a && fgets(line, sizeof line, a)) if (!strncmp(line, l->child, CHILD) && line[CHILD] == '\t') {
+        char *h = line + CHILD + 1;
+        l->len = strcspn(h, "\n") / 2, free(l->reply), l->reply = calloc(1, l->len + 1);
+        for (size_t i = 0; i < l->len; i++) sscanf(h + 2 * i, "%2hhx", l->reply + i);
+        l->stage = 4, l->at = clock_ns + after_ms * 1e6 + 2e7;
+    }
+    if (a) fclose(a);
+    if (odd && *how == 'b') l->len /= 2;
+    if (odd && *how != 'b') l->stage = 3, l->at = clock_ns + (*how == 'e' ? 2e7 : 5e9);
+    while (*e) e = &(*e)->next;
+    *e = l;
+}
 static void watch_open(void) {
     char p[400];
     if (watch_db || !getenv("WATCHER")) return;
@@ -451,17 +572,20 @@ static void watch_open(void) {
 void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, size_t n, uint64_t after_ms, void (*then)(void *, int, const uint8_t *, size_t), void *me) {
     struct letter *l = calloc(1, sizeof *l), **e = &letters;
     const uint8_t *end = p + n;
+    if (to == TO_NAMED) { free(l), letter(whom, action, p, n, after_ms, then, me); return; }
     if (to == TO_ACTOR) { // the watcher visits
         int64_t nr = 0;
-        must(n == 10 && *p == 0x81 && p[1] == 0x1b && !strcmp(action, "_visit"), "a visit without a number");
+        must(n > 10 && *p == 0x82 && p[1] == 0x1b && !strcmp(action, "_visit"), "a visit without a number");
         for (int i = 2; i < 10; i++) nr = nr << 8 | p[i];
         fprintf(lg, "visits %.*s %lld at %llu\n", (int)whom.len, whom.ptr, (long long)nr, sim_clock(0) / 1000000), fflush(lg), free(l);
         return;
     }
-    must(to == TO_WATCHER && *p++ == 0x82, "a request to the watcher that is no pair");
+    must(to == TO_WATCHER && *p++ == 0x83, "a request to the watcher that is not three things");
     rk_str name = told_text(&p, end);
     must(name.len < sizeof l->whom && name.len == strlen(getenv("ACTOR_ID") ?: "a1") && !memcmp(name.ptr, getenv("ACTOR_ID") ?: "a1", name.len), "a wrong name for the watcher");
-    must(end - p == 9 && *p == 0x1b, "a count that is none");
+    must(end - p > 9 && *p == 0x1b, "a count that is none");
+    rk_str s;
+    must(cbor_text_at(p + 9, end - p - 9, &s) && seal_good(s, action + 1, myself(), S(getenv("ACTOR_ID") ?: "a1"), cbor_number(p, 9)), "a request to the watcher without a seal");
     if (!strcmp(action, "_remove")) must(number("SELECT count(*) FROM _calls WHERE state = 0") == 0, "an actor that says nothing is open, and something is");
     for (int i = 1; i < 9; i++) l->x = l->x << 8 | p[i];
     memcpy(l->whom, name.ptr, name.len), strcpy(l->action, action), l->then = then, l->me = me, l->at = clock_ns + after_ms * 1e6 + 1e6;
@@ -471,9 +595,16 @@ void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, si
 void post_run(void) { // a request arrives, and its answer comes back a little later: a server can die before, between and after
     for (struct letter **e = &letters, *l; (l = *e);) {
         if (l->at > clock_ns) { e = &l->next; continue; }
-        const char *how = getenv("WATCHER");
+        const char *how = getenv("WATCHER") ?: "ok";
         long first = strchr(how, ':') ? atol(strchr(how, ':') + 1) : 0;
         char q[300];
+        if (l->stage > 2) { // a letter
+            *e = l->next, point();
+            if (l->then) l->then(l->me, l->stage == 4, l->reply, l->len);
+            free(l->reply), free(l), point();
+            e = &letters;
+            continue;
+        }
         if (!l->stage) {
             point();
             static double shy = -1; // when it said that it takes no actors yet
@@ -616,11 +747,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             }
         long long w = next_visit();
         if (w >= 0 && w * 1000000 <= (long long)sim_clock(0) && !dead) {
-            static uint8_t b[10] = {0x81, 0x1b};
+            static uint8_t b[200] = {0x82, 0x1b};
             uint64_t nr = watch_number("SELECT nr FROM w ORDER BY due LIMIT 1", 0);
             for (int i = 0; i < 8; i++) b[9 - i] = nr >> 8 * i;
+            size_t bn = 10 + sealed_(b + 10, "visit", getenv("ACTOR_ID") ?: "a1", nr);
             must(!sqlite3_exec(watch_db, "UPDATE w SET due = due + 10000 WHERE due = (SELECT min(due) FROM w)", 0, 0, 0), "a visit");
-            c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {"_visit", 6}, .args = {b, 10}}, c->payload = &ev_act;
+            c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {"_visit", 6}, .args = {b, bn}}, c->payload = &ev_act;
             fprintf(lg, "visit\n"), fflush(lg);
             return 0;
         }
