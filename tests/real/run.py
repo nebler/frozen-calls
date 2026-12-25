@@ -415,7 +415,7 @@ def kept(i, others=0, told=True, both=False, image=None, **settings):
     keepers of their own in the pool. `both`: the keeper is killed together with its server, so nobody tells anything, and a new keeper is
     started at once. `told`: the call must be back within 5 s; otherwise the engine must have waited its own time."""
     async def go(l):
-        l.plan(end_s=0, expect=["a call continued by another life"])
+        l.plan(end_s=0, expect=["a call continued by another life"], reads="FROZEN_FRAMES" in settings)
         a = Kept(l, "A", image=image, **settings)
         first = await a.up()
         while not await ask(l): await asyncio.sleep(0.1)    # so that the actor is on A

@@ -116,7 +116,7 @@ def convert(raw):
                 leaving[l["server"]] = l["mono_ns"]
                 add(w, "drain", server=l["server"], **t)
                 for key in finals:
-                    if owner.get(key) == l["server"]: moves[key] = dict(server=l["server"], namespace="default", actor=key, told_ns=l["mono_ns"], limit_ns=int(plan["limit_s"] * 1e9))
+                    if owner.get(key) == l["server"]: moves[key] = dict(server=l["server"], namespace="default", actor=key, told_ns=l["mono_ns"], limit_ns=int(plan.get("limit_s", 8) * 1e9))
             elif e == "exited" or e == "fault" and l["fault"] in ("stop", "pause") and l["server"] in leaving:
                 for m in moves.values():
                     if m["server"] == l["server"] and l.get("fault") != "pause": m.setdefault("stopped_ns", l["mono_ns"])
