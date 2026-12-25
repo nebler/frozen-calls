@@ -69,9 +69,9 @@ One run each on a busy machine: it shows that nothing was lost here, not how oft
 
 **Row format 5, without numbers** (`team/runner-2` at 00af4c1, both servers on Linux ARM64, `--deadline 7`): `pool.py -n 3` 42 of 42 runs passed, nothing lost or stranded. `load.py`, 600 s, 10 servers killed, 5 told to leave, 15 joined: 1,200 of 1,200 accepted calls finished, none lost or repeated; 17 of them continued on another server. 17 callers got no answer: without numbers they ask only once. In `leave` a server now lets waits of up to 6 s end (`FROZEN_FINISH_MS`), so only 12 of 132 calls had to be handed on. With `FROZEN_FINISH_MS=500` and `-n 5 leave`: 10 of 10 runs passed (and the calm run of each direction), 40 calls handed on, four in each run: the long waits. The short tours all ended on the server that was leaving.
 
-**Calls with numbers:** `--numbers` for `pool.py` and `load.py`, with a server that has `calls/` in `runner/server.files`. Callers without an answer ask again with the same number; every second one fetches the answer instead.
+**Calls with numbers:** `--numbers` for `pool.py` and `load.py`, with a server that has `calls/` in `runner/server.files`. The callers use `calls/client.mjs` (`caller.mjs`, needs Node): without an answer they ask again with the same number; every second one stops after 8 s and then only fetches the answer. `outcomes.py` kills a server while three calls wait, one of which will succeed, one fail and one crash, and checks what the callers hear then and later, also for a wrong use of numbers. Its control is a client that takes an error for an outcome (`faults/client-errors-are-outcomes.sed`, given as `CLIENT`).
 
-Ran with the server of `t3/durable-call-idempotency` at 734b2de (row format 5) and this journal, both servers on Linux ARM64, `--deadline 7`:
+Ran with the server of `t3/durable-call-idempotency` at 734b2de (row format 5) and an earlier caller of this test in place of `client.mjs`, both servers on Linux ARM64, `--deadline 7`:
 
 | Command | Result |
 |---|---|
@@ -82,7 +82,7 @@ Ran with the server of `t3/durable-call-idempotency` at 734b2de (row format 5) a
 
 **Open:** in earlier runs, with an older journal, two server processes went silent for good with open calls (two in about 48 runs). It has not come back in the runs above, and the cause is not known.
 
-An error of the table reaches a caller over HTTP with its group and code, but without the metadata `frozen_call`. So `pool.py` takes the code of an error of the group `call` as the mark. A recorded failure has the author's group and code and cannot be told apart this way; no scenario here has one.
+An error of the table reaches a caller over HTTP with its group and code, but without its message and the metadata `frozen_call`. So `client.mjs` asks for every outcome as a value. **Open:** an input of more than 65,472 bytes is refused by Rivet's library (`message.incoming_too_long`) before the table sees it; nothing runs, but the client asks again until its time is up.
 
 **Clean-up:** the scripts stop only processes they started, by number, and delete only temporary folders they made themselves (`mktemp -d`).
 
