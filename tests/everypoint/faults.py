@@ -1058,6 +1058,25 @@ def the_next_beat_never_moves_past_a_call_that_is_due(a):
 
 
 @test
+def a_call_that_is_due_has_its_beat(a):
+    # Other calls are planned when one is already due and waits for its beat: none may push that beat back. Nor may a call that comes or
+    # ends. The next beat after its time comes within 5 s, the least that Rivet takes, however many there are.
+    wrong = []; env = dict(image="probe", FROZEN_PLANS=1); seen = 0
+    for more in ("soon:8000,pass:7500,", "soon:9000,pass:4500,", "soon:9000,pass:1000,", "plan:12000,pass:4800,", "soon:9000,sleep:idle,hand:5,sleep:idle,pass:4500,", "soon:100,pass:4500,", "soon:100,soon:9000,pass:3000,"):
+        for rounds in range(5):
+            for sets in ({}, dict(FROZEN_SLEEP_REMOVES_JOB=1)):
+                for first in ("soon:2000,pass:4500,", "soon:9000,pass:9000,", "soon:6000,pass:5900,", "soon:100,pass:3000,"):
+                    calls = first + more * rounds + "pass:20000"; a.clean(); code = a.run(calls, SEED=1, **sets, **env)
+                    beats = [int(l.split()[1]) for l in a.log if l.startswith("beat ")]; late = []
+                    for _, due, *_ in planned(a):
+                        ms = due / 10**6 - DAY0
+                        if ms < 10**9: late.append(min([b for b in beats if b >= ms - 1] or [10**9]) - ms); seen += 1
+                    if code or not late or max(late) > 5010: wrong.append(f"{calls}, {sets}: exit {code}, late by {[round(x) for x in late]} ms, beats {beats}")
+    if seen < 200: wrong.append(f"only {seen} planned calls")
+    return wrong
+
+
+@test
 def one_change_of_the_job_at_a_time(a):
     # Two that are on their way together have no order in Rivet, so the older time could win. The stand-in turns them round.
     wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SWAP=1)
