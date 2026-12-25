@@ -6,15 +6,14 @@
   {
    "file": "sim/decisions.py",
    "old": [
-    "                if not row[\"parent\"]:",
-    "                    self.out.append((\"forget_at\", call))",
-    "                self.tell"
+    "row[\"parent\"] and self.mine(row):",
+    "            if not self.draining:"
    ],
    "new": [
-    "                self.out.append((\"forget_at\", call))",
-    "                self.tell"
+    "row[\"parent\"] and self.mine(row) and False:",
+    "            if not self.draining:"
    ]
   }
  ],
- "first": 49
+ "first": 43
 }
