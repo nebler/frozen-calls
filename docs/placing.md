@@ -36,15 +36,16 @@ Two things follow from this choice:
 
 ## What it costs not to know who is full
 
-A machine with 1,000 open memory calls leaves with 30 s of notice; the calls are due over the next ten minutes. The two others of its kind are full for five minutes. A new machine joins after 30 s. *Simulated*, one seed, an actor's start takes 120 ms:
+A machine with 1,000 open memory calls leaves with 30 s of notice; the calls are due over the next ten minutes. The two others of its kind are full for five minutes. A new machine joins after 30 s. *Simulated*, one seed, with the times for moving an actor that were measured on the real engine ([RESULTS](../tests/real/RESULTS.md) §18, one busy Mac):
 
 | Who chooses | The latest due call is late by |
 |---|---|
-| Any machine of the right kind, at random | 302 s |
-| **As Rivet: of two at random, the one with fewer actors** | **302 s** |
-| The same, and a full server gives an actor back and lets its job start it again after 5 s | 59 s |
-| The same, and actors whose calls only wait are put to sleep before the machine is emptied | 52 s |
-| Told who is full; an actor stays in its rows as long as nobody has room | 27 s |
+| Any machine of the right kind, at random | 300 s |
+| **As Rivet: of two at random, the one with fewer actors** | **300 s** |
+| The same, and a full server gives an actor back and lets its job start it again after 5 s | 97 s |
+| The same, and actors whose calls only wait are put to sleep before the machine is emptied | 62 s |
+| Told who is full; an actor stays in its rows as long as nobody has room | 36 s |
+| The same, and put to sleep first | 27 s |
 
 Counting actors does not help here, because in the first 30 s only full machines are there, and whoever is started on one waits behind its work. No call was lost or done twice in any of these runs: the checker judged all of them.
 
@@ -68,4 +69,5 @@ In the order of what it would save:
 
 - Whether the choice behaves as read. To run: two servers of one name, one with 100 awake actors and one empty; then 100 new actors. By the source nearly all go to the empty one until the counts meet.
 - Two servers with *different* hypervisors under one name. We give each kind a name of its own.
-- What giving back an actor costs on the real engine. It is in none of the times above.
+- Whether one line for the whole engine limits how fast actors start (one every 16 ms there), or one for each receiving machine. The runs had one receiving server.
+- What it costs to put an actor to sleep. Assumed above: as much as giving it back. The server of today cannot do it.
