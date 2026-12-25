@@ -1,0 +1,18 @@
+{
+ "what": "The placement takes the last message that arrives. An old \"nothing is open\" then hides a call that needs a machine with a hypervisor.",
+ "breaks": "A21",
+ "scenario": "kinds",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if token > self.full.get(actor, ((0, 0),))[0]:",
+    "            self.full[actor] = token, full"
+   ],
+   "new": [
+    "        self.full[actor] = token, full"
+   ]
+  }
+ ],
+ "first": 29
+}

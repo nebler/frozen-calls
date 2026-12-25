@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 
 import history as H
 
-RULES = ["A%d" % i for i in range(1, 21)]
+RULES = ["A%d" % i for i in range(1, 22)]
 
 
 class Verdict:
@@ -452,6 +452,27 @@ class Judge:
             self.v.checked["A20"] += len(asked)
             for call in self.all_final["answers_left"]:
                 self.bad("A20", call, "its asker is long over, and the answer is still kept")
+
+    def A21(self):
+        """An actor is started only on a machine that can continue all its open calls."""
+        cannot, memory = set(self.all_final.get("frame_machines", ())), set(self.all_final.get("memory_calls", ()))
+        if not cannot:
+            return
+        for where, rows in self.journal.items():
+            open_calls = set()
+            started = {x["life"]: x["server"] for rows_ in self.servers.values() for x in rows_ if x["event"] == "woke" and (x["namespace"], x["actor"]) == where}
+            for x in rows:
+                server = x.get("server") or started.get(x["life"])
+                if x["event"] == "woke":
+                    self.v.checked["A21"] += 1
+                    if server in cannot and open_calls:
+                        self.bad("A21", sorted(open_calls)[0], "its actor was started on a machine that cannot continue it", x)
+                elif x["event"] == "accepted" and x["call"] in memory:
+                    open_calls.add(x["call"])
+                    if server in cannot:
+                        self.bad("A21", x["call"], "accepted on a machine that cannot continue it", x)
+                elif x["event"] == "ended":
+                    open_calls.discard(x["call"])
 
     def reached(self):
         m = self.v.moments

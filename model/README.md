@@ -21,6 +21,7 @@ A proof here means: all reachable states of a **small** setting were visited. It
 | `tables` | One actor whose tables change with a deploy while a call of the old image is open; cancel, and "start again on new code" | See "Tables" |
 | `wake` | Rivet confirms a wake-up before its engine has it: one actor with up to two calls, its messages to the engine, a watcher that may be lost, replaced or late, repeated and late messages between the two | See "The wake-up is confirmed too early" |
 | `store` | Two machines, one actor, three releases of which two have equal content. Images in a store beside the actors, or in the actor's own database; uploads that break off, a store that is away, a machine that never reaches it, damaged copies | See "Images across machines" |
+| `frames` | A call saved as a frame, a new program with or without a declaration for its place, a rollback, a late commit, one open request | See "Frames" below |
 
 **Table of calls**
 1. Look up and insert a number in one transaction.
@@ -154,7 +155,33 @@ A saved call names its image. Its actor can start on a machine that has never se
 
 **Proposal: an actor for each image in Rivet's storage, and a cache on each machine's disk.** It needs no second system, and whoever can hold an actor can reach it. An image in the actor's own database is the simplest to get right and fits a few long waits; it could be added for calls that wait longer than images are kept. *Not known:* how large one value and one transaction may be in Rivet, and how long a cold start takes with 0.7 MB in pieces. The sizes are calculated, not measured.
 
-*Not modelled:* machines with different processors. An image runs only where its processor and the runner's interface fit. Rivet places actors without knowing this, so every server of a pool must be able to run every kept image.
+*Not modelled:* machines with different processors. A memory image runs only where its processor and the runner's interface fit. A frame can cross, but its program must exist for each kind of machine: upload all of them before the program becomes the default (rule 5).
+
+**Frames: calls saved by the compiler** (`frames`, up to 850 states)
+
+A frame is a position and the values that are live there. It is small and holds no addresses. It is tied to its program all the same.
+
+*Who may continue a frame*
+1. **Equal layout is necessary, not enough.** If a wait is put in front of another, position 1 of the new program can have the same fields and be another place. No comparison of numbers, types or offsets sees that (planted `LayoutIsEnough`; without any check: `NoCheck`). So: the **same program** goes on with it. Another program only by a declaration that its author wrote.
+2. Proposed identity in the row: the program's hash, the function, the **name** of the place (not only its number), and a hash over the description of its layout (each field's name, type, offset and size, the total size, the format's version). And a hash of the frame's bytes: in the Scouts' control a changed value went on and gave a wrong result.
+3. **A frame that does not fit ends nothing.** The call stays, is listed and keeps its program (planted `MismatchEndsCall`).
+
+*A new program takes a frame over*
+
+4. The function that makes the new frame only reads the old one. It writes nothing, asks nobody, and may refuse. A refusal changes nothing.
+5. **One commit** ends the old call and makes its one successor, under the newest life and only if the old call is still at the place that was read (A19; planted `TwoCommits`, `LateCommit`).
+6. **The open request or wait goes along, with its number and its time.** Otherwise its reply finds nobody (planted `LosesRequest`), or the other actor works twice (planted `AsksAgain`).
+7. What was written stays written: the successor goes on at the declared place, not at the start (planted `FromTheStart`).
+8. There is no way back: after a rollback the new frame still needs the new program (planted `RunsOldAfterwards`).
+9. **The old program goes only when no open call names it.** A declaration is no reason, because its function can refuse a frame (planted `DeletesOnDeclaration`).
+
+*An input here, not a result:* that the function computes the right values. Only tests with real frames show that. *Open:* under which number the call goes on. With a new number, whoever asked under the old one must be sent on, and an asking actor must not record "cancelled". Keeping the number, and making the takeover one more step of the same call, avoids both; it needs a rule of its own beside A19.
+
+*Machines without a hypervisor* (simulator only, scenario `kinds`; no model)
+
+10. Such a machine continues frames, but no memory images. Rivet places actors, not calls. So an actor with one open memory call needs a machine with a hypervisor, and its frame calls wait with it.
+11. **The placement must know this before the call is accepted**, as with the wake-up. Otherwise a stop right after the accept brings the actor to a machine where the call stands still (planted `kind_told_after_the_accept`).
+12. "Any machine will do again" is said only when nothing is open, and carries a number: a late one must not hide a newer call (planted `late_all_clear_counts`).
 
 ## Replaying recorded histories (C12)
 

@@ -102,3 +102,13 @@ store MissingImageEndsTheCall
 store OneKeyForEqualContent
 store SameMachineAgain
 store ImageAfterTheCall
+frames NoCheck
+frames LayoutIsEnough
+frames RunsOldAfterwards
+frames MismatchEndsCall
+frames DeletesOnDeclaration
+frames LateCommit
+frames AsksAgain
+frames FromTheStart
+frames LosesRequest
+frames TwoCommits

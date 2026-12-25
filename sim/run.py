@@ -314,6 +314,23 @@ def resting(seed, rules):
     return finish(w, 60 * S)
 
 
+def kinds(seed, rules):
+    """Six machines, two with a hypervisor. A third of the calls are saved as memory images, which only those two can continue; the
+    others are frames, which every machine can. For 15 s there is no machine with a hypervisor. Machines stop, hang and are cut off."""
+    w = C.World(seed, rules, servers=6, lost_reply=0.03, lost_message=0.03, full=2)
+    callers(w, 60, 10, 45 * S)
+    faults(w, 45 * S, 2 * S, True)
+
+    def none_left():
+        w.no_full_until = w.now + 15 * S
+        for name in sorted(set(w.servers) - w.only_frames):
+            w.stop(name)
+    w.at(15 * S, none_left)
+    w.at(30 * S + 1, w.add_server)
+    w.at(30 * S + 1, w.add_server)
+    return finish(w, 45 * S)
+
+
 def stop_at_start(w, times):
     """The next server that is told to start an actor stops before it does."""
     name = next((p["server"] for p in w.placement.at.values() if not p["started"] and p["server"] in w.servers), None)
@@ -434,7 +451,7 @@ def long_fault(w):
         w.split(name, w.rng.sample(["storage", "placement", "callers", "images"], w.rng.randint(1, 3)), w.rng.randrange(6 * HOUR))
 
 
-SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking)}
+SCENARIOS = {f.__name__: f for f in (leaving, crowded, drains, returning, late_start, between, deploys, forks, failing, engine, resting, clocks, releases, waking, kinds)}
 # Moments that a batch must reach at least once, or it proves nothing about them.
 MOMENTS = {
     "leaving": ["a stop during a call", "a call continued by another life", "a wait that ended in another life", "a repeated call",
@@ -455,6 +472,7 @@ MOMENTS = {
     "engine": ["pause", "split", "a stop during a call", "a call continued by another life", "a wait that ended in another life"],
     "resting": ["an actor slept", "a wait that ended in another life", "a call continued by another life"],
     "clocks": ["pause", "a wait that ended in another life", "a call continued by another life"],
+    "kinds": ["a stop during a call", "a call continued by another life", "a wait that ended in another life"],
     "drains": ["a planned move", "a call continued by another life"],
 }
 

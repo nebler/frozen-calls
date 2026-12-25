@@ -1,0 +1,16 @@
+{
+ "what": "The placement starts an actor on any machine, also when it has calls that only a machine with a hypervisor can continue.",
+ "breaks": "A21",
+ "scenario": "kinds",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if self.full.get(actor, (None, False))[1]:"
+   ],
+   "new": [
+    "        if False:"
+   ]
+  }
+ ]
+}

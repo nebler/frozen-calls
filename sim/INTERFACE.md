@@ -115,7 +115,8 @@ The decisions are only right if the server around them does this. For points 1 t
 8. **Time.** Every wall time (`due`, `began`, `now`) is the time of the placement service, not of this machine: ask for it with each report, take the middle between asking and hearing, and add the machine's own running time. Start no actor before the first answer. With clocks of their own that are ten minutes apart, machines cut waits short by up to a minute or make them many minutes longer. An alarm is given as "in 60 s", not as a time. Whether Rivet offers its time to a server is open.
 9. **Limits.** At most 64 payloads in memory and 64 actors starting at once; the rest waits in rows. One turn of 10 ms for each actor that has a call ready, never one for each call.
 10. **Elapsed time** of a call is saved with each commit and never falls.
-11. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
+11. **Machines of two kinds.** A machine without a hypervisor continues frames, but no memory images. Before a memory call is accepted (also as a successor), tell the placement that this actor needs a machine with a hypervisor, and wait for its answer; meanwhile the caller hears `unknown`. A machine without one then gives the actor back. Take it back only with `drop_alarm`, and number these messages by life and count.
+12. **History lines** before and after each act, as in [history/FORMAT.md](../history/FORMAT.md).
 
 ## Plugging in a program
 

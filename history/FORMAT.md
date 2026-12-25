@@ -64,6 +64,10 @@ A15 reads the server's own lines. A16 and A17 compare times on one clock, so the
 
 - **A20** The answer to a request of another actor goes once the asker is over. The lines do not show how long an actor had the time for it, so whoever makes the history measures that: `answers_left` in `final.json` lists the requests whose answers are still stored although they should be gone. Without this field the rule is not checked.
 
+## Machines of two kinds (A21, proposed)
+
+- **A21** An actor is started only on a machine that can continue all its open calls. `final.json` has `frame_machines` (servers without a hypervisor) and `memory_calls` (calls that are saved as a memory image). Without these fields the rule is not checked.
+
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
