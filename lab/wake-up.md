@@ -63,7 +63,7 @@ A beat of a running job does not have this gap: the engine repeats an alarm unti
 
 - A number for each registration. The watcher forgets an actor only under the number it has seen. Otherwise an actor that says "nothing open" and gets a call a moment later is forgotten after it has registered again.
 - "Nothing open" has to come from the actor's server, which counts calls that wait for their registration too, not only rows.
-- The watcher's own job must never be removed. Its first alarm has the gap as well. That its own job has run is no proof that the engine has the alarm: an overdue job runs at every start, also one that a request caused, and before that request (ran, `proof-lost`; see [RESULTS.md](../tests/real/RESULTS.md)).
+- The watcher's own job must never be removed. Its first alarm has the gap as well. That its own job has run is no proof that the engine has the alarm: an overdue job runs at every start, also one that a request caused, and before that request (ran; the watcher now proves it another way, see section 10 of [RESULTS.md](../tests/real/RESULTS.md)).
 
 ### What Rivet guarantees, run on the engine
 

@@ -61,7 +61,7 @@ The planted fault for the first row is the older server: the same `leave` strand
 
 **The same with call numbers** (f18e57e merged, five runs each). The callers ask again with their number, as `calls/client.mjs` does. `numbered-leave`: 40 calls, all ended, their lines written once, and every caller got the answer. `numbered-pause3`, `7`, `13`, `30`: the server stands still for that many seconds while six calls wait; no caller heard anything but "unknown" before the recorded answer. Numbered calls are not in the lab's journal. They are judged from the server's own table and from what they wrote (`judge_numbered` in `lab/lab.py`), not by `history/check.py`. The planted fault is `numbered-*-off` below for a stranded call; a line written twice has had no planted fault here.
 
-**The server's own watcher** (`FROZEN_WATCHER=1`, f18e57e). That server has no way to another actor yet, so it refuses to start with it. `lab/post.c` is one, over the engine's gateway, for the lab. Calls stranded, in each of five runs (two of them with `lab/patches/watcher-proof.patch`, see below):
+**The server's own watcher** (`FROZEN_WATCHER=1`, f18e57e). That server has no way to another actor yet, so it refuses to start with it. `lab/post.c` is one, over the engine's gateway, for the lab. Calls stranded, in each of five runs (two of them with a small patch to its proof):
 
 | | without the watcher | with it |
 |---|---|---|
