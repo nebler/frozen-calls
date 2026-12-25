@@ -1,0 +1,67 @@
+{
+  "run": "run-1a8be7id",
+  "started": 1798218276.345417,
+  "seed": 56,
+  "order": [
+    "E",
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "status": "matched",
+  "settings": {
+    "node_lost_threshold": 7000,
+    "actor_stop_threshold": 7000,
+    "actor_stop_resend_ms": 200,
+    "gateway_start_poll_after_ms": 100,
+    "gateway_start_poll_interval_ms": 100
+  },
+  "photo_sha256": "f53a1e6a9af76e2c81b3eaf25b76eb632e17070863936877ccd6a70329cc1558",
+  "timing": "busy Mac, not publishable",
+  "versions": {
+    "engine": "Rivet 3.1.4",
+    "engine_sha": "3133b5a8bf493ff2",
+    "server_sha": "3aaa07fa74387a1e",
+    "image_sha": "175e92ba8712a8c6",
+    "kit": "cfa0e60b71921307729c703831f0da8b7ac1b2f0",
+    "repo": "9748557",
+    "os": "26.6.1",
+    "blood": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)",
+    "driver": "99bc5f241661ddc6",
+    "audit": "aa7ee732cbe18fde"
+  },
+  "control_run": "run-fbe6wol7",
+  "history": "broken",
+  "known": {
+    "the outcome of a call that succeeded is not kept": 2000
+  },
+  "checked": {
+    "A1": 2000,
+    "A2": 2000,
+    "A3": 8000,
+    "A4": 12000,
+    "A5": 2040,
+    "A6": 1020,
+    "A9": 14113,
+    "A11": 2000,
+    "A12": 2000
+  },
+  "violations": [],
+  "missing": [],
+  "moved": {
+    "E": 400,
+    "A": 270,
+    "B": 200,
+    "C": 110
+  },
+  "back": [
+    "A2",
+    "B2",
+    "C2",
+    "E2"
+  ],
+  "lines": 2000,
+  "points": 8000,
+  "seconds": 106.561
+}
