@@ -6,10 +6,10 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "{\"build\": image or row[\"build\"], "
+    "{\"build\": image or row[\"build\"], \"began\": row[\"began\"],"
    ],
    "new": [
-    "{\"build\": self.build, "
+    "{\"build\": self.build, \"began\": row[\"began\"],"
    ]
   }
  ]

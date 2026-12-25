@@ -1,0 +1,16 @@
+{
+ "what": "The job gets its usual period while a call is open, also when a row is due sooner. The period counts from now.",
+ "breaks": "the row begins late",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/plan.py",
+   "old": [
+    "return usual if earliest is None or up and earliest <= now else period(earliest, now, usual)"
+   ],
+   "new": [
+    "return usual"
+   ]
+  }
+ ]
+}

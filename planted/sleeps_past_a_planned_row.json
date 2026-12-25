@@ -1,0 +1,16 @@
+{
+ "what": "The actor sleeps until its first wait ends. The server knows of a scheduled call that is due before and does not say so.",
+ "breaks": "the call begins when the wait is over",
+ "scenario": "rows",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if slot[\"later\"]:  # the decisions do not know of these calls"
+   ],
+   "new": [
+    "        if False:  # the decisions do not know of these calls"
+   ]
+  }
+ ]
+}
