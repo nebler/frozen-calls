@@ -30,7 +30,7 @@ def documented():
 def stands_still():
     """A call that asks another actor sends nothing while its image is missing, and its request once when the image comes, or a takeover."""
     row = {"step": 3, "state": "asking", "input": "i", "parent": None, "of": ("n", "a"), "runnable": False, "due": 50, "child": {"call": "c.3", "to": "b", "input": "x"},
-           "reply": None, "value": None, "fault": None, "payload": "p"}
+           "reply": None, "sends": None, "value": None, "fault": None, "payload": "p"}
     good = True
     for way in ("image_back", "converted"):
         a, sent = run.decisions.Actor(1, ("n", "a"), {"c": dict(row)}), []

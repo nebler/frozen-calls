@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""A machine with a hypervisor is told to leave while many calls saved as memory are open on it. Where do they go, and how long does it take?
+
+  sim/leaving_full.py [--calls 1000] [--jobs 2] [--only TEXT]
+
+Every call waits, one in each actor, and is due at some moment of the ten minutes after the order to leave. "Awake": all actors are
+loaded on the machine at that moment, the worst case. The machine has 30 s of notice. A new one of its kind is ordered at once and
+joins after 30 s, if the row says so. "Full": all 64 places of a machine are taken by calls that compute, and as many
+more wait for a place: about five minutes of work for each machine.
+
+Assumed, not measured here: an actor's start takes 120 ms (on the real engine 81 to 151 ms for one that sleeps, tests/real/RESULTS.md),
+64 at once on a machine. All times are simulated and follow from that. Runs of up to 10,000 calls are judged by history/check.py. Larger
+ones keep no history, so there only the calls are counted."""
+import argparse
+import collections
+import multiprocessing
+import sys
+
+import economics as E
+import scale
+from run import MS, S, C, check, decisions
+import run
+from frames_economics import Apart
+
+START, NOTICE, DURING, PLACES = 120 * MS, 30, 600, scale.LOADED
+SIZES = (("memory, 7 KB", 7000), ("frame, 243 to 404 bytes", 404))
+
+
+class Uncounted(collections.Counter):
+    """Whose turn came how often is not asked here, and with many actors it takes long to count."""
+
+    def __setitem__(self, key, value):
+        pass
+
+
+class Machine(scale.Worker):
+    """Starting an actor takes a while, and only 64 are started at once."""
+    sleep_first = False
+
+    def __init__(self, *args):
+        self.coming, self.line_up, self.starting = {}, collections.deque(), 0
+        super().__init__(*args)
+        self.turns = Uncounted()
+
+    def on_start(self, actor, gen, default=None):
+        if actor in self.actors or self.leaving is not None:
+            return super().on_start(actor, gen, default)
+        if actor not in self.coming:
+            self.line_up.append(actor)
+        self.coming[actor] = gen
+        self.next_start()
+
+    def next_start(self):
+        while self.line_up and self.starting < scale.LOADED:
+            self.starting += 1
+            self.after(START, self.begin, self.line_up.popleft())
+
+    def begin(self, actor):
+        self.starting -= 1
+        super().on_start(actor, self.coming.pop(actor))
+        self.next_start()
+
+    def tell(self, actor, id, event, **f):
+        slot = self.actors.get(actor)
+        if event == "rest" and slot and slot["mind"] and slot["mind"].alarm == "none" and slot["mind"].idle():
+            return self.do_asleep(actor, slot)  # all its calls are over: Rivet lets such an actor sleep
+        super().tell(actor, id, event, **f)
+
+    def on_leave(self, cut=None):
+        """With `sleep_first` an actor whose calls only wait goes to sleep before the machine is emptied: nobody starts it until it is due."""
+        if self.sleep_first and self.leaving is None and not getattr(self, "asked_to_rest", False):
+            self.asked_to_rest = True
+            self.w.placement.leaving.add(self.name)
+            for actor, slot in list(self.actors.items()):
+                if slot["mind"]:
+                    self.tell(actor, slot["id"], "rest", now=self.wall())
+            self.after(2 * S, self.on_leave, cut)
+        else:
+            super().on_leave(cut)
+
+
+class Scheduler(Apart):
+    """The engine chooses among all machines of the right kind and does not know which are full. With `informed` it is told, and it leaves an
+    actor in its rows as long as no machine has a free place."""
+    informed = False  # `knows` is something else in cluster.py
+
+    def ensure(self, actor):
+        before = self.leaving
+        if actor.startswith("busy"):  # the work that fills the others, the same for each
+            others = [n for n in sorted(self.seen) if n != self.w.first]
+            self.leaving = set(self.seen) - {others[int(actor[4:]) % len(others)]} if others else before
+        elif self.informed:
+            self.leaving = before | {n for n in self.seen if n in self.w.servers and self.w.servers[n].loaded + len(self.w.servers[n].queue) >= PLACES}
+        super().ensure(actor)
+        self.leaving = before
+
+
+class NoHistory:
+    lines = ()
+
+    def add(self, *args, **f):
+        return {}
+
+
+# name: (others with a hypervisor, are they full, a new one comes, the scheduler knows who is full, actors sleep first, awake, kind)
+CASES = {
+    "memory; two others have room": (2, False, True, False, False, True, "memory"),
+    "memory; two others have room; put to sleep first": (2, False, True, False, True, True, "memory"),
+    "memory; the others are full, no new one": (2, True, False, False, False, True, "memory"),
+    "memory; the others are full": (2, True, True, False, False, True, "memory"),
+    "memory; the others are full; put to sleep first": (2, True, True, False, True, True, "memory"),
+    "memory; the others are full; the scheduler knows": (2, True, True, True, False, True, "memory"),
+    "memory; the others are full; both": (2, True, True, True, True, True, "memory"),
+    "memory; it was the only one": (0, False, True, False, False, True, "memory"),
+    "memory; it was the only one; put to sleep first": (0, False, True, False, True, True, "memory"),
+    "memory; the actors slept already; it was the only one": (0, False, True, False, False, False, "memory"),
+    "frames; 16 others without a hypervisor": (16, False, True, False, False, True, "frame"),
+}
+
+
+class World(C.World):
+    kind = "memory"
+
+    def is_memory(self, call):
+        return self.kind == "memory"
+
+    def payloads(self, call, step):
+        return "frame"  # small ones in any case, so that 100,000 of them fit into this program. Their sizes are multiplied in main()
+
+    # Here every actor is moved once, so its move is found by its name. The search in cluster.py takes long with many.
+    def told(self, server, actor, cut):
+        super().told(server, actor, cut)
+        self.by_name = getattr(self, "by_name", {})
+        self.by_name[actor] = self.moves[-1]
+
+    def move(self, server, actor):
+        m = getattr(self, "by_name", {}).get(actor)
+        return m if m and m["server"] == server and "empty_ns" not in m else None
+
+    def moved(self, actor, life, server):
+        m = getattr(self, "by_name", {}).get(actor)
+        if m and m["server"] != server:
+            m.setdefault("next_ns", self.now)
+
+
+def ask_until_saved(w, call, actor):
+    """The caller leaves once its call is saved. An actor whose callers wait on an open connection cannot sleep."""
+    if call not in w.storage.actor(actor)["rows"]:
+        w.ask(call, actor, 1)
+        w.at(S, ask_until_saved, w, call, actor)
+
+
+def story(job):
+    name, calls = job
+    others, full, new, knows, sleep_first, awake, kind = CASES[name]
+    decisions.Actor.most = 1000
+    World.kind, Machine.sleep_first, Scheduler.informed = kind, sleep_first, knows
+    w = World(1, decisions, servers=1, server=Machine, full=100 if kind == "memory" else 0, placement=Scheduler,
+              limits={"beat": S, "lost_after": 46 * S, "keep": 10**6 * S, "commit": 30 * S, "patience": 3 * S, "rest_after": 10**6 * S if awake else 2 * S, "open_again": 60 * S, "skew": 0})
+    judged = calls <= 10_000
+    if not judged:
+        w.rec = NoHistory()
+    load = max(20, calls // 400)  # seconds until all calls are saved
+    told, due = (load + 30) * S, {}
+    for i in range(calls):
+        call = "c%d" % i
+        due[call] = told + 5 * S + i * DURING * S // calls
+        w.add_call(call, "a%d" % (i * 7919 % calls), [scale.Until({"kind": "waiting", "compute": 0, "wait": 0}, w, due[call]), {"kind": "ended", "compute": MS}])
+        w.at(S + i * load * S // calls, ask_until_saved, w, call, "a%d" % (i * 7919 % calls))
+    w.run(told - 20 * S)
+    first = w.first = next(iter(w.servers))
+    for _ in range(others):
+        w.add_server()
+    if full:  # each of the others is filled by calls that compute for minutes
+        for i in range(others * PLACES * 2):
+            w.add_call("long%d" % i, "busy%d" % i, [{"kind": "ended", "compute": 5 * S // 2}])
+            w.at(told - 15 * S - w.now, ask_until_saved, w, "long%d" % i, "busy%d" % i)
+    w.run(told)
+    here = len(w.servers[first].actors)
+    waiting = sum(r["state"] == "waiting" for a in w.storage.actors.values() for r in a["rows"].values())
+    old = {a: x["life"] for a, x in w.storage.actors.items() if a[0] == "a"}
+    w.limits["rest_after"] = 2 * S
+    if new:
+        w.at(E.BOOT * S, w.add_server)
+    w.leave(first, NOTICE * S, 5 * S)
+    server, empty, back = w.servers[first], None, None
+    while w.now < told + (DURING + 900) * S and (w.now <= told + DURING * S or any(c not in w.ended_at for c in due)):
+        w.run(w.now + (100 * MS if empty is None else S))
+        if empty is None and server.leaving is not None and not server.actors:
+            empty = w.now - told
+        if back is None and empty is not None:
+            old = {a: n for a, n in old.items() if w.storage.actors[a]["life"] == n}
+            back = None if old else w.now - told
+    late = sorted((w.ended_at.get(c, w.now) - t) / S for c, t in due.items())
+    rules = []
+    if judged:
+        result = w.result(run.VERSIONS)
+        result[0]["disturbed"] = True
+        rules = [r for r in check.judge(*run.disturbed_moves(result)).rules if r != "A1"]
+    return name, {"here": here, "waiting": waiting, "empty": empty and empty / S, "back": back and back / S, "late": [late[len(late) // 2], late[len(late) * 99 // 100], late[-1]],
+                  "missing": sum(c not in w.ended_at for c in due), "rules": rules, "judged": judged}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--calls", type=int, default=1000)
+    p.add_argument("--jobs", type=int, default=2)
+    p.add_argument("--only", default="")
+    a = p.parse_args()
+    names, bad = [n for n in CASES if a.only in n], 0
+    print("%d open calls on the machine. All of them read anew: %s" % (a.calls, "; ".join("%s: %.1f MB" % (n, b * a.calls / 1e6) for n, b in SIZES)))
+    print("| %d calls | actors on it | empty after | all started elsewhere after | a due call is late: median | 99 of 100 | most | never ended |\n|" % a.calls + "---|" * 8)
+    with multiprocessing.Pool(a.jobs) as pool:
+        for name, r in pool.imap(story, [(n, a.calls) for n in names]):
+            print("| %s | %d | %s | %s | %.1f s | %.1f s | %.1f s | %d |" % (name, r["here"], "%.1f s" % r["empty"] if r["empty"] is not None else "not in time",
+                  "%.0f s" % r["back"], *r["late"], r["missing"]), flush=True)
+            bad += bool(r["rules"]) or r["waiting"] != a.calls
+            if r["rules"] or r["waiting"] != a.calls:
+                print("PROBLEM: rules %s, %d calls waited" % (r["rules"], r["waiting"]))
+    print("rules broken: %s" % ("none" if not bad else bad) if a.calls <= 10_000 else "not judged, %d problems" % bad)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

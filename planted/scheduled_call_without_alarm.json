@@ -1,0 +1,16 @@
+{
+ "what": "A row that waits for its time does not count when the alarm is given up: nothing starts its actor again.",
+ "breaks": "A22",
+ "scenario": "outward",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "and all(r[\"state\"] in OVER or not self.mine(r)"
+   ],
+   "new": [
+    "and all(r[\"state\"] in OVER + (\"later\",) or not self.mine(r)"
+   ]
+  }
+ ]
+}

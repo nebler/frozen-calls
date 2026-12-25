@@ -6,12 +6,12 @@
   {
    "file": "sim/decisions.py",
    "old": [
-    "            self.ask_child(call, row)",
+    "            self.send_out(call, row)",
     "        if row[\"due\"] is not None:",
     ""
    ],
    "new": [
-    "            self.ask_child(call, row)",
+    "            self.send_out(call, row)",
     "        if False:",
     ""
    ]

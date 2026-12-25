@@ -18,7 +18,7 @@ class M:
 
 
 class T:
-    numbers, open, engine, stamp, versions, end, stop, gone, gone_at = False, "SELECT id FROM _frozen", 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
+    numbers, frames, open, engine, stamp, versions, end, stop, gone, gone_at = False, False, "SELECT id FROM _frozen", 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
 
 
 class Story(pool.Run):
@@ -137,7 +137,7 @@ def main():
     look("planted: another build went on", story(["tour"], 4, plain, "UPDATE _journal SET build = 'other' WHERE life = 2")[0], "A12")
     look("planted: a call never ended", story(["tour"], 4, plain, "DELETE FROM _journal WHERE event = 'ended'")[0], "A1")
     SERVER["run-X1"] = "journal-early"; look("planted: the answer leaves before the end is kept", story(["tour"], 0, plain)[0], "A5"); SERVER.clear()
-    look("planted: write and save not one transaction", next((v for v in (story(["tour"], 0, plain, KILL=str(k), NOTX="1")[0] for k in range(16, 60)) if "A3" in v.rules), check.Verdict()), "A3")
+    look("planted: write and save not one transaction", next((v for v in (story(["tour"], 0, plain, KILL=str(k), NOTX="1")[0] for k in range(16, 120)) if "A3" in v.rules), check.Verdict()), "A3")
     for off, want in ((0, set()), (10**18, {"A11"})):
         got = waits(off); ok = got == want; bad += not ok
         print(f"{'ok ' if ok else 'BAD'} {'planted: a wait ends before its time' if off else 'a wait ends in time, history read from its folder':46} broken: {','.join(sorted(got)) or 'nothing'}")
