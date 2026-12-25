@@ -1,0 +1,25 @@
+{
+ "what": "The statement that cancels a scheduled call does not ask whether the row was read to start it.",
+ "breaks": "A5",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if call in slot[\"ending\"] or slot[\"later\"][call] <= slot[\"read\"]:"
+   ],
+   "new": [
+    "        if call in slot[\"ending\"]:"
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "            if slot[\"ending\"]:  # a cancel is on its way."
+   ],
+   "new": [
+    "            if False:  # a cancel is on its way."
+   ]
+  }
+ ]
+}

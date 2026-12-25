@@ -1,0 +1,18 @@
+{
+ "what": "A start gives the job its usual period and then looks at the rows. If it stops before that, the job comes after the first row.",
+ "breaks": "the row begins late",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/plan.py",
+   "old": [
+    "        self.ask(\"ask_later\", \"start\", None)",
+    ""
+   ],
+   "new": [
+    "        self.change(\"usual\", 0)",
+    ""
+   ]
+  }
+ ]
+}

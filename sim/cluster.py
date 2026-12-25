@@ -44,7 +44,7 @@ def digest(*parts):
 def undisturbed(call, program):
     """What the call computes when nothing goes wrong. Every value depends on all local values before it."""
     local, out, reply = digest("start", call), {"steps": {}}, None
-    effects = {str(i): [op["later"]["call"] if op.get("later") else "%s#%d" % (call, i)] for i, op in enumerate(program, 1) if op["kind"] == "effect" or op.get("later")}
+    effects = {str(i): [op["later"]["call"] if op.get("later") else "%s#%d" % (call, i)] for i, op in enumerate(program, 1) if op["kind"] == "effect" or op.get("later") or op.get("sends")}
     if effects:
         out["effects"] = effects
     for i, op in enumerate(program, 1):
@@ -58,6 +58,12 @@ def undisturbed(call, program):
         elif op["kind"] == "ended":
             out["outcome"] = [None, op["fault"]] if op.get("fault") else [digest("answer", local), None]
     return out
+
+
+def from_rows(program):
+    """The same program for a server that works from the rows: a request to somebody outside is part of a save, and the next save says that it was sent."""
+    return [{"kind": "saved", "compute": op["compute"], "sends": {"how": op["how"], "to": op["to"]}} if op["kind"] == "effect" else op
+            for op in program if op["kind"] != "effect_done"]
 
 
 def where(key):
@@ -83,6 +89,10 @@ def on_record(c):
             "value_hash": c.get("value"), "fault": c.get("fault"), "input_hash": c.get("input"), "due_ns": c.get("due"),
             "elapsed_ns": c.get("elapsed"), "successor": c.get("successor"), "effect": c.get("effect"), "kind": c.get("how"),
             "to": c["to"] if c["kind"] == "effect" else None}
+
+
+def saved_request(s):
+    return {"effect": s["effect"], "kind": s["how"], "to": s["to"], "input_hash": s["input"]}
 
 
 class Storage:
@@ -154,16 +164,23 @@ class Storage:
             return "fenced"
         if kind == "taken_over" and not self.take_over(name, row, c):
             return "kept"
-        if row["state"] == "later":  # cancelled before it is due
+        if row["state"] == "later":  # cancelled before it is due, or the first save of a call that a server took from its row
+            row["began"] = wall - c.get("elapsed", 0)
             self.w.journal("accepted", name, life, server, row["build"], wall, call=c["call"], step=0, input_hash=row["input"], elapsed_ns=0)
+        sent = row["sends"] if self.w.by_rows and kind != "taken_over" else None
+        if sent and c.get("fault") not in ("cancelled", "damaged"):  # the call went on, so its request was sent
+            self.w.journal("effect_done", name, life, server, c["build"], wall, call=c["call"], step=c["step"], effect=sent["effect"])
         apply(row, c, c.get("due"))
+        if c.get("sends"):
+            row["sends"] = c["sends"]
+            self.w.journal("effect", name, life, server, c["build"], wall, call=c["call"], step=c["step"], **saved_request(c["sends"]))
         row["elapsed"], row["key"] = c.get("elapsed", row["elapsed"]), c["key"]
         if kind == "saved":
             a["data"].append({"call": c["call"], "step": c["step"], "value_hash": c["value"]})
         if c.get("later"):
             self.schedule(name, life, c, server, wall)
         self.w.journal(kind, name, life, server, c["build"], wall, **on_record(c))
-        if c.get("later"):
+        if c.get("later") or c.get("sends"):
             self.w.risky(server)
         self.w.work_done(name, c, kind)
         if c.get("successor"):  # started again on new code: the old call's outcome and the new call's row are one commit
@@ -172,6 +189,27 @@ class Storage:
                 c["wants"] = self.choose(name, c["wants"])
             self.insert(name, life, c["successor"], row["input"], None, c["wants"], server, wall, restart_of=c["call"])["key"] = c["key"]
         return "committed"
+
+    def ripe(self, name, life, wall):
+        """The rows of scheduled calls whose time has come, for the newest life only. Reading changes nothing."""
+        a = self.actor(name)
+        if life != a["life"]:
+            return None
+        return {c: copy.deepcopy(r) for c, r in a["rows"].items() if r["state"] == "later" and r["of"] == where(name) and r["due"] <= wall}
+
+    def cancel_later(self, name, life, call, server, wall):
+        """One statement: it ends a call that still waits for its time. Or it finds what became of it."""
+        a = self.actor(name)
+        if life != a["life"]:
+            return None
+        row = a["rows"][call]
+        if row["state"] == "later":
+            self.w.journal("accepted", name, life, server, row["build"], wall, call=call, step=0, input_hash=row["input"], elapsed_ns=0)
+            c = {"kind": "ended", "call": call, "step": 1, "value": None, "fault": "cancelled", "elapsed": 0}
+            apply(row, c)
+            self.w.journal("ended", name, life, server, row["build"], wall, **on_record(c))
+            self.w.work_done(name, c, "ended")
+        return dict(row)
 
     def take_over(self, name, row, c):
         """The guards of a takeover, in its transaction: the new image is not on its way out, and it can live with the actor's tables,
@@ -513,7 +551,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "full": False, "calls": {}, "places": {}, "wants": {}, "locked": set(), "requests": {}, "sends": {}, "asked": {}, "since": self.w.now}
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "full": False, "calls": {}, "places": {}, "wants": {}, "locked": set(), "requests": {}, "sends": {}, "later": {}, "read": 0, "ending": set(), "events": {}, "unsent": {}, "sending": {}, "asked": {}, "since": self.w.now}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall(), self.keys), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -555,16 +593,84 @@ class Server:
                 slot["parked"][call] = row["build"]
             for key in ("build", "began", "elapsed", "successor", "taken", "key"):  # not the decisions' business
                 del row[key]
+        if self.w.by_rows:
+            self.keep_rows(actor, slot, rows)
         slot["full"] = any(self.w.is_memory(c) and r["state"] not in ("ended", "forgotten") for c, r in rows.items())
         if slot["full"] and self.name in self.w.only_frames:  # must not happen: the placement was told before the row was made
             return self.drop(actor)
         slot["mind"] = self.w.decisions.Actor(slot["life"], where(actor), rows)
         self.w.send(self.name, "placement", "started", self.name, actor, slot["gen"])
         self.tell(actor, id, "opened")
+        self.next_later(actor, slot)
         if slot["locked"]:  # perhaps another server has the key
             self.after(2 * self.w.limits["beat"], self.give_back, actor, slot)
         for call in list(slot["places"]):
             self.convert(actor, slot, call)
+
+    # A server that works from the rows (`by_rows`), as calls/ does. Its decisions hear of a scheduled call only when it is due, and never of
+    # a request to somebody outside: the server sends it from the saved row, before the call computes on.
+    def keep_rows(self, actor, slot, rows):
+        for call, row in list(rows.items()):
+            if row["state"] == "later" and row["of"] == where(actor):
+                slot["later"][call] = rows.pop(call)["due"]
+            elif row["sends"]:
+                slot["unsent"][call], row["sends"] = row["sends"], None
+
+    def next_later(self, actor, slot):
+        """One timer for the scheduled call that is due first."""
+        if slot["later"]:
+            slot["timer"] = nr = slot.get("timer", 0) + 1
+            self.after(max(0, min(slot["later"].values()) - self.wall()), self.read_ripe, actor, slot, nr)
+
+    def read_ripe(self, actor, slot, nr):
+        if self.actors.get(actor) is slot and slot["timer"] == nr:
+            if slot["ending"]:  # a cancel is on its way. Reading waits for its answer, so that no call is ended after it was read to start it
+                return self.after(MS, self.read_ripe, actor, slot, nr)
+            wall = slot["read"] = self.wall()
+            self.w.transaction(self, lambda: self.w.storage.ripe(actor, slot["life"], wall), self.ripe, actor, slot)
+            self.after(self.w.limits["commit"], self.read_ripe, actor, slot, nr)  # if no answer comes
+
+    def ripe(self, rows, actor, slot):
+        if self.actors.get(actor) is not slot or rows is None:
+            return
+        for call, row in rows.items():
+            if call in slot["later"] and self.actors.get(actor) is slot:
+                del slot["later"][call]
+                image = self.image(row["build"])
+                slot["calls"][call] = {"build": image or row["build"], "began": self.wall(), "elapsed": 0, "taken": row["taken"]}
+                if not image:
+                    slot["parked"][call] = row["build"]
+                row.update(state="open", due=None, runnable=image is not None)
+                self.line("due", actor, life=slot["life"], call=call, step=0)
+                self.tell(actor, slot["id"], "planned", call=call, row={k: v for k, v in row.items() if k not in ("build", "began", "elapsed", "successor", "taken", "key")})
+        if self.actors.get(actor) is slot:
+            for call in [c for c, due in slot["later"].items() if due <= slot["read"]]:
+                del slot["later"][call]  # it was cancelled, and the answer to that was lost
+            slot["timer"] += 1
+            self.next_later(actor, slot)
+
+    def cancel_later(self, conn, actor, slot, call):
+        if call in slot["ending"] or slot["later"][call] <= slot["read"]:  # it is being read to start it: then the decisions are to end it
+            return self.do_unknown(actor, slot, conn, call)
+        slot["ending"].add(call)
+        wall = self.wall()
+        self.w.transaction(self, lambda: self.w.storage.cancel_later(actor, slot["life"], call, self.name, wall), self.cancelled_later, actor, slot, conn, call)
+        self.after(self.w.limits["commit"], self.cancelled_later, None, actor, slot, conn, call)
+
+    def cancelled_later(self, row, actor, slot, conn, call):
+        """It ended while it waited for its time. Or nobody knows: then the caller asks again."""
+        if self.actors.get(actor) is not slot or call not in slot["ending"]:
+            return
+        slot["ending"].remove(call)
+        if row and row["state"] in ("ended", "forgotten"):
+            if slot["later"].pop(call, None) is not None:
+                self.line("ended", actor, life=slot["life"], build=row["build"], call=call, step=row["step"], fault=row["fault"])
+                self.next_later(actor, slot)
+                if not slot["later"] and slot.get("own_alarm") == slot["token"]:
+                    self.do_drop_alarm(actor, slot)
+            self.do_reply(actor, slot, conn, call, row["value"], row["fault"] if row["state"] == "ended" else "gone")
+        else:
+            self.do_unknown(actor, slot, conn, call)
 
     def give_back(self, actor, slot):
         if self.actors.get(actor) is slot:
@@ -631,6 +737,8 @@ class Server:
     # What the decisions ask for.
     def do_commit(self, actor, slot, ticket, c):
         c, wall = dict(c), self.wall()
+        if c["kind"] == "saved" and slot["events"].get(c["call"], (0,))[0] == c["step"]:
+            c.update(slot["events"].pop(c["call"])[1])
         if c.get("wait") is not None:  # the end of a wait is a wall time, computed once and saved
             c["due"] = wall + c.pop("wait")
         if c.get("later"):
@@ -668,13 +776,29 @@ class Server:
             self.note_place(slot, c)
             if c.get("later"):
                 slot["calls"][c["later"]["call"]] = {"build": c["build"], "began": self.wall(), "elapsed": 0, "taken": 0}
+            if self.w.by_rows:
+                self.saved_row(actor, slot, c)
         self.line(event, actor, life=slot["life"], build=c["build"], **on_record(c))
         more = {"due": c.get("due")} if result == "committed" else {}
-        if more and c.get("later"):
+        if more and c.get("later") and not self.w.by_rows:
             more["later"] = c["later"]["due"]
         self.tell(actor, slot["id"], result, ticket=ticket, **more)
         if c["kind"] in ("waiting", "outgoing", "effect") and result == "committed" and self.actors.get(actor) is slot:
             self.convert(actor, slot, c["call"])  # it stands still now, and may have begun on an older image
+
+    def saved_row(self, actor, slot, c):
+        """What the server itself keeps of the rows, after a commit."""
+        done = slot["unsent"].pop(c["call"], None) if c["kind"] != "taken_over" else None
+        if done:
+            slot["sends"].pop(done["effect"], None)
+            if c.get("fault") not in ("cancelled", "damaged"):
+                self.line("effect_done", actor, life=slot["life"], call=c["call"], step=c["step"], effect=done["effect"])
+        if c.get("sends"):
+            slot["unsent"][c["call"]] = c["sends"]
+            self.line("effect", actor, life=slot["life"], call=c["call"], step=c["step"], effect=c["sends"]["effect"])
+        if c.get("later"):
+            slot["later"][c["later"]["call"]] = c["later"]["due"]
+            self.next_later(actor, slot)
 
     def note_place(self, slot, c):
         """The saved places of the open calls, for `convert`."""
@@ -705,6 +829,12 @@ class Server:
             if not self.image(build):  # the transaction gave this new call an image that is not here yet
                 slot["needs"][call, run] = build, row
                 return
+        s = slot["unsent"].get(call)
+        if s and not s.get("sent"):  # first what the saved row asks for, then the rest of the call. `sent` comes back here
+            slot["sending"][s["effect"]] = call, run, row
+            if s["effect"] not in slot["sends"]:
+                self.do_send(actor, slot, call, s["effect"], s["how"], s["to"], s["input"])
+            return
         ops, at = self.w.programs[call], row["step"] - self.about(slot, call)["taken"]
         op = ops[min(at, len(ops) - 1)]  # a call that is over must not be here. If it is, it ends again, and the checker sees that
         self.after(op["compute"], self.computed, actor, slot, call, run, row, op)
@@ -727,9 +857,16 @@ class Server:
             out.update(effect=number, how=op["how"], to=op["to"], input=digest("input", number, self.w.rng.randrange(1000)))
         elif op["kind"] == "saved":
             out["value"] = digest("value", local)
+            if op.get("sends"):
+                number = "%s#%d" % (call, row["step"] + 1)
+                slot["events"][call] = row["step"] + 1, {"sends": dict(op["sends"], effect=number, input=digest("input", number, self.w.rng.randrange(1000)))}
             if op.get("later"):
                 number = op["later"]["call"]
-                out["later"] = {"call": number, "wait": op["later"]["wait"], "input": digest("input", number, self.w.rng.randrange(1000))}
+                later = {"later": {"call": number, "wait": op["later"]["wait"], "input": digest("input", number, self.w.rng.randrange(1000))}}
+                if self.w.by_rows:
+                    slot["events"][call] = row["step"] + 1, later
+                else:
+                    out.update(later)
         elif op.get("fault"):
             self.line("trapped", actor, life=slot["life"], call=call, fault=op["fault"])
             out["fault"] = op["fault"]
@@ -792,12 +929,22 @@ class Server:
 
     def sent(self, actor, slot, call, effect):
         if self.actors.get(actor) is slot:
+            if self.w.by_rows:
+                return self.sent_from_row(actor, slot, call, effect)
             self.tell(actor, slot["id"], "sent", call=call, effect=effect)
 
     def on_confirmed(self, actor, call, effect):
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
-            self.tell(actor, slot["id"], "sent", call=call, effect=effect)
+            self.sent(actor, slot, call, effect)
+
+    def sent_from_row(self, actor, slot, call, effect):
+        slot["sends"].pop(effect, None)
+        s = slot["unsent"].get(call)
+        if s and s["effect"] == effect:
+            slot["unsent"][call] = dict(s, sent=True)
+            if effect in slot["sending"]:
+                self.start_run(actor, slot, *slot["sending"].pop(effect))
 
     def do_send_done(self, actor, slot, effect):
         slot["sends"].pop(effect, None)
@@ -874,6 +1021,8 @@ class Server:
             self.tell(actor, slot["id"], "due", call=call, step=step)
 
     def do_alarm_at(self, actor, slot, due):
+        if slot["later"]:  # the decisions do not know of these calls
+            due = min(due, *slot["later"].values())
         self.do_set_alarm(actor, slot, due)
 
     def do_asleep(self, actor, slot):
@@ -900,9 +1049,15 @@ class Server:
         slot = self.actors.get(actor)
         if slot and slot["token"] == token and not slot["alarm_ok"]:
             slot["alarm_ok"] = True
+            if slot.get("own_alarm") == token:
+                return
             self.tell(actor, slot["id"], "alarm_set")
 
     def do_drop_alarm(self, actor, slot):
+        if slot["later"]:  # nothing is open, but a call waits for its time. The same place holds an alarm for that
+            self.do_set_alarm(actor, slot, min(slot["later"].values()))
+            slot["own_alarm"] = slot["token"]
+            return
         self.w.send(self.name, "placement", "drop_alarm", self.name, actor, slot["token"])
         if self.w.full is not None:  # nothing is open: any machine will do. A newer "full" counts, whatever arrives later
             self.serial += 1
@@ -967,7 +1122,9 @@ class Server:
         if self.closed_number(conn, actor, call):
             return
         slot = self.actors.get(actor)
-        if slot and slot["mind"] and call not in slot["locked"]:
+        if slot and slot["mind"] and call in slot["later"]:
+            self.cancel_later(conn, actor, slot, call)
+        elif slot and slot["mind"] and call not in slot["locked"]:
             self.tell(actor, slot["id"], "cancel", conn=conn, call=call)
 
     def on_again(self, conn, actor, call, successor):
@@ -1066,7 +1223,8 @@ class Stranger:
 
 
 class World:
-    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server, releases=False, full=None, keys=None):
+    def __init__(self, seed, decisions, servers=3, limits=None, lost_reply=0.0, lost_message=0.0, vague=False, payloads="memory", placement=Placement, server=Server, releases=False, full=None, keys=None, by_rows=False):
+        self.by_rows = by_rows  # the server keeps scheduled calls and outward requests from its decisions
         self.rng, self.seed, self.decisions = random.Random(seed), seed, decisions
         self.limits = dict(LIMITS, **(limits or {}))
         self.lost_reply, self.lost_message = lost_reply, lost_message
@@ -1269,7 +1427,7 @@ class World:
 
     # Callers.
     def add_call(self, call, actor, program):
-        self.programs[call], self.inputs[call] = program, digest("input", call)
+        self.programs[call], self.inputs[call] = from_rows(program) if self.by_rows else program, digest("input", call)
         self.attempts[call], self.programs_to[call] = 0, actor
         for op in program:
             if op["kind"] == "outgoing":

@@ -1,0 +1,22 @@
+{
+ "what": "A scheduled call that is due is known and never gets the turn.",
+ "breaks": "A22",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        else:",
+    "            self.take_up(call, row)",
+    "        self.go_on()",
+    "",
+    "    def ask_child"
+   ],
+   "new": [
+    "        self.go_on()",
+    "",
+    "    def ask_child"
+   ]
+  }
+ ]
+}
