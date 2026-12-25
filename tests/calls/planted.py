@@ -158,7 +158,7 @@ NAMED = {
     "judged: a due row is never looked for": ("a start does not look for planned rows", "A22"),
 }
 FAULTS.update({n: FAULTS[of] for n, (of, _) in NAMED.items()})
-FAULTS["judged: a planned call starts before its time"] = ("later", [(C, "    t->reading = 1, t->read = now;\n", "    now += 200000000, t->reading = 1, t->read = now;\n"), (C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first - 200000000, later(&t->timer);")])
+FAULTS["judged: a planned call starts before its time"] = ("later", [(C, "    int64_t now = wallclock();\n    if (t->first > now) {\n", "    int64_t now = wallclock() + 200000000;\n    if (t->first > now) {\n"), (C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first - 200000000, later(&t->timer);")])
 NAMED["judged: a planned call starts before its time"] = (0, "A11")
 
 
@@ -172,7 +172,7 @@ def one(name):
             open(p, "w").write(s.replace(old, new))
         b = subprocess.run(["bash", ROOT + "/calls/build.sh"], env=dict(os.environ, SRC=t, OUT=t + "/server"), capture_output=True, text=True)
         if b.returncode: return name, mode, False, "does not build: " + b.stderr[-300:]
-        env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="1")
+        env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="99" if word else "1", **({"JUDGED": "1"} if word else {}))  # the rule may not be the most frequent reason
         for shard in ("0/40", "0/8", "3/8", "1/2", "0/2"):  # a few stories spread over the mode first, all of them last
             r = subprocess.run([sys.executable, ROOT + "/tests/calls/run.py", mode], env=dict(env, SHARD=shard), capture_output=True, text=True)
             if ": RED" in r.stdout and word in r.stdout: return name, mode, True, next(l for l in r.stdout.splitlines()[1:] if word in l).strip()
