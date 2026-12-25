@@ -195,6 +195,27 @@ A caller asks all the time, four actors, three runs.
 
 So it is the threshold plus about 6 s, and a paused server costs 13 to 15 s more, because its connection must first be found dead. The "15 s" in documents is that connection check (`node_ping_timeout`, read), not the whole time. With nobody asking and no alarm, it never happens.
 
+### Where the seconds go
+
+One actor with a saved call, a caller that asks for stored state all the time, `kill -9`, a second server connected already. Twelve kills per row, times in ms after the kill: the middle value, and the largest in brackets. `run.py 'steps-*'` with the lab's server of main 2698eae, engine 3.1.4, then `lab/steps.py`. The Mac was shared with other jobs, so these numbers show the order of size and are not for publication.
+
+| Engine settings | The engine asks the dead server to stop | It gives the server up | Another server starts the actor | Database open | Saved call read | Saved call finished | **The caller has stored state** |
+|---|---|---|---|---|---|---|---|
+| default (40 s) | 4 (19) | 45,007 (45,021) | 45,053 (45,062) | 45,061 (45,072) | 45,069 (45,079) | 45,091 (45,104) | **45,096 (45,110)** |
+| 7 s | 16 (92), 10 of 12 | 12,022 (12,401) | 12,102 (13,435) | 12,119 (13,451) | 12,139 (13,464) | 12,206 (13,548) | **12,212 (13,558)** |
+| lowest: 1 s | 14 (262), 11 of 12 | 6,030 (7,075) | 6,199 (7,210) | 6,260 (7,240) | 6,291 (7,278) | 6,381 (7,337) | **6,383 (7,341)** |
+| the same, and the next server is only started after the kill | 68 (1,347), 11 of 12 | 6,065 (7,352) | 6,235 (7,498) | 6,261 (7,520) | 6,288 (7,578) | 6,348 (7,637) | **6,361 (7,641)** |
+| default, and the engine is told | told at 80 (121) | 99 (143) | 2,111 (2,277) | 2,120 (2,318) | 2,142 (2,337) | 2,183 (2,410) | **2,187 (2,464)** |
+| two waits lowered, and told | told at 83 (171) | 106 (192) | 249 (396) | 277 (454) | 300 (464) | 356 (499) | **356 (508)** |
+| the same, and the next server is only started after the kill | told at 70 (124) | 106 (188) | 556 (837) | 568 (847) | 586 (859) | 623 (896) | **624 (902)** |
+
+- **Nearly all of it is waiting to be sure.** The engine sees the broken connection within milliseconds. A closed connection does not prove a dead process, so it waits `node_lost_threshold` and a fixed 5 s more (read: `STOP_LOST_MARGIN_MS` and `ENVOY_GONE_MARGIN_MS` in `pegboard/src/actor_machine/mod.rs`). Our own part, from the actor's start to the finished call, is 40 to 180 ms. The image is not a step: a server loads it once, when it starts.
+- **With settings alone the floor is about 6 s.** The threshold can go down to about 1 s, the 5 s cannot. A threshold of 1 s also has a price that was not measured: a server or a network that pauses for a second loses all its actors.
+- **Telling the engine** (`lab/notice.py`) needs no change to the engine. Whoever started the server learns from the system that the process has ended. It connects once under the dead server's name, says "I hold nothing, I am stopping" and hangs up. These are messages that every server sends when it leaves. The engine then has its proof and moves the actor for the next request. The two waits are `actor_stop_resend_ms` 200 and `gateway_start_poll_after_ms` / `_interval_ms` 100; without them the gateway looks again only after 2 s.
+- **What the notice cannot do:** when the whole machine or its network is gone, nobody can tell, and the threshold applies. It is an internal message of engine 3.1.4 (envoy protocol 14), not a promised interface. Nobody has asked Rivet about it.
+- **A wrong notice** (`wrongly-told-*`, 6 of 6): the server said to be dead was alive, three times waiting in a call and three times just before a commit. The other server had the actor at once, the old one's commit was refused, each call finished once. What a living server sends to others meanwhile is not stopped by this.
+- **An engine patch** that makes the 5 s a setting would bring the floor of the settings from about 6 s to about 1 s (inferred, not built). For a killed process the notice is better, and for a lost machine the threshold, not the 5 s, decides what is safe. So no patch was written.
+
 ## 4. What happens when a server is told to leave?
 
 Ten actors, orders arriving, seven actors with short waits and three with waits of 12 s; SIGTERM to one of two servers; nobody visits.

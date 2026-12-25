@@ -435,7 +435,7 @@ static int row_of(uint64_t k, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_
     return 1;
 }
 enum rk_status lab_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t n, uint64_t k, ER **e) {
-    if ((k & 3) == 3) return call_of(k)->op = O_NONE, rk_sql_execute_batch(rt, ctx, s, n, k, e);
+    if (k & 1) return call_of(k)->op = O_NONE, rk_sql_execute_batch(rt, ctx, s, n, k, e);
 
     rk_sql_statement t[2] = {s[0]};
     if (n != 2 || !starts(s[1].sql, "DELETE FROM _frozen WHERE id =")) abort();

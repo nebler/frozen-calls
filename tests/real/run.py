@@ -402,22 +402,25 @@ async def ask(l):
 
 
 # ---- requests that leave the actor: events and scheduled jobs
-def outward(also, kill=True, events=2, jobs=2):
+def outward(also, kill=True, events=1, jobs=2, sends=2):
     """Rivet's counter: a write, an event for its clients, and with it a scheduled job (`also`: how, see LAB_ALSO). The server is killed when
-    both have arrived and the call's end is not yet stored. How many events has a client seen, and how many jobs are there?"""
+    both have arrived and the call's end is not yet stored; with `kill` "before" it dies when the write is stored and nothing has been sent.
+    How often was the event sent, how many has a client seen, and how many jobs are there? The call goes on as soon as the actor starts, and
+    the client gets in some 10 ms later: it misses what is sent then."""
     async def go(l):
         l.plan(end_s=0, guard_gone=False)
         more = dict(LAB_ALSO=also, LAB_ALSO_MS="600000", LAB_ALL="1")
-        a = await Server(l, "A", **more, **({"LAB_HOLD": "before_end:1:stuck"} if kill else {})).ready()
+        a = await Server(l, "A", **more, **({"LAB_HOLD": "after_commit:1:kill" if kill == "before" else "before_end:1:stuck"} if kill else {})).ready()
         view = asyncio.create_task(l.viewer("k", "countChanged", "counter"))
         try:
             if not await l.h.until("viewing", 20): raise RuntimeError("the client did not get in")
             await asyncio.sleep(0.5)
             job = asyncio.create_task(l.action("k", "increment", {"amount": 1}, 20, actor="counter"))
-            if not await l.h.until("seen", 10): raise RuntimeError("no event")
+            if kill == "before": await asyncio.to_thread(a.p.wait, 20)
+            elif not await l.h.until("seen", 10): raise RuntimeError("no event")
             await asyncio.sleep(1)    # Rivet's own threads store the job; the server's, which would say so, may be held
             if kill:
-                a.fault("stop")
+                if kill != "before": a.fault("stop")
                 await Server(l, "A2", **more).ready()
                 if not await l.h.until("ended", 40, server="A2"): raise RuntimeError("the call did not continue")    # the client's return starts the actor
             await job
@@ -425,8 +428,9 @@ def outward(also, kill=True, events=2, jobs=2):
             n, value = (await l.sql("k", "SELECT (SELECT COUNT(*) FROM _rivet_schedule_events WHERE action = 'lab_fire'), (SELECT value FROM counter)", "counter"))[0]
         finally: view.cancel()
         seen = sum(x["event"] == "seen" for x in l.h.lines())
-        l.h.write("facts", events_seen=seen, jobs=n, count=value)
-        l.h.write("numbered", accepted=1, stranded=0, bad=[] if (seen, n, value) == (events, jobs, 1) else [f"A7 {seen} events, {n} jobs, count {value}"])
+        sent = sum(x["event"] == "broadcast" for x in l.h.lines())
+        l.h.write("facts", events_sent=sent, events_seen=seen, jobs=n, count=value)
+        l.h.write("numbered", accepted=1, stranded=0, bad=[] if (sent, seen, n, value) == (sends, events, jobs, 1) else [f"A7 {sent} events sent, {seen} seen, {n} jobs, count {value}"])
     return go
 
 
@@ -857,7 +861,7 @@ def frames(hold, frames="1", n=4, wait=4000):
         else:
             for k in keys:
                 if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
-            seen = kinds_of([r for k in keys for r in await l.sql(k, "SELECT hex(substr(computer, 1, 4)) FROM _frozen")])
+            seen = kinds_of([r for k in keys for r in await l.sql(k, "SELECT hex(substr(computer, 5, 4)) FROM _frozen")])
             l.h.write("kinds", seen=seen)
             if seen != ["05000100" if frames == "1" else "05000000"]: raise RuntimeError(f"rows of the kinds {seen}")
             a.fault("stop")
@@ -882,7 +886,7 @@ def frames_other(n=4):
             if not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
         rows = lambda: [l.sql(k, "SELECT hex(computer) FROM _frozen") for k in keys]
         before = await asyncio.gather(*rows())
-        if kinds_of([[r[0][:8]] for q in before for r in q]) != ["05000100"]: raise RuntimeError("they are no frames")
+        if kinds_of([[r[0][8:16]] for q in before for r in q]) != ["05000100"]: raise RuntimeError("they are no frames")
         a.fault("stop")
         b = await Server(l, "B", image=image("b"), RIVET_ENVOY_VERSION="2", **more).ready()
         await asyncio.gather(*(l.visit(k, 60) for k in keys))
@@ -1155,12 +1159,12 @@ DEPLOYS = {"deploy": (FAST, deploy(), "pass"), "deploy-killed": (FAST, deploy("s
 FACTS = {"big": (FAST, big(), "pass"), "steer": (FAST, steer(), "pass")}    # measured; `big` has to run alone
 WRONG = {f"wrongly-told-{n}-{i}": (QUICK, told_wrongly(h), "pass") for i in range(3) for n, h in (("waiting", None), ("commit", "before_commit:2:stuck"))}
 OUTWARD = {f"outward-{n}-{i}": (FAST, s, "pass") for i in range(4) for n, s in {
-    "quiet": outward("at", False, 1, 1), "at": outward("at"), "named": outward("named", jobs=1)}.items()} | {
+    "quiet": outward("at", False, 1, 1, 1), "at": outward("at"), "named": outward("named", jobs=1), "before": outward("at", "before", 0, 1, 1)}.items()} | {
     "fires-lost": (FAST, fires("at"), "pass"), "fires-early": (FAST, fires("at", True, 8), "pass"), "fires-named": (FAST, fires("named", runs=8), "pass")}
 # Needs a server with FROZEN_IMAGES for numbered calls, and lab/variants.sh WAITER.a build/lab/variants-abc
 ABC = {"abc": (FAST, numbered_deploy(), "pass"), "abc-killed": (FAST, numbered_deploy("stop"), "pass"), "abc-alone": (FAST, numbered_deploy("stop", store=False), "A1")}
 # Needs a server and images with frames: lab/variants.sh WAITER.a build/lab/variants-frames BRIDGE.c
-FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '') if hold else 'waiting'}": (FAST, frames(hold), "pass") for hold in
+FRAMES = {**{f"frames-{hold.replace(':', '-').replace('-kill', '').replace('_', '-') if hold else 'waiting'}": (FAST, frames(hold), "pass") for hold in
         (None, "before_wait:3:kill", "waiting:1:kill", "waiting:3:kill", "before_commit:6:kill", "after_commit:6:kill", "before_end:3:kill")},
     "frames-memory": (FAST, frames(None, "0"), "pass"), "frames-other": (FAST, frames_other(), "pass"),
     "frames-deploy": (FAST, deploy("stop", images="variants-frames", FROZEN_FRAMES="1"), "pass"), "frames-alone": (FAST, deploy("stop", store=False, images="variants-frames", FROZEN_FRAMES="1"), "A1")}
