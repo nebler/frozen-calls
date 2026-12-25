@@ -124,7 +124,7 @@ def a_damaged_row_harms_nobody_else(a):
         elif any(i != victim for i in left): wrong.append(f"{name}: another call did not finish")
         # Told once. A damaged call ends as a recorded failure. A row that may be somebody else's, or another build's, stays.
         # Behind a right sum some changes make another valid row: that call goes on, and may fail in any way, once.
-        told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace"))
+        told = a.err.count("refused a saved call"); foreign = any(f"call: {w} " in a.err for w in ("format", "other_build", "other_actor", "other_namespace", "other_stage", "other_request"))
         if (told, len(left), a.recorded()) not in [(1, 1, [])] * foreign + [(1, 0, ["wall.damaged"])] * (not foreign) + [(0, 0, a.recorded()[:1])] * name.startswith("forged"):
             wrong.append(f"{name}: {told} reports, {len(left)} rows left, recorded {a.recorded()}")
     return wrong
@@ -939,8 +939,7 @@ def a_row_with_a_request(a):
     if not good: return ["no such row"]
     saved = open(a.folder + "/db", "rb").read(); n, = struct.unpack_from("<Q", good, 96); at = HEAD + 12 * n + 8
     def put(i, form, v): return sealed(good[:i] + struct.pack(form, v) + good[i + struct.calcsize(form):])
-    for name, row, why in (("stage 3", put(64, "<Q", 3 | 1 << 8), "stage"), ("no count", put(64, "<Q", 2), "stage"), ("another request", put(at, "<Q", 26), "answer"),
-                           ("a request without the flag", put(6, "<B", 0), "stage")):
+    for name, row, why in (("no count", put(64, "<Q", 2), "stage"),):
         a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", row); code = a.run(image="probe")
         if code or a.recorded() != ["wall.damaged"] or f"call: {why} " not in a.err or sent(a): wrong.append(f"{name}: exit {code}, {a.recorded()}, {a.err[-200:]}, sent {len(sent(a))}")
     # Lengths inside the request that point past its end, behind a right sum: nothing is read outside (the address checker is on).
