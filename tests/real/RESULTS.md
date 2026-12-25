@@ -439,6 +439,32 @@ Planted: a scenario that expects another period to keep the old time fails, as i
 - **Two settings without waiting for the first answer: the last one does not always count.** In 1 of 20 actors Rivet answered the second first, and the period of the first stayed. So wait for each answer before the next request.
 - So the next beat can be moved to any time at least 5 s ahead, earlier or later, by setting the period to the time that is left. The new period has to be counted from the earliest row of all, because the old beat is gone. It repeats from then on, until it is set again.
 
+## 16. Frames that are bound to their request
+
+Server and images of commit cf6064b, engine 3.1.4, `FROZEN_FRAMES=1`, one run each. There the server gives a frame's stored answer only to the request that the frame names. `run.py 'frames-*' 'kept-frames-*'`, with `LAB_OLD` naming a server and an image of 5e8fd5b, from before that.
+
+| | Calls accepted | Ended once |
+|---|---|---|
+| killed at 43 points (the points of section 13); a second server goes on, nobody visits | 170 | 170, of these 143 on the second server |
+| builds A to B to C and back to B, killed at each change, frames open | 16 | 16 |
+| the same without the image store (control) | 16 | 8; the others are stranded, and A1 says so |
+| told to leave; met by another build; saved as memory; all waiting | 16 | 16 |
+| under the keeper, Rivet's default threshold | 10 | 10; stored state after 244 to 736 ms |
+
+**A frame row of an image from before the commit**, on a new server that gets the old image from the store:
+
+| Saved by the old server as | Continued by | |
+|---|---|---|
+| a frame | the new server | **4 of 4 end as `wall.damaged`, `frame`**, once each. Nothing was saved or sent for them, no row is left, and each actor answered a new call |
+| a frame | the old server (control) | 4 of 4 end as usual |
+| memory | the new server | 4 of 4 end as usual |
+
+So a call that is a frame does not survive this change of server, and its caller gets no result. Before such a deploy the frames have to be finished on the old server. `FROZEN_FRAMES` is off by default, and calls saved as memory are not touched. A call with a number was not tried here; its recorded outcome would be the failure (read).
+
+**A program that asks for its answer the old way:** with `wall_late_answer` it does not link (`undefined symbol`). With the bare `hvc #5` and no request named it runs until its first wait; 4 of 4 calls ended as `wall.damaged`, their callers heard that, nothing was done after the wait, and the server went on.
+
+Planted damage in six of these histories: 96 of 96 noticed. Not run: frames under a pause or a network split.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
