@@ -20,6 +20,7 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | `variants.sh` | three builds of the waiter that name themselves in their answers, for `deploy*`; with other arguments also for `abc*` and `frames-*` (see `ABC` and `FRAMES` in `run.py`) |
 | [`../tools/keeper/`](../tools/keeper/README.md) | tells the engine that a server is dead, so that it does not wait for the threshold. `Kept` in `lab.py` runs a server under it |
 | `told.py` | the keeper's notice for one server of a test, without a next server. `far.py` uses it with `told=True`: the machine that started the process tells the engine. `test_told.py`: when it may, and four planted mistakes |
+| `beat.py` | the actor's own beat falls between its server's death and the keeper's notice: how long until the actor is back, if nobody asks and if a caller does. See below |
 | `planted.sh` | builds a server with one mistake in it: `ready` (the watcher says that it is ready as soon as it sets its alarm; `proof-stall*` must notice), `attempt` (each attempt of a request between actors has another number; `asks-asker` and `asks-asked` must notice) |
 | `commits.py`, `commits.c`, `knock.c` | what one commit costs in the engine and what the gateway adds: a server that only saves, a caller written in C, and the engine's own counters before and after (section 21 of the results) |
 | `ending.sh`, `rollback.sh` | build the servers for `ending-*` (a call's last write holds its end) and `rule-*` (an older build meets rows it cannot judge) from other commits, also with planted mistakes |
@@ -41,6 +42,10 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 ## Writing a scenario
 
 A scenario is an async function that gets a `Lab`: start servers with `Server(l, "A", LAB_HOLD="before_commit:2:stop")`, send calls with `l.order(...)`, wait for a moment with `l.h.until("fault", 15, server="A")`, and use `server.fault("stop" | "pause" | "heal" | "go")`. Moments are lines in the history, never guessed delays. `Wire` is a network between a server and the engine that can be cut, hold one message back, or lose an actor's new alarm. A control that never fails proves nothing: give each remedy a scenario without it that must break. Name what must have happened in `l.plan(expect=[...])`, with the words of `history/check.py`; a run that never got there does not count.
+
+## A beat between the death and the notice
+
+`python3 lab/beat.py` repeats the numbers that the keeper's README quotes about this case: 41 stops, five at a time, about eight minutes. `python3 lab/beat.py lost-1500-0 'retry-*'` runs some of them; the names are explained at the top of the file. It needs what `tests/real/run.py` needs, a server from `lab/build.sh` and the image, and takes the same ports (`LAB_PORT`; only the last three that `run.py` can use). Each stop prints a line `GAP` with the beat, the notice and the moment the actor was back, and is red if the actor was back soon where it must be late, or late where it must be soon, or if the call did not end exactly once. The number of programs has a hard limit: one engine for each round of five, and for each stop two servers and four short commands that ask for versions. The engine and one of the commands count twice, because Python reports their start twice, so the limit is 37 for five stops and 305 for all; the next start is refused (`tools/atmost.py`), and so are more than 60 stops in one command. Two planted mistakes must turn it red: `BEAT_MISTAKE=early python3 lab/beat.py lost-1500-0` and `BEAT_MISTAKE=deaf python3 lab/beat.py retry-1500-0`. Raw notes: `build/lab/runs/`. The times are from a shared machine and are no measurement of speed.
 
 ## Limits
 
