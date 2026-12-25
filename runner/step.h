@@ -18,13 +18,16 @@ enum place {
     AT_WAKE_UP,       // the actor starts: makes sure that something wakes it if this server dies
     AT_WAKE_UP_AGAIN, // the same before a call starts, because it had been removed
     AT_ALARM_STORED,  // the job is there; before a call starts, the engine has to have its alarm too
+    AT_EARLIEST,      // no call is open: asks which one waits for the earliest time
+    AT_SLOWER,        // one does: the job fires at that time, or after its longest period
     AT_NO_WAKE_UP,    // nothing is saved: removes it
+    AT_BEAT,          // a call is open: moves the job to the earliest call that waits, if that is sooner
 };
 enum event {
     EV_DONE,
     EV_WRONG,   // the statement itself is wrong; that is the actor's business
     EV_BROKEN,  // the storage failed, and may or may not have done it
-    EV_NO_ROW,  // read back: nothing is saved about this call
+    EV_NO_ROW,  // read back: nothing is saved about this call. Asked for the earliest: none waits
     EV_BAD_ROW, // read back: what is saved cannot be continued
 };
 enum act {
@@ -37,7 +40,7 @@ enum act {
     DO_END,             // tell the caller the outcome, which is recorded now
     TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
     TELL_LOST,          // something was saved, and is gone or damaged
-    DO_FORGET,          // the wake-up is gone, or may be
+    DO_FORGET,          // the wake-up is gone, or may be, or has another period
     GIVE_UP,            // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
 };
 struct next {

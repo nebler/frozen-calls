@@ -156,23 +156,29 @@ static void take_up(struct decide *d, struct entry *r) {
     else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
     else if (r->state == OPEN) add(&d->ready, 0, r->call, 0, 0);
 }
+static void stay(struct decide *d) { if (d->resting) d->resting = false, d->alarm = ASKED, ACT(A_SET_ALARM); }
 static void ask_alarm(struct decide *d) { if (d->alarm == NO_ALARM) d->alarm = ASKED, ACT(A_SET_ALARM); }
+static void resume(struct decide *d, struct entry *r) { // what a server does with a row that it has just read
+    if (r->state == DAMAGED) ACT(A_REFUSE_ROW, .call = r->call);
+    if (!r->mine) return; // a copy of an actor stands still for what it inherited
+    if (r->state != DAMAGED) take_up(d, r);
+    else if (decide_ends_damaged) change(d, (struct change){END, r->call, .fault = (char *)DAMAGED_FAULT, .step = r->step + 1});
+}
 void on_opened(struct decide *d) {
     for (struct entry *r = d->rows; r; r = r->next) if (r->mine && !over(r)) ask_alarm(d);
     if (decide_always_alarm) ask_alarm(d);
-    for (struct entry *r = d->rows; r; r = r->next) {
-        if (r->state == DAMAGED) ACT(A_REFUSE_ROW, .call = r->call);
-        if (!r->mine) continue; // a copy of an actor stands still for what it inherited
-        if (r->state != DAMAGED) take_up(d, r);
-        else if (decide_ends_damaged) change(d, (struct change){END, r->call, .fault = (char *)DAMAGED_FAULT, .step = r->step + 1});
-    }
+    for (struct entry *r = d->rows; r; r = r->next) resume(d, r);
     go_on(d);
 }
 void on_image_back(struct decide *d, str call) {
     struct entry *r = decide_find(d, call);
     if (d->over || !r || r->runnable) return;
     r->runnable = true;
-    if ((r->state == OPEN || r->state == WAITING || r->state == ASKING) && r->mine && !d->draining) take_up(d, r), go_on(d);
+    if ((r->state == OPEN || r->state == WAITING || r->state == ASKING) && r->mine && !d->draining && !coming(d, call)) take_up(d, r), go_on(d);
+}
+void on_planned(struct decide *d, struct entry v) {
+    if (d->over || d->draining || decide_find(d, v.call)) return;
+    stay(d), ask_alarm(d), resume(d, decide_row(d, v)), go_on(d);
 }
 
 // ---- requests
@@ -189,7 +195,6 @@ static bool full(struct decide *d, str call, str parent) { // the callers of oth
     for (struct pair *p = d->held; p; p = p->next) n += !has(p->next, p->call, 0);
     return parent ? n / 2 >= decide_most : n >= decide_most;
 }
-static void stay(struct decide *d) { if (d->resting) d->resting = false, d->alarm = ASKED, ACT(A_SET_ALARM); }
 static void ask(struct decide *d, str conn, str call, str input, str parent) { // T: Arrive
     if (d->draining) { ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call); return; }
     stay(d);
@@ -334,7 +339,7 @@ void on_due(struct decide *d, str call, int64_t step) {
     if (coming(d, call)) return; // somebody cancels it. If that commit fails, the next life asks for the time again
     if (r->state == ASKING && r->due) // the deadline: the asker records an outcome of its own
         change(d, (struct change){INCOMING, (char *)call, .child = r->child, .fault = (char *)DEADLINE_FAULT, .step = r->step + 1});
-    if (r->state != WAITING || !r->runnable || has(d->ready, call, 0)) return;
+    if (r->state != WAITING || !r->runnable || has(d->ready, call, 0) || is_running(d, call)) return;
     stay(d), add(&d->ready, 0, call, 0, 0), go_on(d);
 }
 void on_answer(struct decide *d, str call, str child, str value, str fault) {

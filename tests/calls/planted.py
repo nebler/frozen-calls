@@ -2,7 +2,7 @@
 """Removes one check of the table of calls after another, in a copy, and shows the test that turns red. A check whose removal
 nothing notices is reported, and the exit code is 1.
 
-usage: planted.py [NAME]...     JOBS=n: so many at once (2)"""
+usage: planted.py [NAME | MODE]...     JOBS=n: so many at once (2)"""
 import os, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,7 +13,12 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 FAULTS = {
     "only a server's own image is taken": ("deploys", [(P, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
     "an old call runs in the new image": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),
-    "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image};", " : 0};")]),
+    "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image, ", " : 0, 0, ")]),
+    "numbered calls are offered no frames": ("frames", [(R, "(k->id || k->kept)", "k->id")]),
+    "a frame is saved as if it were memory": ("frames", [(P, "k->c.image, k->c.frame, k->c.nframe}", "k->c.image}")]),
+    "a saved frame is a form nobody knows": ("frames", [(P, ", .takes_frames = 1", "")]),
+    "a call goes on from a frame without it": ("frames", [(P, "k->c.nframe = r.nframe, k->c.frame = copy(r.frame, r.nframe);", ";")]),
+    "a run ahead uses up the call's own frame": ("frames", [(P, "    if (c.frame) c.frame = copy(k->c.frame, c.nframe);", "")]),
     "nobody looks for a missing image again": ("deploys", [(C, "else if (a->table->phase == READY && !a->table->pumping) images_back(a);", ";")]),
     "a missing image is remembered for ever": ("deploys", [(C, "if (!looked++) images_look_again();", ";")]),
     "a place may name another program": ("deploys", [(P, "row_image(place->p, place->n) != wall_image_id(program(build))", "0")]),
@@ -23,7 +28,7 @@ FAULTS = {
     "the image is back and nobody is told": ("deploys", [(C, "on_image_back(t->d, e->number);", ";")]),
     "the input is not compared": ("other", [(D, "else if (r->input && r->state != DAMAGED && !same(r->input, input)) SAY(0, CONFLICT_FAULT);", "")]),
     "only the action's name is hashed": ("other", [(C, "txt(&h, v->name.ptr, v->name.len), raw(&h, arg[0], len[0]);", "txt(&h, v->name.ptr, v->name.len);")]),
-    "an accept replaces the row that is there": ("again", [(C, "INSERT INTO _calls (", "INSERT OR REPLACE INTO _calls ("), (C, "ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING", "RETURNING")]),
+    "an accept replaces the row that is there": ("again", [(C, 'INSERT INTO _calls (" COLS ") SELECT', 'INSERT OR REPLACE INTO _calls (" COLS ") SELECT'), (C, 'ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING " COLS', 'RETURNING " COLS')]),
     "the outcome is told before its commit": ("told", [(C, "    take_outcome(e, k->failed, &k->pend);\n", "    take_outcome(e, k->failed, &k->pend);\n    if (!k->failed) for (struct want *w = a->table->wants; w; w = w->next) if (w->reply && !w->value && !strcmp(w->number, e->number)) { rk_reply_bytes(rt, w->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0); w->reply = 1; break; }\n"), (C, "e->early = k->tx && ends_here(k, e);", "e->early = 0;")]),
     "the last write is committed without the answer": ("told", [(C, "e->early = k->tx && ends_here(k, e);", "e->early = 0;")]),
     "a write and its place are two transactions": ("again", [(C, "    u me = op_new(k->a, k->tx ? O_SAVE : O_ONE, 0);", "    if (k->tx) rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0);\n    u me = op_new(k->a, k->tx ? O_SAVE : O_ONE, 0);")]),
@@ -33,15 +38,15 @@ FAULTS = {
     "the reason of a failure is not recorded": ("fails", [(C, "!i == !e->failed ? e->out[i].n : 0", "!i ? e->out[i].n : 0")]),
     "answers go after six days": ("kept", [(C, "7ull * 86400", "6ull * 86400")]),
     "answers are never dropped": ("kept", [(C, "    if (w <= keep_ns() ||", "    if (1 ||")]),
-    "the number goes with the answer": ("kept", [(C, '"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "\n                                   "WHERE state IN (1, 2) AND length(seal) = 32 AND ended', '"DELETE FROM _calls "\n                                   "WHERE state IN (1, 2) AND length(seal) = 32 AND ended')]),
+    "the number goes with the answer": ("kept", [(C, '"UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "\n                                   "WHERE state IN (1, 2) AND ended', '"DELETE FROM _calls "\n                                   "WHERE state IN (1, 2) AND ended')]),
     "no job is ever set": ("nobody", [(R, "        submit(k, AT_WAKE_UP_AGAIN);\n    else\n        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone\n}", "        ;\n    struct actor *a = k->a;\n    drop(k), calls_job(a, 1);\n}")]),
     "the job is set after the accept": ("nobody", [(C, "            need_job(a);\n            break;", "            calls_job(a, 1);\n            break;"), (C, "static void committed(struct actor *a) {\n", "static void committed(struct actor *a) {\n    need_job(a);\n")]),
-    "the job goes while calls are open": ("nobody", [(C, " || t->d->alarm != NO_ALARM);", ");"), (R, "if (a->calls || a->waiting", "if (a->waiting")]),
+    "the job goes while calls are open": ("nobody", [(C, " || t->d->alarm != NO_ALARM || (t->first", " || (t->first"), (R, "if (a->calls > a->beats || a->waiting", "if (a->waiting")]),
     "the job stays for ever": ("nobody", [(R, "    a->wake_up = LEAVING;\n", "    return;\n")]),
     "a job of an earlier server is not removed": ("nobody", [(R, "(a->wake_up != THERE && !fired)", "a->wake_up != THERE")]),
     "the start is over before the rows are read": ("nobody", [(C, "    if (id) rk_buffer_free(id);\n    opening(a, 0);", "    if (id) rk_buffer_free(id);\n    open_now(a);\n    opening(a, 0);")]),
-    "saved calls without a number get no job": ("plain", [(R, "submit(newcall(a, c->reply), AT_WAKE_UP);", "submit(newcall(a, c->reply), AT_LOAD);"), (R, "else if (durable && !can_wake(a))", "else if (0)")]),
-    "the job goes while a call without a number is saved": ("plain", [(R, "if (a->calls || a->waiting", "if (a->waiting")]),
+    "saved calls without a number get no job": ("plain", [(R, "        submit(k, AT_WAKE_UP);\n    else\n        drop(k);", "        submit(k, AT_LOAD);\n    else\n        drop(k);"), (R, "else if (durable && !can_wake(a))", "else if (0)")]),
+    "the job goes while a call without a number is saved": ("plain", [(R, "if (a->calls > a->beats || a->waiting", "if (a->waiting")]),
     "an open call is not taken up at the start": ("nobody", [(D, "else if (r->state == OPEN) add(&d->ready, 0, r->call, 0, 0);", "")]),
     "a wait is not taken up at the start": ("nobody", [(D, "else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);", "else if (r->state == WAITING) return;")]),
     "a wait ends at once": ("again", [(C, "k->due = k->wake = x->n,", "k->due = k->wake = 0,")]),
@@ -55,7 +60,7 @@ FAULTS = {
     "a reopened server takes the life of another": ("fenced", [(C, "WHERE ? OR _life.life = ? OR _life.who = ? RETURNING life", "WHERE 1 OR ? OR _life.life = ? OR _life.who = ? RETURNING life")]),
     "a copy counts as the original": ("copy", [(C, "l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32)", "1")]),
     "the namespace is not part of the owner": ("copy", [("runner/owner.c", "            hash(space, o->space);", "            memset(o->space, 0, 16);")]),
-    "the seal is not checked": ("damaged", [(C, "return l->text[C_SEAL].n == 32 && !memcmp(l->text[C_SEAL].p, s, 32);", "return 1;")]),
+    "the sum of a server without a key is not checked": ("damaged", [(C, "return seal->n == 32 && (sha256(t.p, t.n, s), !memcmp(seal->p, s, 32));", "return 1;")]),
     "a sealed place is not checked": ("damaged", [(C, "(why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) e->stays", "0) e->stays")]),
     "a damaged call stays open": ("damaged", [(D, "bool decide_ends_damaged = true;", "bool decide_ends_damaged = false;")]),
     "the table does not hear that the server stops": ("leaves", [(R, "        calls_leave(a), watching_leave(a);\n", "        ;\n")]),
@@ -65,7 +70,9 @@ FAULTS = {
     "a call ends because the machine under its computer failed": ("wall", [(R, "            if (k->kept)\n                calls_broken(k);", "            if (0)\n                calls_broken(k);")]),
     "a machine that fails for ever is tried for ever": ("wall", [(C, "if (++e->broken >= MANY_DOUBTS)", "if (++e->broken > 40 ? (e->broken = 1, 0) : 0)")]),
     "failures long ago count too": ("wall", [(C, "e->broken = 0", "(void)0")]),
-    "an actor that sleeps takes the job of its open calls along": ("sleeps", [(R, " ||\n        calls_open(a)) {", ") {")]),
+    "the job goes though a call has begun since the question": ("later", [(R, "e != EV_BROKEN && calls_open(k->a)", "0")]),
+    "the job gets a long period though a call has begun since the question": ("later", [(R, "e != EV_BROKEN && calls_open(k->a)", "e == EV_NO_ROW && calls_open(k->a)")]),
+    "an actor that sleeps takes the job of its open calls along": ("sleeps", [(R, " || calls_open(a)) {", ") {"), (R, "e != EV_BROKEN && calls_open(k->a)", "0")]),
     "an actor with nothing open keeps its job when it sleeps": ("sleeps", [(R, "        no_wake_up(a, c->reply, 0);", "        rk_reply_unit(rt, c->reply, 0);")]),
     "an outcome asked for as a value comes as an error": ("fails", [(C, "    if (value) {\n", "    if (0) {\n")]),
     "a value does not say what it is": ("again", [(C, "    else if (w->value) {\n", "    else if (0) {\n")]),
@@ -79,23 +86,91 @@ FAULTS = {
     "a visit counts nothing as open while the rows are read": ("watched", [(C, "    if (!t->visit || t->phase != READY) return;", "    if (!t->visit) return;"), (C, "{ return t->phase == READY && t->d->alarm == NO_ALARM; }", "{ return !t->d || t->d->alarm == NO_ALARM; }")]),
     "Rivet's own limit stands in front of the table's": ("large", [("runner/server.c", ".max_incoming_message_size = 4 * WALL_BOX", ".max_incoming_message_size = -1")]),
     "an input is not measured": ("large", [(C, "if (!fits)", "if (0)")]),
+    # events with a number
+    "a new number on resume": ("events", [(C, "    ans.n = 0, num(&ans, 0);\n    if (rk_actor_ctx_broadcast(", "    ((char *)v.args.ptr)[v.args.len - 1] = \"abcdef\"[a->table->life % 6];\n    ans.n = 0, num(&ans, 0);\n    if (rk_actor_ctx_broadcast(")]),
+    "an event is sent before it is saved": ("events", [(C, "    e->event = 1;\n    calls_write(k);", "    { struct rd r = {e->request.p, 0, e->request.n}; rk_str n = rt_(&r), d = rt_(&r); rk_error *x = 0; rk_actor_ctx_broadcast(rt, k->a->h, n, (rk_bytes){(const uint8_t *)d.ptr, d.len}, &x); }\n    e->event = 1;\n    calls_write(k);")]),
+    "a saved event is not sent again after a start": ("events", [(C, "            send_event(a, e);\n", "            if (e->row.n[C_LIFE] == t->life) send_event(a, e);\n")]),
+    "a refused event is told as sent": ("events", [(C, "&bad)) deny_with(bad);\n    put(&e->in", "&bad)) (void)0;\n    put(&e->in")]),
+    "an event keeps its old form": ("events", [(R, "if (k->kept && set.effects)", "if (0)")]),
+    "the setting is not asked": ("events", [(R, "if (k->kept && set.effects)", "if (k->kept)")]),
+    "a saved event may have any number": ("events", [(C, "!event_read(&l->text[C_PLACE], &v) || memcmp(v.number.ptr, number, CHILD)", "!event_read(&l->text[C_PLACE], &v)")]),
+    # planned calls (calls/planned.h)
+    "a start does not look for planned rows": ("planned", [(C, "t->first = rows && r->sql->cells[1].kind == RK_SQL_INTEGER ? r->sql->cells[1].integer : 0", "t->first = 0")]),
+    "a row that is due does not count as open": ("planned", [(C, " || (t->first && t->first <= (int64_t)wallclock()));", ");")]),
+    "a row that is being read does not count as open": ("planned", [(C, "    t->reading = 1, t->read = now;\n", "    t->reading = 1, t->read = now, t->first = 0;\n")]),
+    "nothing waits for the time of a planned row": ("planned", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
+    "the timer outlives its actor": ("planned", [(C, "    if (t->timer.slot) not_later(&t->timer);\n    t->closing", "    t->closing")]),
+    "a saved row is not looked at before the next start": ("planned", [(C, "    if (!t->first || due < t->first) t->first = due < 1 ? 1 : due;\n", "")]),
+    "the last planned row counts, not the earliest": ("planned", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
+    "the row after the due ones is not looked for": ("planned", [(C, "{ t->first = v[C_DUE].integer; continue; }", "continue;")]),
+    "planned rows are read like open ones at a start": ("planned", [(C, "WHERE state NOT IN (1, 2, 3) AND state <> 4 ORDER", "WHERE state NOT IN (1, 2, 3) ORDER")]),
+    "a planned row that has begun still looks as if it waits": ("planned", [(C, "n->n[C_STATE] = ROW_OPEN, n->n[C_STEP]", "n->n[C_STEP]")]),
+    "a planned row keeps the build of the one that planned it": ("planned", [(C, "put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1;", ";")]),
+    "a call on another image is saved under the old build": ("planned", [(C, "{C_STATE, C_BUILD, C_STEP,", "{C_STATE, C_STEP, C_STEP,"), (C, "SET state = ?, build = ?, step = ?", "SET state = ?, step = ?, step = ?")]),
+    "a damaged planned row is not ended": ("planned", [(D, "resume(d, decide_row(d, v))", "take_up(d, decide_row(d, v))")]),
+    "a copy runs what the original has planned": ("planned", [(C, "WHERE state = 4 AND owner = ? AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND owner = ?), 0))", "WHERE state = 4 AND ? <> '' AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND ? <> ''), 0))"), (D, "    if (!r->mine) return; // a copy of an actor stands still for what it inherited\n", "")]),
+    "a copy lists what the original has planned": ("planned", [(C, "WHERE state = 4 AND owner = ? AND (due > ?", "WHERE state = 4 AND ? <> '' AND (due > ?")]),
+    "a call that has started is cancelled as planned": ("planned", [(C, "state = 4 AND due > ? AND (SELECT life", "state = 4 AND due > min(0, ?) AND (SELECT life")]),
+    "an old server cancels a planned row": ("planned", [(C, "AND due > ? AND (SELECT life FROM _life) = ? RETURNING number", "AND due > ? AND 0 < ? RETURNING number")]),
+    "a row that is planned twice is changed": ("planned", [(C, 'ON CONFLICT (number) DO UPDATE SET number = excluded.number RETURNING number"), v, C_ALL, user', 'ON CONFLICT (number) DO UPDATE SET due = excluded.due, seal = excluded.seal RETURNING number"), v, C_ALL, user')]),
+    "a planned row may have any number": ("planned", [(C, 'if (p->number.len != PLANNED_NUMBER || memcmp(p->number.ptr, DUE, 4)) return "bad_number";', "")]),
+    "a planned call may have any action": ("planned", [(C, "!p->action.len || p->action.len > 200 || *p->action.ptr == '_' || ", "")]),
+    "a planned call may have any arguments": ("planned", [(C, " || cbor_skip(args, p->args.len, 0) != p->args.len) return \"bad_action\"", ") return \"bad_action\"")]),
+    "a caller may use the number of a planned call": ("planned", [(C, "if (!good_number(number) || later || (between", "if (!good_number(number) || (between")]),
+    # planned by the program itself (FROZEN_PLANS)
+    "a numbered call plans under the number of another": ("later", [("runner/plan.c", "k->kept ? calls_step(k, &step) : 0", "0")]),
+    "the number of a planned call does not follow from its step": ("later", [(C, "return *step = k->kept->row.n[C_STEP] + 1, k->kept->number;", "static u n; return *step = ++n, k->kept->number;")]),
+    "the table does not hear of a call that was planned": ("later", [(C, "    if (what == O_COMMIT && r && k) planned_now(k);", "    ;")]),
+    "a planned row and its step are two transactions": ("later", [(C, "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n", "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n    if (k->plan && e == EV_DONE) { rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0); }\n")]),
+    "a refused plan counts as planned": ("later", [(C, "k->at = AT_STATEMENT, k->plan = 0;", "k->at = AT_STATEMENT;")]),
+    "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
+    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
+    "the job gets its usual period whatever waits": ("later", [("runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms")]),
+    "a call with a number cannot plan": ("later", [(R, "if (set.plans && k->kept)", "if (0)")]),
+    # the seal of a row, docs/seal.md
+    "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
+    "a row is sealed as something else": ("sealed", [(C, "seal_make(&row_keys, SEAL_CALL,", "seal_make(&row_keys, SEAL_ROW,"), (C, "seal_check(&row_keys, SEAL_CALL,", "seal_check(&row_keys, SEAL_ROW,")]),
+    "the log does not say that the key is missing": ("sealed", [(C, '". No FROZEN_KEY is set here"', '""')]),
+    "a wrong seal counts": ("sealed", [(C, "        return v == SEAL_GOOD;", "        return v != SEAL_OTHER_KEY;")]),
+    "a row under another key counts as damaged": ("sealed", [(C, 'if (v == SEAL_OTHER_KEY) *stays = "other_key";', "")]),
+    "a row without a seal is taken": ("sealed", [(C, "row_keys.n && !row_unsealed) { *stays", "0) { *stays")]),
+    "FROZEN_UNSEALED does nothing": ("sealed", [(C, "row_keys.n && !row_unsealed) { *stays", "row_keys.n) { *stays")]),
+    "a row of another namespace counts as damaged": ("sealed", [(C, "    else if (elsewhere) r.state = OPEN, e->stays = 0;\n", "")]),
+    "who asks for a row that stays waits for ever": ("sealed", [(C, "    if (e && e->stays && w->kind != NEEDED) { unknown(w); return; }\n", "")]),
+    "who sends a number that is under another key hears what the row says": ("sealed", [(C, "told_stays(e), r.state = DAMAGED;", "told_stays(e);")]),
+    "who looks at a row that stays hears what it says": ("sealed", [(C, "    if (e.stays) told_stays(&e), unknown(w);\n    else if", "    if"), (C, "    else if (e->stays) r.state = OPEN, r.due = 0;\n", "    else if (e->stays && s == ROW_OPEN) r.state = OPEN, r.due = 0;\n    else if (e->stays) r.state = ENDED, r.value = \"v\";\n")]),
+    "a planned row under another key starts": ("sealed", [(C, "            if (e->stays) told_stays(e);\n            else if (r.state", "            if (r.state")]),
+    # ending a call by its number
+    "a call that is cancelled before it comes leaves no row": ("cancel", [(C, "    if (insert(t, a, &e, w, me)) op_refused(me);\n    line_free(n);", "    struct buf o[4] = {{0}, n->text[C_GROUP], n->text[C_CODE], n->text[C_MESSAGE]};\n    outcome(w, 1, o), a->calls--, free((void *)(me & ~1ull));")]),
+    "a cancel does not wait for the commit on its way": ("cancel", [(C, "(t->d->ticket || t->d->queue || t->d->alarm != SET)", "0")]),
+    "a cancelled call goes on computing": ("cancel", [(D, "        if (is_running(d, call)) ACT(A_KILL, d->run, .call = (char *)call), stop_running(d);\n        struct pair *p = take(&d->ready, call);\n        if (p) drop(p);", "")]),
+    "a cancel is recorded without its reason": ("cancel", [(C, "if (!strcmp(c->fault ? c->fault : \"\", CANCELLED_FAULT)) e->failed", "if (0) e->failed")]),
+    "a request that comes after its cancel is another input": ("cancel", [(C, "else if (!l->text[C_INPUT].n) r.input = 0;", ";")]),
     # rows of a kind that this server does not know
     "a state that is not known counts as open": ("unknown", [(C, 'return "state";', "return 0;")]),
+    "a row that is not known is ended": ("unknown", [(C, "    else if (e->stays) r.state = OPEN, r.due = 0;\n", "    else if (e->stays) r.state = DAMAGED, r.mine = 1;\n")]),
+    "a row that is not known is told to one who looks": ("unknown", [(C, "    if (e.stays) told_stays(&e), unknown(w);\n", "    if (e.stays) outcome(w, 1, e.out);\n")]),
+    "the sweep forgets answers that are not known": ("unknown", [(C, "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND \" JUDGED)", "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND (? + length(?) >= 0)\")")]),
+    "a row that is not known is not named": ("unknown", [(C, "        if (e->stays) told_stays(e);\n        else if (r.state", "        if (e->stays) ;\n        else if (r.state")]),
     "a place that cannot be judged counts as a missing image": ("unknown", [(C, 'strcmp(why, "other_build") ? why : 0', "0")]),
     "a seal of another length counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
     "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
-    "a row that is not known is ended": ("unknown", [(C, "    if (e->stays) r.state = OPEN, r.due = 0; // like", "    if (e->stays) r.state = DAMAGED, r.mine = 1; // like")]),
-    "who asks for a row that is not known waits": ("unknown", [(C, "    if (e && e->stays) { unknown(w); return; }\n", "")]),
-    "a row that is not known is told to one who looks": ("unknown", [(C, "    else if (e.stays) told_stays(&e), unknown(w);\n", '    else if (e.stays) outcome(w, 1, e.out);\n')]),
-    "a number in a row that is not known is told as an outcome": ("unknown", [(C, "if (e->stays) told_stays(e), r.state = DAMAGED;", "if (e->stays) told_stays(e), r.state = ENDED, r.fault = \"f\";")]),
-    "the sweep forgets answers that are not known": ("unknown", [(C, "state IN (1, 2) AND length(seal) = 32 AND ended", "state IN (1, 2) AND ended")]),
-    "a row that is not known is not named": ("unknown", [(C, "        if (e->stays) told_stays(e);\n        else if (r.state", "        if (e->stays) ;\n        else if (r.state")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
+# The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.
+NAMED = {
+    "judged: a new number on resume": ("a new number on resume", "A22"),
+    "judged: a saved event is not sent again after a start": ("a saved event is not sent again after a start", "A22"),
+    "judged: a planned row and its step are two transactions": ("a planned row and its step are two transactions", "A22"),
+    "judged: a due row is never looked for": ("a start does not look for planned rows", "A22"),
+}
+FAULTS.update({n: FAULTS[of] for n, (of, _) in NAMED.items()})
+FAULTS["judged: a planned call starts before its time"] = ("later", [(C, "    int64_t now = wallclock();\n    if (t->first > now) {\n", "    int64_t now = wallclock() + 200000000;\n    if (t->first > now) {\n"), (C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first - 200000000, later(&t->timer);")])
+NAMED["judged: a planned call starts before its time"] = (0, "A11")
 
 
 def one(name):
-    mode, edits = FAULTS[name]
+    mode, edits = FAULTS[name]; word = NAMED.get(name, (0, ""))[1]
     with tempfile.TemporaryDirectory() as t:
         shutil.copytree(ROOT + "/calls", t + "/calls"); shutil.copytree(ROOT + "/runner", t + "/runner")
         for file, old, new in edits:
@@ -104,17 +179,17 @@ def one(name):
             open(p, "w").write(s.replace(old, new))
         b = subprocess.run(["bash", ROOT + "/calls/build.sh"], env=dict(os.environ, SRC=t, OUT=t + "/server"), capture_output=True, text=True)
         if b.returncode: return name, mode, False, "does not build: " + b.stderr[-300:]
-        env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="1")
+        env = dict(os.environ, SERVER=t + "/server", JOBS="1", SHOW="1", KINDS="99" if word else "1", **({"JUDGED": "1"} if word else {}))  # the rule may not be the most frequent reason
         for shard in ("0/40", "0/8", "3/8", "1/2", "0/2"):  # a few stories spread over the mode first, all of them last
             r = subprocess.run([sys.executable, ROOT + "/tests/calls/run.py", mode], env=dict(env, SHARD=shard), capture_output=True, text=True)
-            if ": RED" in r.stdout: return name, mode, True, r.stdout.splitlines()[1].strip()
+            if ": RED" in r.stdout and word in r.stdout: return name, mode, True, next(l for l in r.stdout.splitlines()[1:] if word in l).strip()
             said = [l for l in r.stderr.splitlines() if "stand-in: a" in l]  # it broke off already in the run that nothing disturbs
-            if said: return name, mode, True, said[0][:100]
+            if said and not word: return name, mode, True, said[0][:100]
         return name, mode, False, (r.stdout + r.stderr[-300:]).strip()
 
 
 if __name__ == "__main__":
-    t = time.time(); names = [n for n in FAULTS if not sys.argv[1:] or any(a in n for a in sys.argv[1:])]
+    t = time.time(); names = [n for n in FAULTS if not sys.argv[1:] or any(a in n or a == FAULTS[n][0] for a in sys.argv[1:])]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 2))) as pool: got = []; [(got.append(r), print(f"{'red  ' if r[2] else 'MISSED'} {r[0]}  ({r[1]}: {r[3]})", flush=True)) for r in pool.map(one, names)]
     missed = [r for r in got if not r[2]]
     print(f"{len(got)} faults, {len(missed)} missed, {time.time() - t:.0f} s"); sys.exit(bool(missed))

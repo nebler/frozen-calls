@@ -64,14 +64,14 @@ MUTANTS = [
     ("a row stands in for another", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 56) != r->due)", [F, "belong to"]),
     ("a changed time goes unnoticed", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 48) != r->id)", [F, "belong to"]),
     ("a nameless actor starts", "runner/dispatch.c", "if (owner_ask(rt, a->h, &a->owner))", "if (owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
-    ("no wake-up at the start", "runner/dispatch.c", "submit(newcall(a, c->reply), AT_WAKE_UP);", "submit(newcall(a, c->reply), AT_LOAD), a->wake_up = THERE;", [F, "wake up"]),
+    ("no wake-up at the start", "runner/dispatch.c", "            beat(a, c->reply);", "            submit(newcall(a, c->reply), AT_LOAD), a->wake_up = THERE;", [F, "wake up"]),
     ("the wake-up is not put back", "runner/dispatch.c", "durable && !can_wake(a)", "0", [F, "wake up"]),
-    ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
-    ("the wake-up forgets other builds", "runner/dispatch.c", "if (a->calls || a->waiting ||", "if (a->calls ||", [F, "wake up"]),
+    ("the wake-up goes too early", "runner/dispatch.c", "if (a->calls > a->beats || a->waiting ||", "if (a->waiting ||", [F, "wake up"]),
+    ("the wake-up forgets other builds", "runner/dispatch.c", "if (a->calls > a->beats || a->waiting ||", "if (a->calls > a->beats ||", [F, "wake up"]),
     ("nobody hears that the actor sleeps", "runner/server.c", " | RK_CALLBACK_ON_SLEEP", "", [F, "wake up"]),
-    ("sleep is answered before the job is gone", "runner/dispatch.c", "submit(newcall(a, reply), AT_NO_WAKE_UP);", "rk_reply_unit(rt, reply, 0); drop(newcall(a, 0));", [F, "wake up"]),
+    ("sleep is answered before the job is gone", "runner/dispatch.c", "submit(newcall(a, reply), AT_EARLIEST);", "rk_reply_unit(rt, reply, 0); drop(newcall(a, 0));", [F, "wake up"]),
     ("the job goes with sleep, unasked", "runner/settings.c", '"FROZEN_SLEEP_REMOVES_JOB", 0, 0, 1', '"FROZEN_SLEEP_REMOVES_JOB", 1, 0, 1', [F, "wake up"]),
-    ("sleep is not answered", "runner/dispatch.c", "        a->wake_up = REMOVED;\n        if (k->reply)\n            rk_reply_unit(rt, k->reply, 0);\n", "        a->wake_up = REMOVED;\n", [F, "wake up"]),
+    ("sleep is not answered", "runner/dispatch.c", "a->wake_up = REMOVED;\n        if (k->reply)\n            rk_reply_unit(rt, k->reply, 0);\n", "a->wake_up = REMOVED;\n", [F, "wake up"]),
     ("the wake-up never goes", "runner/dispatch.c", "    a->wake_up = LEAVING;", "    return;", [F, "wake up"]),
     ("a damaged row is left lying", "runner/dispatch.c", "if (why && row_stays(why))", "if (why)", [F, "belong to"]),
     ("a copy's rows are recorded as damaged", "runner/dispatch.c", "if (why && row_stays(why))", "if (0)", [F, "belong to"]),
@@ -118,6 +118,9 @@ MUTANTS = [
     ("a number of the wrong call", "runner/effect.c", "    sha256_add(&s, &call, 8);", "    call++, sha256_add(&s, &call, 8);", [F, "one number"]),
     ("the request on the row is not sent", "runner/store.c", "    k->sending = r.answered == 2;", "    k->sending = 0;", [F, "one number"]),
     ("the largest event does not fit in a row", "runner/row.c", "len > WALL_BOX + SPARE", "len > WALL_BOX", [F, "one number"]),
+    ("in the history: the count is not read back", "runner/store.c", "    k->effects = r.effects;\n", "", [F, "history of requests"]),
+    ("in the history: the request on the row is not sent", "runner/store.c", "    k->sending = r.answered == 2;", "    k->sending = 0;", [F, "history of requests"]),
+    ("a request leaves before it is saved and after it", "runner/dispatch.c", "                submit(k, AT_SAVE_SEND);\n                return WAITING;", "                effect_send(k);\n                submit(k, AT_SAVE_SEND);\n                return WAITING;", [F, "history of requests"]),
     ("any request is sent from a row", "runner/row.c", "get(p + at + 8) != BROADCAST", "0", [F, "cannot judge"]),
     ("a request without a count", "runner/row.c", "if (counted && !effects)", "if (0)", [F, "row with a request"]),
     ("an unknown stage is damage", "runner/row.c", "return \"other_stage\"", "return \"stage\"", [F, "cannot judge"]),
@@ -125,6 +128,24 @@ MUTANTS = [
     ("an unknown bit of the format counts for nothing", "runner/row.c", "    u format = get(p);\n", "    u format = get(p) & ~(0xfcull << 48);\n", [F, "cannot judge"]),
     ("a row that stays does not keep the job", "runner/store.c", "else if (row_stays(why) &&", "else if (0 &&", [F, "cannot judge"]),
     ("an unnumbered event", "runner/dispatch.c", "            deny(S(\"wall\"), S(\"bad_event\"), S(\"the arguments of an event have to be a CBOR array of a known length\"));\n            return ANSWERED;", "", [F, "row with a request"]),
+    ("two planned calls get one number", "runner/plan.c", "++k->effects, number)", "k->effects + 1, number)", [F, "written once"]),
+    ("the job goes while a call waits for later", "runner/step.c", "go_to(DO_SEND, AT_SLOWER, 0)", "go_to(DO_SEND, AT_NO_WAKE_UP, 0)", [F, "written once"]),
+    ("the slower job is enough for a new call", "runner/dispatch.c", "        a->wake_up = REMOVED;", "        a->wake_up = THERE;", [F, "wait for later"]),
+    ("a job that stays has its usual period", "runner/dispatch.c", "        a->wake_up = REMOVED;", "        a->wake_up = k->at == AT_EARLIEST ? THERE : REMOVED;", [F, "wait for later"]),
+    ("the job comes long after the call is due", "runner/plan.c", "return ms > longest ? longest", "return ms > 0 ? longest", [F, "wait for later"]),
+    ("a row that is not there counts as written", "runner/plan.c", "sql->row_count != 1)", "sql->row_count > 1)", [F, "cannot be planned"]),
+    ("the beat stays where it was after planning", "runner/dispatch.c", "    if (plan_saved(k))\n        beat(k->a, 0);", "    plan_saved(k);", [F, "wait for later"]),
+    ("the job gets its usual period whatever waits", "runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms", [F, "never moves past"]),
+    ("a call that is due gets the usual period", "runner/plan.c", "return a->earliest ? plan_period(a->earliest, wallclock(), set.wake_ms)", "return a->earliest > wallclock() ? plan_period(a->earliest, wallclock(), set.wake_ms)", [F, "has its beat"]),
+    ("the earliest call counts only while it is not due", "tests/everypoint/planned.c", "WHERE begun IS NULL ORDER", "WHERE begun IS NULL AND due = (SELECT max(due) FROM _planned) ORDER", [F, "has its beat"]),
+    ("a start sets the job before it knows what waits", "runner/dispatch.c", "            beat(a, c->reply);", "            submit(newcall(a, c->reply), AT_WAKE_UP);", [F, "never moves past"]),
+    ("two changes of the job at a time", "runner/dispatch.c", "sets_job(p) && a->setting)", "0)", [F, "one change of the job"]),
+    ("a change of the job that fails is forgotten", "runner/dispatch.c", "e == EV_BROKEN && ++k->failures < MAX_FAILURES)", "0)", [F, "one change of the job"]),
+    ("a call planned while the job is moved", "runner/dispatch.c", "    if (a->beats) {\n        a->beat_more = 1;\n", "    if (a->beats) {\n", [F, "one change of the job"]),
+    ("an answer from before a call was planned", "runner/plan.c", "k->planned != k->a->planned", "0", [F, "one change of the job"]),
+    ("anybody can call the action of the job", "runner/dispatch.c", "v->has_scheduled_fire && v->name.len == strlen(WAKE_UP)", "v->name.len == strlen(WAKE_UP)", [F, "only the job wakes"]),
+    ("a row is added while no repeating job is confirmed", "runner/dispatch.c", "k->planning = !can_wake(k->a);", "k->planning = 0;", [F, "written once"]),
+    ("a time that does not fit", "runner/plan.c", "ms > MOST || how != AT", "how != AT", [F, "cannot be planned"]),
     ("a saved answer goes to any request", "runner/wall.c", "e == 5 && m->len != c->bound", "0", [F, "belongs to one"]),
     ("a call may go on without its answer", "runner/wall.c", " || e == 2 || e == 3 && !m->trap)", ")", [F, "belongs to one"]),
     ("a frame waits past another request", "runner/kernel.c", "op != record_op && op >= 21 && op <= 23)", "op != record_op)", [F, "belongs to one"]),
@@ -139,7 +160,7 @@ MUTANTS = [
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "calls", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("runner", "calls", "history", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")

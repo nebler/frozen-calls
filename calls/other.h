@@ -13,6 +13,14 @@ struct request { // as door 28 has it; everything points into the bytes that wer
     int64_t deadline_ms;       // -1: none
 };
 const char *request_read(rk_str bytes, struct request *); // 0, or what is wrong with it
+// An event for everybody who is connected is saved in the same way before it is sent: its number, the request and the place. When the
+// row is taken up the event is sent, each time with the bytes of the row. Here the request is its name and its arguments, and the last
+// argument is {"frozen_ask": the number}.
+bool event_make(struct buf *request, rk_str name, rk_str args, const char *number); // false: the arguments are no array of a known length
+void event_write(struct buf *out, const char *number, const struct buf *request, const struct buf *place);
+struct event_ { rk_str number, name, args; struct buf place; };
+bool event_is(const struct buf *row);
+bool event_read(const struct buf *row, struct event_ *); // points into `row`. false: it is none, or damaged
 struct asked { rk_str child, request; struct buf place; };
 void asked_write(struct buf *out, rk_str child, rk_str request, const struct buf *place);
 bool asked_is(const struct buf *row);                 // is this the row of a call that asks?

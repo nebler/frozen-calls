@@ -5,6 +5,7 @@
 #include "other.h"
 #include "walls/sha256.h"
 #define FORMAT (0x4e5a5246ull | 1000ull << 32) // the letters of runner/row.c, and a format that it calls "format": somebody else's
+#define EVENT (0x4e5a5246ull | 1001ull << 32)
 #define T(b) ((rk_str){(b).p, (b).n})
 static const uint8_t *B(rk_str s) { return (const uint8_t *)s.ptr; }
 const char *request_read(rk_str b, struct request *q) {
@@ -48,6 +49,36 @@ bool asked_read(const struct buf *row, struct asked *x) {
     if (x->child.len != CHILD || r.at >= row->n) return false;
     x->place = (struct buf){row->p + r.at, row->n - r.at};
     return !request_read(x->request, &q);
+}
+// {"frozen_ask": "..."}, the last argument of an event
+enum { MARK = 14 };
+static const char mark[MARK + 1] = "\xa1\x6a" "frozen_ask" "\x78\x44";
+bool event_make(struct buf *out, rk_str name, rk_str args, const char *number) {
+    const uint8_t *p = B(args);
+    if (!name.len || !args.len || p[0] >> 5 != 4 || cbor_skip(p, args.len, 0) != args.len || (p[0] & 31) > 26) return false;
+    size_t more = (p[0] & 31) < 24 ? 0 : 1u << ((p[0] & 31) - 24), n = more ? 0 : p[0] & 31, size = 1;
+    for (size_t i = 1; i <= more; i++) n = n << 8 | p[i];
+    uint8_t head[5] = {0x80 | ++n};
+    if (n > 23) for (head[0] = 0x9a; size < 5; size++) head[size] = n >> 8 * (4 - size); // always the long form: there is only one
+    out->n = 0, txt(out, name.ptr, name.len), num(out, size + args.len - 1 - more + MARK + CHILD);
+    raw(out, head, size), raw(out, p + 1 + more, args.len - 1 - more), raw(out, mark, MARK), raw(out, number, CHILD);
+    return true;
+}
+void event_write(struct buf *out, const char *number, const struct buf *request, const struct buf *place) {
+    out->n = 0, num(out, EVENT), txt(out, number, CHILD), raw(out, request->p, request->n), raw(out, place->p, place->n);
+}
+bool event_is(const struct buf *row) {
+    struct rd r = {row->p, 0, row->n};
+    return row->n >= 8 && rn(&r) == EVENT;
+}
+bool event_read(const struct buf *row, struct event_ *x) {
+    struct rd r = {row->p, 8, row->n};
+    if (!event_is(row)) return false;
+    x->number = rt_(&r), x->name = rt_(&r), x->args = rt_(&r);
+    if (x->number.len != CHILD || !x->name.len || x->args.len < MARK + CHILD + 1 || r.at >= row->n) return false;
+    x->place = (struct buf){row->p + r.at, row->n - r.at};
+    const char *end = x->args.ptr + x->args.len - CHILD;
+    return !memcmp(end, x->number.ptr, CHILD) && !memcmp(end - MARK, mark, MARK) && cbor_skip(B(x->args), x->args.len, 0) == x->args.len;
 }
 static void hexed(const uint8_t *p, char *out) { for (int i = 0; i < 32; i++) sprintf(out + 2 * i, "%02x", p[i]); }
 void child_number(const struct owner *o, const char *call, int64_t step, char out[CHILD + 1]) {

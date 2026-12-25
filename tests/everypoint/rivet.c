@@ -2,12 +2,14 @@
 // moment at which the process dies. Everything happens in a fixed order, so every run can be repeated.
 //   DB=file        the actor's database            KILL=n   die at the n-th moment (0: never)
 //   CALLS=a,b      actions to send, in order: action:text, action:text*n for a text of n bytes, action:n for risky
+//                  pass:N       N ms go by, and the repeating job fires when its time comes
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
 //   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
-//                  what: job unjob stored any begin statement save wait commit rollback load again end delete
-//                  how: refuse (at once, not done), before (later, not done), after (done, but reported as failed)
+//                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
+//                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
+//                  failed)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
@@ -107,10 +109,13 @@ struct op {
     size_t len, n;
     rk_sql_value *v;
     long life;
+    rk_sql_result *early;   // with EARLY: the answer as it was when the question came
     int fail;               // 0, or 'b' (not done) or 'a' (done, reported as failed)
     struct op *more, *next; // more: the other statements of a batch
 };
 static struct op *ops;
+static sqlite3 *other; // sees only what is committed
+static int execute(struct op *o);
 static uint64_t open_tx, last_tx;
 // Which life of the actor a handle belongs to: actors are LIFE + 1, + 2 ..., transactions count from TX(life).
 #define LIFE 1000000
@@ -119,19 +124,70 @@ static long life, fail_n, fail_times, failed_ops, seen;
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
 static int is_kind(const struct op *o, const char *w) {
-    const char *k = o->what == RUN && strstr(o->sql, " _engine")   ? "stored"
-                    : o->what == RUN && strstr(o->sql, " _job")    ? (*o->sql == 'D' ? "unjob" : "job")
-                    : o->what == BEGIN                             ? "begin"
-                    : o->what == COMMIT                            ? "commit"
-                    : o->what == ROLLBACK                          ? "rollback"
-                    : o->what == BATCH                             ? "end"
-                    : !strncmp(o->sql, "INSERT INTO _frozen ", 20) ? (o->tx ? "save" : "wait")
-                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)  ? "delete"
-                    : strstr(o->sql, "FROM _frozen WHERE id =")    ? "again"
-                    : strstr(o->sql, "FROM _frozen")               ? "load"
-                    : strstr(o->sql, "CREATE TABLE")               ? "table"
-                                                                   : "statement";
+    const char *k = o->what == RUN && strstr(o->sql, "INTO _engine") ? "stored"
+                    : o->what == RUN && strstr(o->sql, " _job")      ? (*o->sql == 'D' ? "unjob" : "job")
+                    : o->what == RUN && strstr(o->sql, " _planned")  ? (*o->sql == 'S' ? "earliest" : "plan")
+                    : o->what == BEGIN                               ? "begin"
+                    : o->what == COMMIT                              ? "commit"
+                    : o->what == ROLLBACK                            ? "rollback"
+                    : o->what == BATCH                               ? "end"
+                    : !strncmp(o->sql, "INSERT INTO _frozen ", 20)   ? (o->tx ? "save" : "wait")
+                    : !strncmp(o->sql, "DELETE FROM _frozen", 19)    ? "delete"
+                    : strstr(o->sql, "FROM _frozen WHERE id =")      ? "again"
+                    : strstr(o->sql, "FROM _frozen")                 ? "load"
+                    : strstr(o->sql, "CREATE TABLE")                 ? "table"
+                                                                     : "statement";
     return !strcmp(w, "any") ? strcmp(k, "table") != 0 : !strcmp(w, k);
+}
+static rk_sql_result res;
+static rk_op_result out;
+static void start_planned(void) {
+    sqlite3_stmt *s;
+    must(!sqlite3_prepare_v2(db, "UPDATE _planned SET begun = 1 WHERE due <= ?", -1, &s, 0), "no planned calls");
+    sqlite3_bind_int64(s, 1, sim_clock(CLOCK_REALTIME));
+    sqlite3_step(s), sqlite3_finalize(s);
+}
+static int is_job(const struct op *o) {
+    return is_kind(o, "job") || is_kind(o, "unjob");
+}
+// With STORY: what the server did, for story.py. What happens in the database is written by triggers, in the same
+// transaction; the rest goes to DB.story, each line behind the last line of `_trace` that is committed by then.
+static void story(const char *what, const void *a, size_t na, const void *b, size_t nb) {
+    if (!getenv("STORY"))
+        return;
+    char path[1000];
+    snprintf(path, sizeof path, "%s.story", getenv("DB"));
+    sqlite3_stmt *s;
+    long long mark = 0;
+    if (!sqlite3_prepare_v2(other, "SELECT max(seq) FROM _trace", -1, &s, 0)) {
+        if (sqlite3_step(s) == SQLITE_ROW)
+            mark = sqlite3_column_int64(s, 0);
+        sqlite3_finalize(s);
+    }
+    FILE *f = fopen(path, "a");
+    fprintf(f, "%lld %s ", mark, what);
+    for (size_t i = 0; i < na; i++)
+        fprintf(f, "%02x", ((const uint8_t *)a)[i]);
+    fprintf(f, " ");
+    for (size_t i = 0; i < nb; i++)
+        fprintf(f, "%02x", ((const uint8_t *)b)[i]);
+    fprintf(f, "\n");
+    fclose(f);
+}
+static void sql_wall(sqlite3_context *c, int n, sqlite3_value **v) {
+    sqlite3_result_int64(c, sim_clock(CLOCK_REALTIME));
+}
+static void watch_tables(void) { // some of them are not there yet: then the next time
+#define TRACE(what) " BEGIN INSERT INTO _trace VALUES (NULL, " what ", sim_wall()); END"
+    static const char *t[] = {
+        "CREATE TRIGGER IF NOT EXISTS _t1 AFTER INSERT ON _frozen" TRACE("'save', NEW.id, NEW.computer, NEW.due"),
+        "CREATE TRIGGER IF NOT EXISTS _t2 AFTER UPDATE ON _frozen" TRACE("'save', NEW.id, NEW.computer, NEW.due"),
+        "CREATE TRIGGER IF NOT EXISTS _t3 AFTER DELETE ON _frozen" TRACE("'delete', OLD.id, NULL, 0"),
+        "CREATE TRIGGER IF NOT EXISTS _t4 AFTER INSERT ON log" TRACE("'log', NEW.what, NULL, 0"),
+        "CREATE TRIGGER IF NOT EXISTS _t5 AFTER INSERT ON _planned" TRACE(
+            "'plan', NEW.number, CAST(NEW.action || x'00' || NEW.args AS BLOB), NEW.due")};
+    for (int i = 0; getenv("STORY") && i < 5; i++)
+        sqlite3_exec(db, t[i], 0, 0, 0);
 }
 // Takes a request. Returns the status of a request that is refused at once.
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
@@ -159,21 +215,30 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
             return RK_STATUS_OVERLOADED;
         o->fail = fail_how;
     }
+    // Rivet may read before a commit and answer after it.
+    if (getenv("EARLY") && is_kind(o, "earliest")) {
+        sqlite3 *d = db;
+        db = other, must(!execute(o), "EARLY"), db = d;
+        *(o->early = malloc(sizeof res)) = res;
+    }
     while (*e)
         e = &(*e)->next;
     *e = o;
     return 0;
 }
-static rk_sql_result res;
-static rk_op_result out;
 static long pad;
 // What the actor's own code sends, as opposed to the server's own statements.
 static int of_actor(struct op *o) {
     return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") &&
-           !strstr(o->sql, "CREATE TABLE") && !strstr(o->sql, " _life") && !strstr(o->sql, " _calls");
+           !strstr(o->sql, "CREATE TABLE") && !strstr(o->sql, " _life") && !strstr(o->sql, " _calls") &&
+           !strstr(o->sql, " _planned");
 }
 static int execute(struct op *o) {
     memset(&res, 0, sizeof res);
+    if (o->early) {
+        res = *o->early, out.kind = RK_OP_SQL_RESULT, out.sql = &res;
+        return 0;
+    }
     sqlite3_stmt *s;
     if (sqlite3_prepare_v2(db, o->sql, o->len, &s, 0)) {
         set_err("sqlite", "remote_execution_failed", sqlite3_errmsg(db));
@@ -358,8 +423,37 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         strsep(&calls, ",");
         must(!rename(getenv("ARRIVE"), getenv("ARRIVE_AS")), "nothing arrived");
     }
-    if (phase == SEND && answered && !sleep_next) {
-        char *s = strsep(&calls, ",");
+    // The table starts the planned calls that are due when the actor starts and whenever the job fires.
+    static int begun;
+    if (phase == SEND && answered && !begun)
+        begun = 1, start_planned();
+    // `pass:N` lets N ms go by once the server asks for nothing more, and the job fires in that time as in Rivet.
+    char beat[] = "_frozen:x", *fired = 0;
+    if (phase == SEND && answered && calls && !strncmp(calls, "pass:", 5) && !ops && !sleeping) {
+        static long long until;
+        long long now = sim_clock(CLOCK_REALTIME) / 1000000, at = 0;
+        if (!until)
+            until = now + atol(calls + 5);
+        sqlite3_stmt *q;
+        must(!sqlite3_prepare_v2(db, "SELECT at FROM _job", -1, &q, 0), "no jobs");
+        if (sqlite3_step(q) == SQLITE_ROW)
+            at = sqlite3_column_int64(q, 0);
+        sqlite3_finalize(q);
+        long long to = at && at <= until ? at : until;
+        clock_ns += to > now ? (to - now) * 1000000 : 0;
+        if (at && at <= until) {
+            fprintf(lg, "beat %lld\n", to - 1800000000000), fflush(lg);
+            sql("UPDATE _job SET at = at + every_ms"), start_planned();
+            fired = beat;
+        } else
+            until = 0, strsep(&calls, ",");
+    }
+    // `quiet:` holds the calls after it back until the server has asked for nothing more.
+    int quiet = phase == SEND && answered && calls && !strncmp(calls, "quiet:", 6);
+    if (quiet && !ops && !sleeping)
+        strsep(&calls, ","), quiet = 0;
+    if (fired || phase == SEND && answered && !sleep_next && !quiet && (!calls || strncmp(calls, "pass:", 5))) {
+        char *s = fired ? fired : strsep(&calls, ",");
         if (s && *s) {
             // "action:name" with a wait of 150 ms, long enough to be saved
             char *text = strchr(s, ':');
@@ -389,6 +483,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             }
             c->kind = RK_EV_ACTION, c->reply = 100 + asked++, open_replies++, waits[asked - 1] = 1;
             ev_act = (rk_ev_action){.name = {s, strlen(s)}, .args = {args, k}};
+            ev_act.has_scheduled_fire = !strcmp(s, "_frozen") && strcmp(text, "outside");
             c->payload = &ev_act;
             point();
             return 0;
@@ -399,6 +494,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         struct op *o = *p;
         if (open_tx && o->tx != open_tx)
             continue;
+        // Rivet gives two changes of the job no order if the second is sent before the first is answered. With SWAP the
+        // later one is carried out first.
+        for (struct op **q = &o->next; is_job(o) && *q; q = &(*q)->next)
+            if (is_job(*q)) {
+                fprintf(lg, "two changes of the job\n"), fflush(lg);
+                if (getenv("SWAP")) {
+                    p = q, o = *q;
+                    break;
+                }
+            }
         *p = o->next;
         memset(&out, 0, sizeof out);
         point();
@@ -408,9 +513,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             set_err("sqlite", closed || o->fail ? "remote_unavailable" : "transaction_terminal", "not done");
             if (o->fail && o->what == COMMIT) // it is over either way
                 sql("ROLLBACK"), open_tx = 0;
-        } else if (o->what == RUN)
+        } else if (o->what == RUN) {
             bad = execute(o);
-        else if (o->what == BATCH) {
+            if (strstr(o->sql, "CREATE TABLE"))
+                watch_tables();
+        } else if (o->what == BATCH) {
             bad = sql("BEGIN IMMEDIATE");
             for (struct op *i = o->more; i && !bad; i = i->next)
                 bad = execute(i);
@@ -436,6 +543,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (bad)
             c->status = RK_STATUS_ERROR, c->error = &err;
         point();
+        if (!bad)
+            story("known", 0, 0, 0, 0);
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out;
         return 0;
     }
@@ -471,6 +580,9 @@ static rk_status told(uint64_t reply, const char *how, const char *why) {
     }
     waits[reply - 100] = 0;
     point();
+    char said[40];
+    snprintf(said, sizeof said, "told %s", how);
+    story(said, 0, 0, 0, 0);
     fprintf(lg, "%s %s%s%s\n", how, names[reply - 100], *why ? " " : "", why);
     fflush(lg);
     open_replies--;
@@ -534,11 +646,26 @@ rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement
 // Repeating jobs, as a table. They never fire by themselves here: a test sends the action.
 rk_status rk_cron_every(rk_runtime *r, uint64_t a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool h,
                         int64_t history, uint64_t u, rk_error **e) {
-    rk_sql_value v[3] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
+    rk_sql_value v[4] = {{.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}},
                          {.kind = RK_SQL_INTEGER, .integer = ms},
-                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}}};
-    const char *q = "INSERT OR REPLACE INTO _job (name, every_ms, action) VALUES (?, ?, ?)";
-    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 3, u);
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)action.ptr, action.len}},
+                         {.kind = RK_SQL_INTEGER, .integer = (int64_t)(sim_clock(CLOCK_REALTIME) / 1000000)}};
+    // With EARLY: whether it now fires later than a planned call needs that was committed before this request.
+    sqlite3_stmt *s;
+    if (getenv("EARLY") &&
+        !sqlite3_prepare_v2(other, "SELECT min(due) / 1000000 - ?1 FROM _planned WHERE due > ?1 * 1000000", -1, &s,
+                            0)) {
+        sqlite3_bind_int64(s, 1, v[3].integer);
+        if (sqlite3_step(s) == SQLITE_ROW && sqlite3_column_type(s, 0) != SQLITE_NULL && ms > 5000 &&
+            ms > sqlite3_column_int64(s, 0) + 5)
+            fprintf(lg, "a change of the job past a planned call\n"), fflush(lg);
+        sqlite3_finalize(s);
+    }
+    // `at` is when it fires next. As in Rivet: the same period keeps it, another one counts from now.
+    const char *q = "INSERT INTO _job (name, every_ms, action, at) VALUES (?1, ?2, ?3, ?4 + ?2) ON CONFLICT (name) DO "
+                    "UPDATE SET at = CASE WHEN every_ms = excluded.every_ms THEN at ELSE excluded.at END, every_ms = "
+                    "excluded.every_ms, action = excluded.action";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, v, 4, u);
 }
 rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_error **e) {
     rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)name.ptr, name.len}};
@@ -579,13 +706,20 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     calls = getenv("CALLS") ?: "";
     calls = strdup(calls);
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
-    must(!sqlite3_open(getenv("DB"), &db), "no DB");
+    must(!sqlite3_open(getenv("DB"), &db) && !sqlite3_open(getenv("DB"), &other), "no DB");
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
     sqlite3_exec(db,
-                 "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action);"
+                 "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"
+                 "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure, begun);"
+                 "CREATE TABLE IF NOT EXISTS _trace (seq INTEGER PRIMARY KEY, what, key, row, due, wall);"
                  "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
                  "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",
                  0, 0, 0);
+    sqlite3_create_function(db, "sim_wall", 0, SQLITE_UTF8, 0, sql_wall, 0, 0);
+    watch_tables();
+    char at[40];
+    snprintf(at, sizeof at, "start %llu", sim_clock(CLOCK_REALTIME));
+    story(at, 0, 0, 0, 0);
     return 0;
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {
@@ -667,6 +801,7 @@ void rk_buffer_free(rk_buffer *b) {
 rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b, rk_error **e) {
     char path[1000];
     snprintf(path, sizeof path, "%s.sent", getenv("DB"));
+    story("sending", n.ptr, n.len, b.ptr, b.len);
     point();
     FILE *f = fopen(path, "a");
     fprintf(f, "%.*s ", (int)n.len, n.ptr);
@@ -674,6 +809,7 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b
         fprintf(f, "%02x", b.ptr[i]);
     fprintf(f, "\n");
     fclose(f);
+    story("performed", n.ptr, n.len, b.ptr, b.len); // the client that hears everything
     point();
     return 0;
 }

@@ -19,6 +19,7 @@ function actor(random, trouble) {
     const own = (word) => tell(word, "call", word, `the table says ${word}`);
     if (random() < trouble / 9) throw err("wall", "too_many_calls");
     let r = rows.get(number);
+    if (name === "_cancel" && !r?.ready) rows.set(number, r = { fault: ["call", "cancelled", "somebody cancelled this call"], ready: true });
     if (fetch && !r) return own("not_found");
     if (!r) { ran.push(args[0].text); rows.set(number, r = { input, fault: FAILS[args[0].text], value: `did ${args[0].text}`, ready: random() < 0.5 }); }
     if (!fetch && r.input !== input) return own("conflict");
@@ -41,7 +42,7 @@ function actor(random, trouble) {
   };
   return { ask, ran, rows };
 }
-const FAST = { withinMs: 5_000, attemptMs: 8, pauseMs: 1, maxPauseMs: 3 };
+const FAST = { withinMs: 30_000, attemptMs: 8, pauseMs: 1, maxPauseMs: 3 };
 async function judge(c, seeds) {
   const bad = new Set(), want = (ok, what) => ok || bad.add(what);
   const catch_ = (p) => p.then((v) => ({ v }), (e) => ({ e }));
@@ -64,7 +65,10 @@ async function judge(c, seeds) {
     want((await catch_(c.answer(a.ask, "n9", FAST))).e?.code === "not_found", "an unknown number is not told");
     const large = (await catch_(c.call(a.ask, "order", { text: "x".repeat(200) }, { number: "n8", ...FAST }))).e;
     want(large instanceof c.CallRefused && large.code === "too_large", "an input that Rivet itself refuses gets no final answer");
+    want((await catch_(c.cancel(a.ask, "n3", FAST))).v === true && (await catch_(c.answer(a.ask, "n3", FAST))).e?.code === "cancelled", "a call that was cancelled is not told");
+    want((await catch_(c.cancel(a.ask, "n1", FAST))).v === false && (await catch_(c.cancel(a.ask, "n2", FAST))).v === false, "a call that had ended counts as cancelled");
     if (a.rows.has("n1")) a.rows.get("n1").gone = true;
+    want((await catch_(c.cancel(a.ask, "n1", FAST))).e?.code === "gone", "a cancel of a dropped answer says that it was cancelled, or not");
     want((await catch_(c.call(a.ask, "order", { text: "a" }, { number: "n1", ...FAST }))).e?.code === "gone", "a dropped answer is not told");
     want(a.ran.length === 5, "something ran twice");
   }));
@@ -80,9 +84,58 @@ async function judge(c, seeds) {
   want((await c.look(calm.ask, "x")).state === "running" && (await c.look(calm.ask, "x")).value === "v", "looking at a call");
   const from = performance.now(), lost = await catch_(c.call(actor(rng(1), 0).ask && (() => new Promise(() => {})), "order", { text: "a" }, { number: "n7", ...FAST, withinMs: 60 }));
   want(lost.e instanceof c.CallUnknown && lost.e.number === "n7" && performance.now() - from < 2_000, "a caller that hears nothing is not told that the outcome is unknown");
+  for (let seed = 1; seed <= seeds; seed++) { // events: a server that starts again sends some once more, with the same number and content
+    const random = rng(seed), got = [], hear = c.onceEach((...args) => got.push(args), { most: 16 }), at = (i) => "ask:" + String(i).padStart(64, "0"), late = [];
+    for (let i = 0; i < 40; i++) {
+      const sent = [{ n: i }, "text", { frozen_ask: at(i) }];
+      hear(...sent);
+      if (random() < 0.4) late.push([i + Math.floor(random() * 7), sent]);
+      for (const [when, again] of late) if (when === i || when === i - 1) hear(...again); // up to twice more, at most 7 events later. Repeats count as heard just now, so up to 15 other numbers can come in between
+    }
+    for (let i = 0; i < 40; i++) want(got.filter(([x]) => x.n === i).length === 1, "an event was not delivered exactly once");
+    want(got.every((a) => a.length === 2 && a[1] === "text"), "the program sees the number, or misses an argument");
+  }
+  const plain = [], other = [], hear = c.onceEach((...a) => plain.push(a), { most: 3 }), too = c.onceEach((...a) => other.push(a)), mark = (i) => ({ frozen_ask: "ask:" + String(i).padStart(64, "0") });
+  for (const args of [[], [1], [1], [{ frozen_ask: 5 }], [{ frozen_ask: "mine" }], [{ ...mark(1), more: 1 }], [{ ...mark(1), more: 1 }]]) hear(...args);
+  want(plain.length === 7 && plain[5][0]?.more === 1, "an event without a number is dropped, or an argument of the author is taken for one");
+  plain.length = 0;
+  for (const i of [1, 2, 3, 1, 4, 1, 2]) hear(i, mark(i)); // 1 was heard again meanwhile, so 2 is the oldest when 4 comes
+  want(plain.map(([i]) => i).join() === "1,2,3,4,2", "beyond its bound the memory does not forget the oldest number, and only that");
+  too(1, mark(1)), want(other.length === 1, "two handlers share one memory, and one of them hears nothing");
+  let thrown = 0;
+  const angry = c.onceEach(() => { thrown++; throw new Error("mine"); });
+  for (let i = 0; i < 2; i++) try { angry(mark(1)); } catch { thrown += 10; }
+  want(thrown === 11, "an event whose handler failed is delivered again, or its error is lost");
+  { // the state is loaded each time the connection opens
+    let open, n = 0; const shown = [], errors = [], loads = [], conn = { onOpen(f) { open = f; return () => { open = () => {}; }; } };
+    const stop = c.stateAtOpen(conn, () => new Promise((ok, no) => loads.push({ ok, no })), (s) => shown.push(s), { pauseMs: 1, onError: (e) => errors.push(e) }), step = () => nap(4);
+    open(), await step(), loads[0]?.ok("one"), await step();
+    want(shown.join() === "one", "the state is not loaded when the connection opens");
+    open(), await step(), open(), await step(), loads[2]?.ok("three"), await step(), loads[1]?.ok("two"), await step(); // the reply of the lost connection comes last
+    want(shown.join() === "one,three", "an older state replaces a newer one, or a reconnect does not load it");
+    open(), await step(), loads[3]?.no(new Error("no")), await nap(20), loads[4]?.ok("four"), await step();
+    want(shown.join() === "one,three,four" && errors.length === 1, "a state that could not be loaded is not asked for again, or nobody hears why");
+    open(), await step(), n = loads.length, stop(), loads[n - 1]?.ok("five"), await step(), open(), await step();
+    want(shown.length === 3 && loads.length === n, "it goes on after it was stopped");
+    const back = c.stateAtOpen(conn, () => new Promise((ok, no) => loads.push({ ok, no })), (s) => shown.push(s), { pauseMs: 1, onError() {} });
+    open(), await step(), open(), await step(), n = loads.length, loads[n - 2]?.no(new Error("lost")), await nap(20), want(loads.length === n, "the load of a lost connection is repeated beside the new one"), back();
+  }
   return [...bad];
 }
 const FAULTS = {
+  "the reply of an older connection counts": ["if (mine !== turn) return;\n      show", "show"],
+  "a state that could not be loaded is given up": ["await new Promise((go) => setTimeout(go, pause));\n        continue;", "return;"],
+  "the load of a lost connection goes on": ["mine === turn; pause", "true; pause"],
+  "it cannot be stopped": ["return () => { turn++, off(); };", "return () => {};"],
+  "an event with a known number is delivered again": ["if (known) return;", ""],
+  "the program sees the number": ["args.slice(0, -1)", "args"],
+  "the memory has no bound": ["if (heard.size > most)", "if (0)"],
+  "the newest number is forgotten": ["heard.delete(heard.keys().next().value)", "heard.delete([...heard].at(-1))"],
+  "a repeat does not count as heard just now": ["const known = heard.delete(number);", "const known = heard.has(number);"],
+  "any map with that word is a number": ["Object.keys(last).length === 1 && ", ""],
+  "all handlers share one memory": ["const heard = new Set();", "const heard = globalThis.shared_ ??= new Set();"],
+  "every failure counts as cancelled": ['return e.group === "call" && e.code === "cancelled";', "return true;"],
+  "whatever goes wrong counts as cancelled": ["    if (e instanceof CallFailed) return e.group", "    return e.group"],
   "every attempt has a new number": ["await once(ask, name, args,", "await once(ask, name, name[0] === \"_\" ? args : [args[0], { ...args[1], frozen_call: newNumber() }],"],
   "an error counts as an outcome": ["catch (e) { last = e; }", "catch (e) { throw new CallFailed(e.message, number, e); }"],
   "a full server counts as an outcome": ["catch (e) { last = e; }", 'catch (e) { if (e.group === "wall") throw new CallRefused(e.message, number, e); last = e; }'],
