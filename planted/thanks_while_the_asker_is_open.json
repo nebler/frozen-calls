@@ -1,0 +1,27 @@
+{
+ "what": "The asker says thanks as soon as it is asked, also when its call is still open and may need the answer. The question comes early here, so that it meets a lost answer.",
+ "breaks": "A10",
+ "scenario": "between",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "        if row and row[\"state\"] in OVER and self.mine(row):",
+    "            self.out.append((\"thanks\", child, to))"
+   ],
+   "new": [
+    "        if row and self.mine(row):",
+    "            self.out.append((\"thanks\", child, to))"
+   ]
+  },
+  {
+   "file": "sim/run.py",
+   "old": [
+    "payloads=\"mixed\", limits={\"keep\": 5 * S})"
+   ],
+   "new": [
+    "payloads=\"mixed\", limits={\"keep\": S // 5})"
+   ]
+  }
+ ]
+}

@@ -305,6 +305,13 @@ class Placement:
         if p and p["started"]:
             self.w.send("placement", p["server"], "thanks", actor, call)
 
+    def on_needed(self, actor, call, child, to):
+        p = self.at.get(actor)
+        if p and p["started"]:
+            self.w.send("placement", p["server"], "needed", actor, call, child, to)
+        else:
+            self.ensure(actor)  # the question comes again
+
     def on_cancel(self, conn, actor, call):
         p = self.at.get(actor)
         if p:
@@ -443,7 +450,7 @@ class Server:
 
     def open(self, actor, gen, only_if):
         self.serial += 1
-        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "calls": {}, "requests": {}}
+        slot = self.actors[actor] = {"gen": gen, "mind": None, "id": self.serial, "life": None, "runs": {}, "token": None, "heard": 0, "commits": {}, "parked": {}, "needs": {}, "calls": {}, "requests": {}, "asked": {}, "since": self.w.now}
         self.w.transaction(self, lambda: self.w.storage.open(actor, gen, only_if, self.name, self.build, self.wall()), self.opened, actor, slot["id"], only_if)
         self.after(self.w.limits["open_again"] or self.w.limits["commit"], self.open_again, actor, slot["id"], only_if)
 
@@ -611,6 +618,7 @@ class Server:
     # Requests to other actors: the same saved bytes, until the decisions say that the reply is saved.
     def do_request(self, actor, slot, call, child, to, input):
         slot["requests"][child] = True
+        self.w.parents[child] = actor
         self.say_request(actor, slot, call, child, to, input)
 
     def say_request(self, actor, slot, call, child, to, input):
@@ -632,7 +640,24 @@ class Server:
     def on_thanks(self, actor, call):
         slot = self.actors.get(actor)
         if slot and slot["mind"]:
+            slot["asked"].pop(call, None)
             self.tell(actor, slot["id"], "thanks", call=call)
+
+    def do_ask_needed(self, actor, slot, call, parent):
+        """The row knows the asker's address (here: the world does). Five tries, because the asker may have to be started first."""
+        slot["asked"][call] = 5
+        self.say_needed(actor, slot, call, parent)
+
+    def say_needed(self, actor, slot, call, parent):
+        if self.actors.get(actor) is slot and slot["asked"].get(call):
+            slot["asked"][call] -= 1
+            self.w.send(self.name, "placement", "needed", self.w.parents[call], parent, call, actor)
+            self.after(self.w.limits["repeat"], self.say_needed, actor, slot, call, parent)
+
+    def on_needed(self, actor, call, child, to):
+        slot = self.actors.get(actor)
+        if slot and slot["mind"]:
+            self.tell(actor, slot["id"], "needed", call=call, child=child, to=to)
 
     def do_wake_at(self, actor, slot, call, due, step):
         self.after(max(0, due - self.wall()), self.due, actor, slot, call, due, step)
@@ -762,7 +787,7 @@ class World:
         # Releases: images apart from the server program. The number of the default, which tables an image needs and can live with.
         self.releases, self.release_nr, self.program, self.program_of = releases, 1, 1, {}
         self.needs, self.lives, self.replaced, self.retired, self.released = {"b1": 1}, {"b1": {1}}, {}, set(), ["b1"]
-        self.vague, self.payload_kind, self.parents = vague, payloads, {}
+        self.vague, self.payload_kind, self.parents, self.over_at = vague, payloads, {}, {}  # parents: request -> the asker's actor; over_at: call -> its end
         self.server_class, self.sleeps = server, getattr(decisions, "SLEEPS", False)
         self.storage, self.placement = Storage(self), placement(self)
         for _ in range(servers):
@@ -856,6 +881,7 @@ class World:
         if c.get("fault") not in ("cancelled", "damaged") and kind not in ("incoming", "forgotten"):
             self.useful_ns += self.programs[c["call"]][c["step"] - 1]["compute"]
         if kind == "ended":
+            self.over_at[c["call"]] = self.now
             self.ended_at.setdefault(c["call"], self.now)
 
     # Moves on purpose, for A15 to A17.
@@ -1118,6 +1144,13 @@ class World:
         self.driver("heal")
 
     # The run as files for the checker.
+    def answers_left(self):
+        """Answers for other actors that are still stored, although their askers are over and somebody had the time to find that out."""
+        long_ago = self.now - 2 * self.limits["keep"] - 10 * S
+        at = {name: slot for s in self.servers.values() if s.alive for name, slot in s.actors.items() if slot["mind"]}
+        return sorted(c for name, slot in at.items() if slot["since"] < long_ago for c, r in self.storage.actor(name)["rows"].items()
+                      if r["parent"] and r["state"] == "ended" and r["of"] == where(name) and self.over_at.get(r["parent"], self.now) < long_ago)
+
     def result(self, versions, expect=(), end_ns=0):
         for conn in list(self.asks):
             self.asks[conn] = self.asks[conn][:2] + (1,)
@@ -1127,6 +1160,8 @@ class World:
             {"namespace": where(name)[0], "actor": where(name)[1], "data": a["data"], "calls": [
                 {"call": c, "build": r["build"], "ended": r["state"] == "ended", "value_hash": r["value"], "fault": r["fault"]}
                 for c, r in a["rows"].items()]} for name, a in self.storage.actors.items()]}
+        if getattr(self.decisions, "CLEANS", False):
+            final["answers_left"] = self.answers_left()
         if self.releases:
             final["lives_with"] = {b: sorted(t) for b, t in self.lives.items()}
         known = {"calls": {c: undisturbed(c, p) for c, p in self.programs.items()}, "moves": self.moves}

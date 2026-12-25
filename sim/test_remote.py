@@ -34,7 +34,7 @@ def main(seeds=2, command=None):
     bad = 0
     for scenario in sorted(run.SCENARIOS):
         for seed in range(1, seeds + 1):
-            far = remote.Remote(command, sleeps)
+            far = remote.Remote(command, sleeps, sleeps)
             a, b = run.SCENARIOS[scenario](seed, reference), run.SCENARIOS[scenario](seed, far)
             far.close()
             if a != b:

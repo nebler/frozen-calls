@@ -9,7 +9,7 @@ decision functions of the real runner can take its place:
 INTERFACE.md describes every event, action and row field exactly.
 
 Events:   opened; ask(conn, call, input, parent); alarm_set; effect(call, run, op); committed(ticket, due); fenced(ticket);
-          unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); forget(call); image_back(call);
+          unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); needed(call, child, to); forget(call); image_back(call);
           cancel(conn, call); again(conn, call, successor); drain(limit); cut; rest(now);
           left(conn, call)
 Actions:  ("commit", ticket, change)     send one transaction: checks life and place, writes, moves the place
@@ -22,6 +22,7 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
           ("request", call, child, to, input)   send this saved request to another actor, again and again
           ("request_done", child)        stop sending it
           ("thanks", child, to)          its reply is saved here: the other actor may forget it
+          ("ask_needed", call, parent)   does the call `parent` still need this old answer?
           ("refuse_row", call)           report a damaged row
           ("set_alarm",) ("drop_alarm",) the alarm outside the actor's storage: always keep this actor on a server
           ("alarm_at", due)              the same alarm, but only from this wall time on
@@ -35,6 +36,7 @@ Actions:  ("commit", ticket, change)     send one transaction: checks life and p
 OVER = ("ended", "forgotten")
 SLEEPS = True  # understands `rest` and `left`, so its actors may sleep
 AGAIN = True   # understands `again`
+CLEANS = True  # asks with `ask_needed`, so no answer is kept for ever
 
 
 class Actor:
@@ -82,8 +84,7 @@ class Actor:
             if row["due"] is not None:
                 self.out.append(("wake_at", call, row["due"], row["step"]))
         elif row["state"] == "ended":
-            if not row["parent"]:
-                self.out.append(("forget_at", call))
+            self.out.append(("forget_at", call))
         elif not row["runnable"]:
             pass  # the image of its build is gone: it stays, is listed, and keeps the alarm
         elif row["state"] == "waiting":
@@ -224,8 +225,7 @@ class Actor:
                 if row["runnable"]:
                     self.ready.append(call)
             if kind == "ended":
-                if not row["parent"]:
-                    self.out.append(("forget_at", call))
+                self.out.append(("forget_at", call))
                 self.tell(call, ("reply", call, c.get("value"), c.get("fault")))
                 if c.get("successor"):
                     self.rows[c["successor"]] = self.new_row(row["input"], None)
@@ -252,7 +252,21 @@ class Actor:
         self.forget(call)
 
     def on_forget(self, call):
-        self.forget(call)
+        """An answer for another actor goes only after its thanks. That was said once and can be lost, or came before the answer: so ask."""
+        row = self.rows.get(call)
+        if row and row["state"] == "ended" and row["parent"] and self.mine(row):
+            if not self.draining:
+                self.out.append(("ask_needed", call, row["parent"]))
+                self.out.append(("forget_at", call))
+        else:
+            self.forget(call)
+
+    def on_needed(self, call, child, to):
+        """Only a call that is over needs no answers any more. That it does not wait for this one says nothing: another server may have
+        this actor by now, and its row may be further than what is in memory here."""
+        row = self.rows.get(call)
+        if row and row["state"] in OVER and self.mine(row):
+            self.out.append(("thanks", child, to))
 
     def forget(self, call):
         """Drops the answer and keeps the number. For a request from another actor only after its thanks."""

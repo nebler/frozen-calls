@@ -60,6 +60,10 @@ A15 reads the server's own lines. A16 and A17 compare times on one clock, so the
 - **A18** No commit of a call finds tables that the call's image cannot live with. Ending a call by hand is no commit of the image.
 - **A19** A call that was started again has one successor, made in the commit that ended it: two neighbouring journal lines of one life.
 
+## Answers for other actors (A20, proposed)
+
+- **A20** The answer to a request of another actor goes once the asker is over. The lines do not show how long an actor had the time for it, so whoever makes the history measures that: `answers_left` in `final.json` lists the requests whose answers are still stored although they should be gone. Without this field the rule is not checked.
+
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.

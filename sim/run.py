@@ -471,7 +471,7 @@ def disturbed_moves(run):
 
 def one(job):
     scenario, seed, keep, command = job
-    rules = remote.Remote(command.removeprefix("+"), command[0] == "+") if command else decisions
+    rules = remote.Remote(*command) if command else decisions
     try:
         run = SCENARIOS[scenario](seed, rules)
     finally:
@@ -503,9 +503,10 @@ def main():
     p.add_argument("--decisions", metavar="COMMAND", help="a program that decides, over a pipe")
     p.add_argument("--until", metavar="RULE", help="stop at the first story that breaks this rule; exit code 1 when found, 0 when not")
     p.add_argument("--sleeps", action="store_true", help="that program knows the events `rest`, `left` and `again`")
+    p.add_argument("--cleans", action="store_true", help="that program sends `ask_needed` and knows `needed`: no answer may stay for ever (A20)")
     a = p.parse_args()
-    if a.decisions and a.sleeps:
-        a.decisions = "+" + a.decisions
+    if a.decisions:
+        a.decisions = a.decisions, a.sleeps, a.cleans
     if a.until:
         for seed in range(a.first, a.first + a.seeds):
             _, _, rules, text, _, _, _ = one((a.scenario, seed, None, a.decisions))

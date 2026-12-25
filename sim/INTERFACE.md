@@ -48,6 +48,7 @@ actions = on(actor, event, fields)
 | `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, and the call must not get the turn (planted `wait_ends_during_its_cancel`) |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
 | `thanks` | `call` | The asker has saved our answer |
+| `needed` | `call`, `child`, `to` | The actor `to` still keeps its answer to our request `child`. Say `thanks` only if `call` is **over**. "It does not wait for this" is not enough: another server may have the actor by now, and its row may be further than the memory here (planted `thanks_while_the_asker_is_open`) |
 | `forget` | `call` | The time to keep an outcome is over |
 | `image_back` | `call` | The missing image is here now |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
@@ -72,7 +73,8 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`. Whatever co
 | `forget_at` | `call` | Send `forget` when an outcome has been kept long enough |
 | `request` | `call`, `child`, `to`, `input` | Send the saved request, **the same bytes** every time, again and again until `request_done` |
 | `request_done` | `child` | Stop that |
-| `thanks` | `child`, `to` | Tell the other actor, once. If it is lost, the answer is kept longer than needed |
+| `thanks` | `child`, `to` | Tell the other actor, once. It can be lost, or come before the answer exists. `ask_needed` makes up for both |
+| `ask_needed` | `call`, `parent` | Send `needed` to the asker's actor. That may have to be started first: some tries, until `thanks` comes. The asker's address must be in the row, so put it into `parent`, which the decisions only store. Optional: a program that never sends it keeps some answers for ever. With `--cleans` the simulator checks that none stays |
 | `refuse_row` | `call` | Report a damaged row, once in each life. A `commit` that ends the call with the fault `damaged` follows |
 | `set_alarm` | | Store the wake-up outside the actor, repeat until it is stored, then send `alarm_set` |
 | `alarm_at` | `due` | Like `set_alarm`, but the actor is needed only from this wall time on. The newest of both messages counts, whatever arrives later |
@@ -137,6 +139,6 @@ The decisions are only right if the server around them does this. For points 1 t
 ## Open
 
 - **A request without a deadline whose receiver lost its image for good** waits until a person cancels one of them. That is decided, not a gap.
-- After a deadline the asker says thanks once. If the receiver ends later than that, it keeps the answer for good. A small leak, no wrong result.
+- An answer for another actor whose own actor never starts again stays stored: nothing wakes an actor only to clean up.
 - After `cancel` of an asking call, the other actor is not told and finishes its work.
 - The database changes between builds are not covered.

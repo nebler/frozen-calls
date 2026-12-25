@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 
 import history as H
 
-RULES = ["A%d" % i for i in range(1, 20)]
+RULES = ["A%d" % i for i in range(1, 21)]
 
 
 class Verdict:
@@ -70,6 +70,7 @@ class Judge:
         self.v, self.head, self.lines, self.undisturbed = v, head, lines, undisturbed.get("calls", {})
         self.damaged = {(x["namespace"], x["actor"], x["call"]) for x in lines if x["event"] == "damaged"}
         self.moves = undisturbed.get("moves", [])
+        self.all_final = final
         self.builds, self.lives = set(final["builds"]), final.get("lives_with", {})
         self.final = {(a["namespace"], a["actor"]): a for a in final["actors"]}
         self.driver = [x for x in lines if x["writer"] == "driver"]
@@ -443,6 +444,14 @@ class Judge:
                     before = rows[i - 1] if i else {}
                     if before.get("successor") != x["call"] or before.get("call") != x["restart_of"]:
                         self.bad("A19", x["restart_of"], "a successor of a call that this commit did not end", x)
+
+    def A20(self):
+        """An answer for another actor goes when the asker is over. Whoever made the history has measured this: the lines do not show it."""
+        if "answers_left" in self.all_final:
+            asked = {x["call"] for rows in self.journal.values() for x in rows if x["event"] == "accepted" and x.get("parent_call")}
+            self.v.checked["A20"] += len(asked)
+            for call in self.all_final["answers_left"]:
+                self.bad("A20", call, "its asker is long over, and the answer is still kept")
 
     def reached(self):
         m = self.v.moments
