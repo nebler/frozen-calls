@@ -1,0 +1,51 @@
+{
+  "run": "run-g2lu6cbr",
+  "started": 1798196522.5067909,
+  "status": "matched",
+  "seed": 1086616001,
+  "timing": "busy Mac, not publishable",
+  "photo_sha256": "f53a1e6a9af76e2c81b3eaf25b76eb632e17070863936877ccd6a70329cc1558",
+  "settings": {
+    "from": "A",
+    "to": "B",
+    "cut": 467,
+    "saving": "on",
+    "engine": {
+      "node_lost_threshold": 7000,
+      "actor_stop_threshold": 7000
+    },
+    "pause_ns": 1000000,
+    "wake_ms": 5000
+  },
+  "versions": {
+    "engine": "Rivet 3.1.4",
+    "engine_sha": "3133b5a8bf493ff2",
+    "server_sha": "4b802760c56cf105",
+    "image_sha": "65ea12f63710849f",
+    "kit": "cfa0e60b71921307729c703831f0da8b7ac1b2f0",
+    "repo": "fbcbfe1",
+    "os": "26.6.1",
+    "blood": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)"
+  },
+  "control_run": "run-u048ci7k",
+  "history": "broken",
+  "known": {
+    "the outcome of a call that succeeded is not kept": 1
+  },
+  "checked": {
+    "A1": 1,
+    "A2": 1,
+    "A3": 3072,
+    "A4": 3073,
+    "A9": 3076,
+    "A12": 1
+  },
+  "violations": [],
+  "missing": [],
+  "counts": {
+    "points": 3072,
+    "loaded": 1,
+    "segments": 3071
+  },
+  "seconds": 41.23
+}

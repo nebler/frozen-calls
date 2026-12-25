@@ -28,3 +28,11 @@ python3 -m unittest test_line
 The control must match an independent calculation at every coordinate. The series uses that same control and image, alternating directions ten times each. Each run writes its own result, raw log and shared history under `build/line`. Pass the recorded seed with `--seed` to repeat the choice of stop.
 
 With saving off, a test trigger deletes the saved computer in the transaction that draws the chosen point. The replacement must receive its own wake-up job, load nothing and leave exactly the prefix behind. This deliberately breaks A1. Successful calls on the stock runner have a known A2 failure because the runner discards the outcome. The result keeps the raw checker verdict and lists that specific issue separately.
+
+## Recorded checks
+
+On one Mac with Rivet 3.1.4, kit cfa0e60 and Blood 0.0.19, revision fbcbfe1, the [control](results/run-u048ci7k.json) drew 3,072 points. All [20 restarts](results/) matched those points in order, with exactly one load each. Ten ran A to B and ten B to A. The earliest stop was after point 67 and the latest after 2,587. The [deletion](results/run-x7sgh5ux.json) stopped at 947. The checker reported only the known A2 for each success and A1 for the deletion. These runs used the generated paper card from the Still here Chrome rehearsal. This shared machine's times are unsuitable for publication.
+
+Run `python3 verify_series.py` to check the records and `python3 -m unittest test_line test_series` for the planted errors. For the individual run logs, use `python3 ../../history/check.py RUN_DIRECTORY` and expect the raw verdict described above.
+
+An [extra Chrome run](browser.json) used `--seed 88 --against "$control"` without `--auto`. Chrome 159 showed the line stop at 1,630 points and finish with both colours at 3,072 points.
