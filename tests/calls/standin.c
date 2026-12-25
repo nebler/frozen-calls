@@ -15,7 +15,8 @@
 //   SLEEP=n       from moment n on (or "idle": once nothing is open) Rivet puts the actor to sleep: it asks, and ends the actor after the answer
 //   WALL=n[:times]   as in rivet.c: the machine under the computers fails
 //   ROUGH=n       from the n-th run of a computer on, three of every four fail: a call goes on, but slowly
-//   ALARMLOST=1   jobs are confirmed, but this server dies before the engine has heard of any of them
+//   ALARMLOST=1   jobs are confirmed, but this server dies before the engine has heard of any of them, or of a wish to sleep
+//   An actor that asks to sleep: the engine reads that after everything the actor said before, and only then answers with a stop
 //   WATCHER=how   somebody plays the pool's watcher, with a database of its own (DB.watch) that outlives this server: it keeps
 //                 names, and visits after the time it was told. how: ok | deaf:N (the first N requests get lost) |
 //                 mute:N (they are carried out, but the answer gets lost) | shy:N (it does not take actors yet)
@@ -459,16 +460,22 @@ rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_
     return push(NOJOB, a, 0, (rk_str){"no job", 6}, &v, 1, u);
 }
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) { stopped = 1; return 0; }
+static int said; // this life has set a job or run one, and so said its alarm
+static void known_now(void) { // an alarm that was overdue at the start is said again only when its job has run or was set again
+    char q[120];
+    snprintf(q, sizeof q, "UPDATE _sim_jobs SET known = 1 WHERE %d OR next > %llu", said, sim_clock(0) / 1000000);
+    must(!sqlite3_exec(db, q, 0, 0, 0), "jobs");
+}
 static void known(void) {
     if (getenv("ALARMLOST")) return;
-    if (fresh_job) must(!sqlite3_exec(db, "UPDATE _sim_jobs SET known = 1", 0, 0, 0), "jobs");
+    if (fresh_job) known_now();
     fresh_job = 0;
 }
 static int job(struct op *o) {
     char q[400];
     if (o->what == NOJOB || nojobs) snprintf(q, sizeof q, "DELETE FROM _sim_jobs WHERE name = '%s'", (char *)o->v[0].bytes.ptr);
     else snprintf(q, sizeof q, "INSERT INTO _sim_jobs VALUES ('%s', '%s', %lld, %lld, 0) ON CONFLICT (name) DO UPDATE SET action = excluded.action, every = excluded.every, next = excluded.next" /* an alarm that the engine knows stays until the new one replaces it */, (char *)o->v[0].bytes.ptr, (char *)o->v[1].bytes.ptr, (long long)o->v[2].integer, sim_clock(0) / 1000000 + (long long)o->v[2].integer);
-    if (o->what == JOB) fresh_job = 1;
+    if (o->what == JOB) fresh_job = said = 1;
     return sqlite3_exec(db, q, 0, 0, 0);
 }
 // An actor that is awake sees to its jobs by itself, also to one that the engine has not heard of. Only the tests of the watcher look at that.
@@ -608,7 +615,7 @@ void post_run(void) { // a request arrives, and its answer comes back a little l
         if (!l->stage) {
             point();
             static double shy = -1; // when it said that it takes no actors yet
-            must(shy < 0 || strcmp(l->action, "_store") || clock_ns - shy >= 8e9, "an actor that asks again at once and keeps the watcher from sleeping");
+            must(shy < 0 || strcmp(l->action, "_store") || clock_ns - shy >= 1e9, "an actor that asks again at once");
             int store = !strcmp(l->action, "_store"), odd = store && ++watch_said <= first;
             l->stage = 1, l->at = clock_ns + 1e6;
             if (odd && *how == 'd') l->stage = 2, l->at = clock_ns + 1e9;
@@ -641,7 +648,27 @@ static long long next_visit(void) {
         early = 1, must(!sqlite3_exec(watch_db, q, 0, 0, 0), "an early visit");
     }
     return watch_db ? watch_number("SELECT coalesce(min(due), -1) FROM w", 0) : -1; }
-rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) { slept = 2; return 0; }
+static double intent; // the actor has asked to sleep, and the engine reads it at this time
+rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) {
+    if (phase < SEND) return RK_STATUS_ERROR; // Rivet: "cannot request sleep before actor startup completes"
+    if (!intent) fprintf(lg, "asks to sleep\n"), fflush(lg), intent = clock_ns ?: 1; // at once: before answers that are still on their way
+    return 0;
+}
+static int fire(rk_completion *c) { // a job is due: its action
+    long long j = next_job();
+    if (j < 0 || j * 1000000 > (long long)sim_clock(0) || dead || open_tx) return 0;
+    static char action[64];
+    char q[200];
+    snprintf(q, sizeof q, "SELECT action FROM _sim_jobs WHERE %s ORDER BY next LIMIT 1", fires());
+    sqlite3_stmt *s = ask(q);
+    sqlite3_step(s), strcpy(action, (const char *)sqlite3_column_text(s, 0)), sqlite3_finalize(s);
+    snprintf(q, sizeof q, "UPDATE _sim_jobs SET next = next + every * ((%llu - next) / every + 1) WHERE %s AND next <= %llu", sim_clock(0) / 1000000, fires(), sim_clock(0) / 1000000);
+    must(!sqlite3_exec(db, q, 0, 0, 0), "jobs");
+    static uint8_t none[] = {0x80};
+    c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {action, strlen(action)}, .args = {none, 1}}, c->payload = &ev_act;
+    fresh_job = said = 1, fprintf(lg, "tick\n"), fflush(lg);
+    return 1;
+}
 static int is_commit(struct op *o) { return o->what == COMMIT || o->what == BATCH || (o->what == RUN && !o->tx && strncmp(o->sql, "SELECT", 6) && strncmp(o->sql, "CREATE", 6)); }
 rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, uint64_t ms, size_t *n, uint64_t *id, rk_error **e) {
     if (stopped) { // the server gave the actor up: what is on its way fails, and this life is over
@@ -672,9 +699,18 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (getenv("FOR") && phase == REST && !going && clock_ns - awake_at > atof(getenv("FOR")) * 1e6) { memset(c, 0, sizeof *c), *n = 1; goto over; }
     if (slept == 2 && !going) {
-        if (is_watcher()) must(!sqlite3_exec(db, "UPDATE _sim_jobs SET known = 1", 0, 0, 0), "jobs"); // it left in good order: the engine has read all that it said
         fprintf(lg, "slept\n"), fflush(lg), going = 1;
         if (open_tx) sql("ROLLBACK"), open_tx = 0;
+    }
+    if (intent && clock_ns >= intent && !slept && !going && !told_at && !open_tx && !getenv("ALARMLOST")) { // first what was said before it
+        point(), known_now(), point(), slept = 3;
+        c->actor = LIFE + 1, *n = 1, c->kind = RK_EV_ACTOR_ABORTED;
+        return 0;
+    }
+    if (slept == 3) {
+        memset(c, 0, sizeof *c), slept = 1, *n = 1;
+        c->actor = LIFE + 1, c->kind = RK_EV_ON_SLEEP, c->reply = 3;
+        return 0;
     }
     if (told_at && !going && (phase <= START || (answered && !open_replies && !regions) || clock_ns > grace_end)) {
         if (phase > START && (!answered || open_replies || regions)) fprintf(lg, "cut\n");
@@ -729,12 +765,15 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         const char *z = getenv("SLEEP");
         int left = 0;
         for (struct req *q = reqs; q; q = q->next) left |= !q->sent;
-        if (z && !slept && (*z == 'i' ? !left && !open_replies && !regions && !ops : moment >= atol(z))) {
-            slept = 1, c->kind = RK_EV_ON_SLEEP, c->reply = 3;
+        if (z && !slept && !intent && (*z == 'i' ? !left && !open_replies && !regions && !ops : moment >= atol(z))) {
+            slept = is_watcher() ? 3 : 1;
+            if (slept == 3) c->kind = RK_EV_ACTOR_ABORTED;
+            else c->kind = RK_EV_ON_SLEEP, c->reply = 3;
             return 0;
         }
+        if (is_watcher() && !slept && fire(c)) return 0; // an overdue job runs at every start, and before the request that caused it (tests/real/RESULTS.md)
         for (struct req *q = reqs; q; q = q->next)
-            if (!q->sent && (q->at >= 0 ? moment >= q->at : clock_ns - awake_at >= q->ms * 1e6)) {
+            if (!q->sent && !(slept && is_watcher()) && (q->at >= 0 ? moment >= q->at : clock_ns - awake_at >= q->ms * 1e6)) {
                 deliver(q, c);
                 if ((int64_t)ev_act.args.len + 60 > most_incoming) { // with the request's own fields around it
                     fprintf(lg, "rivet refuses %s\n", q->call), fflush(lg);
@@ -756,30 +795,14 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             fprintf(lg, "visit\n"), fflush(lg);
             return 0;
         }
-        long long j = next_job();
-        if (j >= 0 && j * 1000000 <= (long long)sim_clock(0) && !dead) {
-            static char action[64];
-            char q0[100];
-            snprintf(q0, sizeof q0, "SELECT action FROM _sim_jobs WHERE %s ORDER BY next LIMIT 1", fires());
-            sqlite3_stmt *s = ask(q0);
-            sqlite3_step(s), strcpy(action, (const char *)sqlite3_column_text(s, 0)), sqlite3_finalize(s);
-            if (!open_tx) {
-                char q[200];
-                snprintf(q, sizeof q, "UPDATE _sim_jobs SET next = next + every * ((%llu - next) / every + 1) WHERE %s AND next <= %llu", sim_clock(0) / 1000000, fires(), sim_clock(0) / 1000000);
-                must(!sqlite3_exec(db, q, 0, 0, 0), "jobs");
-                static uint8_t none[] = {0x80};
-                c->kind = RK_EV_ACTION, c->reply = 2, ev_act = (rk_ev_action){.name = {action, strlen(action)}, .args = {none, 1}}, c->payload = &ev_act;
-                fprintf(lg, "tick\n"), fflush(lg);
-                return 0;
-            }
-        }
+        if (fire(c)) return 0;
     }
     for (struct op **p = &ops; *p; p = &(*p)->next) {
         struct op *o = *p;
         if (open_tx && o->tx != open_tx) continue;
         *p = o->next;
         memset(&out, 0, sizeof out);
-        if (!open_tx) known();
+        if (!open_tx && !slept) known(); // what an actor says while it ends may come late
         point();
         int bad = 0, fail = dead, commit = is_commit(o);
         if (commit && !fail && ++commits == lose) {
@@ -814,7 +837,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     int left = 0;
     for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0) left = 1;
-    if (phase == REST && !left && !open_replies && !regions && (!settle || (number("SELECT count(*) FROM _sim_jobs") == 0 && next_visit() < 0 && !letters) || clock_ns > limit)) {
+    int wish = intent && !slept && !going && !getenv("ALARMLOST"); // the engine has not read it yet
+    if (phase == REST && !left && !open_replies && !regions && !wish && (!settle || (number("SELECT count(*) FROM _sim_jobs") == 0 && next_visit() < 0 && !letters) || clock_ns > limit)) {
     over:
         fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs")), fprintf(lg, "watched %d\n", next_visit() >= 0);
         fflush(lg);
@@ -829,6 +853,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     long long w = next_visit();
     if (w >= 0 && w * 1000000 - 1800000000000000000ll < to) to = w * 1000000 - 1800000000000000000ll;
     for (struct letter *l = letters; l; l = l->next) if (l->at < to) to = l->at;
+
     clock_ns = to > clock_ns ? to : clock_ns + 1000000;
     if (dead && clock_ns > awake_at + 3000000000ll) goto over; // the database is closed for good: the server gives up
     if (clock_ns > limit + 60000000000ll) {

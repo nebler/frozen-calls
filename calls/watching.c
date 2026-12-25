@@ -1,7 +1,13 @@
 // See watching.h. watch.c decides, this carries it out: two tables, one repeating job that is never removed, and three actions:
 //   _store [name, ms]   answers with the row's number once it is committed, or 0: not ready yet, ask again in some seconds
 //   _remove [name, number]   answers null at once; whether it was carried out shows only at the next visit
-//   _frozen   its own job. If that is the first thing a life hears, the engine has the alarm
+//   _frozen   its own job. It only keeps the actor coming back
+//
+// It takes actors once the engine has the alarm of that job. A confirmed job does not prove that, and neither does a job that runs: an
+// overdue one runs at every start, also one that a request caused. This does: the engine reads what one actor says in the order in which
+// it was said. So a new watcher sets its job, waits until that is confirmed, which means that the alarm is on its way, and then asks to
+// sleep. Rivet asks it to sleep (ON_SLEEP) only after the engine has read that wish, so it has read the alarm too. Every life that is
+// not ready sets the job again: an alarm said by an earlier life may be lost, and Rivet says an overdue one again only after the start.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,24 +21,23 @@
 #include "store.h"
 #include "watch.h"
 #include "watching.h"
-enum { BEAT_MS = 5000, TICK_MS = 1000, AGAIN_MS = 10000, SLEEP_AFTER_MS = 1000 }; // BEAT: Rivet's shortest interval. AGAIN: between two visits to one actor
+enum { BEAT_MS = 5000, TICK_MS = 1000, AGAIN_MS = 10000 }; // BEAT: Rivet's shortest interval. AGAIN: between two visits to one actor
 enum { O_LIFE = 1, O_ROWS, O_JOB, O_READY, O_KEEP };
 struct watching {
     struct watcher *w;
     int64_t life;
     uint8_t who[16];
     u start, awake;        // Rivet waits for this reply until the rows are read; holds the actor here while it has rows
-    u since, ticked;       // awake since; the last look
-    int asked, job, epoch; // asked: this life was woken by a request, so its job proves nothing. job: it is set, once and for all
-    int proving, sent;     // the commit that says "ready" is on its way; how many answers of the storage are missing
-    int sleeping, doubts;  // doubts: starts in a row without a clear answer
+    u ticked, slept;       // the last look; Rivet waits for this reply before it ends the actor
+    int job, epoch;        // job: this life has set it, and Rivet has confirmed that
+    int sleeping, doubts;  // sleeping: it has asked to sleep since then. doubts: starts in a row without a clear answer
 };
 static struct actor *here; // the watcher of this pool, if it runs on this server
 struct op_ { int what, epoch; struct actor *a; };
 static u op_new(struct actor *a, int what) {
     struct op_ *o = malloc(sizeof *o);
     *o = (struct op_){what, a->watching->epoch, a};
-    a->watching->sent++, a->calls++;
+    a->calls++;
     return (u)o | 3;
 }
 struct actor *watching_actor(u me) { return ((struct op_ *)(me & ~3ull))->a; }
@@ -44,7 +49,7 @@ int watching_is(struct actor *a) { return a->t && a->t->name.len == strlen(WATCH
 struct type watching_type(void) {
     static rk_str tables[] = {{0}, {0}};
     tables[0] = S("CREATE TABLE IF NOT EXISTS _watch (whom TEXT PRIMARY KEY, nr INTEGER NOT NULL, due INTEGER NOT NULL)");
-    tables[1] = S("CREATE TABLE IF NOT EXISTS _watch_self (one INTEGER PRIMARY KEY, life INTEGER NOT NULL, who BLOB NOT NULL, last INTEGER NOT NULL, ready INTEGER NOT NULL, job INTEGER NOT NULL)");
+    tables[1] = S("CREATE TABLE IF NOT EXISTS _watch_self (one INTEGER PRIMARY KEY, life INTEGER NOT NULL, who BLOB NOT NULL, last INTEGER NOT NULL, ready INTEGER NOT NULL)");
     return (struct type){.name = S(WATCHER), .sleep_ms = 30000, .action_ms = 60000, .nmig = 2, .mig = tables};
 }
 static rk_sql_value count_(int64_t n) { return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = n}; }
@@ -57,7 +62,7 @@ static void say(u reply, int64_t nr) { // -1: an error, ask again
 }
 static void shut(struct actor *a) { // forgets everything in memory. Whoever waits for an answer asks again
     struct watching *w = a->watching;
-    w->epoch++, w->proving = 0;
+    w->epoch++, w->job = 0;
     if (w->w) {
         for (struct wish *n = w->w->waiting; n; n = n->next) if (n->conn) say(strtoull(n->conn, 0, 10), -1);
         for (struct wish *n = w->w->replies; n; n = n->next) say(strtoull(n->conn, 0, 10), -1);
@@ -69,8 +74,8 @@ static void opening(struct actor *a, int again) { // a new life; `again`: only i
     struct watching *w = a->watching;
     rk_sql_value v[4] = {{.kind = RK_SQL_BLOB, .bytes = {w->who, 16}}, count_(!again || !w->life), count_(w->life), {.kind = RK_SQL_BLOB, .bytes = {w->who, 16}}};
     u me = op_new(a, O_LIFE);
-    if (rk_sql_execute(rt, a->h, S("INSERT INTO _watch_self (one, life, who, last, ready, job) VALUES (1, 1, ?, 0, 0, 0) ON CONFLICT (one) DO UPDATE SET life = life + 1, who = excluded.who "
-                                   "WHERE ? OR _watch_self.life = ? OR _watch_self.who = ? RETURNING life, last, ready, job"), v, 4, me, 0)) not_sent(me);
+    if (rk_sql_execute(rt, a->h, S("INSERT INTO _watch_self (one, life, who, last, ready) VALUES (1, 1, ?, 0, 0) ON CONFLICT (one) DO UPDATE SET life = life + 1, who = excluded.who "
+                                   "WHERE ? OR _watch_self.life = ? OR _watch_self.who = ? RETURNING life, last, ready"), v, 4, me, 0)) not_sent(me);
 }
 static void stop(struct actor *a, const char *why) {
     u start = a->watching->start;
@@ -85,14 +90,9 @@ static void failed(struct actor *a) { // a start without a clear answer: once mo
     if (++a->watching->doubts >= 7) { stop(a, "the storage does not answer"); return; }
     shut(a), opening(a, 1);
 }
-static void set_job(struct actor *a) { // once in its life. Setting it again would move it, and an alarm that always moves never comes
+static void set_job(struct actor *a) { // with the same interval Rivet keeps its time, and says the alarm again
     u me = op_new(a, O_JOB);
     if (rk_cron_every(rt, a->h, S(WAKE_UP), BEAT_MS, S(WAKE_UP), (rk_bytes){0}, true, 0, me, 0)) not_sent(me);
-}
-static void note(struct actor *a, int what, rk_str q) {
-    rk_sql_value v = count_(a->watching->life);
-    u me = op_new(a, what);
-    if (rk_sql_execute(rt, a->h, q, &v, 1, me, 0)) not_sent(me);
 }
 static void keep(struct actor *a) { // every statement holds only in the newest life, so all of them do or none
     struct watching *w = a->watching;
@@ -116,7 +116,7 @@ static void pump(struct actor *a) {
     int end = 0;
     for (struct watch_act *x; !end && w->w && (x = watch_next(w->w)); watch_done(x))
         switch (x->what) {
-        case W_SET_ALARM: if (!w->job) set_job(a); break;
+        case W_SET_ALARM: if (!w->w->ready) set_job(a); break; // later it is there for good
         case W_SLEEP: break; // watching_run sees to it
         case W_KEEP: keep(a); break;
         case W_STORED: say(strtoull(x->conn, 0, 10), x->nr); break;
@@ -139,7 +139,7 @@ static void pump(struct actor *a) {
 }
 void watching_opening(struct actor *a, u reply) {
     struct watching *w = a->watching = calloc(1, sizeof *w);
-    arc4random_buf(w->who, 16), w->start = reply, w->since = now(), here = a;
+    arc4random_buf(w->who, 16), w->start = reply, here = a;
     if (owner_ask(rt, a->h, &a->owner)) { stop(a, "Rivet cannot name it yet"); return; }
     opening(a, 0);
 }
@@ -148,6 +148,18 @@ void watching_leave(struct actor *a) { // a start under way is finished first, a
     struct watching *w = a->watching;
     if (w && w->w && !w->start && !w->w->ticket) watch_drain(w->w), pump(a);
 }
+static void rest(struct actor *a) { // what Rivet waits for is done: it may end the actor
+    struct watching *w = a->watching;
+    if (w && w->slept) rk_reply_unit(rt, w->slept, 0), w->slept = 0;
+}
+void watching_slept(struct actor *a, u reply) { // the storage works until this is answered
+    struct watching *w = a->watching;
+    if (!w || a->stopping || !w->sleeping) { rk_reply_unit(rt, reply, 0); return; } // sent away: that says nothing about the alarm
+    rk_sql_value v = count_(w->life);
+    u me = op_new(a, O_READY);
+    w->slept = reply;
+    if (rk_sql_execute(rt, a->h, S("UPDATE _watch_self SET ready = 1 WHERE life = ?"), &v, 1, me, 0)) not_sent(me);
+}
 void watching_done(const rk_completion *c) {
     struct op_ *p = (struct op_ *)(c->user_data & ~3ull), o = *p;
     free(p);
@@ -155,13 +167,18 @@ void watching_done(const rk_completion *c) {
     struct watching *w = a->watching;
     const rk_op_result *r = c->status ? 0 : c->payload;
     const rk_sql_result *q = !r ? 0 : r->kind == RK_OP_SQL_RESULTS && r->sql_count ? r->sql + r->sql_count - 1 : r->kind == RK_OP_SQL_RESULT ? r->sql : 0;
-    w->sent--, a->calls--;
+    a->calls--;
+    if (o.what == O_READY && !a->ended) {
+        if (r) fprintf(stderr, "one: the watcher takes actors from its next start on\n");
+        rest(a);
+        return;
+    }
     if (a->ended || a->stopping || o.epoch != w->epoch) return;
     switch (o.what) {
     case O_LIFE:
         if (!r) { failed(a); return; }
         if (!q || !q->row_count) { stop(a, "another server has it"); return; }
-        w->life = q->cells[0].integer, w->job = q->cells[3].integer;
+        w->life = q->cells[0].integer;
         w->w = watcher_new(q->cells[1].integer, q->cells[2].integer);
         u me = op_new(a, O_ROWS);
         if (rk_sql_execute(rt, a->h, S("SELECT whom, nr, due FROM _watch ORDER BY nr"), 0, 0, me, 0)) not_sent(me);
@@ -179,11 +196,7 @@ void watching_done(const rk_completion *c) {
         return;
     case O_JOB:
         if (!r) { stop(a, "its job cannot be set"); return; }
-        w->job = 1, note(a, 0, S("UPDATE _watch_self SET job = 1 WHERE life = ?")), watch_alarm_set(w->w), pump(a);
-        return;
-    case O_READY:
-        w->proving = 0;
-        if (r) w->w->ready = true, fprintf(stderr, "one: the watcher takes actors now\n");
+        w->job = 1, watch_alarm_set(w->w), pump(a);
         return;
     case O_KEEP:
         if (!q) watch_unknown(w->w);
@@ -201,11 +214,7 @@ void watching_action(const rk_completion *c, struct actor *a, const rk_ev_action
     int64_t x = -1;
     if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel) rk_cancel_token_release(rt, c->cancel, 0);
-    if (cbor_is(v->name, WAKE_UP)) {
-        rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0);
-        if (w && w->w && !w->asked && !w->w->ready && !w->proving) w->proving = 1, note(a, O_READY, S("UPDATE _watch_self SET ready = 1 WHERE life = ?"));
-        return;
-    }
+    if (cbor_is(v->name, WAKE_UP)) { rk_reply_bytes(rt, c->reply, (rk_bytes){&null, 1}, 0); return; }
     if ((store || take) && p < end && *p++ == 0x83) {
         rk_str s;
         size_t k = cbor_skip(p, end - p, 0), m = k ? cbor_skip(p + k, end - p - k, 0) : 0;
@@ -213,7 +222,6 @@ void watching_action(const rk_completion *c, struct actor *a, const rk_ev_action
         if (x >= 0 && !(cbor_text_at(p + k + m, end - p - k - m, &s) && seal_good(s, store ? "store" : "remove", &a->owner, whom, x))) x = -1;
     }
     if (x < 0 || !whom.len || whom.len > 200 || memchr(whom.ptr, 0, whom.len)) { rk_reply_error(rt, c->reply, S("wall"), S("bad_request"), S("only the server itself calls the watcher"), (rk_str){0}, 0); return; }
-    if (w) w->asked = 1; // a stranger cannot keep its job from proving the alarm
     if (!w || !w->w || a->stopping || a->leaving) { say(c->reply, -1); return; }
     if (store && !w->w->ready) { say(c->reply, 0); return; }
     char *name = strndup(whom.ptr, whom.len), conn[24];
@@ -227,8 +235,8 @@ void watching_run(void) {
     if (!w || !w->w || w->start || a->ended || a->stopping || a->leaving) return;
     u t = now();
     a->busy++;
-    if (!w->w->ready) { // back to sleep, so that its own alarm can start it. Not at once: that alarm's job comes a moment after the start
-        if (w->job && !w->sent && !w->sleeping && (w->asked || t - w->since > SLEEP_AFTER_MS * 1000000ull)) w->sleeping = 1, rk_actor_ctx_sleep(rt, a->h, 0);
+    if (!w->w->ready) { // refused until the start is over: then again a moment later
+        if (w->job && !w->sleeping) w->sleeping = !rk_actor_ctx_sleep(rt, a->h, 0);
     } else if (t - w->ticked >= TICK_MS * 1000000ull) w->ticked = t, watch_tick(w->w, now_ms(), AGAIN_MS), pump(a);
     settled(a);
 }

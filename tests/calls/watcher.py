@@ -2,8 +2,9 @@
 """The watcher of a pool (calls/watching.c) as an actor of the real server, against the stand-in for Rivet.
 
 usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged]
-  first    a new pool: the server is stopped at every moment until the watcher takes actors. Requests keep coming, and the engine may
-           never have heard of its job. It says "stored" only when its own alarm would start it again
+  first    a new pool: the server is stopped, or Rivet takes the watcher away, at every moment until it takes actors. Requests keep coming,
+           and the engine may never have heard of its job, which is overdue at the next start and runs before the request that caused it.
+           It says "stored" only when its own alarm would start it again
   work     names come, come again, and go, some by an old number; the server is stopped at every moment. Afterwards exactly the
            names that were told "stored" and did not go are visited, in time and again, by their present number
   doubt    the reply to every commit is lost, or the commit is refused
@@ -36,7 +37,7 @@ class Pool:
     def told(self): return {m[1]: int(m[2]) for m in re.finditer(r"answer _store (\S+) ok (\d+)", self.log) if int(m[2])}
     def moments(self): return int(re.search(r"moments (\d+)", self.log)[1])
     def self_(self):
-        db = sqlite3.connect(self.f + "/db"); r = db.execute("SELECT ready, job FROM _watch_self").fetchall() if db.execute("SELECT 1 FROM sqlite_master WHERE name = '_watch_self'").fetchall() else []; db.close(); return r[0] if r else (0, 0)
+        db = sqlite3.connect(self.f + "/db"); r = db.execute("SELECT ready, life FROM _watch_self").fetchall() if db.execute("SELECT 1 FROM sqlite_master WHERE name = '_watch_self'").fetchall() else []; db.close(); return r[0] if r else (0, 0)
 
     def ready(self):
         """Somebody asks, then waits for 8 s and asks again. In between the alarm can start it, if the engine has one."""
@@ -84,10 +85,12 @@ def play(job):
     kind, k, x = job
     with tempfile.TemporaryDirectory() as f:
         if kind == "first":
-            p = Pool(f); beat = [(f"+{i * x}" if i else 0, "_store", f"q{i}", 30000) for i in range(3)]
-            if not p.run(beat, k, ALARMLOST=1, FOR=9000) and "slept" not in p.log: p.bad.append("it stays awake, so its alarm cannot start it")
+            p = Pool(f); beat = [(f"+{i * int(x)}" if i else 0, "_store", f"q{i}", 30000) for i in range(3)]
+            away = isinstance(x, str)
+            if not p.run(beat, 0 if away else k, ALARMLOST=1, FOR=9000, **(dict(SLEEP=k) if away else {})) and not re.search("asks to sleep|slept", p.log): p.bad.append("it never asks the engine")
             told = p.told(); p.clock += 6 * 10**9; p.run(beat, ALARMLOST=1, FOR=9000)  # its job is overdue now, but a request starts it
-            if told or p.told(): p.bad.append("it takes actors in a life that a request began")
+            if told or p.told(): p.bad.append("it takes actors although the engine has no alarm")
+            if not away: p.clock += 6 * 10**9; p.run(beat, k, FOR=9000); p.clock += 6 * 10**9; p.run(beat, ALARMLOST=1, FOR=9000)  # now the engine answers, up to moment k
             if not p.ready(): p.bad.append("the watcher never takes actors")
             p.run([(0, "_store", "z", 30000)], FOR=300)
             if "z" not in p.told(): p.bad.append("a watcher that is ready does not take an actor")
@@ -125,7 +128,7 @@ def play(job):
 def main(name):
     global x_commits
     t = time.time(); m = counts("m"); x_commits = counts("c")
-    jobs = {"first": [("first", k, x) for k in range(1, 60) for x in (300, 4900)], "work": [("work", k, 0) for k in range(0, m + 1)],
+    jobs = {"first": [("first", k, x) for k in range(1, 60) for x in (300, 4900, "300")], "work": [("work", k, 0) for k in range(0, m + 1)],
             "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)]}.get(name, [("forged", 0, "_store"), ("forged", 0, "_remove")])[::int(os.environ.get("STEP", 1)) if name != "forged" else 1]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool: got = list(pool.map(play, jobs))
     bad = [g for g in got if g[1]]; print(f"{name}: {'RED' if bad else 'green'}, {len(got)} stories, {len(bad)} went wrong in {time.time() - t:.0f} s")

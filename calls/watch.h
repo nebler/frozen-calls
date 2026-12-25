@@ -24,7 +24,7 @@ struct watch_act {
 };
 struct wish { char *conn, *whom; int64_t x; struct wish *next; };
 struct watcher {
-    bool ready;                    // its own alarm has started it once, so the engine has it. Before that it takes no actor
+    bool ready;                    // the engine has the alarm of its own job. Before that it takes no actor
     int64_t last, tickets, ticket; // ticket: of the commit on its way, or 0
     struct posts rows, flight;
     int64_t flight_last;

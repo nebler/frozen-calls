@@ -5,10 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); W = "calls/watching.c"
 FAULTS = {
-    "a life that a request began counts as proof": ("first", W, "w->w && !w->asked && !w->w->ready", "w->w && !w->w->ready"),
-    "it takes actors as soon as its job is confirmed": ("first", W, "w->job = 1, note(", "w->w->ready = 1, w->job = 1, note("),
+    "it takes actors as soon as its job is confirmed": ("first", W, "w->job = 1, watch_alarm_set", "w->w->ready = 1, w->job = 1, watch_alarm_set"),
+    "it takes actors as soon as its job runs": ("first", W, "if (cbor_is(v->name, WAKE_UP)) {", "if (cbor_is(v->name, WAKE_UP)) { if (w && w->w) w->w->ready = 1;"),
+    "that Rivet sends it away counts as proof": ("first", W, "a->stopping || !w->sleeping)", "a->stopping)"),
+    "it asks to sleep before its job is confirmed": ("first", W, "if (w->job && !w->sleeping)", "if (!w->sleeping)"),
+    "a later life trusts the job of an earlier one": ("first", W, "case W_SET_ALARM: if (!w->w->ready) set_job(a);", "case W_SET_ALARM: if (w->life > 1) w->job = 1; else set_job(a);"),
+    "it is ready although that was not saved": ("first", W, "    w->slept = reply;\n", "    w->slept = reply; rest(a);\n"),
     "that it is ready is not kept": ("work", W, "UPDATE _watch_self SET ready = 1 WHERE life = ?", "UPDATE _watch_self SET ready = 0 WHERE life = ?"),
-    "it does not go back to sleep": ("first", W, "w->sleeping = 1, rk_actor_ctx_sleep(rt, a->h, 0);", "w->sleeping = 1;"),
+    "it does not go back to sleep": ("first", W, "w->sleeping = !rk_actor_ctx_sleep(rt, a->h, 0);", "w->sleeping = 1;"),
     "it says stored when the commit was refused": ("doubt", W, "if (!q) watch_unknown(w->w);", "if (!q) watch_committed(w->w);"),
     "a commit in doubt ends it for good": ("doubt", W, "if (end == 1 + W_REOPEN && !a->stopping && !a->ended && !a->leaving) opening(a, 1);", ""),
     "nobody is visited": ("work", W, "watch_tick(w->w, now_ms(), AGAIN_MS), pump(a);", "(void)0;"),
@@ -32,7 +36,7 @@ def one(name):
         open(f"{t}/{file}", "w").write(s.replace(old, new))
         b = subprocess.run(["bash", ROOT + "/calls/build.sh"], env=dict(os.environ, SRC=t, OUT=t + "/server"), capture_output=True, text=True)
         if b.returncode: return name, mode, False, "does not build: " + b.stderr[-300:]
-        r = subprocess.run([sys.executable, ROOT + "/tests/calls/watcher.py", mode], env=dict(os.environ, SERVER=t + "/server", JOBS="1", **({} if mode == "leaves" else {"STEP": "3"})), capture_output=True, text=True)
+        r = subprocess.run([sys.executable, ROOT + "/tests/calls/watcher.py", mode], env=dict(os.environ, SERVER=t + "/server", JOBS="1", **({} if mode == "leaves" else {"STEP": "2"})), capture_output=True, text=True)
         return name, mode, ": RED" in r.stdout, (r.stdout.splitlines() or [r.stderr[-200:]])[min(1, len(r.stdout.splitlines()) - 1)].strip()[:160] if r.stdout else r.stderr[-200:]
 
 

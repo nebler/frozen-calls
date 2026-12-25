@@ -84,7 +84,7 @@ static void send(struct watcher *w) { // everything that has come meanwhile goes
     act(w, W_KEEP, 0, 0, w->ticket = ++w->tickets);
 }
 void watch_opened(struct watcher *w) { act(w, W_SET_ALARM, 0, 0, 0); }
-void watch_alarm_set(struct watcher *w) { if (!w->ready) act(w, W_SLEEP, 0, 0, 0); } // now its own alarm has to start it
+void watch_alarm_set(struct watcher *w) { if (!w->ready) act(w, W_SLEEP, 0, 0, 0); } // that proves the alarm: see watching.c
 void watch_store(struct watcher *w, str conn, str whom, int64_t due) { if (w->ready) wish(&w->waiting_end, conn, whom, due), send(w); } // rule 4
 void watch_remove(struct watcher *w, str whom, int64_t nr) {
     struct post *r = post_find(&w->rows, whom);

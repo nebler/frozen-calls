@@ -360,7 +360,7 @@ static int sweep(struct actor *a) { // answers that were kept long enough go; th
 }
 // ---- the watcher's knowledge of this actor (watch.h decides). An alarm counts only when the watcher has our name.
 static void ask_watcher(struct actor *, u);
-enum { VISIT_AFTER_MS = 30000, ASK_AGAIN_MS = 2000, NOT_READY_MS = 8000 };
+enum { VISIT_AFTER_MS = 30000, ASK_AGAIN_MS = 2000, NOT_READY_MS = 1000 };
 static void seen_do(struct actor *, struct watched_do);
 static int nothing_open(struct table *t) { return t->phase == READY && t->d->alarm == NO_ALARM; }
 static void answered(void *me, int ok, const uint8_t *p, size_t n) { // the row's number; 0: the watcher does not take actors yet
@@ -372,7 +372,7 @@ static void answered(void *me, int ok, const uint8_t *p, size_t n) { // the row'
     a->busy++, a->table->asking = 0;
     if (nr > 0) seen_do(a, watched_stored(&a->table->seen, nr, nothing_open(a->table)));
     // Still not stored: also after an answer that a visit has overtaken. It carries no newer number then, and does not count.
-    if (!a->table->asking && watched_again(&a->table->seen).store) ask_watcher(a, nr > 0 ? 0 : nr ? ASK_AGAIN_MS : NOT_READY_MS + arc4random() % NOT_READY_MS); // apart, or it never gets to sleep
+    if (!a->table->asking && watched_again(&a->table->seen).store) ask_watcher(a, nr > 0 ? 0 : nr ? ASK_AGAIN_MS : NOT_READY_MS + arc4random() % NOT_READY_MS);
     settled(a);
 }
 static void sealed(struct buf *b, const char *what, struct actor *a, int64_t x) {
