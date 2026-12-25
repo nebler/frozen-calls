@@ -139,6 +139,7 @@ class Story:
         db = sqlite3.connect(self.f + "/db"); q = lambda s, *a: db.execute(s, a).fetchall(); out = []
         has = {n for n, in q("SELECT name FROM sqlite_master WHERE type = 'table'")}
         ran = {l["call"] for l in self.heard() if not l.get("fault") or l["fault"] not in history.TURNED_AWAY + ("gone",)}
+        ran_why = {l["call"]: l.get("fault") for l in self.heard()}
         for a in asks:
             t = a.input["text"]; n = None
             if a.action == "order" and {"started", "finished"} <= has:
@@ -159,6 +160,9 @@ class Story:
                 n = [s for s, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 want = list(range(3 if a.input["how"] in ("fine", "measure") else a.input["after"]))
                 if n != want: out.append("a failing call wrote twice" if len(n) > len(want) else "earlier writes of a failed call are missing" if n else "a failing call did not run")
+            if a.action == "cry" and "done" in has:
+                n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
+                if n != [0, 1] and (n != [0] or "refused" not in str(ran_why.get(a.number))): out.append("a call that makes events did not write twice, or wrote again")
             if a.number in ran and not n: out.append("a caller heard an outcome of a call that is not in the data")
         inputs = {(l["call"], l["attempt"]): l.get("input_hash") for l in self.lines if l["event"] == "sent"}; first = {}
         for l in self.lines:
@@ -724,7 +728,7 @@ def m_events():
         if how == "forged":  # an event under a number that is not the one of this call and step ends its call, and nobody hears it
             s.run(again(s, CRIES), k, **on)
             try: db = sqlite3.connect(s.f + "/db"); hit = [n for n, in db.execute("SELECT number FROM _calls WHERE state = 0 AND substr(place, 1, 8) = X'46525A4EE9030000'")]
-            except sqlite3.OperationalError: return s.judge([])
+            except sqlite3.OperationalError: return s.wrong  # it was stopped before there was a table
             for n in hit: forge(db, n, event=True)
             db.commit(); db.close()
             if not hit: return s.wrong
@@ -735,8 +739,8 @@ def m_events():
         else: s.run(again(s, CRIES), k, **on)
         _, first = cried(s, CRIES, False) if [1 for r in rows(s)] and sqlite3.connect(s.f + "/db").execute("SELECT 1 FROM sqlite_master WHERE name = 'done'").fetchone() else (0, collections.Counter())
         s.run(again(s, CRIES), SETTLE=1, **({} if how == "then off" else on))  # a request that is saved keeps its number, whatever this server is told
-        bad, times = cried(s, CRIES); bad = [b for b in bad if not (how == "then off" and b in ("an event has no number", "an event was never sent"))]
-        if sum(times.values()) > 6 + 1 or max(times.values(), default=0) > 2: bad.append("events are sent more often than one stop explains")
+        bad, times = cried(s, CRIES); times.pop("", None) if how == "then off" else 0; bad = [b for b in bad if not (how == "then off" and b in ("an event has no number", "an event was never sent"))]
+        if sum(times.values()) > 6 + len(CRIES) or max(times.values(), default=0) > 2: bad.append("events are sent more often than one stop explains")
         if how in ("", "lost") and k == 0 and set(times.values()) != {1}: bad.append("an event is sent twice though nothing happened")
         x = s.judge(CRIES, plain=known if how != "then off" else None); s.moment_names = set(s.moment_names) | ({"an event was sent again with its number"} if max(times.values(), default=0) > 1 else set()); return bad + x
     return [(k,) for k in range(0, n + 1)] + [(k, h) for k in range(1, commits + 1) for h in ("lost", "refused")] + [(k, "then off") for k in range(1, n + 1, 3)] + [(k, "off") for k in range(1, m + 1)] + [(0, "denied")] + [(k, "forged") for k in range(1, n + 1, 2)], play, ["a forged number", "an event was sent again with its number", "an event without a number was sent twice"]

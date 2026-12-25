@@ -70,7 +70,7 @@ FAULTS = {
     "the watcher does not check seals": ("watcher forged", [(W, "a->named, &l, &body) == GOOD_LETTER &&", "a->named, &l, &body) != NO_LETTER &&")]),
     # secrets and settings
     "the token is in a message": ("secret", [(C, "        case A_REQUEST:\n", "        case A_REQUEST:\n            fprintf(stderr, \"asking with %s\\n\", getenv(\"RIVET_TOKEN\"));\n")]),
-    "the address is in the saved row": ("secret", [(C, "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;", "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0, put(&n->text[C_MESSAGE], getenv(\"RIVET_ENDPOINT\"), 26);"), (C, "    if (!l->text[i].n && l->n[C_STATE]", "    if (i == C_MESSAGE && l->n[C_STATE] == 0 && l->text[i].n) return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)l->text[i].p, l->text[i].n}};\n    if (!l->text[i].n && l->n[C_STATE]")]),
+    "the address is in the saved row": ("secret", [(C, "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0;", "        n->n[C_DUE] = c->dated ? wallclock() + c->wait : 0, put(&n->text[C_MESSAGE], getenv(\"RIVET_ENDPOINT\"), 26);"), (C, "    if (!l->text[i].n && i != C_INPUT && l->n[C_STATE]", "    if (i == C_MESSAGE && l->n[C_STATE] == 0 && l->text[i].n) return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)l->text[i].p, l->text[i].n}};\n    if (!l->text[i].n && l->n[C_STATE]")]),
     "it goes on without a key": ("off", [(M, "        if (why) {", "        if (0) {")]),
     "a call without a number asks": ("off", [(R, "const char *bad = !k->kept ?", "const char *bad = 0 ?")]),
     "it asks although the setting is off": ("off", [(R, ": !set.asks ?", ": 0 ?")]),
