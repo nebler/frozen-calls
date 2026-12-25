@@ -673,11 +673,11 @@ def once_each(asked):
     return json.loads(subprocess.run(["node", "--input-type=module", "-e", js, json.dumps(asked)], capture_output=True, text=True, check=True).stdout)
 
 
-def outward_wrongly(hold, numbers=False):
+def outward_wrongly(hold, numbers=False, late=False):
     """The notice is wrong while a call sends something outside. Rivet's counter writes, sends an event to its client and asks for a scheduled job.
     Its server lives and is held just before it sends (`after_commit`) or just after (`before_end`). B takes the actor over and goes on with
     the call, then the old server goes on, too. What does the client see, and how many jobs are there? `numbers`: with FROZEN_EFFECTS=1, and what
-    a handler behind `onceEach` gets of it."""
+    a handler behind `onceEach` gets of it. `late`: B sends only when the client is connected again, so that it gets both."""
     async def go(l):
         l.plan(end_s=0, guard_gone=False)
         more = dict(LAB_ALSO="at", LAB_ALSO_MS="600000", LAB_ALL="1", **({"FROZEN_EFFECTS": "1"} if numbers else {}))
@@ -686,13 +686,20 @@ def outward_wrongly(hold, numbers=False):
         view = asyncio.create_task(l.viewer("k", "countChanged", "counter"))
         try:
             if not await l.h.until("viewing", 20): raise RuntimeError("the client did not get in")
-            await Server(l, "B", **more).ready()
+            b = await Server(l, "B", **more, **({"LAB_HOLD": "before_send:1:stuck"} if late else {})).ready()
             await asyncio.sleep(0.5)
             job = asyncio.create_task(l.action("k", "increment", {"amount": 1}, 60, actor="counter"))
             if not await l.h.until("fault", 15, server="A"): raise RuntimeError("A never came there")
             await asyncio.sleep(0.5)
             await notice.gone(l.engine.port, name, a.pool, token=lab.TOKEN)
             l.h.write("told", wrongly=True)
+            if late:
+                if not await l.h.until("fault", 20, server="B"): raise RuntimeError("B never came to its sending")
+                end = time.time() + 20
+                while sum(x["event"] == "viewing" for x in l.h.lines()) < 2:
+                    if time.time() > end: raise RuntimeError("the client did not come back")
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.5); b.fault("go")
             taken = bool(await l.h.until("ended", 8, server="B"))    # or A has connected again before anybody asked, and has the actor still
             await asyncio.sleep(1)
             a.fault("go")
@@ -709,6 +716,7 @@ def outward_wrongly(hold, numbers=False):
             sent = {(e["ask"], e["args"]) for e in l.h.lines() if e["event"] == "broadcast"}
             l.h.write("facts", seen=seen, once=once, numbers_sent=len({n for n, _ in sent}))
             if len(sent) != 1 or not all(n for n, _ in sent): bad.append(f"A22 the two servers sent {len(sent)} different events")
+            if late and len(seen) != 2: bad.append(f"lab: the client got {len(seen)} events, not both")
             if len(once) != min(1, len(seen)): bad.append(f"A22 of {len(seen)} events the handler behind onceEach got {len(once)}")
             if not taken or not count("broadcast", server="A") or not count("broadcast", server="B"): bad.append("lab: not both servers sent")
         l.h.write("numbered", accepted=1, stranded=0, bad=bad)
@@ -2394,8 +2402,9 @@ EFFECTS = {"effects": (FAST, effects(), "pass"), "effects-off": (FAST, effects("
     **{f"effects-{p.replace('_', '-')}{i}": (FAST, effects(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 3), ("after_commit", 3), ("before_send", 3), ("after_send", 3), ("before_end", 3)) for i in range(1, most + 1)},
     **{f"effects-twice{i}": (FAST, effects(f"after_send:{i}:stuck", late=True), "pass") for i in (1, 2, 3)}}
 EFFECTS |= {"effects-numbered": (FAST, effects(numbered=True), "pass"), **{f"effects-numbered-{n}{i}": (FAST, effects(f"{p}:{i}:{how}", late=late, numbered=True), "pass") for n, p, how, late in    # calls that have a number of their caller
-    (("after-commit", "after_commit", "kill", False), ("after-send", "after_send", "kill", False), ("twice", "after_send", "stuck", True)) for i in (1, 2, 3)}}
+    (("before-send", "before_send", "kill", False), ("after-send", "after_send", "kill", False), ("twice", "after_send", "stuck", True)) for i in (1, 2, 3)}}
 WRONG |= {f"wrongly-told-events-{n}-{i}": (QUICK, outward_wrongly(f"{p}:1:stuck", True), "pass") for i in range(4) for n, p in (("before", "before_send"), ("after", "after_send"))}    # two living owners, and the events have numbers
+WRONG |= {f"wrongly-told-events-both-{i}": (QUICK, outward_wrongly("after_send:1:stuck", True, late=True), "pass") for i in range(4)}
 STORED = {**{f"server-stored{i}": (FAST, safe_first("server", i), "pass") for i in range(1, 17)}, "server-stored-lost": (FAST, safe_lost(how="server"), "pass"),
     "server-stored-again": (FAST, safe_lost(how="server", later=True), "pass"), **{f"server-stored-busy{i}": (FAST, safe_busy("server", i), "pass") for i in range(6)},
     **{f"server-passed{i}": (FAST, passed(i, "server"), "pass") for i in range(8)}, **{f"server-again{i}": (FAST, overlap("own-stored:5000", f"saved_again:{i % 2 + 1}:kill", seed=i), "pass") for i in range(8)},
