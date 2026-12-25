@@ -535,8 +535,8 @@ static void a_record_goes_on_in_another_machine(void) {
     wall_drop(&c);
 }
 static enum wall_result late(struct wall_call **c, u arg, const void *a, size_t n, u cpu, u turn) {
-    u in[2] = {G_LATE, arg};
-    return wall_continue(w, c, in, 16, a, n, cpu, turn);
+    u in[3] = {G_LATE, arg, 0x8877665544332211}; // the last 8 bytes name the request
+    return wall_continue(w, c, in, 24, a, n, cpu, turn);
 }
 static void odd_records(void) {
     struct wall_call *c = 0;
@@ -572,8 +572,17 @@ static void the_answer_comes_when_it_is_asked_for(void) {
     struct wall_call *c = 0;
     u five = 5;
     NEED(late(&c, 0, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // twice
-    NEED(late(&c, 1, &five, 8, 0, 0) == WALL_ASKS && value(c) == 9);
-    NEED(answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // it asked something else first
+    // The answer belongs to one request. Who names another one or none, asks something first or ends without it, is over.
+    for (int i = 0; i < 6; i++) {
+        NEED(late(&c, (u[]){1, 12, 13, 14, 15, 17}[i], &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME && !wall_text(c, &(size_t){0}));
+        wall_drop(&c);
+    }
+    enum wall_result r16 = late(&c, 16, &five, 8, 0, 2000000);
+    NEED(r16 == WALL_TURN_OVER);
+    while (r16 == WALL_TURN_OVER) r16 = wall_run(w, &c, 0, 0, 2000000);
+    NEED(r16 == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c);
+    NEED(late(&c, 18, &five, 8, 0, 0) == WALL_ASKS && value(c) == 9 && answer(&c, 4, 0) == WALL_DONE && value(c) == 9); wall_drop(&c);
+    NEED(wall_continue(w, &c, &five, 7, &five, 8, 0, 0) == WALL_MISUSE && !c); // no room for a name
     NEED(late(&c, 2, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
     NEED(late(&c, 5, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
     // Why it cannot go on: 1 says that the record is another program's, and only 1.
@@ -583,7 +592,7 @@ static void the_answer_comes_when_it_is_asked_for(void) {
     NEED(r9 == WALL_TURN_OVER);
     while (r9 == WALL_TURN_OVER) r9 = wall_run(w, &c, 0, 0, 2000000);
     NEED(r9 == WALL_TRAPPED && wall_why(c) == WHY_FRAME_OTHER); wall_drop(&c);
-    NEED(late(&c, 10, &five, 8, 0, 0) == WALL_ASKS && answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_UNKNOWN_DOOR); wall_drop(&c); // too late to refuse
+    NEED(late(&c, 11, &five, 8, 0, 0) == WALL_ASKS && answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_UNKNOWN_DOOR); wall_drop(&c); // too late to refuse
     traps(G_LATE, 0, WHY_UNKNOWN_DOOR), traps(G_LATE, 2, WHY_UNKNOWN_DOOR), traps(G_LATE, 7, WHY_UNKNOWN_DOOR); // a call from its start has no such doors
     int turns = 0;
     enum wall_result r = late(&c, 3, &five, 8, 0, 2000000);

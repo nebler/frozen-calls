@@ -51,8 +51,19 @@ static void offer(const void *p, u n) {
     mail.len = n;
     __asm__ volatile("hvc #4" ::: "memory");
 }
-static u late(void) {
+// The last 8 bytes of a record name the request it stands for. Who goes on from it has to give that name to get the answer.
+static u name(u request) { return (request ^ 26) * 0x9e3779b97f4a7c15; }
+static void offer_for(const void *p, u n, u request) {
+    static char all[5000];
+    u v = name(request);
+    for (u i = 0; i < n; i++) all[i] = ((const char *)p)[i];
+    for (u i = 0; i < 8; i++) all[n + i] = ((char *)&v)[i];
+    offer(all, n + 8);
+}
+static u late(u name, u size) {
     u v = 0;
+    for (u i = 0; i < 8; i++) mail.box[i] = ((char *)&name)[i];
+    mail.len = size;
     __asm__ volatile("hvc #5" ::: "memory");
     for (u i = 0; i < 8 && i < mail.len; i++) ((char *)&v)[i] = mail.box[i];
     return v;
@@ -62,7 +73,7 @@ static u split(struct split *s, u size, u answer) { // `answer`: to the request 
         if (s->tag == G_SPLIT_GO) s->sum += answer, s->i++;
         if (s->i == s->rounds) return s->sum;
         s->tag = G_SPLIT_GO;
-        if (s->i % 3 != 2) offer(s, size); // at every third request it has none to offer
+        if (s->i % 3 != 2) offer_for(s, size, s->sum * 31 + s->i); // at every third request it has none to offer
     }
 }
 #define DOOR(n) __asm__ volatile("hvc #" #n ::: "memory")
@@ -102,10 +113,10 @@ u cell_call(const char *in, u n, char *out, u cap) {
         break;
     }
     case G_SPLIT_GO: {
-        struct split *s = malloc(n);
+        struct split *s = malloc(n -= 8);
         for (u i = 0; i < n; i++) ((char *)s)[i] = in[i];
         if (s->note != 0xfeed) mail.len = 0, ({ DOOR(6); });
-        r = split(s, n, late());
+        r = split(s, n, late(name(s->sum * 31 + s->i), 8));
         break;
     }
     case G_OFFERS: { // odd uses of the door for records
@@ -124,23 +135,32 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (arg == 7) offer(v, 16), offer(v, ~0ul);
         break;
     }
-    case G_LATE: // a guest that was started to go on
-        if (arg == 0) r = late(), r += late();
-        if (arg == 1) r = ask(9), r += late();
+    case G_LATE: { // a guest that was started to go on
+        u it = n >= 24 ? *(const u *)(in + 16) : 0; // the name of its request
+        if (arg == 0) r = late(it, 8), r += late(it, 8);
+        if (arg == 1) r = ask(9), r += late(it, 8);
+        if (arg == 11) r = late(it, 8), ask(9), mail.len = 1, ({ DOOR(6); }); // it has gone on already
+        if (arg == 12) r = late(it ^ 1, 8);        // another request
+        if (arg == 13) r = late(it, 0);            // none
+        if (arg == 14) r = late(it, 16);           // not only a name
+        if (arg == 15) r = 7;                      // it ends without the answer
+        if (arg == 16) regs_turn(30000000), r = ask(9); // the same as 1, in another turn
+        if (arg == 17) r = late(it ^ 1ul << 63, 8);
+        if (arg == 18) r = late(it, 8), r += ask(9); // as it should be: the answer, then a request
         if (arg == 2) mail.len = 0, ({ DOOR(6); });
         if (arg == 7) mail.len = 1, ({ DOOR(6); }); // the record is another program's
         if (arg == 8) mail.len = 2, ({ DOOR(6); }); // a reason that does not exist
         if (arg == 9) regs_turn(30000000), mail.len = 1, ({ DOOR(6); });
-        if (arg == 10) ask(9), mail.len = 1, ({ DOOR(6); }); // it has gone on already
-        if (arg == 3) regs_turn(30000000), r = late();
-        if (arg == 4) late(), r = hash(mail.box, mail.len);
-        if (arg == 6) r = late(), regs_turn(30000000), r += late();
+        if (arg == 3) regs_turn(30000000), r = late(it, 8);
+        if (arg == 4) late(it, 8), r = hash(mail.box, mail.len);
+        if (arg == 6) r = late(it, 8), regs_turn(30000000), r += late(it, 8);
         if (arg == 5) {
-            r = late();
+            r = late(it, 8);
             mail.len = 0;
             DOOR(6);
         }
         break;
+    }
     case G_LONG_ASK:
         mail.len = arg;
         DOOR(2);
