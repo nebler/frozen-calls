@@ -245,6 +245,7 @@ def m_frames():
         if not heard or any(l.get("fault") for l in heard): bad.append("the caller heard no answer, or a failure")
         return bad
     def saved(t):  # behind the request stands the place, here a row of runner/row.c. Its third byte is 1 in a frame
+        if not t.q("a1", "SELECT 1 FROM sqlite_master WHERE name = '_calls'"): return
         for p, in t.q("a1", "SELECT place FROM _calls WHERE state NOT IN (1, 2, 3) AND step > 0"):
             if p[:4] == b"FRZN":
                 at = 8

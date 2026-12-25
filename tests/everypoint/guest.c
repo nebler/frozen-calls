@@ -231,7 +231,7 @@ static u asks(int resumed) {
             wall_frame_for(h.stage == 1 ? 28 : 26, &record, sizeof record);
         }
         if (h.stage == 1) {
-            static const char order[] = "\x81\xa2\x64text\x61q\x67wait_ms\x18\x96"; // [{text: "q", wait_ms: 150}]
+            static const char order[] = "\xa2\x64text\x61q\x67wait_ms\x18\x96"; // {text: "q", wait_ms: 150}
             o = ask, at = 0;
             num(28), str("waiter"), num(1), str("w1"), str(""), num(1), str("order"), txt(order, sizeof order - 1),
                 num(0);

@@ -838,7 +838,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         memset(&out, 0, sizeof out);
         if (!open_tx && !slept) known(); // what an actor says while it ends may come late
         point();
-        int bad = 0, fail = dead, commit = is_commit(o);
+        int bad = 0, fail = dead, commit = is_commit(o), wrong = 0;
         if (commit && !fail && ++commits == lose) {
             fail = 1;
             if (!strncmp(how_lost, "lost", 4)) fail = 2; // it happens, and nobody hears it
@@ -851,6 +851,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (o->what == COMMIT || o->what == ROLLBACK || dead) open_tx = 0;
         } else if (o->what == RUN) {
             bad = execute(o);
+            if (bad && strstr(o->sql, "INTO nowhere")) wrong = 1, bad = 0; // the program's own mistake, made on purpose
             if (!strncmp(o->sql, "CREATE", 6)) watch();
             if (!bad) loaded();
         } else if (o->what == BEGIN) bad = sql("BEGIN IMMEDIATE"), out.kind = RK_OP_HANDLE, out.handle = open_tx = TX(1) + ++last_tx;
@@ -868,6 +869,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (commit) told_all();
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = fail ? 0 : &out;
         if (fail) set_err("sqlite", dead ? "closed" : "remote_indeterminate_result", "the stand-in lost the reply"), c->status = RK_STATUS_ERROR, c->error = &err;
+        if (wrong && !fail) set_err("sqlite", "remote_execution_failed", "no such table: nowhere"), c->payload = 0, c->status = RK_STATUS_ERROR, c->error = &err;
         return 0;
     }
     int left = 0;
