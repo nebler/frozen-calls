@@ -3,7 +3,7 @@
 //   LAB_RUN=id
 //   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
 //       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply (the end is stored) | before_end (the end is not stored) |
-//              woke (the start of an actor is stored) | armed (Rivet confirmed a schedule or cron job) | before_remove | removed | saved_again (a commit after a removal; the server's repeating job)
+//              before_send | after_send (an event) | woke (the start of an actor is stored) | armed (Rivet confirmed a schedule or cron job) | before_remove | removed | saved_again (a commit after a removal; the server's repeating job)
 //       how    stop (SIGSTOP, everything stands still) | kill (SIGKILL) |
 //              stuck (only the server's own thread waits until the file LAB_GO exists; Rivet's threads go on)
 //   LAB_WAKE=how:ms     what is left behind at each save so that the actor is woken later:
@@ -336,8 +336,15 @@ static void job(RT *rt, struct actor *a, const char *how, int64_t ms, struct own
 }
 enum rk_status lab_broadcast(RT *rt, uint64_t ctx, rk_str name, rk_bytes args, ER **e) {
     struct actor *a = actor_of(ctx);
+    struct call none = {0};
+    char all[1200], number[80] = "";
+    const char *p = args.len > 68 ? (const char *)args.ptr + args.len - 68 : 0;    // FROZEN_EFFECTS: the number is the end of the last argument
+    if (p && !memcmp(p, "ask:", 4)) snprintf(number, sizeof number, "%.68s", p);
+    hex(all, sizeof all, args.ptr, args.len);
+    reach("before_send", a, &none);
     int s = rk_actor_ctx_broadcast(rt, ctx, name, args, e);
-    say("broadcast", a, 0, "\"name\":\"%.*s\",%s", (int)name.len, name.ptr, why(s, e ? *e : 0));
+    say("broadcast", a, 0, "\"name\":\"%.*s\",\"ask\":\"%s\",\"args\":\"%s\",%s", (int)name.len, name.ptr, number, all, why(s, e ? *e : 0));
+    reach("after_send", a, &none);
     if (getenv("LAB_ALSO")) job(rt, a, getenv("LAB_ALSO"), atoll(getenv("LAB_ALSO_MS")), own(W_JOB, a));
     return s;
 }
