@@ -52,15 +52,14 @@ If Rivet's library returned the server's name, the search for the name, its page
   - **How often:** the time until the notice divided by the time between two alarms. With an alarm every 5 s and a notice after 0.17 s that is 3.4 % of the deaths for one actor. It counts for each actor: with 100 actors and 0.1 s, 87 % of the deaths leave at least one waiting (*computed*).
   - **What helps:** the caller that got an error asks again, with the same call number, and keeps asking until it is answered. A request that is open when the notice comes, or comes after it, makes the engine look at once. One that was given up before the notice does not.
 
-  *Seen* by the same team, with the alarm due between the death and the notice in every stop (Linux, both servers on one machine, `node_lost_threshold` 7 s). Each call ended once. Quick settings are those of [SETTINGS.md](../../tests/real/SETTINGS.md): a waiting request looks every 100 ms.
+  *Seen* by the same team with `lab/beat.py` and the keeper's present wait (Linux, both servers on one machine, `node_lost_threshold` 7 s): 41 stops, and each call ended once. Except in the second row the alarm came due between the death and the notice. Quick settings are those of [SETTINGS.md](../../tests/real/SETTINGS.md): a waiting request looks every 100 ms.
 
-  | | The actor is back, quick settings | With the engine's own polling times |
+  | | Stops | The actor is back |
   |---|---|---|
-  | nobody asks | 13.1 to 14.4 s after the alarm (6 stops) | 14.8 s after the alarm (1) |
-  | one request before the notice, given up after 0.5 s | 13.4 to 14.8 s after the alarm (5) | not run |
-  | one request right after the notice | 0.1 to 0.2 s after the notice (5) | 1.7 to 2.1 s after the notice (3) |
-  | the caller asks again at once and keeps waiting | 0.4 to 0.5 s after the notice (5) | 1.3 to 2.4 s after the notice (5) |
-  | the caller asks again every 2 s, with the same call number | 0.2 to 0.5 s after the notice (5) | not run |
+  | nobody asks, or the request ended before the notice | 14 | 13.3 to 14.7 s after the alarm |
+  | the notice came before the alarm | 4 | 1.2 to 2.0 s after the alarm |
+  | a request after the notice, or still open when it comes; quick settings | 15 | 0.1 to 0.6 s after the notice |
+  | the same with the engine's own polling times | 8 | 1.6 to 2.3 s after the notice |
 
   Not run: the engine's default threshold, and this case made on purpose between two machines. Where the time beyond the threshold and the 5 s goes when nobody asks (1 to 3 s) is not known.
 - If the keeper dies alone, its server goes on without one (*seen*, 3 of 3). A new keeper does not adopt it: it starts a second server beside it, and when the old one dies the engine's own wait applies. If both die, nothing is told and the old wait applies.
