@@ -1,4 +1,5 @@
 // Every one-byte change and every shortened or lengthened form of a real saved call, read and then run.
+// FROZEN_KEY: the key of a sealed row.
 // usage: rowtest IMAGE ROW, or rowtest PROBE for the sizes at the wall alone   (built with the address checker, so any
 // access outside a buffer ends the program)
 #include <stdio.h>
@@ -13,6 +14,15 @@ static void bad(const char *what, size_t at, int value) {
     if (++wrong < 9)
         printf("  %s (byte %zu, value %d)\n", what, at, value);
 }
+static size_t end = 8; // the sum, or the seal
+static void put_right(char *p, size_t n) {
+    if (row_keys.n) {
+        seal_make(&row_keys, SEAL_ROW, mine.owner.space, &(struct piece){p, n - end}, 1, (uint8_t *)p + n - end);
+        return;
+    }
+    u sum = row_sum(p, n - end);
+    memcpy(p + n - end, &sum, 8);
+}
 // Judged without the reader's own code: a row that is taken may only name places inside the computer, in rising order.
 // With the sum put right, as an actor could; and as it is, which must be refused unless nothing was changed.
 static void judge(const char *p, size_t n, size_t at, int value, int step) {
@@ -23,10 +33,8 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
     if (value >= 0 && !row_read(exact, n, LIMIT, &r))
         bad("damage was not noticed", at, value);
     r = mine;
-    if (n >= 8) {
-        u sum = row_sum(exact, n - 8);
-        memcpy(exact + n - 8, &sum, 8);
-    }
+    if (n >= end)
+        put_right(exact, n);
     if (!row_read(exact, n, LIMIT, &r)) {
         taken++;
         long last = -1;
@@ -37,7 +45,7 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
                 bad("took a change outside the computer", at, value);
             last = c.i;
         }
-        if (104 + (size_t)r.n * 12 + 8 + r.len + 8 != n || r.len > 65472 || r.cpu > LIMIT)
+        if (104 + (size_t)r.n * 12 + 8 + r.len + end != n || r.len > 65472 || r.cpu > LIMIT)
             bad("took a wrong length", at, value);
         if (step && !wrong) {
             struct comp c = {.state = W_DOOR, .n = r.n, .cap = r.n, .cpu = r.cpu, .c = malloc(r.n * 12 + 1)};
@@ -83,6 +91,10 @@ int main(int argc, char **argv) {
         return wrong != 0;
     }
     words = wall_private_bytes() / 8;
+    if (seal_read_keys(getenv("FROZEN_KEY"), &row_keys))
+        return 2;
+    if (row_keys.n)
+        end = SEAL_BYTES;
     FILE *f = fopen(argv[2], "rb");
     static char row[200000];
     size_t n = fread(row, 1, sizeof row / 2, f);
@@ -97,27 +109,29 @@ int main(int argc, char **argv) {
         judge(row, n + k, n + k, 0, 0);
     if (taken != before)
         bad("a row with another length was taken", 0, -1);
-    // Every value of every byte is read. One changed bit per byte is also run.
-    for (size_t at = 0; at < n - 8; at++) {
+    // Every value of every byte is read. One changed bit per byte is also run. With a seal only that bit: a seal takes
+    // a hundred times as long as a sum, and what is checked behind it is the same.
+    for (size_t at = 0; at < n - end; at++) {
         char was = row[at];
         for (int x = 1; x < 256; x++) {
+            if (row_keys.n && x != 1 << at % 8)
+                continue;
             row[at] = was ^ x;
             judge(row, n, at, x, x == 1 << at % 8);
         }
         row[at] = was;
     }
     // Every place there is, in a row with one change of value 0.
-    char small[132] = {0};
+    char small[124 + SEAL_BYTES] = {0};
     u count = 1;
     memcpy(small, row, 64), memcpy(small + 96, &count, 8);
     for (uint32_t place = 0; place < words + 300; place++) {
         struct row r = mine;
         struct chg c = {place, 0, 0};
         memcpy(small + 104, &c, 12);
-        u sum = row_sum(small, 124);
-        memcpy(small + 124, &sum, 8);
+        put_right(small, 124 + end);
         int want = place >= 65536 / 8 && place < words; // memory after the box, and no register
-        if (!row_read(small, 132, LIMIT, &r) != want)
+        if (!row_read(small, 124 + end, LIMIT, &r) != want)
             bad("wrong about a place", place, want);
         tried++;
     }

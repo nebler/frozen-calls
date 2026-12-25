@@ -284,11 +284,48 @@ static __attribute__((noinline)) void wipe(void) {
 // Both put every register that a function must keep on the stack and leave with all registers zero (boot.S). So all there
 // is to a frozen computer is its memory, and it always continues at the same place.
 void wall_ready(void), wall_ask(void);
+// A call whose code was split at its waits by a compiler has its whole state in a few bytes, its frame record
+// (docs/frames.md). hvc 4: a frame record is in the box; it stands for the request that comes next. hvc 5: this computer
+// was started to go on from a frame, and wants the answer to its request. hvc 6: it cannot go on from that frame, because
+// that is another program's (mail.len 1) or damaged (0).
+static const void *record;
+static u record_n;
+// The record goes out with the next request and not before: a request that is answered in here takes its record along.
+void wall_frame(const void *p, size_t n) {
+    record = p, record_n = n;
+}
+static void offer(void) {
+    const void *p = record;
+    u n = record_n;
+    record = 0, record_n = 0;
+    if (!n || n > BOX)
+        return; // then the call is saved as memory
+    memcpy((char *)mail.box, p, n);
+    mail.len = n;
+    __asm__ volatile("hvc #4" ::: "memory");
+}
+u wall_late_answer(void) {
+    __asm__ volatile("hvc #5" ::: "memory");
+    return mail.len;
+}
+static void refuse(u why) {
+    mail.len = why;
+    for (;;)
+        __asm__ volatile("hvc #6" ::: "memory");
+}
+void wall_refuse(void) {
+    refuse(0);
+}
+void wall_refuse_other(void) {
+    refuse(1);
+}
 u wall_door(const char *ask, size_t n) {
     if (n > BOX) { // answered in here: the outside never sees it
+        record = 0, record_n = 0;
         *(volatile u *)mail.box = 1;
         return mail.len = put(put(put(8, "wall"), "too_large"), "a request can have at most 65472 bytes");
     }
+    offer();
     memcpy((char *)mail.box, ask, n);
     mail.len = n;
     mail.used = used;
@@ -299,24 +336,6 @@ u wall_door(const char *ask, size_t n) {
 void wall_take(char *out, size_t n) {
     u k = mail.len;
     memcpy(out, (char *)mail.box, n < k ? n : k);
-}
-// A call whose code was split at its waits by a compiler has its whole state in a few bytes, its frame record (docs/frames.md).
-// hvc 4: a frame record is in the box; it stands for the request that comes next. hvc 5: this computer was started to go on
-// from a frame, and wants the answer to its request. hvc 6: it cannot go on from that frame.
-void wall_frame(const void *record, size_t n) {
-    if (n > BOX)
-        return; // then it is saved as memory
-    memcpy((char *)mail.box, record, n);
-    mail.len = n;
-    __asm__ volatile("hvc #4" ::: "memory");
-}
-u wall_late_answer(void) {
-    __asm__ volatile("hvc #5" ::: "memory");
-    return mail.len;
-}
-void wall_refuse(void) {
-    for (;;)
-        __asm__ volatile("hvc #6" ::: "memory");
 }
 void kmain(void) {
     u tl = __tdata_end - __tdata_start;

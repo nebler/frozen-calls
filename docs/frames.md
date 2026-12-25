@@ -1,6 +1,6 @@
 # A saved call that is a frame
 
-25 December 2026. Built for the test actor, off by default. No actor written in Blood offers a frame yet. Labels: **ran**, **read**, **inferred**.
+25 December 2026. Built for the test actor, off by default. One method of an actor written in Blood has a frame while it waits, through an adapter made by hand for that method and a private compiler. The released compiler cannot do it. Labels: **ran**, **read**, **inferred**.
 
 Today a saved call is the memory that the call changed: 5 to 7 KB for the test actors, and only good on the same image. A compiler can split a function at a wait. The function then saves its live values itself: 24 bytes for a loop with a running total (**ran**, outside this server). A released Blood cannot do this yet. This page adds that as a second kind of saved call. The memory kind stays, stays the default, and stays the fallback for code that the compiler cannot split.
 
@@ -26,7 +26,9 @@ The request itself does not change: same bytes, same limit of 65,472, same `hvc 
 2. `hvc #2`: the request, as today. If the server uses frames, it now throws the computer's memory away. If not, it ignores the record and keeps the memory, as today. The image cannot tell and does not need to.
 3. To go on, the server starts a **fresh computer** from the image, with the input "continue" and the record. No memory is restored.
 4. `hvc #5`, in that computer: *the frame is mine, give me the answer*. The server puts the answer in the box. The record and the answer never share the box, so neither limit shrinks. A computer that offers two frames for one request, or asks for its answer twice, is ended as crashed, so that these calls cannot hold the server up.
-5. `hvc #6`: *I cannot continue this frame*. The root checks the function, the layout, the position, the length and the unused bytes before it enters compiled code.
+5. `hvc #6`: *I cannot continue this frame*, with 1 for *it is another program's* and 0 for *it is damaged*. The root checks the function and the layout first, then the length, the position, the unused bytes, and that the open request belongs to that position and those values. Only then it enters compiled code.
+
+A request that is too large is refused inside the computer and never reaches the server. Its frame must not either, or the server would hold a frame of no request. So the kernel keeps the address of the record and sends it together with the request, after the size was checked. The record must stay as it is until then.
 
 A call without a server stop takes the same way as one after a stop: fresh computer, frame, answer. So the way back is used all the time and not only after accidents. The choice is made at each request: a call can be saved as a frame at one wait and, where it gives none, as memory at the next.
 
@@ -59,33 +61,27 @@ The table `_frozen` and its columns stay. The head of 104 bytes stays; it names 
 
 A frame row is the head (104), the record (32 + 24), the answer, its length and the sum (16). The test actor is small and has no Blood runtime; saved calls of the Blood test actor hold 5,652 to 6,601 bytes, which is another program and no comparison.
 
+### A call that changes its kind
+
+The kind is chosen anew at each stop and stands in the row. `order` of the Blood actor is saved as memory after its insert, as a frame while it waits, and as memory again at its next two statements; by then it runs in a computer that began from the frame, and its changes are counted against the image like any other. The server drops the old frame when it hands it to the fresh computer, so a frame can never be saved a second time at the next stop. `a blood call is a frame only while it waits` stops the server at every moment and looks at each row.
+
+The number of the kind lies under the sum and under the seal. If somebody changes it and puts the sum right, the lengths in the row no longer agree: `one kind is never read as the other` tries it with all four rows of that call, in both directions, with a sum and with a seal. Nothing of such a row runs.
+
 ## What refuses what
 
 | What is wrong | Who notices | What happens |
 |---|---|---|
 | A bit changed by accident | the sum of the row | the call ends as `wall.damaged`, like a damaged memory row |
 | Another actor, namespace or build | the head | by name, the row stays; with a store of images it goes on in its own image |
-| Another layout or function, impossible position or length, put into the row with a right sum | the root in the image, `hvc #6` | `wall.damaged`, with `frame` as the message |
-| Another **value**, put into the row with a right sum | nobody | the call goes on with that value. The same holds for memory rows today: an actor can forge its own calls, and hurts only itself. A keyed seal would end this for both kinds |
+| Another layout or function, though the row names this image | the root in the image, `hvc #6` with 1 | nothing ends: refused as `other_layout`, the row and its wake-up stay |
+| An impossible position, length, unused byte, or a request that does not belong to the frame, put into the row with a right sum | the root in the image, `hvc #6` with 0 | `wall.damaged`, with `frame` as the message |
+| Another **value**, put into the row with a right sum | nobody | the call goes on with that value. The same holds for memory rows today: an actor can forge its own calls, and hurts only itself. With a key, the seal ends this for both kinds, for everybody who does not have the key |
 
-The image number still decides, not the layout number. Two builds with the same layout can differ in what the code does, and the contract (A12) says that a call goes on in its own build. **Ran:** the second test build has its two variables in each other's places; both are whole numbers, so the description and its number are the same, and a frame that is forged to be the other build's gives a wrong total without an error. The layout number is a second check, never a replacement.
+Image and layout must both fit. Two builds with the same layout can differ in what the code does, so the image number decides first. The layout number is a second check, never a replacement, and it is only as good as the description behind it. **Ran:** the second test build has its two variables in each other's places. Both are whole numbers. A description without names gave both builds the same number, and a frame forged to be the other build's gave a wrong total without an error. With the names in it the numbers differ, and the same forged frame is refused and stays.
 
-## The seal, for both kinds (not built)
+## The seal
 
-The sum finds accidents. Whoever can write to the database can compute it again. So a server that has a key writes a seal in its place.
-
-- **The key** comes from outside, `FROZEN_KEY`: 32 bytes as 64 hexadecimal digits, one for each namespace, the same on every server. It is never in a database, a log or a computer. Several keys can be given, separated by commas: the first one seals, all are accepted. That is how a key is replaced.
-- **The number of a key** is not chosen by hand. It is the first 8 bytes of a hash of the key. So a server with a wrong key finds a number it does not know and leaves the row alone. With numbers chosen by hand, the wrong key under the right number would end every saved call as damaged.
-- **In the row**: one more bit in the format word, and at the end, in place of the sum (8), the key's number (8) and HMAC-SHA-256 (32) over everything before. Rows without a key stay as they are, byte for byte.
-
-| A row that is | Read with | Result |
-|---|---|---|
-| sealed | the key, and nothing changed | goes on |
-| sealed | the key, anything changed | `wall.damaged`, message `seal` |
-| sealed | no key, or another one | refused as `other_key`, stays |
-| not sealed | a key | refused as `not_sealed`, stays. `FROZEN_KEY_NEW=1` lets such rows go on while a key is introduced |
-
-It does not help against an older row of the same call, whose seal is right, nor against an image that offers a wrong frame. A seal in the table of numbered calls must cover the caller's number as well: there a place names only its actor and its step, so an actor could swap the places of two of its calls.
+Both kinds of row are sealed in the same way when the server has a key: [seal.md](seal.md). The format word is then `6 | kind << 16`, and 40 bytes take the place of the sum. A seal shows that a server wrote the row. It does not show that the program offered a right frame.
 
 ## What stays the same
 
@@ -102,10 +98,13 @@ It does not help against an older row of the same call, whose seal is right, nor
 
 ## Tests, written before the code
 
-The test actor holds a split function: a loop with a total, two rounds that write and two that wait. After it, code that is not split writes the total, so one call uses both kinds. The split function is not in this repository. `FRAME_PROGRAM` names the folder that holds it; without it the tests of this page say `skipped: no frame program` and do not count as passed.
+The test actor holds a split function: a loop with a total, two rounds that each write and then wait. After it, code that is not split writes the total, so one call uses both kinds. The split function is not in this repository. `FRAME_PROGRAM` names the folder that holds it; without it the tests of this page say `skipped: no frame program` and do not count as passed.
 
 - `run.py split frames`: the server is stopped at every moment and again after each restart, with split calls beside an unsplit one. Every story must get the same verdict in both kinds, so the stand-in gives calls the same numbers in both. `split-notx` and `frames-notx` are the controls that must fail, in the same stories.
-- `faults.py`: `a split call is saved as a frame`, `a changed frame is refused`, `a frame of another build is refused by name`. The second build keeps the same variables in each other's places: read wrongly, a frame gives a wrong total and no error.
+- `faults.py`: `a split call is saved as a frame`, `a changed frame is refused`, `a frame of another build is refused by name`, `a request that is too large takes its frame along`, `a frame has a seal too`. The second build keeps the same variables in each other's places: read wrongly, a frame gives a wrong total and no error.
+
+- The Blood actor is a second program that is not in this repository (`ORDER_PROGRAM`). `run.py order order-frames` runs the calls of `normal` with it, as memory and with frames, and compares every story.
+- `split.py`, on Rivet's engine: the server of a waiting split call is killed or told to leave, another one finishes it.
 
 ## Setting
 

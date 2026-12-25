@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Kills the server at every moment it can be interrupted, starts it again, kills it once more, and checks the database.
 
-usage: run.py [--freeze] [normal|notx|nosave|retry|split|split-notx|frames|frames-notx]...
-Exits with 1 if `normal`, `split` or `frames` has a wrong story, if a control finds nothing, or if `retry` finds other faults
-than reference.json. When a `split` mode and its `frames` mode both run, every single story must get the same verdict in both.
+usage: run.py [--freeze] [normal|notx|nosave|retry|split|split-notx|frames|frames-notx|order|order-frames|order-frames-notx]...
+Exits with 1 if `normal`, `split`, `frames`, `order` or `order-frames` has a wrong story, if a control finds nothing, or if `retry` finds other faults
+than reference.json. When a mode with frames and its twin without them both run, every single story must get the same verdict in both.
 The number of moments is not compared: it changes with every request the server makes.
 STEP=n takes every n-th second kill, WORKERS=n runs n stories at a time.
   normal  saved calls as they are
@@ -12,6 +12,7 @@ STEP=n takes every n-th second kill, WORKERS=n runs n stories at a time.
   retry   a caller that got no answer sends the same order again, as callers do
   split   calls of a function that a compiler has split at its waits, beside one that is not split; saved as memory
   frames  the same calls, but the split ones are saved as frames (docs/frames.md)
+  order, order-frames   the calls of `normal` to an actor written in Blood whose `order` can be a frame while it waits
 """
 import collections, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,10 @@ LINES = {"5": ["S5 1", "S5 3", "S5 = 29"], "9": ["S9 1", "S9 3", "S9 = 33"], "20
 
 
 def is_split(mode): return mode.split("-")[0] in ("split", "frames")
+def is_order(mode): return mode.startswith("order")
+def with_frames(mode): return "frames" in mode.split("-")
+def twin(mode): return mode.replace("order-frames", "order") if is_order(mode) else mode.replace("frames", "split")
+def image_of(mode): return "split" if is_split(mode) else "order" if is_order(mode) else "waiter"
 def calls_of(mode): return SPLIT_CALLS if is_split(mode) else CALLS
 
 
@@ -31,8 +36,9 @@ def run(folder, kill, mode, calls, seed):
     env = dict(os.environ, SEED=str(seed), DB=folder + "/db", LOG=folder + "/log", KILL=str(kill), CALLS=",".join(calls))
     if mode != "nosave": env["DURABLE"] = "1"
     if mode.endswith("notx"): env["NOTX"] = "1"
-    if is_split(mode): env.update(ACTOR="probe", FROZEN_FRAMES=str(int(mode.startswith("frames"))))
-    p = subprocess.run([ROOT + "/build/bin/everypoint", f"{ROOT}/build/images/{'split' if is_split(mode) else 'waiter'}.elf"], env=env, capture_output=True, text=True, timeout=60)
+    if is_split(mode): env["ACTOR"] = "probe"
+    if is_split(mode) or is_order(mode): env["FROZEN_FRAMES"] = str(int(with_frames(mode)))
+    p = subprocess.run([ROOT + "/build/bin/everypoint", f"{ROOT}/build/images/{image_of(mode)}.elf"], env=env, capture_output=True, text=True, timeout=60)
     if p.returncode not in (0, 137): raise SystemExit(f"kill {kill}, {mode}: exit {p.returncode}\n{p.stderr[-800:]}")
     return p.returncode == 137
 
@@ -135,7 +141,7 @@ def measure(mode, pool, base):
     found = list(pool.map(lambda j: (j, story(f"{base}/{mode}-{j[0]}", *j, mode)), jobs))
     bad = [(j, p) for j, p in found if p]; kinds = collections.Counter(x for _, p in bad for x in p)
     text = f"{mode}: {n} moments, {len(jobs)} stories (kill, restart{', kill again, restart' if len(seconds) > 1 else ''}), {len(bad)} went wrong {dict(kinds)} in {time.time() - t:.0f} s"
-    if is_split(mode):
+    if is_split(mode) or is_order(mode):
         saved = sum((saved_kinds(f"{base}/{mode}-{a}") for a in firsts), collections.Counter()); text += f"; saved at the first kill: {saved['frame']} frames, {saved['memory']} memories"
         STORIES[mode] = dict(found), saved
     return dict(moments=n, stories=len(jobs), wrong=len(bad), kinds=dict(sorted(kinds.items()))), "\n".join([text] + [f"    {j} {p}" for j, p in bad[:3]])
@@ -144,13 +150,13 @@ def measure(mode, pool, base):
 def verdict(mode, got, reference):
     """Why this mode's result is not acceptable, or nothing. Only `normal` may be clean; the others must find their fault."""
     if got["stories"] < got["moments"] or not got["moments"]: return "stories are missing"
-    if is_split(mode):
+    if is_split(mode) or is_order(mode):
         found, saved = STORIES[mode]
         if not saved["memory"]: return "no call was saved as memory"
-        if mode.startswith("frames") != bool(saved["frame"]): return "no call was saved as a frame" if mode.startswith("frames") else "a frame was saved though nobody asked for it"
-        other = STORIES.get(mode.replace("frames", "split"))
+        if with_frames(mode) != bool(saved["frame"]): return "no call was saved as a frame" if with_frames(mode) else "a frame was saved though nobody asked for it"
+        other = STORIES.get(twin(mode)) if with_frames(mode) else None
         if other and other[0] != found: return f"{sum(other[0].get(j) != p for j, p in found.items())} stories end otherwise than with memories"
-    if mode in ("normal", "split", "frames"): return "stories went wrong" if got["wrong"] else None
+    if mode in ("normal", "split", "frames", "order", "order-frames"): return "stories went wrong" if got["wrong"] else None
     if not got["wrong"]: return "found nothing, but this mode is broken on purpose" if mode != "retry" else "the known fault is gone: if it is fixed, move retry to the modes that must be clean"
     # Repeating a request is a known fault, not a control. It may not change unnoticed, in either direction.
     known = reference.get("retry") or {}
@@ -158,7 +164,7 @@ def verdict(mode, got, reference):
 
 
 def main(modes, freeze):
-    skipped = [m for m in modes if is_split(m)] if not os.path.exists(ROOT + "/build/images/split.elf") else []
+    skipped = [m for m in modes if image_of(m) != "waiter" and not os.path.exists(f"{ROOT}/build/images/{image_of(m)}.elf")]
     for m in skipped: print(f"{m}: skipped: no frame program")
     modes = [m for m in modes if m not in skipped]
     if not modes: print("nothing ran"); return False

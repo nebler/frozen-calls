@@ -337,7 +337,7 @@ static void forget_frame(struct comp *c) {
 static int run_on(struct comp *c, struct mail *m) {
     for (;;) {
         int e = run();
-        if (e == 4 && !c->offered) {
+        if (e == 4 && !c->offered && m->len) {
             c->offered = 1;
             if (c->frames && m->len <= WALL_FRAME) {
                 c->nframe = m->len;
@@ -373,6 +373,7 @@ void wall_step(struct comp *c, const char *in, size_t n) {
             memcpy(W, c->box, c->len);
     } else {
         c->offered = 0;
+        c->resumed = c->frame != 0;
         if (c->frame) { // a fresh computer: "go on", and the frame. The answer waits until it asks
             u go_on = 6;
             memcpy(m->box, &go_on, 8);
@@ -418,7 +419,10 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->why = e;
     } else {
         c->state = W_CRASHED;
-        c->why = m->no_memory ? WHY_NO_MEMORY : e == 6 ? WHY_BAD_FRAME : e == 3 ? (int)m->trap : e;
+        c->why = m->no_memory           ? WHY_NO_MEMORY
+                 : e == 6 && c->resumed ? (m->len == 1 ? WHY_OTHER_FRAME : WHY_BAD_FRAME)
+                 : e == 3               ? (int)m->trap
+                                        : e;
     }
     if (c->state == W_DOOR && !c->frame) {
         forget_frame(c);

@@ -142,6 +142,14 @@ static u tale(u v) {
 #endif
 }
 void wall_frame(const void *record, size_t n);
+static void offer_now(void) { // past the kernel, which sends a frame only together with a request
+    extern volatile struct {
+        u len, more[7];
+        char box[8];
+    } mail;
+    mail.len = 1;
+    __asm__ volatile("hvc #4" ::: "memory");
+}
 u wall_late_answer(void);
 #ifdef SPLIT
 #include "split.c"
@@ -204,7 +212,19 @@ u cell_call(const char *in, u n, char *out, u cap) {
     } else if (is(act, alen, "offers")) { // offers a frame again and again, and never asks for anything
         note("before", 0);
         for (;;)
-            wall_frame("x", 1);
+            offer_now();
+    } else if (is(act, alen, "toolarge")) { // the request never leaves the computer, so its frame may not either
+        note("before", 0);
+        wall_frame("x", 1);
+        o = ask, at = 0;
+        num(26), txt(got, 65473);
+        door();
+        note_error();
+        wait_(200000000);
+        wall_frame("y", 1);
+        wall_frame("", 0);
+        note("end", 0);
+        v = 8;
     } else if (is(act, alen, "late")) { // wants the answer to a request that it never made
         note("before", 0);
         for (;;)
@@ -255,8 +275,11 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(0), num(9), out[at++] = 'S', num(v);
         return at;
-    } else if (is(act, alen, "told")) { // all lines of the table, as one CBOR text
-        sql("SELECT coalesce(group_concat(what), '') AS w FROM (SELECT what FROM log ORDER BY id)");
+    } else if (is(act, alen, "told") || is(act, alen, "kinds")) { // as one CBOR text: all lines of the table, or
+        sql(*act == 't'                                           // format and size of each saved call
+                ? "SELECT coalesce(group_concat(what), '') AS w FROM (SELECT what FROM log ORDER BY id)"
+                : "SELECT coalesce(group_concat(hex(substr(computer, 5, 4)) || ' ' || length(computer)), '') AS w FROM "
+                  "_frozen");
         memcpy(&v, got + 41, 8);
         o = out, at = 0;
         num(0), num(v + 3), out[at++] = 0x79, out[at++] = v >> 8, out[at++] = v;

@@ -6,7 +6,10 @@
 // stands in the place of the changes.
 #define LETTERS 0x4e5a5246ull // "FRZN"
 #define FORMAT (LETTERS | 5ull << 32)
-#define WITH_FRAME (FORMAT | 1ull << 48)
+#define SEALED (LETTERS | 6ull << 32) // the same, with a seal of 40 bytes (docs/seal.md) in the place of the sum
+#define FRAME (1ull << 48)
+struct seal_keys row_keys;
+int row_unsealed;
 enum { HEAD = 104, CHANGE = sizeof(struct chg) };
 static u get(const char *p) {
     u v;
@@ -29,11 +32,11 @@ static size_t place_size(const struct row *r) {
     return r->frame ? r->nframe : (size_t)r->n * CHANGE;
 }
 size_t row_size(const struct row *r) {
-    return HEAD + place_size(r) + 8 + r->len + 8;
+    return HEAD + place_size(r) + 8 + r->len + (row_keys.n ? SEAL_BYTES : 8);
 }
 void row_write(const struct row *r, char *start) {
     char *o = start;
-    u format = r->frame ? WITH_FRAME : FORMAT, len = r->len;
+    u format = (row_keys.n ? SEALED : FORMAT) | (r->frame ? FRAME : 0), len = r->len;
     u head[8] = {wall_image_id(r->image),    r->id, r->due, r->answered, r->cpu, r->clock, r->clock_at,
                  r->frame ? r->nframe : r->n};
     memcpy(o, &format, 8);
@@ -45,14 +48,19 @@ void row_write(const struct row *r, char *start) {
     memcpy(o, &len, 8);
     if (len)
         memcpy(o + 8, r->answer, len);
-    u sum = row_sum(start, row_size(r) - 8);
-    memcpy(o + 8 + len, &sum, 8);
+    o += 8 + len;
+    if (row_keys.n) {
+        seal_make(&row_keys, SEAL_ROW, r->owner.space, &(struct piece){start, o - start}, 1, (uint8_t *)o);
+        return;
+    }
+    u sum = row_sum(start, o - start);
+    memcpy(o, &sum, 8);
 }
 u row_image(const void *p, size_t size) {
-    return size >= HEAD && (get(p) == FORMAT || get(p) == WITH_FRAME) ? get((const char *)p + 40) : 0;
+    return size >= HEAD && ((get(p) & ~FRAME) == FORMAT || (get(p) & ~FRAME) == SEALED) ? get((const char *)p + 40) : 0;
 }
 int row_stays(const char *why) {
-    return !strcmp(why, "format") || !strncmp(why, "other_", 6);
+    return !strcmp(why, "format") || !strcmp(why, "no_seal") || !strncmp(why, "other_", 6);
 }
 const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r) {
     const char *p = bytes;
@@ -60,13 +68,26 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
         return "too_short";
     if ((uint32_t)get(p) != LETTERS)
         return "letters";
-    int frame = r->takes_frames && get(p) == WITH_FRAME;
-    if (get(p) != FORMAT && !frame)
+    u format = get(p);
+    int frame = r->takes_frames && format & FRAME;
+    if (frame)
+        format &= ~FRAME;
+    if (format != FORMAT && format != SEALED)
         return "format";
-    if (size < HEAD + 16)
+    size_t end = format == SEALED ? SEAL_BYTES : 8;
+    if (size < HEAD + 8 + end)
         return "too_short";
-    size -= 8;
-    if (get(p + size) != row_sum(p, size))
+    size -= end;
+    if (format == SEALED) {
+        if (memcmp(p + 8, r->owner.space, 16)) // before the seal: the key belongs to a namespace
+            return "other_namespace";
+        enum seal_verdict v =
+            seal_check(&row_keys, SEAL_ROW, r->owner.space, &(struct piece){p, size}, 1, (const uint8_t *)p + size);
+        if (v != SEAL_GOOD)
+            return v == SEAL_OTHER_KEY ? "other_key" : "seal";
+    } else if (row_keys.n && !row_unsealed) // whoever can write to the database can write such a row
+        return "no_seal";
+    else if (get(p + size) != row_sum(p, size))
         return "sum";
     // Whose it is comes first: "not yours" matters more than "you cannot run it".
     if (memcmp(p + 8, r->owner.space, 16))

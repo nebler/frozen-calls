@@ -19,11 +19,28 @@ MUTANTS = [
     ("a frame goes on in the new image", "runner/store.c", "    k->c.image = r.image;\n", "", [F, "frame of another"]),
     ("a frame goes on with its last request as the answer", "runner/wall.c", "            memcpy(m->box, c->late, c->nlate);\n", "", [F, "split call is saved"]),
     ("an interrupted call forgets its answer", "runner/wall.c", "        c->len = BOXALL;\n        out(c);", "        c->len = BOXALL;\n        forget_frame(c);\n        out(c);", [F, "interrupted anywhere"]),
-    ("frames are offered for ever", "runner/wall.c", "if (e == 4 && !c->offered) {", "if (e == 4) {", [F, "hold the server"]),
+    ("frames are offered for ever", "runner/wall.c", "if (e == 4 && !c->offered && m->len) {", "if (e == 4 && m->len) {", [F, "hold the server"]),
     ("an answer that is not there is given for ever", "runner/wall.c", "} else if (e == 5 && c->late) {", "} else if (e == 5) {", [F, "hold the server"]),
-    ("a refused frame is a crash", "runner/dispatch.c", "else if (k->c.why == WHY_BAD_FRAME)", "else if (0)", [F, "changed frame"]),
+    ("a refused frame is a crash", "runner/dispatch.c", "else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)", "else if (0)", [F, "changed frame"]),
     ("the length of a frame is not checked", "runner/row.c", "if (n > (size - HEAD - 8) / (frame ? 1 : CHANGE)", "if (!frame && n > (size - HEAD - 8) / CHANGE", [F, "changed frame"]),
-    ("any unknown kind is a frame", "runner/row.c", "r->takes_frames && get(p) == WITH_FRAME", "r->takes_frames && get(p) != FORMAT", [F, "changed frame"]),
+    ("any unknown kind is a frame", "runner/row.c", "        format &= ~FRAME;", "        format &= 0xffffffffffff;", [F, "changed frame"]),
+    ("a frame stays for the next stop", "runner/wall.c", "            forget_frame(c);\n            c->late = copy(in, n);", "            c->late = copy(in, n);", [F, "only while it waits"]),
+    ("a frame's row says memory", "runner/row.c", "(r->frame ? FRAME : 0)", "0", [F, "only while it waits"]),
+    ("another program's frame ends the call", "runner/dispatch.c", "if (k->c.why == WHY_OTHER_FRAME && k->saved)", "if (0)", [F, "changed frame"]),
+    ("another program's frame loses its wake-up", "runner/dispatch.c", "                leaves(k->a, k->id, 0);\n                tell_error(", "                tell_error(", [F, "changed frame"]),
+    ("a frame goes out before its request is checked", "runner/kernel.c", "    record = p, record_n = n;\n", "    record = p, record_n = n;\n    offer();\n", [F, "takes its frame along"]),
+    ("a frame stays behind when its request is refused", "runner/kernel.c", "        record = 0, record_n = 0;\n        *(volatile", "        *(volatile", [F, "takes its frame along"]),
+    ("a seal is not checked", "runner/row.c", "if (v != SEAL_GOOD)", "if (v == SEAL_OTHER_KEY)", [F, "changed row with a seal"]),
+    ("a seal is not checked, every byte", "runner/row.c", "if (v != SEAL_GOOD)", "if (v == SEAL_OTHER_KEY)", [F, "as its page says"]),
+    ("a missing key ends the call", "runner/row.c", "v == SEAL_OTHER_KEY ? \"other_key\" : \"seal\"", "\"seal\"", [F, "key can be replaced"]),
+    ("rows without a seal are always taken", "runner/row.c", "row_keys.n && !row_unsealed", "0", [F, "changed row with a seal"]),
+    ("a row without a seal ends the call", "runner/row.c", "!strcmp(why, \"no_seal\") || ", "", [F, "key can be replaced"]),
+    ("the seal is checked before the namespace", "runner/row.c", "        if (memcmp(p + 8, r->owner.space, 16)) // before the seal: the key belongs to a namespace\n            return \"other_namespace\";\n", "", [F, "changed row with a seal"]),
+    ("the seal leaves out the last byte", "runner/row.c", "&(struct piece){start, o - start}", "&(struct piece){start, o - start - 1}", [F, "as its page says"]),
+    ("a row is sealed with the last key", "runner/seal.c", "memcpy(out, k->key[0].id, SEAL_ID);\n    make(k->key[0].secret", "memcpy(out, k->key[k->n - 1].id, SEAL_ID);\n    make(k->key[k->n - 1].secret", [F, "key can be replaced"]),
+    ("a call with another key has no wake-up", "runner/store.c", "!strcmp(why, \"other_key\") || !strcmp(why, \"no_seal\")", "0", [F, "key can be replaced"]),
+    ("a server starts with half a key", "runner/settings.c", "    if (bad) {", "    if (0) {", [F, "cannot be used"]),
+    ("a missing key is not mentioned", "runner/server.c", "if (!row_keys.n)", "if (0)", [F, "cannot be used"]),
     ("an old call runs in the new image", "runner/store.c", "    k->c.image = r.image;\n", "", [F, "own image"]),
     ("an old call is saved as one of the new image", "runner/store.c", "                    k->c.image,\n", "                    0,\n", [F, "own image"]),
     ("the machine keeps the image it has", "runner/wall.c", "    if (im == here)\n        return;\n    if (here) {", "    if (im == here || nall && here)\n        return;\n    if (here) {", [F, "own image"]),
@@ -43,7 +60,7 @@ MUTANTS = [
     ("registers accepted", "runner/wall.c", "c.i >= end)", "c.i >= end + 100)", [F, "every damaged"]),
     ("order not checked", "runner/wall.c", "        next = (u)c.i + 1;\n", "", [F, "every damaged"]),
     ("a copy continues the calls", "runner/row.c", "if (memcmp(p + 24, r->owner.actor, 16))", "if (0)", [F, "belong to"]),
-    ("a copied namespace continues the calls", "runner/row.c", "if (memcmp(p + 8, r->owner.space, 16))", "if (0)", [F, "belong to"]),
+    ("a copied namespace continues the calls", "runner/row.c", "    // Whose it is comes first: \"not yours\" matters more than \"you cannot run it\".\n    if (memcmp(p + 8, r->owner.space, 16))", "    if (0)", [F, "belong to"]),
     ("a row stands in for another", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 56) != r->due)", [F, "belong to"]),
     ("a changed time goes unnoticed", "runner/row.c", "if (get(p + 48) != r->id || get(p + 56) != r->due)", "if (get(p + 48) != r->id)", [F, "belong to"]),
     ("a nameless actor starts", "runner/dispatch.c", "if (owner_ask(rt, a->h, &a->owner))", "if (owner_ask(rt, a->h, &a->owner) && 0)", [F, "belong to"]),
@@ -102,8 +119,9 @@ MUTANTS = [
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "calls", "tests/everypoint"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
-        if os.path.exists(ROOT + "/private/frames"): shutil.copytree(ROOT + "/private/frames", t + "/private/frames") # without it the tests of frames are skipped
+        for d in ("runner", "calls", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("frames", "order7"):
+            if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False

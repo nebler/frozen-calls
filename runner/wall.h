@@ -5,7 +5,7 @@ typedef uint64_t u;
 enum { W_DOOR = 1, W_DONE = 2, W_CRASHED = 3, W_PREEMPTED = 4, W_TOO_LARGE = 5, W_BROKEN = 6 };
 // W_BROKEN: the machine under the computer failed. The call did nothing wrong, but what it had in memory is gone.
 enum { WHY_NO_MEMORY = -1000 }; // `why` of a crash: the program asked for more memory than its computer has. A trap has a positive number, and 1 is one of them
-enum { WHY_BAD_FRAME = -1001 }; // it cannot go on from the frame that it was started with
+enum { WHY_BAD_FRAME = -1001, WHY_OTHER_FRAME = -1002 }; // it was started with a frame that is damaged, or another program's
 enum { WALL_BOX = 65536 - 64 }; // the most bytes that cross at once, in either direction
 struct chg {
     uint32_t i, v0, v1;
@@ -22,7 +22,7 @@ struct comp {
     struct image *image; // its program. 0: the one of wall_boot
     // A program that a compiler has split at its waits can offer a frame with a request (docs/frames.md). Where `frames` says
     // that they are wanted, a computer in W_DOOR then is its frame and has no changes; it goes on in a fresh computer.
-    int frames, offered;
+    int frames, offered, resumed; // resumed: it was started from a frame, and has not asked for anything since
     char *frame, *late; // late: the answer to its request, until the fresh computer asks for it
     uint32_t nframe, nlate;
 };

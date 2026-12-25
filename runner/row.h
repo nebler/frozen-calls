@@ -2,6 +2,7 @@
 // for, if that has already come. Reading it trusts nothing: the bytes come from a database the actor can write to.
 #pragma once
 #include "owner.h"
+#include "seal.h"
 #include "wall.h"
 struct row {
     struct owner owner;
@@ -19,6 +20,8 @@ struct row {
     uint32_t nframe;
     int takes_frames; // for reading: the caller can go on from a frame. Otherwise it is a format it does not know
 };
+extern struct seal_keys row_keys; // with a key every row is sealed (docs/seal.md); without one it has a sum
+extern int row_unsealed;          // with a key: rows without a seal are read all the same
 size_t row_size(const struct row *);
 void row_write(const struct row *, char *out); // `row_size` bytes
 u row_image(const void *, size_t);             // the number of the image that a row names, 0 if it has none
@@ -27,5 +30,5 @@ u row_sum(const void *, size_t);               // the last 8 bytes of a row: the
 // that its image is loaded, every length, the order and place of every change, and that nothing is left over. Returns 0
 // and fills the rest of `r` when the row can be continued, or the reason why not.
 const char *row_read(const void *p, size_t n, u cpu_limit, struct row *r);
-// Whether a refused row is somebody else's to continue: another actor's, or that of another build or format.
+// Whether a refused row is somebody else's to continue: another actor's, or that of another build, format or key.
 int row_stays(const char *why);

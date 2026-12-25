@@ -2,7 +2,7 @@
 
 One secret for each namespace. With it a server proves that it wrote something: a saved call, a line in the table of calls, or a message between the actors of the system. This page is the reference for all of them. The code is `runner/seal.c`; `tests/seal/seal.py` is a second one, written from this page.
 
-**Built:** the seal itself and the reading of `FROZEN_KEY`, with tests. **Not built:** its use in rows, in the table of calls and in messages.
+**Built:** the seal itself, the reading of `FROZEN_KEY`, and its use in rows (`runner/row.c`), with tests. **Not built:** its use in the table of calls and in messages.
 
 ## What it is for
 
@@ -51,7 +51,7 @@ A verdict is one of three: **good**; **`other_key`**, this server cannot judge i
 
 Format 5 (`runner/row.c`, `tools/row/ROW5.md`) with two changes:
 
-- The number in the format word is 6. The kind stays above it: `6 | kind << 16`, 0 for memory and 1 for a frame (`frames.md` on the Runner team's branch).
+- The number in the format word is 6. The kind stays above it: `6 | kind << 16`, 0 for memory and 1 for a frame ([frames.md](frames.md)).
 - In place of the 8 bytes of the sum come the 40 bytes of the seal. The text is every byte before it. That covers the owner, image, call, due time, computing time, clocks, answer, and the changes or the frame.
 
 A server with a key writes format 6, one without a key format 5. The order of the checks matters:

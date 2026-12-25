@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "row.h"
 #include "settings.h"
 struct settings set;
 static u number(const char *name, u usual, u least, u most) {
@@ -34,5 +35,11 @@ void settings_read(void) {
         fprintf(stderr, "FROZEN_IMAGES has to name a folder\n");
         exit(1);
     }
+    const char *bad = seal_read_keys(getenv("FROZEN_KEY"), &row_keys);
+    if (bad) {
+        fprintf(stderr, "FROZEN_KEY cannot be used: %s\n", bad);
+        exit(1);
+    }
+    row_unsealed = number("FROZEN_UNSEALED", 0, 0, 1);
     set.page = number("FROZEN_PAGE", 500, 1, 100000);
 }

@@ -151,6 +151,8 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
         why = row_read(p, n, MOST_CPU_NS, &r);
     if (why) { // the caller decides what becomes of it
         count.refused++;
+        if (!strcmp(why, "other_key") || !strcmp(why, "no_seal"))
+            leaves(k->a, (u)v[0].integer, 0);
         if (!strcmp(why, "other_build") || !strcmp(why, "format"))
             leaves(k->a, (u)v[0].integer, row_image(p, n));
         fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);

@@ -1,1 +1,1 @@
-runner/server.c runner/processes.c runner/dispatch.c runner/life.c runner/codec.c runner/clock.c runner/settings.c runner/queue.c runner/row.c runner/images.c runner/owner.c runner/walls/sha256.c runner/step.c runner/answer.c runner/store.c runner/wall.c calls/decide.c calls/calls.c
+runner/server.c runner/processes.c runner/dispatch.c runner/life.c runner/codec.c runner/clock.c runner/settings.c runner/queue.c runner/row.c runner/seal.c runner/images.c runner/owner.c runner/walls/sha256.c runner/step.c runner/answer.c runner/store.c runner/wall.c calls/decide.c calls/calls.c

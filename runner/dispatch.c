@@ -234,10 +234,20 @@ void go(struct call *k, const char *in, size_t n) {
             return;
         }
         if (k->c.state == W_CRASHED) {
+            if (k->c.why == WHY_OTHER_FRAME &&
+                k->saved) { // nothing is wrong with the call: the program that knows it is missing
+                count.refused++;
+                fprintf(stderr, "one: refused a saved call: other_layout (number %llu)\n", k->id);
+                leaves(k->a, k->id, 0);
+                tell_error(k, S("wall"), S("unknown"),
+                           S("this server cannot go on with the call: it may still finish"));
+                drop(k);
+                return;
+            }
             count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
                 fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
-            else if (k->c.why == WHY_BAD_FRAME)
+            else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)
                 fail(k, S("wall"), S("damaged"), S("frame"));
             else
                 fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
