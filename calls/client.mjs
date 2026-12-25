@@ -7,7 +7,8 @@
 //
 // On the way through Rivet an error loses its message and its metadata, and its group and code can be anybody's. So the client asks
 // the table to tell every outcome as a value, also a failure: { frozen_call: word, ... } (calls/README.md). An error that arrives
-// is therefore never an outcome. It means "not known", and the same number is sent again.
+// is therefore never an outcome. It means "not known", and the same number is sent again. One error is final all the same: Rivet
+// refuses a message over its own limit before any actor sees it, and would do so each time.
 class CallError extends Error {
   constructor(message, number, { group, code } = {}, cause) { super(message, { cause }); Object.assign(this, { name: new.target.name, number, group, code }); }
 }
@@ -38,6 +39,7 @@ async function insist(ask, name, args, number, { withinMs = 60_000, attemptMs = 
   for (let pause = pauseMs; ; pause = Math.min(2 * pause, maxPauseMs)) {
     let told, last;
     try { told = read(await once(ask, name, args, Math.max(1, Math.min(attemptMs, end - performance.now()))), number); } catch (e) { last = e; }
+    if (last?.group === "message" && last.code === "incoming_too_long") throw new CallRefused("the input is larger than Rivet lets through; nothing was run", number, { group: "call", code: "too_large" }, last);
     if (told?.state === "answered") return told.value;
     if (told && told.state !== "unknown" && told.state !== "running") throw told.error;
     const rest = pause * (0.5 + Math.random() / 2);

@@ -7,7 +7,7 @@ import os, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run
-ROOT = run.ROOT; C, D, R, L = "calls/calls.c", "calls/decide.c", "runner/dispatch.c", "runner/wall.h"
+ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide.c", "runner/dispatch.c", "runner/wall.h"
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
@@ -35,7 +35,7 @@ FAULTS = {
     "an open call is not taken up at the start": ("nobody", [(D, "else if (r->state == OPEN) add(&d->ready, 0, r->call, 0, 0);", "")]),
     "a wait is not taken up at the start": ("nobody", [(D, "else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);", "else if (r->state == WAITING) return;")]),
     "a wait ends at once": ("again", [(C, "k->due = k->wake = x->n,", "k->due = k->wake = 0,")]),
-    "the time a call has seen is not saved": ("clock", [(C, "k->c.cpu = r.cpu, k->clock = r.clock,", "k->c.cpu = r.cpu, k->clock = 0,")]),
+    "the time a call has seen is not saved": ("clock", [(P, "k->c.cpu = r.cpu, k->clock = r.clock,", "k->c.cpu = r.cpu, k->clock = 0,")]),
     "a bug is told as missing memory": ("fails", [(L, "WHY_NO_MEMORY = -1000", "WHY_NO_MEMORY = 1")]),
     "a start does not begin a new life": ("again", [(C, "DO UPDATE SET life = life + 1, who", "DO UPDATE SET life = life, who")]),
     "a save does not check the life": ("fenced", [(C, "AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step", "AND state NOT IN (1, 2, 3) AND ? > 0 RETURNING step")]),
@@ -46,7 +46,7 @@ FAULTS = {
     "a copy counts as the original": ("copy", [(C, "l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32)", "1")]),
     "the namespace is not part of the owner": ("copy", [("runner/owner.c", "            hash(space, o->space);", "            memset(o->space, 0, 16);")]),
     "the seal is not checked": ("damaged", [(C, "return l->text[C_SEAL].n == 32 && !memcmp(l->text[C_SEAL].p, s, 32);", "return 1;")]),
-    "a sealed place is not checked": ("damaged", [(C, "(why = place_read(a, l, &place)) && row_stays(why)) built", "0) built")]),
+    "a sealed place is not checked": ("damaged", [(C, "(why = place_check(a, &l->text[C_PLACE], l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built", "0) built")]),
     "a damaged call stays open": ("damaged", [(D, "bool decide_ends_damaged = true;", "bool decide_ends_damaged = false;")]),
     "the table does not hear that the server stops": ("leaves", [(R, "        calls_leave(a), watching_leave(a);\n", "        ;\n")]),
     "an actor goes before the storage has answered": ("leaves", [(C, "if (w && a->leaving) want_add(&t->late, w);\n            else if (w)", "if (w)")]),
@@ -62,11 +62,13 @@ FAULTS = {
     "a call is accepted before the watcher has its actor": ("watched", [(C, "    if (ok && set.watcher) seen_do", "    if (0) seen_do")]),
     "the watcher is asked only once": ("watched", [(C, "if (!a->table->asking && watched_again(&a->table->seen).store) ask_watcher", "if (0) ask_watcher")]),
     "an answer that a visit has overtaken is the last word": ("watched", [(C, "if (!a->table->asking && watched_again(", "if (nr <= 0 && watched_again(")]),
-    "a watcher that takes no actors yet counts as asked": ("watched", [(C, "    if (nr > 0) seen_do", "    if (nr >= 0) seen_do")]),
+    "a watcher that takes no actors yet is asked again at once": ("watched", [(C, "NOT_READY_MS + arc4random() % NOT_READY_MS)", "0)")]),
     "the watcher is not told that nothing is open": ("watched", [(C, "case A_DROP_ALARM: if (set.watcher)", "case A_DROP_ALARM: if (0)")]),
     "a visit is not answered with what is open": ("watched", [(C, "seen_do(a, watched_visit(&t->seen, nr, nothing_open(t)));", "(void)0;")]),
     "a visit counts nothing as open while the rows are read": ("watched", [(C, "    if (!t->visit || t->phase != READY) return;", "    if (!t->visit) return;"), (C, "{ return t->phase == READY && t->d->alarm == NO_ALARM; }", "{ return !t->d || t->d->alarm == NO_ALARM; }")]),
-    "the build is not checked": ("build", [(C, "built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, build_name(), 16)", "built = 1")]),
+    "Rivet's own limit stands in front of the table's": ("large", [("runner/server.c", ".max_incoming_message_size = 4 * WALL_BOX", ".max_incoming_message_size = -1")]),
+    "an input is not measured": ("large", [(C, "if (!fits)", "if (0)")]),
+    "the build is not checked": ("build", [(C, "built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, place_build(), 16)", "built = 1")]),
 }
 
 

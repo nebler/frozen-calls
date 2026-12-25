@@ -9,7 +9,8 @@ A caller gives a call a number and may send it as often as it likes. The work is
 | `watching.c`, `watching.h` | The watcher itself, as an actor inside the server |
 | `post.c`, `post.h` | Requests to other actors: only the place for it |
 | `cbor.c`, `cbor.h` | The little of CBOR that is needed |
-| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface and the parts of `runner/`: `store.c` sends the statements, `row.c` writes and checks a place, `owner.c` says whose it is |
+| `calls.c`, `calls.h` | The shell: carries the decisions out with Rivet's C interface and the parts of `runner/`: `store.c` sends the statements, `owner.c` says whose it is |
+| `place.c`, `place.h` | The saved form of a call: how it is written, checked, continued and run one turn ahead. Today the changed memory of its computer (`runner/row.c`). Nothing else in this folder looks into a place, so another form needs its branch here only |
 | `client.mjs` | The caller's side |
 | `pipe.c` | `decide.c` as a program that the simulator can ask |
 | `linux/` | what `runner/wall.c` takes from macOS, for `build.sh` on Linux |
@@ -33,7 +34,7 @@ Without `frozen_reply`, the answer comes as the action returned it, and an error
 | `gone` | `call.gone` | the call has ended and its answer is no longer kept |
 | `refused` | `call.refused` | this actor is a copy and inherited the number |
 | `not_found` | `call.not_found` | only when fetching: no such call here |
-| `too_large` | `call.too_large` | input over 65,472 bytes; nothing was run |
+| `too_large` | `call.too_large` | input over 65,472 bytes, counted with its names; nothing was run. Rivet's own limit for a message stands at four times that (`runner/server.c`), so up to there the table answers. Beyond it Rivet refuses the message (`message.incoming_too_long`) before any actor sees it, and `client.mjs` tells its caller the same word |
 | `bad_number` | `call.bad_number` | not a text of 1 to 200 bytes |
 | `running`, `unknown` | `call.running`, `call.unknown` | not known now; ask again |
 

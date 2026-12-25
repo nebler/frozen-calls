@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
                              .max_queue_size = -1,
                              .max_schedules = -1,
                              .max_queue_message_size = -1,
-                             .max_incoming_message_size = -1,
+                             .max_incoming_message_size = 4 * WALL_BOX, // the table of calls says itself what is too large
                              .max_outgoing_message_size = -1,
                              .tracing_sampler = -1.0};
         uint64_t f = 0;

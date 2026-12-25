@@ -34,6 +34,7 @@
 #define rk_cron_delete base_cron_delete
 #define rk_actor_ctx_stop_with_error base_stop
 #define rk_actor_ctx_sleep base_sleep
+#define rk_actor_factory_new base_factory_new
 #include "../everypoint/rivet.c"
 #undef test_run
 int test_run(uint64_t c) {
@@ -53,6 +54,7 @@ int sqlite3_close(sqlite3 *);
 #undef rk_cron_delete
 #undef rk_actor_ctx_stop_with_error
 #undef rk_actor_ctx_sleep
+#undef rk_actor_factory_new
 #include <stdarg.h>
 #include "walls/sha256.h"
 #ifdef __linux__ // the part of SQLite's stable interface that tools/server/include leaves out
@@ -195,6 +197,11 @@ static void loaded(void) {
 
 // ---- the callers
 struct req { long at; double ms; char kind[8], call[64], action[32], num[256]; uint8_t *args; size_t nargs; int attempt, tries, sent, value; struct req *next; };
+static int64_t most_incoming; // Rivet refuses a longer request, and the server never hears of it
+rk_status rk_actor_factory_new(rk_runtime *r, uint64_t q, const rk_actor_config *c, uint64_t m, uint64_t *o, rk_error **e) {
+    most_incoming = c->max_incoming_message_size < 0 ? 65536 : c->max_incoming_message_size;
+    return base_factory_new(r, q, c, m, o, e);
+}
 static struct req *reqs, *open_req[4096];
 static int slept; // 1: asked, 2: answered
 static int nreq, stopped, retry, settle, nojobs, dead, awake;
@@ -204,7 +211,7 @@ static long long awake_at;
 static void script(const char *f) {
     FILE *o = fopen(f, "r");
     must(o != 0, "no SCRIPT");
-    char line[9000], *p;
+    static char line[600000], *p;
     struct req **end = &reqs;
     while (fgets(line, sizeof line, o)) {
         struct req *r = calloc(1, sizeof *r);
@@ -232,7 +239,7 @@ static size_t text_(uint8_t *p, const char *s) {
 }
 // What the input is hashed over: the action's name and its first argument. See calls/README.md.
 static const char *input_hash(struct req *r) {
-    static uint8_t b[10000];
+    static uint8_t b[300000];
     uint64_t n = strlen(r->action);
     memcpy(b, &n, 8), memcpy(b + 8, r->action, n), memcpy(b + 8 + n, r->args, r->nargs);
     return hash(b, 8 + n + r->nargs);
@@ -260,7 +267,7 @@ static void heard_raw(struct req *r, uint64_t reply, rk_bytes b, int ok) {
     point();
 }
 static void deliver(struct req *r, rk_completion *c) {
-    static uint8_t b[10000];
+    static uint8_t b[300000];
     size_t k = 0;
     if (!strcmp(r->kind, "raw")) {
         memcpy(b, r->args, k = r->nargs);
@@ -304,6 +311,7 @@ static rk_status hear(uint64_t reply, const char *value, const char *fault) {
     struct req *r = open_req[reply - 100];
     must(r != 0, "a second reply to one request");
     point();
+    if (fault) fprintf(lg, "told %s\n", fault), fflush(lg);
     const char *mine = 0;
     if (fault && !strncmp(fault, "call.", 5) && strncmp(fault, "call.damaged", 12)) // the words of the table of calls itself
         mine = !strncmp(fault, "call.conflict", 13) ? "conflict" : !strncmp(fault, "call.gone", 9) ? "gone" : !strncmp(fault, "call.unknown", 12) || !strncmp(fault, "call.running", 12) ? "" : "refused";
@@ -454,6 +462,7 @@ void post(enum post_to to, rk_str whom, const char *action, const uint8_t *p, si
     rk_str name = told_text(&p, end);
     must(name.len < sizeof l->whom && name.len == strlen(getenv("ACTOR_ID") ?: "a1") && !memcmp(name.ptr, getenv("ACTOR_ID") ?: "a1", name.len), "a wrong name for the watcher");
     must(end - p == 9 && *p == 0x1b, "a count that is none");
+    if (!strcmp(action, "_remove")) must(number("SELECT count(*) FROM _calls WHERE state = 0") == 0, "an actor that says nothing is open, and something is");
     for (int i = 1; i < 9; i++) l->x = l->x << 8 | p[i];
     memcpy(l->whom, name.ptr, name.len), strcpy(l->action, action), l->then = then, l->me = me, l->at = clock_ns + after_ms * 1e6 + 1e6;
     while (*e) e = &(*e)->next;
@@ -467,10 +476,12 @@ void post_run(void) { // a request arrives, and its answer comes back a little l
         char q[300];
         if (!l->stage) {
             point();
+            static double shy = -1; // when it said that it takes no actors yet
+            must(shy < 0 || strcmp(l->action, "_store") || clock_ns - shy >= 8e9, "an actor that asks again at once and keeps the watcher from sleeping");
             int store = !strcmp(l->action, "_store"), odd = store && ++watch_said <= first;
             l->stage = 1, l->at = clock_ns + 1e6;
             if (odd && *how == 'd') l->stage = 2, l->at = clock_ns + 1e9;
-            else if (odd && *how == 's') l->x = 0;
+            else if (odd && *how == 's') l->x = 0, shy = clock_ns;
             else {
                 if (store) snprintf(q, sizeof q, "BEGIN; UPDATE last SET nr = nr + 1; INSERT OR REPLACE INTO w SELECT '%s', nr, %lld FROM last; COMMIT", l->whom, (long long)sim_clock(0) / 1000000 + (long long)l->x);
                 else snprintf(q, sizeof q, "DELETE FROM w WHERE whom = '%s' AND nr = %lld", l->whom, (long long)l->x);
@@ -594,6 +605,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         for (struct req *q = reqs; q; q = q->next)
             if (!q->sent && (q->at >= 0 ? moment >= q->at : clock_ns - awake_at >= q->ms * 1e6)) {
                 deliver(q, c);
+                if ((int64_t)ev_act.args.len + 60 > most_incoming) { // with the request's own fields around it
+                    fprintf(lg, "rivet refuses %s\n", q->call), fflush(lg);
+                    say("driver", "gave_up", ",\"call\":\"%s\",\"attempt\":%d", esc(q->call), q->attempt);
+                    open_req[c->reply - 100] = 0, open_replies--, *n = 0;
+                    return 0;
+                }
                 point();
                 return 0;
             }

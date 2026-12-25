@@ -8,12 +8,12 @@
 #include "cbor.h"
 #include "clock.h"
 #include "decide.h"
+#include "place.h"
 #include "post.h"
 #include "watch.h"
 #include "dispatch.h"
 #include "life.h"
 #include "queue.h"
-#include "row.h"
 #include "settings.h"
 #include "store.h"
 #include "walls/sha256.h"
@@ -98,11 +98,6 @@ static u keep_ns(void) { // how long an answer is kept
     if (!ns) ns = getenv("CALL_KEEP_MS") ? strtoull(getenv("CALL_KEEP_MS"), 0, 10) * 1000000 : 7ull * 86400 * 1000000000;
     return ns;
 }
-static const char *build_name(void) {
-    static char b[20];
-    if (!*b) snprintf(b, sizeof b, "%016llx", (unsigned long long)wall_image);
-    return b;
-}
 static void hex(const uint8_t *p, char *out) { for (int i = 0; i < 32; i++) sprintf(out + 2 * i, "%02x", p[i]); }
 
 // ---- the callers
@@ -178,31 +173,13 @@ static void kept_drop(struct table *t, struct kept *e) {
     for (int i = 0; i < 4; i++) free(e->out[i].p);
     free(e);
 }
-// A saved place has the form of row.c, which also checks it. Its number there is the step. Before the first save there is
-// no computer yet: then the place is what a new one starts with.
-static const char *place_read(struct actor *a, struct line *l, struct row *r) {
-    *r = (struct row){a->owner, l->n[C_STEP], l->n[C_DUE]};
-    return row_read(l->text[C_PLACE].p, l->text[C_PLACE].n, MOST_CPU_NS, r);
-}
-static void place_write(struct call *k, struct line *n, int answered) { // `n` has its step and its time already
-    struct row r = {k->a->owner, n->n[C_STEP], n->n[C_DUE], k->c.cpu, k->clock, k->clock_at, answered, (char *)k->c.c, k->c.n, k->pend.p, answered ? k->pend.n : 0};
-    struct buf *b = &n->text[C_PLACE];
-    b->n = 0, room(b, row_size(&r)), row_write(&r, b->p), b->n = row_size(&r);
-}
-static struct call *computer(struct actor *a, struct kept *e) { // from its saved place, or a new one
+static struct call *computer(struct actor *a, struct kept *e) { // from its saved place, or a new one. Before the first save there is no computer yet: then the place is what a new one starts with
     if (e->k) return e->k;
     struct call *k = newcall(a, 0);
-    struct row r;
     k->kept = e, e->k = k, e->in.n = 0;
     rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
     if (!e->row.n[C_STEP]) raw(&e->in, e->row.text[C_PLACE].p, e->row.text[C_PLACE].n);
-    else if (!place_read(a, &e->row, &r)) { // it was checked with the row
-        k->c.cpu = r.cpu, k->clock = r.clock, k->clock_at = r.clock_at;
-        k->c.n = k->c.cap = r.n, k->c.c = malloc(r.n * sizeof(struct chg) + 1), memcpy(k->c.c, r.change, r.n * sizeof(struct chg));
-        k->c.state = W_DOOR, count.resumed++;
-        if (r.answered) raw(&e->in, r.answer, r.len);
-        else num(&e->in, 0);
-    }
+    else place_resume(k, &e->row.text[C_PLACE], e->row.n[C_STEP], e->row.n[C_DUE], &e->in);
     return k;
 }
 
@@ -227,10 +204,10 @@ static rk_sql_value cell(struct line *l, int i) {
 static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     struct line *l = &e->row;
     int64_t s = l->n[C_STATE];
-    int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, build_name(), 16);
+    int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), built = l->text[C_BUILD].n == 16 && !memcmp(l->text[C_BUILD].p, place_build(), 16);
     const char *why = 0;
-    struct row place;
-    if (s == ROW_OPEN && mine && built && l->n[C_STEP] && (why = place_read(a, l, &place)) && row_stays(why)) built = 0, why = 0; // a later runner's form of a place
+    int stays = 0;
+    if (s == ROW_OPEN && mine && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_PLACE], l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built = 0, why = 0; // a later runner's form of a place
     struct entry r = {.call = e->number, .input = input, .step = l->n[C_STEP], .due = l->n[C_DUE], .mine = mine, .runnable = built, .payload = "p"};
     *input = 0;
     if (l->text[C_INPUT].n == 32) hex((uint8_t *)l->text[C_INPUT].p, input);
@@ -412,7 +389,7 @@ static void commit(struct actor *a, struct todo *x) {
         struct line *n = &e->next;
         uint8_t h[32];
         for (int i = 0; i < 32; i++) sscanf(w->input + 2 * i, "%2hhx", h + i);
-        put(&n->text[C_NUMBER], e->number, strlen(e->number)), put(&n->text[C_INPUT], h, 32), put(&n->text[C_OWNER], &a->owner, 32), put(&n->text[C_BUILD], build_name(), 16);
+        put(&n->text[C_NUMBER], e->number, strlen(e->number)), put(&n->text[C_INPUT], h, 32), put(&n->text[C_OWNER], &a->owner, 32), put(&n->text[C_BUILD], place_build(), 16);
         put(&n->text[C_PLACE], w->start.p, w->start.n); // the start of a computer, before its first save
         n->n[C_LIFE] = t->life, n->n[C_ACCEPTED] = n->n[C_SAVED] = wallclock();
         finish_line(e);
@@ -427,7 +404,7 @@ static void commit(struct actor *a, struct todo *x) {
     } else if (c->kind == WAIT) {
         struct line *n = after(t, e, 1);
         n->n[C_DUE] = e->k->due;
-        place_write(e->k, n, 0);
+        place_save(e->k, n->n[C_STEP], n->n[C_DUE], 0, &n->text[C_PLACE]);
         finish_line(e);
     }
     t->flying = e;
@@ -550,7 +527,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
         line_read(&e->row, v);
         struct entry r = known(a, e, input);
         if (!r.mine) { kept_drop(t, e); continue; } // a copy stands still for what it inherited
-        if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", e->number, e->row.text[C_BUILD].p, build_name());
+        if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", e->number, e->row.text[C_BUILD].p, place_build());
         decide_row(t->d, r);
     }
     open_now(a);
@@ -633,9 +610,9 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
         txt(&h, v->name.ptr, v->name.len), raw(&h, arg[0], len[0]); // the same bytes are the same input
         sha256(h.p, h.n, d), hex(d, w->input), free(h.p);
         raw(&one, "\x81", 1), raw(&one, arg[0], len[0]); // the program does not see the number
-        num(&w->start, 4), txt(&w->start, a->t->name.ptr, a->t->name.len), txt(&w->start, v->name.ptr, v->name.len), txt(&w->start, one.p, one.n), num(&w->start, v->has_scheduled_fire);
+        bool fits = place_start(a, v->name, (rk_str){one.p, one.n}, v->has_scheduled_fire, &w->start);
         free(one.p);
-        if (w->start.n > WALL_BOX) {
+        if (!fits) {
             reply_word(w, "too_large", "a call's input can have at most 65472 bytes with its names; nothing was run"), want_done(w);
             return 1;
         }
@@ -658,7 +635,7 @@ void calls_due(struct call *k) {
 void calls_broken(struct call *k) {
     struct kept *e = k->kept;
     struct actor *a = k->a;
-    fprintf(stderr, "one: a computer failed (%d); saved call %s goes on from its row\n", k->c.why, e->number);
+    fprintf(stderr, "one: a computer failed; saved call %s goes on from its row\n", e->number);
     if (++e->broken >= MANY_DOUBTS) { stop(a, "the computers keep failing"); return; }
     e->k = 0;
     struct call *n = computer(a, e); // before the old one goes: it holds the actor here
@@ -681,21 +658,11 @@ void calls_over(struct call *k) {
 // Does the call end right after this write? Then its outcome belongs into the same transaction. A copy of the computer runs
 // on for one turn. If it has not ended then, the copy is thrown away and the call goes on after the commit.
 static int ends_here(struct call *k, struct kept *e) {
-    struct comp c = k->c;
-    c.c = malloc(c.n * sizeof(struct chg) + 1), memcpy(c.c, k->c.c, c.n * sizeof(struct chg)), c.cap = c.n, c.box = 0, c.len = 0;
-    wall_step(&c, k->pend.p, k->pend.n);
-    int ends = c.state == W_DONE && c.len >= 8 && c.cpu <= set.cpu_ns;
-    if (ends) {
-        struct rd r = {c.box, 0, c.len};
-        struct buf b = {0};
-        int failed = rn(&r) != 0;
-        rk_str s = rt_(&r);
-        if (!failed) raw(&b, s.ptr, s.len);
-        else raw(&b, c.box + 8, c.len - 8);
-        take_outcome(e, failed, &b), free(b.p);
-    }
-    wall_drop(&c);
-    return ends;
+    struct buf b = {0};
+    int how = place_ahead(k, &b);
+    if (how) take_outcome(e, how == 2, &b);
+    free(b.p);
+    return how;
 }
 static void leave_tx(struct call *k, int undo) {
     if (!k || !k->tx) return;
@@ -716,7 +683,7 @@ static void save(struct call *k) { // the statement was answered, in `ans`: the 
     e->early = k->tx && ends_here(k, e);
     struct line *n = after(t, e, e->early ? 2 : 1);
     if (e->early) end_line(e);
-    else place_write(k, n, 1);
+    else place_save(k, n->n[C_STEP], n->n[C_DUE], 1, &n->text[C_PLACE]);
     finish_line(e);
     u me = op_new(k->a, k->tx ? O_SAVE : O_ONE, 0); // a statement that failed is a step too: the program gets the same error again after a stop
     if (update(t, k->a, e, k->tx, me)) op_refused(me);

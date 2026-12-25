@@ -22,6 +22,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   watched  the server is stopped at every moment and the engine never heard of its job: the pool's watcher (played by the stand-in)
            visits the actor, and every accepted call ends. The watcher loses requests and answers, or does not take actors yet
   leaves   the server is told to stop at every moment: the actor goes in order, soon, and its calls go on elsewhere
+  large    inputs just below, at and above the most that fits, up to far more than Rivet lets through by itself: each gets a final answer
   plain    saved calls without a number (DURABLE=1), stopped at every moment, and nobody visits the actor after the restart
   build    stopped at every moment, then a server with another build of the program gets the database before the right one
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
@@ -600,6 +601,21 @@ def m_watched():
     return [(k,) for k in range(n + 1)] + [(k, h) for h in ("deaf:1", "deaf:3", "mute:1", "mute:3", "shy:1", "shy:3") for k in [0] + list(range(1, n + 12, 4))] + [(k, "ok", k2) for k in range(n // 3, n, 9) for k2 in range(1, n, 3)] + [(k, "ok", 0, 0) for k in range(1, m + 1, 2)] + [(v + d, "ok", 0, 1, v, c) for c in range(2, commits + 1, 3) for v in range(n // 4, n, 2) for d in (3, 6)], play, ["stopped with an open call that the engine knows nothing of", "a call was stranded without a watcher"]
 
 
+def m_large():
+    box = 65472; other = len("waiter") + 8 + len("order") + 8 + 8 + 8 + 8 + 1  # what stands around the input: kind, three lengths, two names, a flag, and one byte of CBOR
+    def play(s, size, twice):
+        a = Ask("n-big", "order", ""); short = size - len(cbor(a.input)); a = Ask("n-big", "order", "x" * (short - (4 if short - 2 > 65535 else 2)))  # a longer text has a longer head
+        if len(cbor(a.input)) != size: return ["the test does not make the size that it names"]
+        s.run([s.send(a) for _ in range(twice)], SETTLE=1); fits = size + other <= box; got = s.heard(); bad = []
+        if len(got) != twice: bad.append("no final answer")
+        if s.log.get("told", "").startswith("call.too_large") == fits or any((l.get("fault") == "refused") == fits for l in got): bad.append("a wrong answer at the limit")
+        if [r[1] in (1, 2) for r in rows(s)] != [True] * fits: bad.append("something of a refused call was saved" if not fits else "the outcome is not recorded")
+        if size == 1000: bad += s.judge([a])  # from about 10 KB on, the program itself runs out of memory: a recorded failure, and as final as a value
+        s.moment_names = {"it fits" if fits else "it is too large"}
+        return bad
+    return [(n, t) for n in (1000, 60000, box - other - 1, box - other, box - other + 1, 65472, 65536, 70000, 200000) for t in (1, 2, 3)], play, ["it fits", "it is too large"]
+
+
 def m_plain():
     with tempfile.TemporaryDirectory() as f:
         s = Story(f); s.run([s.send(a, numbered=False) for a in ORDERS], SETTLE=1, DURABLE=1); n = s.moments()
@@ -630,7 +646,7 @@ def m_build():
     return [(k,) for k in range(1, n + 1)], play, ["left"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, plain=m_plain, build=m_build)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build)
 
 
 def main(name):
