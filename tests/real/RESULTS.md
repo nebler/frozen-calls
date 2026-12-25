@@ -329,7 +329,7 @@ Where its alarm was lost and it had not said ready, nothing started it again. Th
 | **planted mistake**: a repeated request gets another number | 2 | **0**: orders were done twice, and A3 says so |
 
 - After a kill the same request goes out again under the same number and gets the kept answer.
-- In three of the kills of the asking server the thanks for one answer were lost with it, and after a passed deadline four answers were still kept. This is as designed: the receiver asks after ten minutes whether such an answer is still needed. The runs end before that, so the question itself was **not run** on the engine.
+- In three of the kills of the asking server the thanks for one answer were lost with it, and after a passed deadline four answers were still kept. This is as designed: the receiver asks after ten minutes whether such an answer is still needed. The runs end before that; section 13 has the question itself, with a shortened time.
 - The engine's token and the key of the requests were in no row and no log of the runs searched.
 
 ## 12. The keeper, and wrong notices
@@ -373,22 +373,28 @@ So the state stays right, and what goes outside can go out twice. That is the sa
 
 Server of commit 5e8fd5b, engine 3.1.4 with the 7 s threshold. Busy Mac, no times published.
 
-**Frames with kills** (`run.py 'frames-*'`, four calls to four actors, a second server with the same build finishes them, nobody visits). Killed just before commits 5 to 12 and just after commits 1 to 12, at each of the four moments when a call begins to wait, just after it waits, before its end and before its answer, and at six of the points of section 8: 41 runs that count, and every call that was accepted ended once. Kills just before commits 1 to 4 leave no accepted call and are not counted. A to B to C and back to B with a kill at each change: 16 of 16 ended; the control without the image store stranded 8 of 16, and A1 says so.
+**Frames with kills** (`run.py 'frames-*'`, four calls to four actors, a second server with the same build finishes them, nobody visits). Killed just before commits 5 to 12 and just after commits 1 to 12, at each of the four moments when a call begins to wait, just after it waits, before its end and before its answer, and at six of the points of section 8: 41 runs that count, and every call that was accepted ended once. Kills just before commits 1 to 4 leave no accepted call and are not counted. A to B to C and back to B with a kill at each change: 16 of 16 ended; the control without the image store stranded 8 of 16, and A1 says so. All four waiting, a server that is told to leave, a build that refuses the other's frames, and whole memory instead of frames: one run each, all pass.
 
-**`FROZEN_ALARM_STORED=1`**, which needs `lab/patches/rivet-alarm-stored.patch` in Rivet's library and a server built with `LAB_FLAGS=-DALARM_STORED`: the server waits until the engine has the alarm before it says that a call is saved. Killed or cut off at 43 points (`server-*`): no saved call was left without an alarm. Three controls without the protection (`alarm-lost`, `alarm-lost-first`, `server-slept-off`) stranded calls, as they should; `server-beat-off` was expected to pass and did.
+**Frames under the keeper** (`kept-frames-*`, Rivet's default threshold): 10 of 10 calls ended once. The caller had stored state after 498 to 704 ms when the keeper's next server took over (5 runs) and after 289 to 459 ms with two more servers in the pool (5). A first verdict on these ten was wrong: the lab had not told the judge that this program saves one step more. The recordings were judged again with that said.
+
+**`FROZEN_ALARM_STORED=1`**, which needs `lab/patches/rivet-alarm-stored.patch` in Rivet's library and a server built with `LAB_FLAGS=-DALARM_STORED`: the server waits until the engine has the alarm before it says that a call is saved. Killed or cut off at 43 points (`server-*`): no saved call was left without an alarm. Three controls without the protection (`alarm-lost`, `alarm-lost-first`, `server-slept-off`) stranded calls, as they should; `server-beat-off` was expected to pass and did. For an actor that sleeps while its call waits, 8 kills with the setting pass; without it, 4 of the same 8 strand a call (`server-slept-off-waiting*`, together with `FROZEN_SLEEP_REMOVES_JOB=1`).
 
 **`FROZEN_EFFECTS=1`** (`run.py 'effects*'`), with a client that stays connected. Each event carries a number as its last argument:
 
 | `kill -9` | Attempts to send | Bytes of the attempts |
 |---|---|---|
-| after the save, before the event is sent | 1, by the next server | |
-| after it is sent, before that is recorded | 2, one by each server | the same, with the same number |
+| after the save, before the event is sent (6 runs) | 1, by the next server | |
+| after it is sent, before that is recorded (9 runs) | 2, one by each server | the same, with the same number |
 
-The client saw a number never, once or twice. Twice only if it was connected both times; never is possible because an event sent right before the kill may not leave the process, and because a client that is reconnecting misses what is sent meanwhile. The counter was equal to the count of numbers. Without the setting the events have no number, and a receiver cannot tell a repetition from a new event.
+Of the 9 numbers that were sent twice, the client saw 4 never, 2 once and 3 twice. The 6 that only the next server sent it never saw, because it was still reconnecting. Twice only if it was connected both times; never is possible because an event sent right before the kill may not leave the process, and because a client that is reconnecting misses what is sent meanwhile. The counter was equal to the count of numbers. Without the setting the events have no number, and a receiver cannot tell a repetition from a new event.
 
 **A late "no alarm" from the old server** (`run.py 'late-clear*'`): the message of the old owner is held, the actor moves, the new owner sets its alarm, and then the old message goes to the engine. The new owner is killed half a second later and nobody asks. 6 of 6: its alarm started the actor on another server, and the call ended once. The engine applies such a message only to the life of the actor that it names (read).
 
-## 14. The demo under the keeper
+**An actor that comes back to its old server** (`run.py 'back-*'`). A is reported dead while it lives, B gets the actor, B is killed or leaves, and the engine gives the actor to A, which still has the old one in memory. 13 of 13 (a call waiting 5, A held just before a commit 5, B leaving in good order 3): A starts the actor afresh from the database, with the saved call as B left it. The database of the old one is closed, so its late commit fails, and its caller is told "unknown". Every accepted call ended once and the numbers of the orders have no gap.
+
+**The question about answers without thanks** (`run.py 'needed-*'`), with its ten minutes shortened to 20 s in the build; the real ten minutes were **not run**. After a passed deadline (1 run) and after lost thanks (4 runs that count) 10 answers were left; the receiver asked 10 times, and all 10 were released. A fifth kill left no such answer and does not count. The receiver looks only when a new numbered call reaches this actor or when the actor starts. With neither, no question went out in 100 to 130 s, and the answer stays.
+
+## 14. The demo under the keeper, and the keeper dying alone
 
 `tests/real/dots.py`, the server, driver and checks of [`demo/still-here`](../../demo/still-here/) unchanged, engine 3.1.4 with Rivet's default threshold. 48 actors with 3,072 waiting calls on one server, `kill -9`. Milliseconds after the kill until an actor starts on the new server:
 
@@ -399,6 +405,10 @@ The client saw a number never, once or twice. Twice only if it was connected bot
 | the keeper tells nothing, every actor is asked for (1 run) | 45,222 | 45,911 | **47,229** |
 
 One notice is enough for all 48; it was sent 160 to 180 ms after the server's end. If nobody asks, each actor waits for its own alarm, which this demo sets every 5 s. In all four runs all 3,072 calls were loaded and ended: 3,071 right pixels and the one crash that the demo plans. Busy Mac: the times show the size.
+
+**The keeper is killed and its server lives** (`run.py 'keeper-dies-*'`, 3 of 3): the call that waits there goes on and ends once. A new keeper starts a server of its own beside the first; when that dies it names the right one, 79 to 86 ms after the end, and the first server stays connected. When the first server dies later, nobody tells the engine, and stored state is back after 45.7 to 46.2 s.
+
+Planted damage in seven histories of sections 13 and 14: 112 of 112 noticed (16 each).
 
 ## Limits
 
