@@ -1439,6 +1439,7 @@ def alarm_slept(lose=True, n=8, quiet=45, watch=75, **more):
         l.h.write("watch_over", keys=keys, visited=None)
         await asyncio.gather(*jobs)
         await l.collect(keys)
+    go.limit = quiet + watch + 120
     return go
 
 
