@@ -643,6 +643,42 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
 - **A CPU of its own for the caller** did not make single requests faster: 1,260 to 1,310 µs with a kept connection. With 64 callers the middle request took 51 to 54 ms, and 52 to 63 ms on the shared CPU. On the Mac this cannot be set: macOS does not let a program choose its CPU.
 - With 64 callers on one CPU, 64 times the CPU time of one request is 54 ms: again a queue for the CPU.
 
+## 22. The end of a call in the commit of its last write
+
+`FROZEN_JOIN_END=1` on commit 42105e4 (a branch, not in `main`), engine 3.1.4. Built with `lab/ending.sh 42105e4`. On this branch 1 is the default; 0 is the ending as before.
+
+### Is it safe on the engine?
+
+`run.py 'ending-*'`: 4 calls in each run, a write, a wait of 4 s and two more writes. The server is killed before or after each commit, before the wait, while waiting, before the end and before the reply; another one finishes the calls.
+
+- **All 78 runs pass:** 37 with the ending as before, 37 with the shorter one, and 4 with the shorter one and saved frames.
+- **Two planted faults are found:** a server that takes a call for ended one write too early (its last write is missing, 4 of 4 calls), and one that tells the end and keeps the row (the calls never end, 4 of 4).
+- **The first fault passed at first.** The kill had taken every caller with it, so nobody was left to hear the empty answer. `lab/judge.py` now also looks for the last write of every order that ended. That names no other run among 414 histories.
+- **The other scenarios with the shorter ending:** 190 as expected and 12 not. Whether those 12 have to do with the ending is being tested by running them with both settings. Until then they are open: `safe-watcher*` (8), `alarm-slept`, `guard-early`, `stale-remove-control`, `owner-split`.
+
+### Is it faster?
+
+`lab/commits.py --only ending --rounds 4 --variants default,inflight-1`: a call of three rounds of "write, wait 1 ms", without a number, on the server without the lab in it. The four combinations took turns within two minutes. A Mac with other work (load 28 at the start), so only the comparison counts.
+
+| | Ending as before | Shorter ending | |
+|---|---|---|---|
+| syncs for a call, one at a time (400 calls) | 4.03 | 3.05 | one less, as designed |
+| time of a call, mean | 43.3 ms | 33.3 ms | 23 % less |
+| the middle call, each round | 29.2, 28.7, 45.8, 42.9 ms | 26.9, 24.1, 35.0, 25.5 ms | less in 4 of 4 rounds |
+| CPU time of the engine for a call | 6.2 ms | 4.6 ms | |
+| 64 at once (2,560 calls): mean | 126 ms | 110 ms | 13 % less |
+| the middle call, each round | 107, 95, 100, 115 ms | 82, 76, 106, 114 ms | less in 3 of 4 rounds |
+
+**Together with `STORAGE__LOG_CLIENT_INFLIGHT_PER_WORKER=1`** (section 21):
+
+| Mean time of a call | Ending as before | Shorter ending |
+|---|---|---|
+| one at a time: setting 2 (default) / 1 | 43.3 / 49.0 ms | 33.3 / 38.0 ms |
+| 64 at once: setting 2 (default) / 1 | 126 / 136 ms | 110 / 104 ms |
+
+- **The two gains do not clearly add up.** The setting saves syncs with 64 at once (0.28 to 0.21 for a call, and 0.23 to 0.19 with the shorter ending), but no gain in time shows here. One round of it was far slower than the others (middle 183 ms).
+- One at a time the setting can save no sync, and it was slower in the mean. Whether it causes that or the machine did was not separated.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
