@@ -765,6 +765,27 @@ def a_split_call_is_saved_as_a_frame(a):
 
 @test
 @frames
+def a_split_call_is_interrupted_anywhere(a):
+    # Turns so short that they end between any two steps: before a frame is offered, after it, and before its answer is fetched.
+    wrong = []
+    for i in range(40):
+        a.clean(); code = a.run("split:5,split:5,burn:1", image="split", SLICE=1 + i * 500, FROZEN_FRAMES=1, FROZEN_CPU_MS=100000); got = collections.Counter(told(a))
+        if code or got != {**{l: 2 for l in SPLIT}, "burnt": 3} or a.recorded(): wrong.append(f"turns of {1 + i * 500} ns: exit {code}, {dict(got)}, {a.recorded()}, {a.err[-200:]}")
+    return wrong
+
+
+@test
+def the_calls_for_frames_do_not_hold_the_server(a):
+    wrong = []
+    for name in ("offers", "late"):
+        for frames in (0, 1):
+            a.clean(); code = a.run(f"{name}:1,wait:1", image="probe", FROZEN_FRAMES=frames)
+            if code or a.recorded() != ["user.actor_crashed"] or told(a).count("after") != 1: wrong.append(f"{name}, FROZEN_FRAMES={frames}: exit {code}, {a.recorded()}, {told(a)}")
+    return wrong
+
+
+@test
+@frames
 def a_changed_frame_is_refused(a):
     id_, due, good = with_a_frame(a); saved = open(a.folder + "/db", "rb").read(); wrong = []; assert sealed(good) == good
     def check(name, row, recorded, message=None, end=None):
@@ -794,7 +815,8 @@ def a_changed_frame_is_refused(a):
 @test
 @frames
 def a_frame_of_another_build_is_refused_by_name(a):
-    # B keeps the same two variables in each other's places, so A's frame would give a wrong total there and no error.
+    # B keeps the same two variables in each other's places, so A's frame gives a wrong total there and no error.
+    # Both layouts have the same number: they are two u64. Only the number of the image keeps the builds apart.
     wrong = []; id_, due, row = with_a_frame(a); saved = a.rows("SELECT * FROM _frozen"); env = dict(FROZEN_FRAMES=1)
     code = a.run("split:9", image="split-b", **env)
     if code or a.rows("SELECT * FROM _frozen") != saved or "call: other_build " not in a.err: wrong.append(f"B: exit {code}, {a.err[-300:]}")
@@ -805,11 +827,12 @@ def a_frame_of_another_build_is_refused_by_name(a):
     env["FROZEN_IMAGES"] = a.folder + "/images"; id_, due, row = with_a_frame(a, FROZEN_IMAGES=env["FROZEN_IMAGES"]); own, = struct.unpack_from("<Q", row, 40)
     code = a.run("split:9", image="split-b", **env); got = [w for w in told(a) if w.startswith("S5")]
     if code or got != SPLIT or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"B with A's image: exit {code}, {got}, {a.err[-300:]}")
-    # Forged: the row says that it is B's. The layout in the frame still says that it is not.
+    # Forged, with the sum put right: the row says that it is B's. Then nothing notices, and B takes the round for the total. This is
+    # what the image number prevents, and why it may not be replaced by the number of the layout.
     other = next(int(f[:16], 16) for f in os.listdir(env["FROZEN_IMAGES"]) if int(f[:16], 16) != own)
     a.rows("INSERT INTO _frozen SELECT ?, ?, ?", id_ + 1000, due, sealed(row[:40] + struct.pack("<QQ", other, id_ + 1000) + row[56:])); before = told(a)
     code = a.run(image="split-b", **env); why = a.rows("SELECT code, message FROM _frozen_failed")
-    if code or why != [("wall.damaged", "frame")] or told(a) != before: wrong.append(f"forged: exit {code}, {why}, {told(a)}")
+    if code or why or told(a) != before + ["S5 = 7"]: wrong.append(f"forged: exit {code}, {why}, {told(a)}")
     return wrong
 
 

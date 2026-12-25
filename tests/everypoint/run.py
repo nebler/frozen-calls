@@ -3,8 +3,7 @@
 
 usage: run.py [--freeze] [normal|notx|nosave|retry|split|split-notx|frames|frames-notx]...
 Exits with 1 if `normal`, `split` or `frames` has a wrong story, if a control finds nothing, or if `retry` finds other faults
-than reference.json. When a `split` mode and its `frames` mode both run, every single story must be right in both or wrong in both. (Which
-call of a wrong story is hit differs between two runs of the same server, so that is not compared.)
+than reference.json. When a `split` mode and its `frames` mode both run, every single story must get the same verdict in both.
 The number of moments is not compared: it changes with every request the server makes.
 STEP=n takes every n-th second kill, WORKERS=n runs n stories at a time.
   normal  saved calls as they are
@@ -28,8 +27,8 @@ def is_split(mode): return mode.split("-")[0] in ("split", "frames")
 def calls_of(mode): return SPLIT_CALLS if is_split(mode) else CALLS
 
 
-def run(folder, kill, mode, calls):
-    env = dict(os.environ, DB=folder + "/db", LOG=folder + "/log", KILL=str(kill), CALLS=",".join(calls))
+def run(folder, kill, mode, calls, seed):
+    env = dict(os.environ, SEED=str(seed), DB=folder + "/db", LOG=folder + "/log", KILL=str(kill), CALLS=",".join(calls))
     if mode != "nosave": env["DURABLE"] = "1"
     if mode.endswith("notx"): env["NOTX"] = "1"
     if is_split(mode): env.update(ACTOR="probe", FROZEN_FRAMES=str(int(mode.startswith("frames"))))
@@ -108,15 +107,15 @@ def moments(folder):
 
 def expected_state(folder, first, mode):
     """The first run of a story, killed at `first`. It is the same for every second kill, so it is done once and copied."""
-    os.makedirs(folder); run(folder, first, mode, calls_of(mode))
+    os.makedirs(folder); run(folder, first, mode, calls_of(mode), first * 10)
 
 
-def story(before, second, mode):
+def story(before, first, second, mode):
     with tempfile.TemporaryDirectory() as f:
         f += "/s"; shutil.copytree(before, f)
         again = lambda: [c for c in calls_of(mode) if c.split(":")[1] not in answered(f)] if mode == "retry" else []
-        if second: run(f, second, mode, again())
-        run(f, 0, mode, again())
+        if second: run(f, second, mode, again(), first * 10 + 1)
+        run(f, 0, mode, again(), first * 10 + 2)
         return problems(f, judge_of(mode))
 
 
@@ -133,7 +132,7 @@ def measure(mode, pool, base):
     begun = {a: pool.submit(expected_state, f"{base}/{mode}-{a}", a, mode) for a in firsts}
     for b in begun.values(): b.result()
     jobs = [(a, b) for a in firsts for b in seconds]
-    found = list(pool.map(lambda j: (j, story(f"{base}/{mode}-{j[0]}", j[1], mode)), jobs))
+    found = list(pool.map(lambda j: (j, story(f"{base}/{mode}-{j[0]}", *j, mode)), jobs))
     bad = [(j, p) for j, p in found if p]; kinds = collections.Counter(x for _, p in bad for x in p)
     text = f"{mode}: {n} moments, {len(jobs)} stories (kill, restart{', kill again, restart' if len(seconds) > 1 else ''}), {len(bad)} went wrong {dict(kinds)} in {time.time() - t:.0f} s"
     if is_split(mode):
@@ -150,7 +149,7 @@ def verdict(mode, got, reference):
         if not saved["memory"]: return "no call was saved as memory"
         if mode.startswith("frames") != bool(saved["frame"]): return "no call was saved as a frame" if mode.startswith("frames") else "a frame was saved though nobody asked for it"
         other = STORIES.get(mode.replace("frames", "split"))
-        if other and {j: bool(p) for j, p in other[0].items()} != {j: bool(p) for j, p in found.items()}: return f"not the same stories go wrong as with memories, of {len(other[0])} there"
+        if other and other[0] != found: return f"{sum(other[0].get(j) != p for j, p in found.items())} stories end otherwise than with memories"
     if mode in ("normal", "split", "frames"): return "stories went wrong" if got["wrong"] else None
     if not got["wrong"]: return "found nothing, but this mode is broken on purpose" if mode != "retry" else "the known fault is gone: if it is fixed, move retry to the modes that must be clean"
     # Repeating a request is a known fault, not a control. It may not change unnoticed, in either direction.

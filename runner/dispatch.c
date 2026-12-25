@@ -194,6 +194,7 @@ static void broken(struct call *k) {
 }
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
+    k->c.frames = set.frames && k->id; // a call with a number of its caller is saved by calls/, which knows only memory
     frozen(k, 0);
     rests(k, 0);
     for (int asked = 1;; asked++) {
@@ -236,6 +237,8 @@ void go(struct call *k, const char *in, size_t n) {
             count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
                 fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
+            else if (k->c.why == WHY_BAD_FRAME)
+                fail(k, S("wall"), S("damaged"), S("frame"));
             else
                 fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
             return;

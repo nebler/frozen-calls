@@ -15,6 +15,9 @@ struct row {
     const char *answer;
     size_t len;
     struct image *image; // its program; 0: this server's own
+    const char *frame;   // not 0: the call is this frame of `nframe` bytes, and has no changes
+    uint32_t nframe;
+    int takes_frames; // for reading: the caller can go on from a frame. Otherwise it is a format it does not know
 };
 size_t row_size(const struct row *);
 void row_write(const struct row *, char *out); // `row_size` bytes

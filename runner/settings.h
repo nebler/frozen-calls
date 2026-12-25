@@ -13,6 +13,7 @@ struct settings {
     u leave_ns;          // FROZEN_LEAVE_MS: how long this server waits for Rivet when it has to stop
     u processes;         // FROZEN_PROCESSES: servers side by side, one for each core that calls may use
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
+    u frames;            // FROZEN_FRAMES: 1 if a call is saved as a frame where its program offers one
     u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };
 enum { MOST_CPU_S = 3600, MOST_PROCESSES = 64 };

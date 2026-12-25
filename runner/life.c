@@ -13,7 +13,7 @@ struct actor **find(u h) {
 }
 // Counts the memory of a call while it is frozen.
 void frozen(struct call *k, int yes) {
-    long n = yes ? (long)(k->c.n * 12 + k->c.len + sizeof *k) : 0;
+    long n = yes ? (long)(k->c.n * 12 + k->c.len + k->c.nframe + k->c.nlate + sizeof *k) : 0;
     count.frozen_bytes += n - k->counted;
     k->a->bytes += n - k->counted;
     k->counted = n;

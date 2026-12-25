@@ -141,6 +141,8 @@ static u tale(u v) {
     return (u)(half * 4) + word[1];
 #endif
 }
+void wall_frame(const void *record, size_t n);
+u wall_late_answer(void);
 #ifdef SPLIT
 #include "split.c"
 #else
@@ -199,6 +201,14 @@ u cell_call(const char *in, u n, char *out, u cap) {
         note("before", 0);
         for (;;)
             __asm__ volatile("");
+    } else if (is(act, alen, "offers")) { // offers a frame again and again, and never asks for anything
+        note("before", 0);
+        for (;;)
+            wall_frame("x", 1);
+    } else if (is(act, alen, "late")) { // wants the answer to a request that it never made
+        note("before", 0);
+        for (;;)
+            wall_late_answer();
     } else if (is(act, alen, "fail")) {
         note("before", 0);
         o = out, at = 0;

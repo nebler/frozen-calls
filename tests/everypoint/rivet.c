@@ -64,6 +64,20 @@ unsigned long long sim_clock(int which) {
     return which == CLOCK_REALTIME ? 1800000000000000000ull + wall * 1000000000 + clock_ns
                                    : up * 1000000000 + 1000000000 + clock_ns;
 }
+// With SEED the server's call numbers are the same in every run, or two runs would read their saved calls in another
+// order. The order still differs between seeds. Every life of the server needs a seed of its own.
+void arc4random_buf(void *to, size_t n) {
+    static uint64_t x;
+    if (!x && getenv("SEED"))
+        x = strtoull(getenv("SEED"), 0, 10) * 2 + 1;
+    for (uint8_t *p = to; n--; p++)
+        if (x) {
+            x = x * 6364136223846793005 + 1442695040888963407;
+            uint64_t v = (x ^ x >> 29) * 0xbf58476d1ce4e5b9;
+            *p = v >> 56;
+        } else
+            *p = arc4random();
+}
 static void must(int ok, const char *m) {
     if (!ok) {
         fprintf(stderr, "stand-in: %s: %s\n", m, db ? sqlite3_errmsg(db) : "");
@@ -154,8 +168,8 @@ static rk_op_result out;
 static long pad;
 // What the actor's own code sends, as opposed to the server's own statements.
 static int of_actor(struct op *o) {
-    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") && !strstr(o->sql, "CREATE TABLE") &&
-           !strstr(o->sql, " _life") && !strstr(o->sql, " _calls");
+    return o->what == RUN && !strstr(o->sql, "_frozen") && !strstr(o->sql, " _job") &&
+           !strstr(o->sql, "CREATE TABLE") && !strstr(o->sql, " _life") && !strstr(o->sql, " _calls");
 }
 static int execute(struct op *o) {
     memset(&res, 0, sizeof res);

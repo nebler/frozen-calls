@@ -22,7 +22,9 @@ static rk_status save(struct call *k, int answered) {
                     k->c.n,
                     k->pend.p,
                     answered ? k->pend.n : 0,
-                    k->c.image};
+                    k->c.image,
+                    k->c.frame,
+                    k->c.nframe};
     blob.n = 0;
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
@@ -139,7 +141,7 @@ enum event store_event(const rk_completion *c, enum place at) {
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {
-    struct row r = {k->a->owner, (u)v[0].integer, (u)v[1].integer};
+    struct row r = {.owner = k->a->owner, .id = (u)v[0].integer, .due = (u)v[1].integer, .takes_frames = 1};
     const void *p = v[2].bytes.ptr;
     size_t n = v[2].bytes.len;
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
@@ -166,6 +168,11 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->c.n = k->c.cap = r.n;
     k->c.c = malloc(r.n * sizeof(struct chg) + 1);
     memcpy(k->c.c, r.change, r.n * sizeof(struct chg));
+    if (r.frame) {
+        k->c.nframe = r.nframe;
+        k->c.frame = malloc(r.nframe + 1);
+        memcpy(k->c.frame, r.frame, r.nframe);
+    }
     k->c.state = W_DOOR;
     k->pend.n = 0;
     if (r.answered)
