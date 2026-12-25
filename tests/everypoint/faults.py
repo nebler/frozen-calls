@@ -1010,8 +1010,9 @@ def the_job_of_calls_that_wait_for_later(a):
         if code or len(job) != 1 or not least <= job[0][1] <= most: wrong.append(f"due in {v} ms, longest {longest}: exit {code}, {job}")
     a.rows("DELETE FROM _planned"); a.run("_frozen:x", **env)
     if jobs(a): wrong.append(f"nothing waits: {jobs(a)}")
-    a.clean(); code = a.run("plan:60000,sleep:idle,hand:5", **env)
-    if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after the change: exit {code}, {jobs(a)}, {told(a)}")
+    for between in ("", "quiet:,"): # the call comes while the job is being changed, or after it
+        a.clean(); code = a.run(f"plan:60000,sleep:idle,{between}hand:5", **env)
+        if code or jobs(a) != FAST or told(a)[-2:] != HAND: wrong.append(f"a call after the change: exit {code}, {jobs(a)}, {told(a)}")
     # While a call is open, or when the actor starts, the next beat comes no later than the earliest call that waits.
     a.clean(); code = a.run("plan:9000", **env); job = jobs(a)
     if code or not 5000 <= job[0][1] <= 9000: wrong.append(f"the call before is just over: exit {code}, {job}")
@@ -1061,16 +1062,23 @@ def one_change_of_the_job_at_a_time(a):
     # Two that are on their way together have no order in Rivet, so the older time could win. The stand-in turns them round.
     wrong = []; env = dict(image="probe", FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1, SWAP=1)
     late = lambda: a.rows("SELECT at - (SELECT min(due) FROM _planned) / 1000000 FROM _job")[0][0]
-    for calls in ("plan:14000,plan:9000", "plan:14000,plan:11000,plan:8000", "plan:13000,sleep:idle,hand:5,hand:6,plan:8000", "plan:9000,plan:14000,sleep:idle,plan:7000"):
+    for calls in ("plan:14000,plan:9000", "plan:14000,plan:11000,plan:8000", "plan:13000,sleep:idle,hand:5,hand:6,plan:8000", "plan:9000,plan:14000,sleep:idle,plan:7000",
+                  "soon:14000,soon:9000", "soon:14000,soon:12000,soon:10000,soon:8000", "soon:14000,hand:5,soon:12000,hand:6,soon:9000", "plan:14000,soon:12000,soon:9000", "hand:5,soon:14000,plan:12000,soon:9000",
+                  "soon:14000,second:9000", "soon:14000,soon:12000,second:9000"):
         for seed in range(1, 9):
             a.clean(); code = a.run(calls, SEED=seed, **env)
             if "two changes of the job" in a.log: wrong.append(f"{calls}, seed {seed}: two at a time")
             if code or late() > 5: wrong.append(f"{calls}, seed {seed}: exit {code}, {late()} ms late, {jobs(a)}")
+    # An answer to "which is the earliest" that was read before a commit and comes after it is not used.
+    for calls in ("plan:14000,plan:9000", "plan:14000,plan:12000,plan:10000,plan:8000"):
+        for seed in range(1, 9):
+            a.clean(); code = a.run(calls, SEED=seed, EARLY=1, **env)
+            if code or late() > 5 or "a change of the job past a planned call" in a.log: wrong.append(f"{calls}, seed {seed}, early answers: exit {code}, {late()} ms late, {[l for l in a.log if 'past' in l]}")
     # One that fails is tried again, and is never passed over in silence. The first one is the start's; `wait` keeps the server there.
     for how in ("refuse", "before", "after"):
-        a.clean(); code = a.run("plan:9000,wait:6000", FAIL=f"job:2:{how}", **env)
+        a.clean(); code = a.run("soon:9000,wait:6000", FAIL=f"job:2:{how}", **env)
         if code or late() > 5 or "the repeating job" not in a.err: wrong.append(f"{how}: exit {code}, {late()} ms late, {a.err[-200:]}")
-        a.clean(); code = a.run("plan:9000,wait:6000", FAIL=f"job:2:{how}:99", **env)
+        a.clean(); code = a.run("soon:9000,wait:6000", FAIL=f"job:2:{how}:99", **env)
         if code or len(jobs(a)) != 1 or "stays as it was" not in a.err: wrong.append(f"{how}, for ever: exit {code}, {jobs(a)}, {a.err[-200:]}")
     return wrong
 

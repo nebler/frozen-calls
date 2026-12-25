@@ -123,7 +123,7 @@ MUTANTS = [
     ("an unnumbered event", "runner/dispatch.c", "            deny(S(\"wall\"), S(\"bad_event\"), S(\"the arguments of an event have to be a CBOR array of a known length\"));\n            return ANSWERED;", "", [F, "row with a request"]),
     ("two planned calls get one number", "runner/plan.c", "++k->effects, number)", "k->effects + 1, number)", [F, "written once"]),
     ("the job goes while a call waits for later", "runner/step.c", "go_to(DO_SEND, AT_SLOWER, 0)", "go_to(DO_SEND, AT_NO_WAKE_UP, 0)", [F, "written once"]),
-    ("the slower job is enough for a new call", "runner/dispatch.c", "x.act == DO_KEEP ? THERE : REMOVED", "THERE", [F, "written once"]),
+    ("the slower job is enough for a new call", "runner/dispatch.c", "x.act == DO_KEEP ? THERE : REMOVED", "THERE", [F, "wait for later"]),
     ("the job comes long after the call is due", "runner/plan.c", "return ms > longest ? longest", "return ms > 0 ? longest", [F, "wait for later"]),
     ("a row that is not there counts as written", "runner/plan.c", "sql->row_count != 1)", "sql->row_count > 1)", [F, "cannot be planned"]),
     ("the beat stays where it was after planning", "runner/dispatch.c", "plan_saved(k)) // the second: it is planned, or planned again\n        beat(a, 0);", "plan_saved(k))\n        ;", [F, "wait for later"]),

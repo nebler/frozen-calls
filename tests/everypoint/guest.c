@@ -378,12 +378,16 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (tell(4, 65472 - 8 - 13 - 8 - 7) || tell(5, 0))
             note_error();
         v = 8;
-    } else if (is(act, alen, "plan") || is(act, alen, "badplan")) { // plans two calls, one v ms from now and one at a
-        // time of day. The numbers it is given go into the table. badplan: four requests that cannot be
+    } else if (is(act, alen, "plan") || is(act, alen, "badplan") || is(act, alen, "soon") ||
+               is(act, alen, "second")) { // plans two calls, one v ms from now and one at a
+        // time of day. The numbers it is given go into the table. badplan: four requests that cannot be.
+        // soon: only the first. second: the same, one step later
         static char line[80] = "P1 ";
         int bad = *act == 'b';
         note("P0", 0);
-        for (int i = 0; i < (bad ? 4 : 2); i++) {
+        if (is(act, alen, "second"))
+            note("P0", 0);
+        for (int i = 0; i < (bad ? 4 : *act == 's' ? 1 : 2); i++) {
             o = ask, at = 0;
             num(10), str("later"), num(2), o[at++] = bad && !i ? 0x21 : 0x81, o[at++] = i;
             if (bad)
