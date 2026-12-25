@@ -8,25 +8,18 @@ import remote, run
 seeds = int(sys.argv[1]) if sys.argv[1:] else 2; program = sys.argv[2] if sys.argv[2:] else ROOT + "/build/bin/decide"
 os.environ["LIKE_THE_REFERENCE"] = "1"; bad = n = 0; seen = set()
 
-
-
-class Reference(run.decisions.Actor):
-    """sim/decisions.py and one rule that it does not have yet: a call that asks while its program's image is missing stands still like any
-    other. Without the program its answer cannot be saved, so it neither asks nor counts the time (between.py deploys)."""
-    def take_up(self, call, row):
-        if row["state"] != "asking" or row["runnable"]: super().take_up(call, row)
-    def on_image_back(self, call):
-        row = self.rows.get(call); asks = row and row["state"] == "asking" and not row["runnable"]; super().on_image_back(call)
-        if asks and self.mine(row) and not self.draining: self.take_up(call, row); self.go_on()
+Reference = run.decisions.Actor
 
 
 class Sorted:
-    """An actor of either side, whose "unknown" replies that follow each other come in the order of their callers."""
+    """An actor of either side, whose "unknown" replies that follow each other come in the order of their callers. A request that it has
+    named before in this life is left out: calls.c repeats it by itself and takes no notice (`e->sending`)."""
     def __init__(self, actor): self.actor = actor
     def __getattr__(self, name): return getattr(self.actor, name)
     def on(self, event, **f):
-        out = []
+        out = []; asked = self.actor.__dict__.setdefault("asked_before", set())
         for unknown, some in itertools.groupby(self.actor.on(event, **f) or [], lambda a: a[0] == "unknown"): out += sorted(some, key=json.dumps) if unknown else some
+        out = [a for a in out if a[0] != "request" or not (a[2] in asked or asked.add(a[2]))]
         seen.update([event] + [a[0] for a in out] + [a[4] for a in out if a[0] == "reply" and a[4] == "busy"] + ["deadline" for a in out if a[0] == "commit" and a[2].get("fault") == "deadline"])
         return out
 

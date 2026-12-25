@@ -99,54 +99,59 @@ pub layer ConnectionsDoor: rivet.Connections needs { Door } {
 
 // --- Schedule ---
 
+/// The same for both forms of the arguments: JSON text, or CBOR in `raw.blood`.
+fn plan(when: rivet.When, action: str, args: Vec<u8>) -> str needs { Door } fails { rivet.Error } {
+    let out = none()
+    text(mut out, action)
+    blob(mut out, args)
+    match when {
+        .Now => num(mut out, 0),
+        .After { ms } => { num(mut out, 1); num(mut out, ms) },
+        .At { ms } => { num(mut out, 2); num(mut out, ms.cast_unsigned()) },
+        .Every { name, ms } => { num(mut out, 3); text(mut out, name); num(mut out, ms) },
+        .Cron { name, expression, timezone } => { num(mut out, 4); text(mut out, name); text(mut out, expression); text(mut out, timezone) },
+    }
+    let r = ask(10, out)?
+    r.text()
+}
+
+fn plans() -> Vec<rivet.Scheduled> needs { Door } fails { rivet.Error } {
+    let r = ask(11, none())?
+    let found: Vec<rivet.Scheduled> = []
+    for _ in 0..r.num() {
+        let id = r.text()
+        let action = r.text()
+        found.push(rivet.Scheduled { id, action, run_at: r.num().cast_signed() })
+    }
+    found
+}
+
+fn repeats() -> Vec<rivet.Repeating> needs { Door } fails { rivet.Error } {
+    let r = ask(13, none())?
+    let found: Vec<rivet.Repeating> = []
+    for _ in 0..r.num() {
+        let name = r.text()
+        let action = r.text()
+        let rule = r.text()
+        found.push(rivet.Repeating { name, action, rule, next_run_at: r.num().cast_signed() })
+    }
+    found
+}
+
+/// Request 12 or 14: whether there was something with this name to take away.
+fn take_away(what: u64, name: str) -> bool needs { Door } fails { rivet.Error } {
+    let out = none()
+    text(mut out, name)
+    let r = ask(what, out)?
+    r.num() != 0
+}
+
 pub layer ScheduleDoor: rivet.Schedule needs { Door } {
-    fn add(when: rivet.When, action: str, json: str) -> str fails { rivet.Error } {
-        let out = none()
-        text(mut out, action)
-        text(mut out, json)
-        match when {
-            .Now => num(mut out, 0),
-            .After { ms } => { num(mut out, 1); num(mut out, ms) },
-            .At { ms } => { num(mut out, 2); num(mut out, ms.cast_unsigned()) },
-            .Every { name, ms } => { num(mut out, 3); text(mut out, name); num(mut out, ms) },
-            .Cron { name, expression, timezone } => { num(mut out, 4); text(mut out, name); text(mut out, expression); text(mut out, timezone) },
-        }
-        let r = ask(10, out)?
-        r.text()
-    }
-    fn list() -> Vec<rivet.Scheduled> fails { rivet.Error } {
-        let r = ask(11, none())?
-        let found: Vec<rivet.Scheduled> = []
-        for _ in 0..r.num() {
-            let id = r.text()
-            let action = r.text()
-            found.push(rivet.Scheduled { id, action, run_at: r.num().cast_signed() })
-        }
-        found
-    }
-    fn cancel(id: str) -> bool fails { rivet.Error } {
-        let out = none()
-        text(mut out, id)
-        let r = ask(12, out)?
-        r.num() != 0
-    }
-    fn repeating() -> Vec<rivet.Repeating> fails { rivet.Error } {
-        let r = ask(13, none())?
-        let found: Vec<rivet.Repeating> = []
-        for _ in 0..r.num() {
-            let name = r.text()
-            let action = r.text()
-            let rule = r.text()
-            found.push(rivet.Repeating { name, action, rule, next_run_at: r.num().cast_signed() })
-        }
-        found
-    }
-    fn stop(name: str) -> bool fails { rivet.Error } {
-        let out = none()
-        text(mut out, name)
-        let r = ask(14, out)?
-        r.num() != 0
-    }
+    fn add(when: rivet.When, action: str, json: str) -> str fails { rivet.Error } { plan(when, action, std.bytes.of_str(json))? }
+    fn list() -> Vec<rivet.Scheduled> fails { rivet.Error } { plans()? }
+    fn cancel(id: str) -> bool fails { rivet.Error } { take_away(12, id)? }
+    fn repeating() -> Vec<rivet.Repeating> fails { rivet.Error } { repeats()? }
+    fn stop(name: str) -> bool fails { rivet.Error } { take_away(14, name)? }
 }
 
 // --- Other actors, the actor itself, the time ---

@@ -32,12 +32,6 @@ void settings_read(void) {
     }
 #endif
     set.plans = number("FROZEN_PLANS", 0, 0, 1);
-#ifndef PLANNED
-    if (set.plans) {
-        fprintf(stderr, "FROZEN_PLANS needs a server whose table of calls knows planned calls\n");
-        exit(1);
-    }
-#endif
     set.slow_ms = number("FROZEN_SLOW_WAKE_MS", 600000, 5000, 86400000);
     set.wake_ms = number("FROZEN_WAKE_MS", 15000, 5000, 86400000); // 5 s is the least that Rivet takes
     set.sleep_removes_job = number("FROZEN_SLEEP_REMOVES_JOB", 0, 0, 1);
@@ -48,6 +42,7 @@ void settings_read(void) {
     set.processes = number("FROZEN_PROCESSES", 1, 1, MOST_PROCESSES);
     set.watcher = number("FROZEN_WATCHER", 0, 0, 1);
     set.asks = number("FROZEN_ASKS", 0, 0, 1);
+    set.ask_ms = number("FROZEN_ASK_MS", 3600000, 1, 10ull * 365 * 86400000);
     set.images = getenv("FROZEN_IMAGES");
     if (set.images && (!*set.images || strlen(set.images) > 1000)) {
         fprintf(stderr, "FROZEN_IMAGES has to name a folder\n");

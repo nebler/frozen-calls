@@ -44,7 +44,8 @@ else
     [ -n "$SQL" ] || { echo "SQLite's library is missing"; exit 1; }
     [ "$(uname -s)" = Darwin ] && I="" || I=-Itools/server/include # the system's own header is better where there is one
     $C $I -c tests/everypoint/rivet.c -o "$T/rivet.o"
-    $C $J $CLOCK $FILES "$T/rivet.o" $JO $WALL "$SQL" -o "$OUT.new"
+    mkdir -p "$T/tests/everypoint"; cp tests/everypoint/planned.[ch] "$T/tests/everypoint/"
+    $C '-DPLANNED="../tests/everypoint/planned.h"' $J $CLOCK $FILES "$T/tests/everypoint/planned.c" "$T/rivet.o" $JO $WALL "$SQL" -o "$OUT.new"
 fi
 [ "$(uname -s)" != Darwin ] || codesign -s - --entitlements "$R/ent.plist" -f "$OUT.new" 2>/dev/null
 mv "$OUT.new" "$OUT" # in one step: a test may be starting the old one

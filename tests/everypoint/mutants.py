@@ -126,7 +126,7 @@ MUTANTS = [
     ("the slower job is enough for a new call", "runner/dispatch.c", "x.act == DO_KEEP ? THERE : REMOVED", "THERE", [F, "wait for later"]),
     ("the job comes long after the call is due", "runner/plan.c", "return ms > longest ? longest", "return ms > 0 ? longest", [F, "wait for later"]),
     ("a row that is not there counts as written", "runner/plan.c", "sql->row_count != 1)", "sql->row_count > 1)", [F, "cannot be planned"]),
-    ("the beat stays where it was after planning", "runner/dispatch.c", "plan_saved(k)) // the second: it is planned, or planned again\n        beat(a, 0);", "plan_saved(k))\n        ;", [F, "wait for later"]),
+    ("the beat stays where it was after planning", "runner/dispatch.c", "    if (plan_saved(k))\n        beat(k->a, 0);", "    plan_saved(k);", [F, "wait for later"]),
     ("the job gets its usual period whatever waits", "runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms", [F, "never moves past"]),
     ("a call that is due gets the usual period", "runner/plan.c", "return a->earliest ? plan_period(a->earliest, wallclock(), set.wake_ms)", "return a->earliest > wallclock() ? plan_period(a->earliest, wallclock(), set.wake_ms)", [F, "has its beat"]),
     ("the earliest call counts only while it is not due", "tests/everypoint/planned.c", "WHERE begun IS NULL ORDER", "WHERE begun IS NULL AND due = (SELECT max(due) FROM _planned) ORDER", [F, "has its beat"]),

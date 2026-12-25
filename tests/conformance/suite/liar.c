@@ -31,7 +31,10 @@ static int l_run(void *m, struct regs *r, int starting, uint64_t turn, const int
     int e = real_machine.run(m, r, starting, turn, stop, cpu);
     if (is("record-lost") && e == 4) return real_machine.run(m, r, 0, turn, stop, cpu);
     if (is("record-wrong") && e == 4) g.mem[g.data - g.base + 64 + 24] ^= 1;
+    if (is("other-name") && e == 5) g.mem[g.data - g.base] ^= 1;
     if (is("late-lost") && e == 5) return real_machine.run(m, r, 0, turn, stop, cpu);
+    if (is("reason-lost") && e == 6) memset(g.mem + (g.data - g.base), 0, 8);
+    if (is("reason-is-other") && e == 6) g.mem[g.data - g.base] = 1;
     if (is("refusal-is-fault") && e == 6) return M_FAULT;
     if (starting) return e;
     if (is("door") && e == 5) return 3;

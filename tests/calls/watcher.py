@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The watcher of a pool (calls/watching.c) as an actor of the real server, against the stand-in for Rivet.
 
-usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged] [absent]
+usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged] [absent] [gap]
   first    a new pool: the server is stopped, or Rivet takes the watcher away, at every moment until it takes actors. Requests keep coming,
            and the engine may never have heard of its job, which is overdue at the next start and runs before the request that caused it.
            It says "stored" only when its own alarm would start it again
@@ -12,11 +12,17 @@ usage: watcher.py [first] [work] [doubt] [leaves] [fenced] [forged] [absent]
   forged   somebody without the key sends: no row comes and none goes
   absent   an actor of a row does not exist: its row stays, and it is visited more and more rarely, at last once an hour
   fenced   another server starts a new life of it at every moment: this one writes nothing more and says stored to nobody
+  gap      KNOWN TO FAIL, calls/README.md says why: the engine takes a new watcher away by itself in the moment in which that asks to
+           sleep, and then the server dies before its alarm has left it. Asked for by name it is red. Among all modes it is reported and does
+           not count, but once it no longer fails the run is red: then the story belongs to `first`
 The stand-in itself breaks off if "stored" is said without a row, or before the engine has the alarm.   JOBS=n (4), SERVER=file, STEP=n: every n-th story"""
 import os, re, sqlite3, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run import SERVER, IMAGE, START, KEY, cbor
+
+
+GAP = "it takes actors although the engine has no alarm"
 
 
 class Pool:
@@ -90,11 +96,17 @@ def play(job):
             away = isinstance(x, str)
             if not p.run(beat, 0 if away else k, ALARMLOST=1, FOR=9000, **(dict(SLEEP=k) if away else {})) and not re.search("asks to sleep|slept", p.log): p.bad.append("it never asks the engine")
             told = p.told(); p.clock += 6 * 10**9; p.run(beat, ALARMLOST=1, FOR=9000)  # its job is overdue now, but a request starts it
-            if told or p.told(): p.bad.append("it takes actors although the engine has no alarm")
+            if told or p.told(): p.bad.append(GAP)
             if not away: p.clock += 6 * 10**9; p.run(beat, k, FOR=9000); p.clock += 6 * 10**9; p.run(beat, ALARMLOST=1, FOR=9000)  # now the engine answers, up to moment k
             if not p.ready(): p.bad.append("the watcher never takes actors")
             p.run([(0, "_store", "z", 30000)], FOR=300)
             if "z" not in p.told(): p.bad.append("a watcher that is ready does not take an actor")
+            return job, p.bad
+        if kind == "gap":
+            p = Pool(f); p.run([(0, "_store", "a", 30000)], ALARMLOST=1, TAKEN=1, FOR=9000)
+            if "slept" not in p.log: return job, ["the test does not reach the moment"]
+            p.clock += 6 * 10**9; p.run([(0, "_store", "b", 30000)], ALARMLOST=1, FOR=9000)
+            if p.self_()[0] or p.told(): p.bad.append(GAP)
             return job, p.bad
         p = begin(f); env = dict(FOR=300)
         if kind == "forged":  # somebody without the key: no row comes and none goes
@@ -139,11 +151,14 @@ def main(name):
     global x_commits
     t = time.time(); m = counts("m"); x_commits = counts("c")
     jobs = {"first": [("first", k, x) for k in range(1, 60) for x in (300, 4900, "300")], "work": [("work", k, 0) for k in range(0, m + 1)],
-            "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)], "absent": [("absent", 0, 0)]}.get(name, [("forged", 0, "_store"), ("forged", 0, "_remove")])[::int(os.environ.get("STEP", 1)) if name not in ("forged", "absent") else 1]
+            "doubt": [("doubt", k, h) for k in range(1, x_commits + 1) for h in ("lost", "refused")], "leaves": [("leaves", k, 0) for k in range(1, m, 2)], "fenced": [("fenced", k, 0) for k in range(8, m)], "absent": [("absent", 0, 0)], "gap": [("gap", 0, 0)]}.get(name, [("forged", 0, "_store"), ("forged", 0, "_remove")])[::int(os.environ.get("STEP", 1)) if name not in ("forged", "absent") else 1]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool: got = list(pool.map(play, jobs))
-    bad = [g for g in got if g[1]]; print(f"{name}: {'RED' if bad else 'green'}, {len(got)} stories, {len(bad)} went wrong in {time.time() - t:.0f} s")
+    bad = [g for g in got if g[1]]
+    if name == "gap" and not sys.argv[1:]:
+        known = [GAP in b for _, b in got] == [True]; print("gap: " + ("still open, as calls/README.md says; it does not count" if known else f"RED, no longer as calls/README.md says: {bad}")); return not known
+    print(f"{name}: {'RED' if bad else 'green'}, {len(got)} stories, {len(bad)} went wrong in {time.time() - t:.0f} s")
     for j, b in bad[:3]: print("   ", *j, "->", "; ".join(b)[:300])
     return bool(bad)
 
 
-if __name__ == "__main__": sys.exit(max([main(n) for n in sys.argv[1:] or ("first", "work", "doubt", "leaves", "fenced", "forged", "absent")]))
+if __name__ == "__main__": sys.exit(max([main(n) for n in sys.argv[1:] or ("first", "work", "doubt", "leaves", "fenced", "forged", "absent", "gap")]))

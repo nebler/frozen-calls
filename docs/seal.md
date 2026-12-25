@@ -2,7 +2,7 @@
 
 One secret for each namespace. With it a server proves that it wrote something: a saved call, a line in the table of calls, or a message between the actors of the system. This page is the reference for all of them. The code is `runner/seal.c`; `tests/seal/seal.py` is a second one, written from this page.
 
-**Built:** the seal itself, the reading of `FROZEN_KEY`, and its use in rows (`runner/row.c`), with tests. **Not built:** its use in the table of calls and in messages.
+**Built, with tests:** the seal itself, the reading of `FROZEN_KEY`, and its use in rows (`runner/row.c`), in the table of calls (`calls/calls.c`) and in messages (`calls/letter.c`).
 
 ## What it is for
 
@@ -108,7 +108,7 @@ If the secret was stolen, take it away at once. Calls sealed with it then wait, 
 
 ## Switching it on
 
-1. Every server gets a version that knows format 6, still without a key.
+1. Every server gets a version that knows format 6 and sealed lines in the table of calls, still without a key. A version that does not know sealed lines ends such calls as damaged.
 2. Every server gets `FROZEN_KEY` and `FROZEN_UNSEALED=1`. It seals what it writes, and still reads format 5 and lines with a plain SHA-256.
 3. When no old rows are left: `FROZEN_UNSEALED=0`, the default. From now on format 5 is refused as `no_seal` and stays.
 

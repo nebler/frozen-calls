@@ -1,4 +1,9 @@
-// A copy of the names that calls/planned.h will have, for planned.c in this folder. It goes when that file is there.
+// The names of calls/planned.h for the simpler table of planned.c in this folder, which starts nothing. The server has the real one too.
+#define planned_number simple_planned_number
+#define planned_add simple_planned_add
+#define planned_saved simple_planned_saved
+#define planned_page simple_planned_page
+#define planned_cancel simple_planned_cancel
 // Planned calls: rows of _calls that start at a later time. The row is the truth, a job only wakes the actor. 
 #pragma once
 #include "../../runner/call.h"
