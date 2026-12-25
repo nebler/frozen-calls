@@ -1,0 +1,19 @@
+{
+ "what": "A change of the job is sent while another one is on its way. The older one can win.",
+ "breaks": "the job is late",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/plan.py",
+   "old": [
+    "        if self.changing:",
+    "            self.next = to",
+    "            return",
+    ""
+   ],
+   "new": [
+    ""
+   ]
+  }
+ ]
+}

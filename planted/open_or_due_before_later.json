@@ -1,0 +1,16 @@
+{
+ "what": "The server asks whether a call is open, and not first whether a row still waits for later. So it removes the alarm of a scheduled call.",
+ "breaks": "A22",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if slot[\"later\"]:  # nothing is open"
+   ],
+   "new": [
+    "        if False:  # nothing is open"
+   ]
+  }
+ ]
+}

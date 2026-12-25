@@ -1,0 +1,19 @@
+{
+ "what": "The call computes on before its saved request was confirmed. The next save says that it was sent.",
+ "breaks": "A22",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "                self.do_send(actor, slot, call, s[\"effect\"], s[\"how\"], s[\"to\"], s[\"input\"])",
+    "            return",
+    ""
+   ],
+   "new": [
+    "                self.do_send(actor, slot, call, s[\"effect\"], s[\"how\"], s[\"to\"], s[\"input\"])",
+    ""
+   ]
+  }
+ ]
+}

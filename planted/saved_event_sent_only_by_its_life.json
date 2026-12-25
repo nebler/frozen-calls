@@ -1,0 +1,16 @@
+{
+ "what": "The server sends a saved request to somebody outside only in the life that saved it.",
+ "breaks": "A22",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "                slot[\"unsent\"][call], row[\"sends\"] = row[\"sends\"], None"
+   ],
+   "new": [
+    "                row[\"sends\"] = None"
+   ]
+  }
+ ]
+}

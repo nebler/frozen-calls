@@ -58,6 +58,10 @@ def check(name, seeds):
         code, text = run_copy(p["edits"], ["1000"], "test_watcher.py")
         found = code == 1 and text.endswith("wrong")
         return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
+    if p["scenario"] in ("job", "rows"):  # the repeating job of an actor, and a scheduled call of one that sleeps. `breaks` says it in words
+        code, text = run_copy(p["edits"], [], {"job": "test_plan.py", "rows": "test_rows.py"}[p["scenario"]])
+        found = code == 1 and re.search(r": [1-9]\d* wrong$", text, re.M) is not None
+        return found, "%s %s: %s" % ("found   " if found else "SURVIVED", name, text.splitlines()[0] if text else "")
     if p["scenario"] == "as_lab":  # one scenario of the lab must end with another verdict than on the real engine
         code, text = run_copy(p["edits"], [p["breaks"], "--seeds", "5"], "as_lab.py")
         found = code == 1 and text.startswith("BAD " + p["breaks"])

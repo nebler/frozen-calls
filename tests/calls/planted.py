@@ -123,6 +123,7 @@ FAULTS = {
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
     "a row is sealed as something else": ("sealed", [(C, "seal_make(&row_keys, SEAL_CALL,", "seal_make(&row_keys, SEAL_ROW,"), (C, "seal_check(&row_keys, SEAL_CALL,", "seal_check(&row_keys, SEAL_ROW,")]),
+    "the log does not say that the key is missing": ("sealed", [(C, '". No FROZEN_KEY is set here"', '""')]),
     "a wrong seal counts": ("sealed", [(C, "        return v == SEAL_GOOD;", "        return v != SEAL_OTHER_KEY;")]),
     "a row under another key counts as damaged": ("sealed", [(C, 'if (v == SEAL_OTHER_KEY) *stays = "other_key";', "")]),
     "a row without a seal is taken": ("sealed", [(C, "row_keys.n && !row_unsealed) { *stays", "0) { *stays")]),

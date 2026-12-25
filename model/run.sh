@@ -15,8 +15,14 @@ if [ "${1:-}" = --part ]; then
     # A store is 30 to 50 MB and saves about 6 s in the next run. It goes when the part ends; KEEP_STORES=1 keeps it.
     store=".blood/$m-${kind// /_}"
     [ -n "${KEEP_STORES:-}" ] || trap 'rm -rf -- "$here/$store"' EXIT
-    /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" \
-        blood --db "$store" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240
+    # GNU time also tells the peak of memory. macOS has another `time` without -f.
+    run=(blood --db "$store" test "$m/${m}_tests.blood" "$@" --show-output --timeout 240)
+    if [ -z "${PLAIN_TIME:-}" ] && /usr/bin/env time -f %e true >/dev/null 2>&1; then
+        /usr/bin/env time -f "$m $kind: %es wall, %MkB peak" "${run[@]}"
+    else
+        TIMEFORMAT="$m $kind: %Rs wall,"
+        time "${run[@]}"
+    fi
     exit
 fi
 # The slow parts come first, so that two of them run side by side.

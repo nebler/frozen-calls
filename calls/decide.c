@@ -156,6 +156,7 @@ static void take_up(struct decide *d, struct entry *r) {
     else if (r->state == WAITING) ACT(A_WAKE_AT, r->due, r->step, .call = r->call);
     else if (r->state == OPEN) add(&d->ready, 0, r->call, 0, 0);
 }
+static void stay(struct decide *d) { if (d->resting) d->resting = false, d->alarm = ASKED, ACT(A_SET_ALARM); }
 static void ask_alarm(struct decide *d) { if (d->alarm == NO_ALARM) d->alarm = ASKED, ACT(A_SET_ALARM); }
 static void resume(struct decide *d, struct entry *r) { // what a server does with a row that it has just read
     if (r->state == DAMAGED) ACT(A_REFUSE_ROW, .call = r->call);
@@ -176,7 +177,8 @@ void on_image_back(struct decide *d, str call) {
     if ((r->state == OPEN || r->state == WAITING || r->state == ASKING) && r->mine && !d->draining && !coming(d, call)) take_up(d, r), go_on(d);
 }
 void on_planned(struct decide *d, struct entry v) {
-    ask_alarm(d), resume(d, decide_row(d, v)), go_on(d);
+    if (d->over || d->draining || decide_find(d, v.call)) return;
+    stay(d), ask_alarm(d), resume(d, decide_row(d, v)), go_on(d);
 }
 
 // ---- requests
@@ -193,7 +195,6 @@ static bool full(struct decide *d, str call, str parent) { // the callers of oth
     for (struct pair *p = d->held; p; p = p->next) n += !has(p->next, p->call, 0);
     return parent ? n / 2 >= decide_most : n >= decide_most;
 }
-static void stay(struct decide *d) { if (d->resting) d->resting = false, d->alarm = ASKED, ACT(A_SET_ALARM); }
 static void ask(struct decide *d, str conn, str call, str input, str parent) { // T: Arrive
     if (d->draining) { ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call); return; }
     stay(d);

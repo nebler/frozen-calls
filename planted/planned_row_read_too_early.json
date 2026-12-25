@@ -1,0 +1,16 @@
+{
+ "what": "The server reads the scheduled calls that are due soon, not those that are due.",
+ "breaks": "A11",
+ "scenario": "planned",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "r[\"of\"] == where(name) and r[\"due\"] <= wall}"
+   ],
+   "new": [
+    "r[\"of\"] == where(name) and r[\"due\"] <= wall + 5 * S}"
+   ]
+  }
+ ]
+}

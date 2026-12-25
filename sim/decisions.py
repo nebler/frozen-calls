@@ -10,7 +10,7 @@ INTERFACE.md describes every event, action and row field exactly.
 
 Events:   opened; ask(conn, call, input, parent); alarm_set; effect(call, run, op); committed(ticket, due, later); fenced(ticket);
           unknown(ticket); due(call, step); answer(call, child, value, fault); thanks(call); needed(call, child, to); forget(call); image_back(call);
-          sent(call, effect); converted(call, step, payload); kept(ticket);
+          sent(call, effect); planned(call, row); converted(call, step, payload); kept(ticket);
           cancel(conn, call); again(conn, call, successor); drain(limit); cut; rest(now);
           left(conn, call)
 Actions:  ("commit", ticket, change)     send one transaction: checks life and place, writes, moves the place
@@ -106,6 +106,23 @@ class Actor:
         if s["effect"] not in self.asked:
             self.asked.add(s["effect"])
             self.out.append(("send", call, s["effect"], s["how"], s["to"], s["input"]))
+
+    def on_planned(self, call, row):
+        """For a server that keeps the rows of scheduled calls to itself until they are due (INTERFACE.md, "A server that works from the
+        rows"). Nothing is saved for this: until the first save of the call the row waits for later, and another life reads it again."""
+        if self.draining or call in self.rows:
+            return
+        self.rows[call] = row
+        self.stay()
+        if self.alarm == "none":
+            self.alarm = "asked"
+            self.out.append(("set_alarm",))
+        if row["state"] == "damaged":
+            self.out.append(("refuse_row", call))
+            self.change("ended", call, row["step"] + 1, value=None, fault="damaged")
+        else:
+            self.take_up(call, row)
+        self.go_on()
 
     def ask_child(self, call, row):
         """Once in each life: the server repeats it."""

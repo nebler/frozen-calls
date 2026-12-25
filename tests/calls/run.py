@@ -1058,6 +1058,7 @@ def m_sealed():
             if held and any(not (l.get("fault") or "").startswith("unknown") for l in s.lines if l["event"] == "heard" and l["wall_ns"] > START + 0 and l["call"] in held and l["server"] == f"s{s.servers}"): bad.append("a caller heard something about a row that this server cannot judge")
             if open_ and not int(s.log["jobs"]): bad.append("a row that this server cannot judge lost its wake-up")
             if any((c, why) not in [(a, w.split(":")[0].split(";")[0]) for a, w in s.refused] for c in held): bad.append("a row that stays is not named in the log")
+            if how == "no key" and any("No FROZEN_KEY is set here" not in w for c, w in s.refused if c in held): bad.append("the log does not say that the key is missing")
             if held: mine.add(how)
             if plain: s.run([], SETTLE=1, FROZEN_UNSEALED=1)
             elif x: s.run([], x); s.run([], SETTLE=1)
