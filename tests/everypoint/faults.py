@@ -958,6 +958,40 @@ def a_row_with_a_request(a):
 
 
 @test
+def a_row_that_this_server_cannot_judge_stays(a):
+    # What a later build may write: another format, another kind, another stage, another request, a seal although this server has no key.
+    # Such a row is not run, not changed and not ended. It is named, it keeps the job, and the actor's other call goes on.
+    wrong = []; key = "11" * 32; job = "SELECT 1 FROM _job"
+    def begin(**env):
+        for kill in range(1, 200):
+            a.clean(); a.run("tells:1", image="probe", KILL=kill, FROZEN_EFFECTS=1, **env)
+            rows = a.rows("SELECT computer FROM _frozen") if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
+            if rows and rows[0][0][6] == 2 and rows[0][0][64] == 2: return rows[0][0]
+    good = begin(); n, = struct.unpack_from("<Q", good, 96); at = HEAD + 12 * n + 8
+    def put(i, form, v, right=True): b = good[:i] + struct.pack(form, v) + good[i + struct.calcsize(form):]; return sealed(b) if right else b
+    begun = open(a.folder + "/db", "rb").read(); forms = [("a seal and no key", None, "other_key")]
+    for right in (True, False): # the sum of a format that nobody knows here says nothing
+        forms += [("format 7", put(4, "<H", 7, right), "format"), ("another kind", put(6, "<H", 4 | 2, right), "format"), ("another kind of place", put(6, "<H", 256 | 2, right), "format")]
+    forms += [("stage 3", put(64, "<Q", 3 | 1 << 8), "other_stage"), ("a stage without the flag", put(6, "<B", 0), "other_stage"), ("another request", put(at, "<Q", 26), "other_request")]
+    for name, row, why in forms:
+        a.clean()
+        if row: open(a.folder + "/db", "wb").write(begun); a.rows("UPDATE _frozen SET computer = ?", row)
+        else: begin(FROZEN_KEY=key)
+        before = a.rows("SELECT * FROM _frozen"); was = len(sent(a))
+        for life in (1, 2): # and nothing adds up over the starts
+            code = a.run("hand:5,sleep:idle", image="probe", FROZEN_SLEEP_REMOVES_JOB=1, FROZEN_EFFECTS=1)
+            if code or a.rows("SELECT * FROM _frozen") != before or a.recorded() or len(sent(a)) != was: wrong.append(f"{name}, start {life}: exit {code}, recorded {a.recorded()}, {len(a.rows('SELECT 1 FROM _frozen'))} rows, sent {len(sent(a)) - was}")
+            if a.err.count(f"call: {why} ") != 1: wrong.append(f"{name}, start {life}: {a.err[-200:]}")
+            if a.heard != ["ok 5"]: wrong.append(f"{name}, start {life}: the other call heard {a.heard}")
+            if not a.rows(job): wrong.append(f"{name}, start {life}: no job")
+        # A server that knows the row goes on with it.
+        if row: a.rows("UPDATE _frozen SET computer = ?", good)
+        code = a.run(image="probe", FROZEN_EFFECTS=1, **({} if row else dict(FROZEN_KEY=key)))
+        if code or a.rows("SELECT 1 FROM _frozen") or [w for w in told(a) if w[0] == "T"] != ["T0", "T1"]: wrong.append(f"{name}, back again: exit {code}, {told(a)}")
+    return wrong
+
+
+@test
 def no_call_is_saved_before_the_engine_has_the_alarm(a):
     # The stand-in's engine has an alarm only when somebody waited for it. A saved call without one is stranded if the server dies there.
     wrong = []; stranded = {0: 0, 1: 0}
