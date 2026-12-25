@@ -1004,7 +1004,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     for (struct op **p = &ops; *p; p = &(*p)->next) {
         struct op *o = *p;
         if (open_tx && o->tx != open_tx) continue;
+        // PAGELATE: Rivet keeps no order between two requests (docs/rivet-assumptions.md). A question for the earliest planned row that was
+        // sent while no call was open is carried out only when that row has started and saved something.
+        static struct op *held;
+        if (getenv("PAGELATE") && !dead && o->what == RUN && !strncmp(o->sql, "SELECT number, due FROM _calls WHERE state = 4", 46) && awake_actor() && (held == o || !calls_open(awake_actor())) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0) {
+            if (held != o) fprintf(lg, "page late\n"), fflush(lg);
+            held = o;
+            continue;
+        }
         *p = o->next;
+        if (getenv("PAGELATE") && o->what == NOJOB && !o->v[1].integer && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "gone while open\n"), fflush(lg);
         memset(&out, 0, sizeof out);
         if (!open_tx && !slept) known(); // what an actor says while it ends may come late
         point();
