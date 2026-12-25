@@ -273,7 +273,28 @@ Eight runs with seeds 0 to 7 (`random0` to `random7`): a kill, a pause and a net
 
 **Two machines** (a Mac and a Linux server, recorded by the team that runs them, judged here with `history/check.py`): of 602 complete histories 601 pass, and 1 does not count, because the moment it was meant to test never came. 3,571 of the 4,873 calls ran on both machines. Five mistakes planted in the passing histories (a lost row, a double row, a changed answer, a call that never ended, a wrong answer heard) were noticed 2,767 of 2,767 times. Another 22 recordings broke off and cannot be judged: 14 times a server had not registered with the engine, 3 times an actor could not be read, and 5 never got to the moment they were made for. They are no passes. 22 of the 602 were made with a build that had uncommitted changes.
 
-## 8. Planted mistakes
+## 8. Calls saved as frames
+
+`run.py 'frames-*'`, server of commit 0fa8e2a with `FROZEN_FRAMES=1`, engine 3.1.4 with the 7 s threshold, one run each. The images are three builds of a small compiled program that is not in this repository. Each kill run sends four calls to four actors; the server is killed at the point named, a second server with the same build has to finish the calls, and nobody visits. "Accepted" counts the calls that were saved before the kill; the others were answered with an error and left nothing behind.
+
+| `kill -9` | Accepted | Continued on the second server | Ended once |
+|---|---|---|---|
+| all four are waiting | 4 | 4 | 4 |
+| before the third call begins to wait | 3 | 3 | 3 |
+| the first call has just begun to wait, its frame is stored | 1 | 1 | 1 |
+| the third call has just begun to wait | 4 | 4 | 4 |
+| before the sixth commit | 4 | 4 | 4 |
+| after the sixth commit | 4 | 4 | 4 |
+| before the third call ends | 4 | 2, the other two had ended | 4 |
+| **together** | **24** | **22** | **24** |
+
+- **Another build refuses, by name.** Build B without the image store met four frames of build A. It wrote `refused a saved call: other_build (number ...)` for each, and the four rows were the same to the last byte afterwards. When A came back it finished 4 of 4.
+- **With the image store**, A to B to C and back to B with a kill at each change: 16 of 16 ended. The control without the store stranded 8 of 16.
+- With `FROZEN_FRAMES=0` the same server saves the whole memory, and 4 of 4 went on. That the rows really were frames, or memory, was read from their first bytes in three runs (`waiting`, `other`, `memory`); in the others it follows from the setting.
+- The 16 planted mistakes were noticed in all ten passing histories.
+- Not run: frames under a pause or a network split, more than one run per point, and a call that was saved as memory and goes on as a frame.
+
+## 9. Planted mistakes
 
 `python3 lab/judge.py --planted` damages a passing history in 16 ways; `history/check.py` notices each of them. Two mistakes are planted in the server itself: `guard-early` and `guard-late` strand calls, and A1 says so. Of the 11 damages that the lab's own old judge knew, all have a counterpart there. What the shared format cannot carry is listed in [lab/README.md](../../lab/README.md).
 

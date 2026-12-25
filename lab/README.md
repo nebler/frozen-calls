@@ -17,7 +17,7 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 |---|---|
 | `shim.c`, `shim.h` | sit between the server (`runner/server.files`), which is not changed, and Rivet. They write the server's side of the history, add one journal row to every saved step in the same transaction, and stop or hold the server at an exact point. The settings are listed at the top of `shim.c` |
 | `post.c` | carries requests between actors over the engine's gateway, for the server's watcher (`FROZEN_WATCHER=1`, `calls/post.h`). For the lab only: no TLS, 127.0.0.1, one thread per request. Linked only if the server has `calls/post.h`; the scenarios `numbered-*` with a watcher, `proof-*` and `route` need such a server |
-| `variants.sh` | three builds of the waiter that name themselves in their answers, for `deploy*` |
+| `variants.sh` | three builds of the waiter that name themselves in their answers, for `deploy*`; with other arguments also for `abc*` and `frames-*` (see `ABC` and `FRAMES` in `run.py`) |
 | `notice.py`, `ws.py` | tell the engine that a server is dead, so that it does not wait for the threshold; what this can and cannot do is in [RESULTS.md](../tests/real/RESULTS.md) |
 | `steps.py` | the table of the times after a kill, from the runs `steps-*` |
 | `peek.c` | reads the outcome of a call from the server's memory, for the journal |
