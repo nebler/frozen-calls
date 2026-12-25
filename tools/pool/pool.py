@@ -29,7 +29,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path[:0] = [ROOT + "/history", ROOT + "/lab"]
 sys.dont_write_bytecode = True
 import check, history as H
+import lab
 from lab import http
+lab.TOKEN = "default"          # the engine here is start-engine.sh's, not one of the lab's own
 WAIT = 6000                    # ms an order waits between its two writes
 SCENARIOS = ["calm", "wait", "commit", "there-and-back", "pause", "paused-commit", "leave"]
 FIRST = {"first": 1, "first-third": 3, "first-sixth": 6}  # only by name: every actor is new, so each of the first six commits is an actor's first save
