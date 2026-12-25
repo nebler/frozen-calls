@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Still here</title>
+<canvas width="1024" height="768"></canvas>
+<output></output>
+<script>
+const c=document.querySelector('canvas'), g=c.getContext('2d')
+async function refresh(){
+  try{
+    const {pixels,saved,phase}=await (await fetch('/state',{cache:'no-store'})).json()
+    g.clearRect(0,0,c.width,c.height)
+    pixels.forEach((v,i)=>{
+      g.fillStyle='rgb('+v+' '+v+' '+v+')'
+      g.beginPath()
+      g.arc(i%64*16+8, Math.floor(i/64)*16+8,7,0,Math.PI*2)
+      g.fill()
+    })
+    document.querySelector('output').textContent=saved+' saved · '+phase
+  }catch{
+    g.clearRect(0,0,c.width,c.height)
+    document.querySelector('output').textContent='offline'
+  }
+  setTimeout(refresh,200)
+}
+c.onclick=e=>{
+  const i=Math.floor(e.offsetX*64/c.clientWidth)+64*Math.floor(e.offsetY*48/c.clientHeight)
+  fetch('/click/'+i,{method:'POST'})
+}
+refresh()
+</script>
