@@ -53,6 +53,7 @@ class Actor:
         self.ready = []          # calls that may have the turn
         self.waiting = {}        # call -> connections that wait for its outcome
         self.held = []           # asks that wait for the alarm or for a commit of the same number
+        self.asked = set()       # requests that the server repeats now
         self.alarm = "none"      # none, asked, set
         self.draining = self.over = self.resting = False
 
@@ -81,24 +82,31 @@ class Actor:
         return row["of"] == self.me
 
     def take_up(self, call, row):
-        if row["state"] == "asking":
-            self.out.append(("request", call, row["child"]["call"], row["child"]["to"], row["child"]["input"]))
-            if row["due"] is not None:
-                self.out.append(("wake_at", call, row["due"], row["step"]))
-        elif row["state"] == "ended":
+        if row["state"] == "ended":
             self.out.append(("forget_at", call))
         elif not row["runnable"]:
-            pass  # the image of its build is gone: it stays, is listed, and keeps the alarm
+            pass  # the image of its build is gone: it stays, is listed, and keeps the alarm. It asks nobody either
+        elif row["state"] == "asking":
+            self.ask_child(call, row)
+            if row["due"] is not None:
+                self.out.append(("wake_at", call, row["due"], row["step"]))
         elif row["state"] == "waiting":
             self.out.append(("wake_at", call, row["due"], row["step"]))
         elif row["state"] == "open":
             self.ready.append(call)
 
+    def ask_child(self, call, row):
+        """Once in each life: the server repeats it."""
+        child = row["child"]
+        if child["call"] not in self.asked:
+            self.asked.add(child["call"])
+            self.out.append(("request", call, child["call"], child["to"], child["input"]))
+
     def on_image_back(self, call):
         row = self.rows.get(call)
         if row and not row["runnable"]:
             row["runnable"] = True
-            if row["state"] in ("open", "waiting") and self.mine(row) and not self.draining and not self.busy(call):
+            if row["state"] in ("open", "waiting", "asking") and self.mine(row) and not self.draining and not self.busy(call):
                 self.take_up(call, row)
                 self.go_on()
 
@@ -126,7 +134,10 @@ class Actor:
             return
         if row["state"] == "open":
             self.ready.append(call)
-        elif row["due"] is not None:
+            return
+        if row["state"] == "asking":  # its request has not gone out if its image came only now, or not at all
+            self.ask_child(call, row)
+        if row["due"] is not None:
             self.out.append(("wake_at", call, row["due"], row["step"]))
 
     def on_ask(self, conn, call, input, parent=None):
@@ -248,7 +259,7 @@ class Actor:
             if kind == "waiting":
                 self.out.append(("wake_at", call, due, c["step"]))
             if kind == "outgoing":
-                self.out.append(("request", call, c["child"], c["to"], c["input"]))
+                self.ask_child(call, row)
                 if due is not None:
                     self.out.append(("wake_at", call, due, c["step"]))
             if kind == "incoming":

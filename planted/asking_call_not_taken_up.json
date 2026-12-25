@@ -1,0 +1,16 @@
+{
+ "what": "A call that asks another actor stands still while its image is missing. When the image comes, it is forgotten, and nobody sends its request.",
+ "breaks": "A1",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "row[\"state\"] in (\"open\", \"waiting\", \"asking\") and self.mine(row) and not self.draining and"
+   ],
+   "new": [
+    "row[\"state\"] in (\"open\", \"waiting\") and self.mine(row) and not self.draining and"
+   ]
+  }
+ ]
+}

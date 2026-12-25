@@ -50,7 +50,7 @@ actions = on(actor, event, fields)
 | `thanks` | `call` | The asker has saved our answer |
 | `needed` | `call`, `child`, `to` | The actor `to` still keeps its answer to our request `child`. Say `thanks` only if `call` is **over**. "It does not wait for this" is not enough: another server may have the actor by now, and its row may be further than the memory here (planted `thanks_while_the_asker_is_open`) |
 | `forget` | `call` | The time to keep an outcome is over |
-| `image_back` | `call` | The missing image is here now |
+| `image_back` | `call` | The missing image is here now, and the saved place was checked with it. Until then the call stands still: it computes nothing, asks no other actor and hears no deadline (planted `asking_call_not_taken_up`). If the place turns out to be damaged only now, start a new life, in which the row has the state `damaged`: that ends the call |
 | `converted` | `call`, `step`, `payload` | The newest image has made a frame of its own from the frame saved at `step`: it can take the call over. Send it for every open call at the start, after a new default, and after a wait or a request was saved. If the call has moved on, computes, or has a commit on its way, nothing happens. Optional: only sent to a program that says so (`--takes`) |
 | `kept` | `ticket` | The transaction of this takeover changed nothing, because of the image or the tables. The life is still the newest. The call goes on with its old image |
 | `drain` | `limit` | Leave. Calls may compute this many ns longer |
