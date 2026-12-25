@@ -562,6 +562,73 @@ The other server is `main` 8354942, which knows neither planned calls nor sealed
 
 The first run of the rollback for open calls killed the server after the calls had ended, so its four passes said nothing. The first planted early start had no effect. Six runs at the due time did not begin, because of a wrong pool name. All were corrected and run again; the numbers above are from the corrected runs. Not run: a stop of the engine itself, planned calls on two machines, a change of the key.
 
+## 21. What one commit costs in the engine
+
+Engine 3.1.4 and a server that does nothing but save (`lab/commits.c`, no runner), measured with `lab/commits.py`. The steps come from the engine's own counters. Three rounds; within a round the variants took turns. A commit is a row of 100 bytes in a transaction of its own, if nothing else is said. **The times are for comparing, not for publishing:** both machines had other work.
+
+- **Linux:** an ARM server with 1.5 CPUs allowed to us, load 7 to 18. In the first two runs engine, server and callers shared **one** CPU (`--pin one`).
+- **Mac:** load 40 to 95.
+
+### One commit after the other
+
+| | Linux, one CPU | Mac |
+|---|---|---|
+| commits | 600 | 600 |
+| what the server waits for, mean | 2.7 ms | 8.4 ms |
+| of that: the request to the engine's log | 1.6 ms | 6.1 ms |
+| in it, writing the file | 0.3 ms | 1.1 ms |
+| in it, the sync to the disk | 0.9 ms | 4.7 ms |
+| CPU time of the engine / of the server | 1.2 / 0.6 ms | 1.4 / 0.5 ms |
+
+- **Every commit has a sync of its own here:** 600 commits, 1.0 per sync. Nothing else is there to share it with.
+- **The sync is the largest step.** The rest is mostly CPU time of the two processes.
+- `BEGIN`, two statements and `COMMIT` as four requests: 0.2 ms for each of the first three on Linux, then the commit. The statements run in the server's own SQLite; only the commit goes to the engine.
+
+### Many actors at once: the engine does group
+
+Commits of different actors share a sync. One batch is being filled while the one before it is written; there is no timer (read: the log shard in the engine's source).
+
+| Commits per sync, each round | 8 actors | 64 actors | Mean wait at 64 |
+|---|---|---|---|
+| Mac | 2.6, 3.0, 2.5 | 14.9, 17.6, 11.2 | 43 ms |
+| Linux, 1.5 CPUs | 2.2, 2.2, 2.1 | 4.6, 4.2, 3.5 | 54 ms |
+| Linux, one CPU | 1.8, 1.6, 1.7 | 1.8, 1.5, 1.9 | 94 ms |
+
+(1,200 commits at 8 and 3,840 at 64 in each row.)
+
+- **How much is shared depends on the CPU.** The less CPU the engine has, the more its commits reach the log one by one, and each gets its own sync. This is probably why another measurement on that server saw almost no sharing.
+- **With 64 actors on one CPU the wait is CPU time and not the disk.** Engine and server used 1.47 ms of CPU for a commit; 64 of those are 94 ms, and 94 ms is what was measured. The same sum fits the three other settings below within 2 ms.
+
+### Settings
+
+64 actors, one statement, Linux on one CPU, 3,840 commits each. The first two and the last two were measured in two runs, a minute and a half apart.
+
+| Engine setting | Commits per sync | CPU for a commit, both processes | Mean wait | Safety |
+|---|---|---|---|---|
+| default (two requests to the log under way per worker) | 1.5 to 1.9 | 1.47 ms | 94 ms | |
+| `STORAGE__LOG_CLIENT_INFLIGHT_PER_WORKER=1` | 2.3 to 2.4 | 1.23 ms | 80 ms | the same: the answer still waits for the sync (read) |
+| the same, `=8` | 1.5 to 1.6 | 1.46 ms | 91 ms | the same |
+| `STORAGE__LOG_SHARD__PREALLOCATE_SEGMENTS=false` | 3.5 to 4.3 | 1.08 ms | 68 ms | the same, but a single commit waits longer: its sync took 2.3 ms and not 1.6 |
+
+- **With 1 instead of 2, more commits share a sync on both machines** (Mac: 19.9 to 24.6 for 11.2 to 17.6), and a single commit does not wait longer. It is the one setting worth trying. It was not run together with our server.
+- No setting was found that leaves the sync out. We would not recommend one.
+- **Planted fault:** the script is told to count one save more than there was; the run turns red.
+
+### The way through the gateway
+
+An action that saves nothing, Linux on one CPU, three rounds of 400 requests one after the other; the middle request of each round.
+
+| | Connection kept | A new one each time | CPU of the caller |
+|---|---|---|---|
+| the engine's `/health` | 53 to 56 µs | 194 to 207 µs | 22 / 95 µs |
+| an action, caller written in C | 962 to 1,009 µs | 1,167 to 1,289 µs | 40 / 138 µs |
+| the same, caller written in Python | | 1,983 to 2,159 µs | 793 µs |
+
+- **A new connection costs about 0.2 ms.** The way through the engine to an actor and back costs about 1 ms, nearly all of it CPU time: 0.5 ms in the engine and 0.5 ms in the server.
+- **A caller in Python adds about 0.9 ms to every request.** That is the measuring, not the system.
+- **A CPU of its own for the caller** did not make single requests faster: 1,260 to 1,310 µs with a kept connection. With 64 callers the middle request took 51 to 54 ms, and 52 to 63 ms on the shared CPU. On the Mac this cannot be set: macOS does not let a program choose its CPU.
+- With 64 callers on one CPU, 64 times the CPU time of one request is 54 ms: again a queue for the CPU.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
