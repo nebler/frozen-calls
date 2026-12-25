@@ -793,7 +793,9 @@ def the_calls_for_frames_do_not_hold_the_server(a):
     for name in ("offers", "late"):
         for frames in (0, 1):
             a.clean(); code = a.run(f"{name}:1,wait:1", image="probe", FROZEN_FRAMES=frames)
-            if code or a.recorded() != ["user.actor_crashed"] or told(a).count("after") != 1: wrong.append(f"{name}, FROZEN_FRAMES={frames}: exit {code}, {a.recorded()}, {told(a)}")
+            why = [m for m, in a.rows("SELECT message FROM _frozen_failed")]
+            # Not "used up its computing time": then it would have held the processor until its turn or its time was over.
+            if code or why != ["the actor crashed in its own computer"] or told(a).count("after") != 1: wrong.append(f"{name}, FROZEN_FRAMES={frames}: exit {code}, {why}, {told(a)}")
     return wrong
 
 
@@ -815,7 +817,7 @@ def a_changed_frame_is_refused(a):
         check(name, sealed(put(at, form, v)), ["wall.damaged"], "frame")
     for size in (0, 31, 32, 55, 57, 64, 80):
         body = (good[f:f + 56] + bytes(100))[:size]; check(f"a record of {size} bytes", sealed(good[:96] + struct.pack("<Q", size) + body + good[f + 56:]), ["wall.damaged"], "frame")
-    for size in (2**64 - 1, 2**32, 100000): check(f"a length of {size}", sealed(put(96, "<Q", size)), ["wall.damaged"])
+    for size in (2**64 - 1, 2**32, 100000, 60000): check(f"a length of {size}", sealed(put(96, "<Q", size)), ["wall.damaged"], "changes")
     # Another value with a right sum is another valid frame. No kind of saved call can know better: it goes on, once, with that value.
     check("another total", sealed(put(f + 40, "<Q", 17)), [], end=["S5 = 30"])
     # A kind that this server does not know may be a newer server's: it stays.

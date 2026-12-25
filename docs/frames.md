@@ -47,7 +47,17 @@ The last line is a real difference: a program that offers a bad frame hears of i
 
 The table `_frozen` and its columns stay. The head of 104 bytes stays; it names the owner, the image, the call, its due time, its computing time and its clock. The format word becomes `5 | kind << 16`: kind 0 is memory, byte for byte as today, kind 1 is a frame. A server that does not know frames reads another format, says so and leaves the row alone. For kind 1 the count field is the record's length, and the record takes the place of the changes. The answer and the sum over everything follow as before.
 
-For the test function that is 176 bytes and the answer (**inferred**: head 104, record 32 + 24, length 8, sum 8).
+**Ran** (`tests/everypoint/sizes.py`), the same call saved in both kinds, five saves each:
+
+| Saves of the test call | Memory | Frame |
+|---|---:|---:|
+| Two writes in split code, each with an answer of 49 bytes | 1,165 and 1,237 | 225 each |
+| Two waits in split code | 1,200 each | 176 each |
+| Together | 4,802 | 802 |
+| One write in code that is not split, saved as memory in both | 1,237 | 1,081 |
+| The whole call | 6,039 | 1,883 |
+
+A frame row is the head (104), the record (32 + 24), the answer, its length and the sum (16). The test actor is small and has no Blood runtime; saved calls of the Blood test actor hold 5,652 to 6,601 bytes, which is another program and no comparison.
 
 ## What refuses what
 
@@ -59,6 +69,23 @@ For the test function that is 176 bytes and the answer (**inferred**: head 104, 
 | Another **value**, put into the row with a right sum | nobody | the call goes on with that value. The same holds for memory rows today: an actor can forge its own calls, and hurts only itself. A keyed seal would end this for both kinds |
 
 The image number still decides, not the layout number. Two builds with the same layout can differ in what the code does, and the contract (A12) says that a call goes on in its own build. **Ran:** the second test build has its two variables in each other's places; both are whole numbers, so the description and its number are the same, and a frame that is forged to be the other build's gives a wrong total without an error. The layout number is a second check, never a replacement.
+
+## The seal, for both kinds (not built)
+
+The sum finds accidents. Whoever can write to the database can compute it again. So a server that has a key writes a seal in its place.
+
+- **The key** comes from outside, `FROZEN_KEY`: 32 bytes as 64 hexadecimal digits, one for each namespace, the same on every server. It is never in a database, a log or a computer. Several keys can be given, separated by commas: the first one seals, all are accepted. That is how a key is replaced.
+- **The number of a key** is not chosen by hand. It is the first 8 bytes of a hash of the key. So a server with a wrong key finds a number it does not know and leaves the row alone. With numbers chosen by hand, the wrong key under the right number would end every saved call as damaged.
+- **In the row**: one more bit in the format word, and at the end, in place of the sum (8), the key's number (8) and HMAC-SHA-256 (32) over everything before. Rows without a key stay as they are, byte for byte.
+
+| A row that is | Read with | Result |
+|---|---|---|
+| sealed | the key, and nothing changed | goes on |
+| sealed | the key, anything changed | `wall.damaged`, message `seal` |
+| sealed | no key, or another one | refused as `other_key`, stays |
+| not sealed | a key | refused as `not_sealed`, stays. `FROZEN_KEY_NEW=1` lets such rows go on while a key is introduced |
+
+It does not help against an older row of the same call, whose seal is right, nor against an image that offers a wrong frame. A seal in the table of numbered calls must cover the caller's number as well: there a place names only its actor and its step, so an actor could swap the places of two of its calls.
 
 ## What stays the same
 

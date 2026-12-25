@@ -35,6 +35,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
 | `FROZEN_IMAGES` | none | the folder with the program images of all builds. Every server that can get an actor has to see the same one. Without it a saved call waits for a server of its own build |
+| `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. Calls with a number of their caller are always saved as memory |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
