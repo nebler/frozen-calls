@@ -1,0 +1,169 @@
+/// One call that asks for two effects outside its actor: a broadcast, a schedule, or a request to another actor. The server stops at any
+/// moment, messages are delayed, lost and repeated, and a message of a dead server can arrive later than those of the next one.
+///
+/// Every effect has a number: the call's identity and a counter of the call. First one commit saves the number and the content, then
+/// the server sends them, again and again until the receiver has confirmed, then a commit records that. The code between two saves can
+/// run twice and find other values the second time, for example a time of day, so the content is not the same by itself.
+///
+/// `keeps`: the receiver keeps the numbers it has seen, does an effect once for each number, and confirms each time.
+namespace effects.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, NumberPerLife, CounterInMemory, SendsBeforeSaving, RecordsUnconfirmed, ReceiverForgets }
+/// A message: which effect it is (only an observer knows that), its number, its content. `effect` 0: no message.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Msg { priv effect: u8, priv number: u8, priv content: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    // Saved: 0 no call, 1 before the first effect, 2 the first is saved, 3 it is recorded as done, 4 and 5 the same for the second, 6 ended.
+    priv at: u8, priv number: u8, priv content: u8, priv life: u8,
+    // The server. `count`: effects that this life has asked for. `ready`: content that was computed and is not saved.
+    priv up: bool, priv count: u8, priv ready: u8,
+    // Two messages on their way, and confirmations by number.
+    priv m1: Msg, priv m2: Msg, priv confirmed: u8,
+    // The receiver: numbers it has kept, how often it did each effect.
+    priv seen: u8, priv one: u8, priv two: u8,
+    priv stops: u8, priv losses: u8,
+    // What was ever sent as each effect.
+    priv sent1: u8, priv sent2: u8, priv unsaved: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Accept, Compute { content: u8 }, Save, Send, Arrive1, Arrive2, Lose, Record, End, Forget, Stop, Start, Rest }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Pred { Accepted, Over }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Go }
+@derive(Copy)
+priv struct Kind { priv bug: Bug, priv keeps: bool, priv start: State }
+
+priv const NOTHING: Msg = Msg { effect: 0, number: 0, content: 0 }
+priv fn more(n: u8) -> u8 { if n >= 2 { 2 } else { n + 1 } }
+priv fn bit(n: u8) -> u8 { match n { 1 => 1, 2 => 2, 3 => 4, 4 => 8, 5 => 16, _ => 32 } }
+/// The effect that the call stands before or at: 1 or 2.
+priv fn which(s: State) -> u8 { if s.at <= 2 { 1 } else { 2 } }
+priv fn numbered(m: Kind, s: State) -> u8 {
+    if m.bug == Bug.CounterInMemory { return s.count + 1 }
+    if m.bug == Bug.NumberPerLife { return which(s) + 2 * s.life }
+    which(s)
+}
+priv fn put(s: State, x: Msg) -> Option<State> {
+    let n = s
+    if s.m1.effect == 0 { n.m1 = x } else if s.m2.effect == 0 { n.m2 = x } else { return .None }
+    if x.effect == 1 { n.sent1 |= x.content } else { n.sent2 |= x.content }
+    .Some(n)
+}
+priv fn arrive(m: Kind, s: State, x: Msg) -> State {
+    let n = s
+    if !(m.keeps && s.seen & bit(x.number) != 0) { if x.effect == 1 { n.one = more(s.one) } else { n.two = more(s.two) } }
+    if m.keeps { n.seen |= bit(x.number) }
+    n.confirmed |= bit(x.number)
+    n
+}
+priv fn next(m: Kind, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Accept => { if s.at != 0 || !s.up { return .None }; n.at = 1; .Some(n) },
+        // The code up to the effect. It can run again after a stop, and then find another content.
+        .Compute { content } => { if !s.up || !(s.at == 1 || s.at == 3) || s.ready != 0 { return .None }; n.ready = content; .Some(n) },
+        // One commit: the number, the content and the place.
+        .Save => {
+            if !s.up || s.ready == 0 || !(s.at == 1 || s.at == 3) { return .None }
+            n.number = numbered(m, s)
+            n.content = s.ready
+            n.at += 1
+            n.count += 1
+            n.ready = 0
+            .Some(n)
+        },
+        // Again and again until it is recorded. A resumed call sends what is saved.
+        .Send => {
+            if !s.up { return .None }
+            if m.bug == Bug.SendsBeforeSaving && (s.at == 1 || s.at == 3) && s.ready != 0 {
+                n.unsaved = true
+                return put(n, Msg { effect: which(s), number: which(s), content: s.ready })
+            }
+            if !(s.at == 2 || s.at == 4) || s.confirmed & bit(s.number) != 0 { return .None }
+            // A new life gives it a new number, also to one that was saved.
+            let number = if m.bug == Bug.NumberPerLife { which(s) + 2 * s.life } else { s.number }
+            n.number = number
+            put(n, Msg { effect: which(s), number, content: s.content })
+        },
+        .Arrive1 => { if s.m1.effect == 0 { return .None }; n.m1 = NOTHING; .Some(arrive(m, n, s.m1)) },
+        .Arrive2 => { if s.m2.effect == 0 { return .None }; n.m2 = NOTHING; .Some(arrive(m, n, s.m2)) },
+        .Lose => {
+            if s.losses == 0 || s.m1.effect == 0 && s.confirmed == 0 { return .None }
+            n.losses -= 1
+            if s.m1.effect != 0 { n.m1 = NOTHING } else { n.confirmed = 0 }
+            .Some(n)
+        },
+        .Record => {
+            if !s.up || !(s.at == 2 || s.at == 4) { return .None }
+            if s.confirmed & bit(s.number) == 0 && !(m.bug == Bug.RecordsUnconfirmed && (if which(s) == 1 { s.sent1 } else { s.sent2 }) != 0) { return .None }
+            n.at += 1
+            .Some(n)
+        },
+        .End => { if !s.up || s.at != 5 { return .None }; n.at = 6; .Some(n) },
+        // The receiver hears that the first effect is recorded, and drops its number. An older message can still be on its way.
+        .Forget => { if m.bug != Bug.ReceiverForgets || s.at < 3 || s.seen & 1 == 0 { return .None }; n.seen &= 254; .Some(n) },
+        .Stop => { if !s.up || s.stops == 0 { return .None }; n.stops -= 1; n.up = false; n.count = 0; n.ready = 0; n.confirmed = 0; .Some(n) },
+        .Start => { if s.up { return .None }; n.up = true; n.life += 1; .Some(n) },
+        .Rest => .Some(s),
+    }
+}
+priv fn all(m: Kind, s: State, mut out: Vec<Act>) {
+    for a in [Act.Accept, .Compute { content: 1 }, .Compute { content: 2 }, .Save, .Send, .Arrive1, .Arrive2, .Lose, .Record, .End, .Forget, .Stop, .Start] {
+        if next(m, s, a) is .Some(_) { out.push(a) }
+    }
+    if out.len() == 0 { out.push(.Rest) }
+}
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("A22", verify.FailureKind.Custom(what.clone())) }
+priv const TWICE: str = "one effect was done twice"
+priv const LOST: str = "the call ended, and one of its effects was never done"
+priv const MIXED: str = "one effect was sent with two contents"
+priv const UNSAVED: str = "an effect was sent before it was saved"
+impl verify.Model<State, Act> for Kind {
+    fn init(m: Self, mut out: Vec<State>) { out.push(m.start) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) { all(m, s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { next(m, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.one > 1 || s.two > 1 { broken.push(bad(TWICE)) }
+        if s.at == 6 && (s.one == 0 || s.two == 0) { broken.push(bad(LOST)) }
+        if s.sent1 == 3 || s.sent2 == 3 { broken.push(bad(MIXED)) }
+        if s.unsaved && m.bug != Bug.SendsBeforeSaving { broken.push(bad(UNSAVED)) }
+    }
+}
+impl verify.Temporal<State, Act, Pred, Law> for Kind {
+    fn holds(_m: Self, p: Pred, s: State) -> bool { match p { .Accepted => s.at >= 1, .Over => s.at == 6 } }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
+    fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.LeadsTo { trigger: .Accepted, response: .Over })
+        fair.push(.Weak { law: .Go })
+    }
+}
+priv fn story(stops: u8, losses: u8) -> State {
+    State {
+        at: 0, number: 0, content: 0, life: 0, up: true, count: 0, ready: 0, m1: NOTHING, m2: NOTHING, confirmed: 0, seen: 0, one: 0, two: 0,
+        stops, losses, sent1: 0, sent2: 0, unsaved: false,
+    }
+}
+test "proof: a receiver that keeps numbers does each effect once" {
+    let sp = verify.spec<Kind, State, Act>(Kind { bug: .None, keeps: true, start: story(3, 2) })
+    let space = sp.try_explore(.{ name: "keeps", deadlock: true, max_states: .Some(6_000_000) })
+    dbg(match space.verdict { .Proved { stats: .Graph { states, edges, depth, .. } } => "keeps numbers: $states states, $edges steps, longest story $depth", _ => "keeps numbers: not proved" })
+    space.verdict.assert_proved()
+    sp.try_liveness(space.space, .{ name: "keeps" }).assert_proved()
+}
+priv fn caught(name: str, bug: Bug, keeps: bool, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Kind, State, Act>(Kind { bug, keeps, start: story(1, if keeps { 1 } else { 0 }) }).try_explore(.{ name: name.clone(), deadlock: true }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => "$name: $detail", _ => "$name: survived" })
+    if !keeps && v is .Violated { witness: .Trace { steps, .. }, .. } { for x in steps { dbg("  $name step $x") } }
+    verify.breaks(name, v, op: Option.Some("A22".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+/// Not a mistake of ours: nobody can do better with such a receiver. This is the shortest story.
+test "planted: ReceiverKeepsNothing" { caught("ReceiverKeepsNothing", .None, false, TWICE) }
+test "planted: NumberPerLife" { caught("NumberPerLife", .NumberPerLife, true, TWICE) }
+test "planted: CounterInMemory" { caught("CounterInMemory", .CounterInMemory, true, LOST) }
+test "planted: SendsBeforeSaving" { caught("SendsBeforeSaving", .SendsBeforeSaving, true, MIXED) }
+test "planted: RecordsUnconfirmed" { caught("RecordsUnconfirmed", .RecordsUnconfirmed, true, LOST) }
+test "planted: ReceiverForgets" { caught("ReceiverForgets", .ReceiverForgets, true, TWICE) }

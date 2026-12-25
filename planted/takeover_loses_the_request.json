@@ -1,0 +1,19 @@
+{
+ "what": "The server stops sending the open request when the call changes its image.",
+ "breaks": "A1",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/decisions.py",
+   "old": [
+    "            if kind == \"taken_over\":",
+    "                self.resume(call)"
+   ],
+   "new": [
+    "            if kind == \"taken_over\":",
+    "                self.resume(call)",
+    "                self.out += [(\"request_done\", before[\"call\"])] if before else []"
+   ]
+  }
+ ]
+}

@@ -27,7 +27,7 @@ Every other line has `run`, `seed`, `writer`, `seq`, `event`, and the fields tha
 | `tables` | On journal lines, if images change the actors' tables: the version of the tables this commit found (or left, for a change) |
 | `successor`, `restart_of` | A call was started again on new code. The old call's `ended` (fault `cancelled`) names the `successor`, whose `accepted` names it back in `restart_of` |
 
-In the journal, `woke`, `accepted`, `saved`, `waiting`, `due`, `outgoing`, `incoming`, `ended` and `forgotten` are commits. Only `saved` writes data. If the last write and the outcome share a transaction, the journal has both lines.
+In the journal, `woke`, `accepted`, `saved`, `waiting`, `due`, `outgoing`, `incoming`, `ended`, `forgotten`, `taken_over` and `closed` are commits. Only `saved` writes data. If the last write and the outcome share a transaction, the journal has both lines.
 
 Events beyond the first list of the contract:
 
@@ -60,16 +60,39 @@ A15 reads the server's own lines. A16 and A17 compare times on one clock, so the
 - **A18** No commit of a call finds tables that the call's image cannot live with. Ending a call by hand is no commit of the image.
 - **A19** A call that was started again has one successor, made in the commit that ended it: two neighbouring journal lines of one life.
 
-## Answers for other actors (A20, proposed)
+## Takeover: a newer image goes on with a saved frame (part of A12)
+
+The author of an image may declare how it takes over frames of an older one. One commit does it, and the call keeps its number.
+
+- Server and journal write `taken_over`: `call`, `step` (+1, like every commit) and the new `build`. Only after this line may commits of the call name that build.
+- The journal's `closed` (`build`) says: no open call of this actor needs this image, and none may get it any more. An `accepted` or `taken_over` with this build after it breaks A12.
+- `final.json` has `takes`: for each build the older ones whose frames it may take over. A takeover without that breaks A12.
+- `undisturbed.json` counts the steps of the program. A takeover is none of them, so the checker leaves it out when it compares values.
+- The time of a wait and the deadline of a request go along. A11 looks past the takeover.
+
+## Answers for other actors (A20)
 
 - **A20** The answer to a request of another actor goes once the asker is over. The lines do not show how long an actor had the time for it, so whoever makes the history measures that: `answers_left` in `final.json` lists the requests whose answers are still stored although they should be gone. Without this field the rule is not checked.
 
-## Machines of two kinds (A21, proposed)
+## Machines of two kinds (A21)
 
 - **A21** An actor is started only on a machine that can continue all its open calls. `final.json` has `frame_machines` (servers without a hypervisor) and `memory_calls` (calls that are saved as a memory image). Without these fields the rule is not checked.
+
+## Outward requests (A22, proposed; the checker does not know it yet)
+
+- **A22** Every outward request of a call (broadcast, schedule, request to another actor) has one number, saved before it is first sent. Every sending of a number has the same receiver and content. A receiver that keeps numbers does it once. A call that has ended has had each of its requests done at least once.
+
+| Writer | Event | Fields |
+|---|---|---|
+| journal | `effect` | The commit that saves the request: `call`, `step`, `effect` (its number), `kind` (`broadcast`, `schedule`, `request`), `to`, `input_hash` (of the content) |
+| server | `sending` | Before each sending: `call`, `effect`, `input_hash` |
+| receiver | `performed` | Each time that the effect happens: `effect`, `input_hash`. A new writer, numbered for each receiver |
+| journal | `effect_done` | The commit that records the confirmation: `call`, `step`, `effect` |
+
+`final.json` needs `keeps_numbers`: for each receiver, true or false. For one that does not, two `performed` are allowed and only counted. The checker compares: no `sending` before its `effect`; equal hashes; one `effect` line for each number and no number twice; at most one `performed` where numbers are kept; at least one before `effect_done`. A request between actors has these lines already: `outgoing`, `accepted` and `incoming` are its `effect`, `performed` and `effect_done`, and A10 is A22 for it.
 
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
 
-`history.h` writes the lines from C. `test_check.py` holds a good story, 19 stories with one fault each and some more, and the check that each rule is the only one that finds its fault.
+`history.h` writes the lines from C. `test_check.py` holds a good story, 21 stories with one fault each and some more, and the check that each rule is the only one that finds its fault.

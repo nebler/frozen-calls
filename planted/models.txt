@@ -111,7 +111,9 @@ frames LateCommit
 frames AsksAgain
 frames FromTheStart
 frames LosesRequest
-frames TwoCommits
+frames NameThenFrame
+frames OldPlace
+frames NewNumber
 seal NoSeal
 seal SealsContentOnly
 seal OpenNumbers
@@ -121,3 +123,12 @@ seal RepeatRunsAgain
 seal StoresSeal
 wake SaveIsForgotten
 frames ProgramIsEnough
+seal KeepsOldKey
+seal OtherKeyIsDamage
+seal DropsKeyEarly
+effects ReceiverKeepsNothing
+effects NumberPerLife
+effects CounterInMemory
+effects SendsBeforeSaving
+effects RecordsUnconfirmed
+effects ReceiverForgets

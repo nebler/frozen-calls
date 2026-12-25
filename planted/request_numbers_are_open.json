@@ -1,0 +1,16 @@
+{
+ "what": "An ordinary caller may use a number that has the form of a request. The true request then finds it taken.",
+ "breaks": "A10",
+ "scenario": "forged",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if self.keys and self.w.of_a_request(call):"
+   ],
+   "new": [
+    "        if False:"
+   ]
+  }
+ ]
+}

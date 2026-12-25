@@ -3,7 +3,7 @@
 //   LAB_RUN=id
 //   LAB_HOLD=point:n:how   at the n-th time a numbered call reaches the point here, do this to the process:
 //       point  before_commit | after_commit (Rivet confirmed, the server has not seen it) | before_reply (the end is stored) | before_end (the end is not stored) |
-//              woke (the start of an actor is stored) | armed (Rivet confirmed a schedule or cron job) | before_remove | removed | saved_again (a commit after a removal; the server's repeating job)
+//              before_send | after_send (an event) | woke (the start of an actor is stored) | armed (Rivet confirmed a schedule or cron job) | before_remove | removed | saved_again (a commit after a removal; the server's repeating job)
 //       how    stop (SIGSTOP, everything stands still) | kill (SIGKILL) |
 //              stuck (only the server's own thread waits until the file LAB_GO exists; Rivet's threads go on)
 //   LAB_WAKE=how:ms     what is left behind at each save so that the actor is woken later:
@@ -23,8 +23,8 @@
 //       watcher (the actor "watch" knows it; it visits every actor that it knows, see `watcher` below) |
 //       watcher-late (wrong on purpose: the call does not wait for that)
 //   LAB_ENGINE_TIME=1   twice a second, write down the engine's time as Rivet's library tells it (lab/patches/rivet-engine-time.patch)
-//   FROZEN_WATCHER=1    lab/post.c carries the requests between actors. Points for LAB_HOLD then: row (a commit of a numbered call is
-//       confirmed), watcher_ready (the watcher has stored that the engine has its alarm). Numbered calls are not in the journal: the
+//   FROZEN_WATCHER=1    requests between actors go through the server's own calls/post.c, or lab/post.c if it has none. Points for LAB_HOLD then: row_sent (a commit of a numbered
+//       call is with Rivet, its result unknown), row (it is confirmed), watcher_ready (the watcher has stored that the engine has its alarm). Numbered calls are not in the journal: the
 //       line "row" says what the server's own table holds
 //   LAB_ALSO=at|named   an actor that broadcasts also asks for a scheduled job `lab_fire` in LAB_ALSO_MS: with rk_schedule_after, or with
 //       rk_cron_every under a name that is the same each time. The server has no such request of its own yet
@@ -336,8 +336,15 @@ static void job(RT *rt, struct actor *a, const char *how, int64_t ms, struct own
 }
 enum rk_status lab_broadcast(RT *rt, uint64_t ctx, rk_str name, rk_bytes args, ER **e) {
     struct actor *a = actor_of(ctx);
+    struct call none = {0};
+    char all[1200], number[80] = "";
+    const char *p = args.len > 68 ? (const char *)args.ptr + args.len - 68 : 0;    // FROZEN_EFFECTS: the number is the end of the last argument
+    if (p && !memcmp(p, "ask:", 4)) snprintf(number, sizeof number, "%.68s", p);
+    hex(all, sizeof all, args.ptr, args.len);
+    reach("before_send", a, &none);
     int s = rk_actor_ctx_broadcast(rt, ctx, name, args, e);
-    say("broadcast", a, 0, "\"name\":\"%.*s\",%s", (int)name.len, name.ptr, why(s, e ? *e : 0));
+    say("broadcast", a, 0, "\"name\":\"%.*s\",\"ask\":\"%s\",\"args\":\"%s\",%s", (int)name.len, name.ptr, number, all, why(s, e ? *e : 0));
+    reach("after_send", a, &none);
     if (getenv("LAB_ALSO")) job(rt, a, getenv("LAB_ALSO"), atoll(getenv("LAB_ALSO_MS")), own(W_JOB, a));
     return s;
 }
@@ -434,8 +441,19 @@ static int row_of(uint64_t k, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_
     c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1].integer, c->due = v[fresh ? 5 : 2].integer, c->ended = v[fresh ? 3 : 0].integer;
     return 1;
 }
+// The commit with a call's row is with Rivet, and nobody knows yet what becomes of it.
+static enum rk_status sent(enum rk_status s, struct call *c) {
+    struct call none = {0};
+    if (!s && c->op == O_ROW) reach("row_sent", c->a, &none);
+    return s;
+}
 enum rk_status lab_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t n, uint64_t k, ER **e) {
-    if (k & 1) return call_of(k)->op = O_NONE, rk_sql_execute_batch(rt, ctx, s, n, k, e);
+    if (k & 1) {    // of numbered calls and of the watcher: a call's row can be one of the statements
+        struct call *c = call_of(k);
+        c->op = O_NONE;
+        for (size_t i = 0; i < n && c->op == O_NONE; i++) row_of(k, ctx, 0, s[i].sql, s[i].params);
+        return sent(rk_sql_execute_batch(rt, ctx, s, n, k, e), c);
+    }
 
     rk_sql_statement t[2] = {s[0]};
     if (n != 2 || !starts(s[1].sql, "DELETE FROM _frozen WHERE id =")) abort();
@@ -449,7 +467,7 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
         tables(rt, &o);
         return RK_STATUS_OK;
     }
-    if (row_of(k, ctx, 0, q, v)) return rk_sql_execute(rt, ctx, q, v, n, k, e);
+    if (row_of(k, ctx, 0, q, v)) return sent(rk_sql_execute(rt, ctx, q, v, n, k, e), call_of(k));
     if (k) {
         struct call *c = call_of(k);
         c->op = O_NONE;
@@ -505,7 +523,7 @@ enum rk_status lab_commit(RT *rt, uint64_t tx, uint64_t k, ER **e) {
         if (c && c != o) strcpy(o->number, c->number), o->step = c->step, o->due = c->due, o->ended = c->ended;
         if (c) c->tx = 0;
         o->a = 0, o->id = 0, o->op = c ? O_ROW : O_NONE;
-        return rk_sql_tx_commit(rt, tx, k, e);
+        return sent(rk_sql_tx_commit(rt, tx, k, e), o);
     }
     struct call *c = call_of(k);
     struct own *o = own(W_ACCEPT, c->a);
@@ -734,6 +752,7 @@ static int seen(RT *rt, rk_completion *c) {
     } else if (c->kind == RK_EV_ACTOR_ABORTED) say("actor_aborted", a, 0, 0);
     else if (c->kind == RK_EV_REGISTRY && c->payload) say("registry", 0, 0, "\"what\":%d", ((const rk_ev_registry *)c->payload)->event);
     if (c->kind == RK_EV_REGISTRY && c->payload && ((const rk_ev_registry *)c->payload)->event == RK_REGISTRY_SHUTDOWN_DONE && getenv("LAB_LEAVE")) return 0;
+    if (c->kind == RK_EV_ON_SLEEP && a) say("put_to_sleep", a, 0, 0);
     if (c->kind == RK_EV_ON_MIGRATE && a) arm(rt, a, 1);
     else if (c->kind == RK_EV_ON_WAKE && a && !a->plain) {
         rk_sql_value v[] = {T(a->life), I(wall_ns())};

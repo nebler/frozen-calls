@@ -1,0 +1,19 @@
+{
+ "what": "The transaction does not ask whether the new image is on its way out. A slow machine still takes a call over to it, and then the image goes.",
+ "breaks": "A12",
+ "scenario": "takeovers",
+ "first": 29,
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        if c[\"wants\"] in a[\"closed\"]:",
+    "            return False",
+    ""
+   ],
+   "new": [
+    ""
+   ]
+  }
+ ]
+}

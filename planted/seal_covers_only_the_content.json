@@ -1,0 +1,25 @@
+{
+ "what": "The seal covers the last field of a message and not its kind, its receiver or its number.",
+ "breaks": "A10",
+ "scenario": "forged",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "digest(self.keys[0], *message))] if"
+   ],
+   "new": [
+    "digest(self.keys[0], message[-1]))] if"
+   ]
+  },
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "seal[0][1] == digest(seal[0][0], *message)"
+   ],
+   "new": [
+    "seal[0][1] == digest(seal[0][0], message[-1])"
+   ]
+  }
+ ]
+}

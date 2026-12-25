@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.19"
-    members: ["pkg/*", "first", "table", "handover", "between", "deploy", "sleep", "images", "tables", "wake", "store", "frames", "seal"]
+    members: ["pkg/*", "first", "table", "handover", "between", "deploy", "sleep", "images", "tables", "wake", "store", "frames", "seal", "effects"]
 }

@@ -1,0 +1,16 @@
+{
+ "what": "The transaction of a takeover puts the new image's name into the row and leaves the old frame there.",
+ "breaks": "A4",
+ "scenario": "takeovers",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "        c[\"build\"], row[\"taken\"] = c[\"wants\"], row[\"taken\"] + 1"
+   ],
+   "new": [
+    "        c[\"build\"], row[\"taken\"], c[\"payload\"] = c[\"wants\"], row[\"taken\"] + 1, row[\"payload\"]"
+   ]
+  }
+ ]
+}

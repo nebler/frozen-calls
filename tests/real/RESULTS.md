@@ -61,7 +61,7 @@ The planted fault for the first row is the older server: the same `leave` strand
 
 **The same with call numbers** (f18e57e merged, five runs each). The callers ask again with their number, as `calls/client.mjs` does. `numbered-leave`: 40 calls, all ended, their lines written once, and every caller got the answer. `numbered-pause3`, `7`, `13`, `30`: the server stands still for that many seconds while six calls wait; no caller heard anything but "unknown" before the recorded answer. Numbered calls are not in the lab's journal. They are judged from the server's own table and from what they wrote (`judge_numbered` in `lab/lab.py`), not by `history/check.py`. The planted fault is `numbered-*-off` below for a stranded call; a line written twice has had no planted fault here.
 
-**The server's own watcher** (`FROZEN_WATCHER=1`, f18e57e). That server has no way to another actor yet, so it refuses to start with it. `lab/post.c` is one, over the engine's gateway, for the lab. Calls stranded, in each of five runs (two of them with `lab/patches/watcher-proof.patch`, see below):
+**The server's own watcher** (`FROZEN_WATCHER=1`, f18e57e). That server has no way to another actor yet, so it refuses to start with it. `lab/post.c` is one, over the engine's gateway, for the lab. Calls stranded, in each of five runs (two of them with a small patch to its proof):
 
 | | without the watcher | with it |
 |---|---|---|
@@ -72,9 +72,7 @@ The planted fault for the first row is the older server: the same `leave` strand
 
 The calls ended 31 to 32 s after the kill: the watcher visits after 30 s. The watcher died with the server each time and was started by its own alarm. Its table was empty at the end. A pool's first numbered call waited 9 to 17 s, until the watcher took actors.
 
-**The watcher's proof does not hold** (`proof-lost`). It says: if the first thing a life hears is its own job, the engine has its alarm. But Rivet runs an overdue job at every start, whoever caused the start. Ran: a request starts the watcher, its job is confirmed, the alarm is lost, kill. Six seconds later another request starts it. Its job ran **0 to 5 ms before that request was delivered**, it stored "ready", took an actor, and after the next kill that actor's call was stranded: **7 of 7 runs**. Control `proof-arrives`: the alarms arrive, nothing is stranded. How bad: every start sends the alarm again, so for a call to be lost the alarm must be lost in the first life *and* again in the life that takes the actor. The scenario drops it both times on purpose. It shows that the reasoning is wrong, not how often it hurts.
-
-`lab/patches/watcher-proof.patch` waits 1 s after such a start, and calls it proof only if no request came: 9 of 9 runs, no false proof and nothing stranded. (A tenth did not count: the lab had let an alarm through that was due in less than a second. It no longer does.) What it leaves open (inferred): a request that starts the watcher and whose caller is gone before it is delivered. `rk_actor_ctx_wait_alarm_stored` (`lab/patches/rivet-alarm-stored.patch`) would be a real proof, but needs a change in Rivet.
+**The first proof of that watcher did not hold.** It took "the first thing a life hears is its own job" for proof that the engine has its alarm. But Rivet runs an overdue job at every start, whoever caused the start, so a lost alarm looked like one that had arrived: 7 of 7 runs stranded a call. The watcher in `main` proves it in another way; see section 10.
 
 **Requests from server to actor through the gateway** (`route`):
 
@@ -211,9 +209,9 @@ One actor with a saved call, a caller that asks for stored state all the time, `
 
 - **Nearly all of it is waiting to be sure.** The engine sees the broken connection within milliseconds. A closed connection does not prove a dead process, so it waits `node_lost_threshold` and a fixed 5 s more (read: `STOP_LOST_MARGIN_MS` and `ENVOY_GONE_MARGIN_MS` in `pegboard/src/actor_machine/mod.rs`). Our own part, from the actor's start to the finished call, is 40 to 180 ms. The image is not a step: a server loads it once, when it starts.
 - **With settings alone the floor is about 6 s.** The threshold can go down to about 1 s, the 5 s cannot. A threshold of 1 s also has a price that was not measured: a server or a network that pauses for a second loses all its actors.
-- **Telling the engine** (`lab/notice.py`) needs no change to the engine. Whoever started the server learns from the system that the process has ended. It connects once under the dead server's name, says "I hold nothing, I am stopping" and hangs up. These are messages that every server sends when it leaves. The engine then has its proof and moves the actor for the next request. The two waits are `actor_stop_resend_ms` 200 and `gateway_start_poll_after_ms` / `_interval_ms` 100; without them the gateway looks again only after 2 s.
+- **Telling the engine** (`tools/keeper/notice.py`) needs no change to the engine. Whoever started the server learns from the system that the process has ended. It connects once under the dead server's name, says "I hold nothing, I am stopping" and hangs up. These are messages that every server sends when it leaves. The engine then has its proof and moves the actor for the next request. The two waits are `actor_stop_resend_ms` 200 and `gateway_start_poll_after_ms` / `_interval_ms` 100; without them the gateway looks again only after 2 s.
 - **What the notice cannot do:** when the whole machine or its network is gone, nobody can tell, and the threshold applies. It is an internal message of engine 3.1.4 (envoy protocol 14), not a promised interface. Nobody has asked Rivet about it.
-- **A wrong notice** (`wrongly-told-*`, 6 of 6): the server said to be dead was alive, three times waiting in a call and three times just before a commit. The other server had the actor at once, the old one's commit was refused, each call finished once. What a living server sends to others meanwhile is not stopped by this.
+- **A wrong notice** and the keeper that sends the right ones: section 12.
 - **An engine patch** that makes the 5 s a setting would bring the floor of the settings from about 6 s to about 1 s (inferred, not built). For a killed process the notice is better, and for a lost machine the threshold, not the 5 s, decides what is safe. So no patch was written.
 
 ## 4. What happens when a server is told to leave?
@@ -297,6 +295,120 @@ Eight runs with seeds 0 to 7 (`random0` to `random7`): a kill, a pause and a net
 ## 9. Planted mistakes
 
 `python3 lab/judge.py --planted` damages a passing history in 16 ways; `history/check.py` notices each of them. Two mistakes are planted in the server itself: `guard-early` and `guard-late` strand calls, and A1 says so. Of the 11 damages that the lab's own old judge knew, all have a counterpart there. What the shared format cannot carry is listed in [lab/README.md](../../lab/README.md).
+
+## 10. The watcher's proof that the engine has its alarm
+
+The watcher sets its job, asks to sleep, and calls itself ready only when Rivet puts it to sleep. The reasoning, from reading Rivet's source: the alarm and the wish to sleep go through one connection in this order, so an engine that acts on the wish has the alarm. Ready means: if this server dies now, the engine starts the watcher elsewhere without anybody asking.
+
+Server of `main` 80f49eb, engine 3.1.4 with the 7 s threshold, `run.py 'proof-*'`. After the kill nobody asks. "Ready" is read from the watcher's own table.
+
+| | Runs | Ready was stored, and no alarm |
+|---|---|---|
+| killed at the moment when ready is stored | 6 | 0 |
+| killed 0 to 1000 ms after its job is confirmed | 7 | 0 |
+| its first alarm is held on the way and lost with the server | 3 | 0: it never said ready |
+| the alarm of its second life is lost | 4 | 0: the engine repeated the first one |
+| the alarm is held and the engine sends the actor away, which also puts it to sleep | 1 | 0: it did not take that for proof |
+| the connection breaks with the held alarm, the server connects again and is killed 0 to 300 ms later | 7 | 0: Rivet sends it again |
+| the whole promise: a call is accepted on the next server, that is killed, nobody asks | 3 | 0: the call ended each time |
+| **planted mistake**: ready is stored together with the job | 3 | **3** |
+
+Where its alarm was lost and it had not said ready, nothing started it again. That is allowed: it accepts no number before it is ready, and the next request starts it. One engine process; the order of messages inside an engine of several machines was not tried.
+
+## 11. Requests between actors
+
+`run.py 'asks*'`, server of `main` 80f49eb with `FROZEN_ASKS=1` and libcurl, 7 s threshold. Four buyers on one server each ask a waiter on another one, over the engine's gateway; a third server is there afterwards. Each order has to be done once at both ends, and its caller has to hear one outcome.
+
+| | Runs that count | Every order done once |
+|---|---|---|
+| nothing fails; with a deadline that passes; without kept answers | 3 | 3 |
+| the asking server, the asked one, or both killed while all four requests are out | 3 | 3 |
+| the asking server killed at each of the first 20 saves, just before it and as soon as it is sent | 40 | 40 |
+| the asked server killed at each of the first 16 saves, the same | 32 | 32 |
+| **the engine is told that the asking or the asked server is dead, and it lives** | 8 | 8 |
+| **planted mistake**: a repeated request gets another number | 2 | **0**: orders were done twice, and A3 says so |
+
+- After a kill the same request goes out again under the same number and gets the kept answer.
+- In three of the kills of the asking server the thanks for one answer were lost with it, and after a passed deadline four answers were still kept. This is as designed: the receiver asks after ten minutes whether such an answer is still needed. The runs end before that; section 13 has the question itself, with a shortened time.
+- The engine's token and the key of the requests were in no row and no log of the runs searched.
+
+## 12. The keeper, and wrong notices
+
+[tools/keeper](../../tools/keeper/README.md) tells the engine that its server died. Engine 3.1.4 with Rivet's default threshold of 40 s and the two settings `actor_stop_resend_ms` 200 and `gateway_start_poll` 100, `run.py 'kept*' 'told-*' 'replayed*' 'wrongly-told-*'`. All verdicts are from `history/check.py`. Busy Mac, 30 scenarios at a time: the times show the size.
+
+One call waits, `kill -9`, a caller asks for stored state all the time. Milliseconds after the kill, the middle value and the range:
+
+| | Kills | Engine told, after the server's end | The caller has stored state | Call ended once |
+|---|---|---|---|---|
+| the keeper's next server takes over | 15 | 129 (108 to 252) | **1,640 (905 to 2,593)** | 15 of 15 |
+| two more servers are in the pool, each with its keeper | 15 | 150 (111 to 303) | **524 (422 to 718)** | 15 of 15 |
+| the keeper is killed together with its server | 3 | nothing told | 45,869 (45,275 to 46,045) | 3 of 3 |
+
+The first row contains the start of a new server on a busy machine. When the keeper is asked to leave, its server leaves in order, and it says that there is nothing to tell. In earlier rounds the keeper did not know the server's name if the engine was still starting; it now waits up to 10 s for the engine before the first start. Some kills of those rounds did not count, because the call had ended before the kill or the lab stopped looking too early.
+
+Planted: 79 of 79 damages in five of these histories were noticed (one of the 80 is not possible in its run). Six mistakes planted in the keeper itself are noticed by `tools/keeper/test.py`, with a pretended engine.
+
+**A second notice, or an old one.** Three notices at once for one dead server were all taken, and one more later changed nothing (5 of 5). An old notice for a name that is in use again (3 of 3) is a wrong notice, with the same effect. Rivet makes a new random name for every process (read), so this cannot come from a new server, only from one that was alive when it was reported.
+
+**What a living server notices when it is reported as dead** (3 runs of `replayed`, 6 of `told-quiet`):
+
+- It is not told, does not end and is not replaced. Its connection breaks, and it connects again under the same name in about half a second.
+- From then on the engine gives it actors as before: alone in its pool it got 8 of 8 new ones, beside another server 3 or 4 of 8.
+- An actor it had moves only if somebody asks for it in that half second. If nobody asks, it stays and its call ends there: 36 of 36.
+- It learns that it has lost an actor when it is asked to stop it, or when its next commit is refused.
+
+**A wrong notice at nine points of a call** (waiting, before and after commits, before the end and before the answer): 22 runs, each accepted call ended once. The other server took over every time; in two runs the end was stored before the notice, in the others it finished the call. The living server's late commits were refused and it said "unknown" to its caller, never a wrong answer. In one run the next start took 45 s: the reported server stood still, and the engine probably waited for it anew (inferred). Two repeats took 0.3 and 0.4 s.
+
+**What a receiver sees** when the reported server is held just before or just after it sends an event and asks for a scheduled job (8 runs):
+
+| | Sent by the reported server | By the one that took over | Events the client saw | Scheduled jobs | The counter |
+|---|---|---|---|---|---|
+| held after its save, before it sends; the other server took over (3) | 1 | 1 | 0 | 1 | 1 |
+| held after it has sent; the other server took over (3) | 1 | 1 | 1 | **2** | 1 |
+| no takeover (2) | 1 | 0 | 1 | 1 | 1 |
+
+So the state stays right, and what goes outside can go out twice. That is the same as after a kill at this point (section 6). Requests between actors carry a number, and there nothing was done twice (section 11).
+
+## 13. Frames, the stored alarm and numbered events on one server
+
+Server of commit 5e8fd5b, engine 3.1.4 with the 7 s threshold. Busy Mac, no times published.
+
+**Frames with kills** (`run.py 'frames-*'`, four calls to four actors, a second server with the same build finishes them, nobody visits). Killed just before commits 5 to 12 and just after commits 1 to 12, at each of the four moments when a call begins to wait, just after it waits, before its end and before its answer, and at six of the points of section 8: 41 runs that count, and every call that was accepted ended once. Kills just before commits 1 to 4 leave no accepted call and are not counted. A to B to C and back to B with a kill at each change: 16 of 16 ended; the control without the image store stranded 8 of 16, and A1 says so. All four waiting, a server that is told to leave, a build that refuses the other's frames, and whole memory instead of frames: one run each, all pass.
+
+**Frames under the keeper** (`kept-frames-*`, Rivet's default threshold): 10 of 10 calls ended once. The caller had stored state after 498 to 704 ms when the keeper's next server took over (5 runs) and after 289 to 459 ms with two more servers in the pool (5). A first verdict on these ten was wrong: the lab had not told the judge that this program saves one step more. The recordings were judged again with that said.
+
+**`FROZEN_ALARM_STORED=1`**, which needs `lab/patches/rivet-alarm-stored.patch` in Rivet's library and a server built with `LAB_FLAGS=-DALARM_STORED`: the server waits until the engine has the alarm before it says that a call is saved. Killed or cut off at 43 points (`server-*`): no saved call was left without an alarm. Three controls without the protection (`alarm-lost`, `alarm-lost-first`, `server-slept-off`) stranded calls, as they should; `server-beat-off` was expected to pass and did. For an actor that sleeps while its call waits, 8 kills with the setting pass; without it, 4 of the same 8 strand a call (`server-slept-off-waiting*`, together with `FROZEN_SLEEP_REMOVES_JOB=1`).
+
+**`FROZEN_EFFECTS=1`** (`run.py 'effects*'`), with a client that stays connected. Each event carries a number as its last argument:
+
+| `kill -9` | Attempts to send | Bytes of the attempts |
+|---|---|---|
+| after the save, before the event is sent (6 runs) | 1, by the next server | |
+| after it is sent, before that is recorded (9 runs) | 2, one by each server | the same, with the same number |
+
+Of the 9 numbers that were sent twice, the client saw 4 never, 2 once and 3 twice. The 6 that only the next server sent it never saw, because it was still reconnecting. Twice only if it was connected both times; never is possible because an event sent right before the kill may not leave the process, and because a client that is reconnecting misses what is sent meanwhile. The counter was equal to the count of numbers. Without the setting the events have no number, and a receiver cannot tell a repetition from a new event.
+
+**A late "no alarm" from the old server** (`run.py 'late-clear*'`): the message of the old owner is held, the actor moves, the new owner sets its alarm, and then the old message goes to the engine. The new owner is killed half a second later and nobody asks. 6 of 6: its alarm started the actor on another server, and the call ended once. The engine applies such a message only to the life of the actor that it names (read).
+
+**An actor that comes back to its old server** (`run.py 'back-*'`). A is reported dead while it lives, B gets the actor, B is killed or leaves, and the engine gives the actor to A, which still has the old one in memory. 13 of 13 (a call waiting 5, A held just before a commit 5, B leaving in good order 3): A starts the actor afresh from the database, with the saved call as B left it. The database of the old one is closed, so its late commit fails, and its caller is told "unknown". Every accepted call ended once and the numbers of the orders have no gap.
+
+**The question about answers without thanks** (`run.py 'needed-*'`), with its ten minutes shortened to 20 s in the build; the real ten minutes were **not run**. After a passed deadline (1 run) and after lost thanks (4 runs that count) 10 answers were left; the receiver asked 10 times, and all 10 were released. A fifth kill left no such answer and does not count. The receiver looks only when a new numbered call reaches this actor or when the actor starts. With neither, no question went out in 100 to 130 s, and the answer stays.
+
+## 14. The demo under the keeper, and the keeper dying alone
+
+`tests/real/dots.py`, the server, driver and checks of [`demo/still-here`](../../demo/still-here/) unchanged, engine 3.1.4 with Rivet's default threshold. 48 actors with 3,072 waiting calls on one server, `kill -9`. Milliseconds after the kill until an actor starts on the new server:
+
+| | First | Middle | Last of 48 |
+|---|---|---|---|
+| the keeper tells the engine, and every actor is asked for (2 runs) | 720; 670 | 1,028; 921 | **1,066; 938** |
+| the keeper tells the engine, nobody asks (1 run) | 1,450 | 4,552 | **6,915** |
+| the keeper tells nothing, every actor is asked for (1 run) | 45,222 | 45,911 | **47,229** |
+
+One notice is enough for all 48; it was sent 160 to 180 ms after the server's end. If nobody asks, each actor waits for its own alarm, which this demo sets every 5 s. In all four runs all 3,072 calls were loaded and ended: 3,071 right pixels and the one crash that the demo plans. Busy Mac: the times show the size.
+
+**The keeper is killed and its server lives** (`run.py 'keeper-dies-*'`, 3 of 3): the call that waits there goes on and ends once. A new keeper starts a server of its own beside the first; when that dies it names the right one, 79 to 86 ms after the end, and the first server stays connected. When the first server dies later, nobody tells the engine, and stored state is back after 45.7 to 46.2 s.
+
+Planted damage in seven histories of sections 13 and 14: 112 of 112 noticed (16 each).
 
 ## Limits
 

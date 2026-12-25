@@ -34,10 +34,24 @@ def parts(rng):
     return [{"kind": "saved", "compute": s * MS} for s in sizes[:-1]] + [{"kind": "ended", "compute": sizes[-1] * MS}]
 
 
-def story(every, notice, lost_after, length, seed=1):
+class Slow(scale.Worker):
+    """A server that needs some time before an actor works here that was somewhere else before."""
+
+    def on_start(self, actor, gen, default=None):
+        self.coming = getattr(self, "coming", {})
+        if actor in self.actors or not self.w.storage.actor(actor)["life"]:
+            super().on_start(actor, gen, default)
+        elif self.coming.get(actor, 0) < gen:
+            self.coming[actor] = gen
+            self.after(self.w.start_time, super().on_start, actor, gen, default)
+
+
+def story(every, notice, lost_after, length, seed=1, start=0):
+    """`lost_after`: seconds from the loss of a machine until its actors are ordered elsewhere. `start`: from the order until they work there."""
     decisions.Actor.most = 1000
-    w = C.World(seed, decisions, servers=MACHINES, server=scale.Worker,
-                limits={"lost_after": lost_after * S, "beat": S, "keep": 10**6 * S, "commit": 2 * S, "patience": 10**6 * S})
+    w = C.World(seed, decisions, servers=MACHINES, server=Slow if start else scale.Worker,
+                limits={"lost_after": int(lost_after * S), "beat": min(S, int(lost_after * S / 4)), "keep": 10**6 * S, "commit": 2 * S, "patience": 10**6 * S})
+    w.start_time = int(start * S)
     gap, calls = COMPUTE / (LOAD * MACHINES), 0
     while (calls + 1) * gap < length * S:
         call = "c%d" % calls
@@ -104,12 +118,35 @@ def span(s):
     return "%.3g h" % (s / 3600) if s >= 3600 else "%.3g min" % (s / 60) if s >= 60 else "%g s" % s
 
 
+RECOVERY, LIVES = (0.2, 2, 15, 60), (3600, 1200, 400, 200, 100, 60)
+
+
+def recovery(a, told):
+    """How long until a call computes elsewhere? After a loss without notice the whole time counts from the loss. With 30 s of notice the
+    engine need not notice anything, so there the same time is taken as the time to start the actor on its new machine."""
+    length = 600 if a.quick else 1200
+    lives, times = ((200,), (0.2, 60)) if a.quick else (LIVES, RECOVERY)
+    cells = [(life / MACHINES, notice, 46 if notice else r, length, seed, r if notice else 0)
+             for life in lives for notice in (0, 30) for r in times for seed in range(1, a.seeds + 1)]
+    done = told(cells)
+    print("| each machine lives | notice | recovery | redone | later by, median | later by, 99 of 100 | kept up |\n|" + "---|" * 7)
+    for life in lives:
+        for notice in (0, 30):
+            for r in times:
+                rows = [done[c] for c in cells if c[0] == life / MACHINES and c[1] == notice and (c[5] if notice else c[2]) == r]
+                kept = sum(not x["grows"] for x in rows)
+                print("| %s | %s | %s | %s%% | %s s | %s s | %s |" % (span(life), span(notice) if notice else "none", span(r), several(rows, "redone", "%.1f"),
+                      several(rows, "median", "%.0f"), several(rows, "most", "%.0f"), "yes" if kept == len(rows) else "%d of %d" % (kept, len(rows))))
+    return done
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--quick", action="store_true")
     p.add_argument("--seeds", type=int, default=5)
     p.add_argument("--keep")
+    p.add_argument("--recovery", action="store_true", help="the other table: how much the time counts until a call computes elsewhere")
     a = p.parse_args()
     cells = [(0, 0, 46, 600 if a.quick else 1800)]
     for every, length in ((3600, 7200), (300, 3600), (60, 1800), (20, 1200), (10, 1200), (5, 1200), (3, 1200)):
@@ -122,11 +159,19 @@ def main():
             done = {tuple(r["job"]): r for r in map(json.loads, f)}
     jobs = [c + (seed,) for seed in range(1, a.seeds + 1) for c in cells]
     with multiprocessing.Pool(a.jobs) as pool:
-        for r in pool.imap_unordered(cell, [j for j in jobs if j not in done], chunksize=1):
-            done[tuple(r["job"])] = r
-            if a.keep:
-                with open(a.keep, "a") as f:
-                    f.write(json.dumps(r) + "\n")
+        def told(jobs):
+            for r in pool.imap_unordered(cell, [j for j in jobs if j not in done], chunksize=1):
+                done[tuple(r["job"])] = r
+                if a.keep:
+                    with open(a.keep, "a") as f:
+                        f.write(json.dumps(r) + "\n")
+            return done
+        if a.recovery:
+            recovery(a, told)
+            broken = sorted({x for r in done.values() for x in r["rules"]})
+            print("rules broken: %s" % (", ".join(broken) or "none"))
+            return 1 if broken else 0
+        told(jobs)
     print("| " + " | ".join(COLUMNS) + " |\n|" + "---|" * len(COLUMNS))
     for c in cells:
         print("| " + " | ".join(line(c, [done[c + (seed,)] for seed in range(1, a.seeds + 1)])) + " |")

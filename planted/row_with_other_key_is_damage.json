@@ -1,0 +1,16 @@
+{
+ "what": "A server that does not have the key of a row calls the row damaged and ends its call.",
+ "breaks": "A8",
+ "scenario": "forged",
+ "edits": [
+  {
+   "file": "sim/cluster.py",
+   "old": [
+    "                row.update(state=\"waiting\", due=None, child=None)"
+   ],
+   "new": [
+    "                row.update(state=\"damaged\" if row[\"state\"] not in (\"ended\", \"forgotten\") else \"waiting\", due=None, child=None)"
+   ]
+  }
+ ]
+}
