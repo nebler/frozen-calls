@@ -56,7 +56,9 @@ def check(changes={}):
         a.p.kill(); until(lambda: lines("keeper", "killed"))
         want("a killed server is told, by its name, after its end, and the driver hears it", (f"s{a.p.pid}", True) in tells and "told the engine" in str(lines("keeper", "killed")), (tells, lines("keeper", "killed")))
         want("a server that left in good order is not told", until(lambda: lines("keeper", "good")) and not [t for t in tells if t[0] == f"s{c.p.pid}"], (tells, lines("keeper", "good")))
+        b.p.kill(); until(lambda: lines("keeper", "paused"))    # so that the next one goes alone
         driver.close(); until(lambda: e.p.returncode is not None); want("a broken connection is no exit code", e.p.returncode == "lost" and not lines("keeper", "lost"), e.p.returncode)
+        want("the other machine kills its server then, and tells that true death", until(lambda: (f"s{e.p.pid}", True) in tells), tells)
         t = mods["told"].Told({})
         try: t.ended("lost"); want("and nobody can take it for one", False, "accepted")
         except ValueError: pass

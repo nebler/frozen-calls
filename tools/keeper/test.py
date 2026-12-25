@@ -3,7 +3,7 @@
 Afterwards the same with seven mistakes put into the keeper, each of which a test has to notice."""
 import asyncio, os, re, signal, sys, tempfile, time, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-sys.path.insert(1, os.path.dirname(HERE)); import atmost; atmost.programs(400)    # a limit that refuses
+sys.path.insert(1, os.path.dirname(HERE)); import atmost; atmost.programs(800)    # a limit that refuses
 SOURCE = open(HERE + "/keeper.py").read()
 TOLD = "told the engine that"
 

@@ -7,7 +7,9 @@ It connects to the driver and runs one program only, LAB_BIN with LAB_IMAGE, wit
 server writes. When the driver goes away it kills what it started and waits for the next one. The engine must be reachable on this machine under
 the port that it has on the driver's machine. In the driver: `far = Far(port); await far.machine(limit)`, then `far.server(l, "A", ...)` in the place
 of `lab.Server(l, "A", ...)`. With `told=True` the other machine, which started the process and gets its exit code from the system, tells the engine
-that it has ended (told.py), and what it said is in the history as `keeper`. If the connection to the driver breaks, nobody is told anything. Times of the other machine are turned into the driver's; how well that is known is in `far.known_ns`."""
+that it has ended (told.py), and what it said is in the history as `keeper`. If the connection to the driver breaks, the other machine kills its
+servers, and that is told to the engine too: they have really ended. (Of several at once nothing is told, as always.) The driver hears none of it.
+Times of the other machine are turned into the driver's; how well that is known is in `far.known_ns`."""
 import asyncio, json, os, platform, signal, socket, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lab, told
