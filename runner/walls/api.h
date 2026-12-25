@@ -82,6 +82,7 @@ enum wall_result wall_continue(struct wall *, struct wall_call **call, const voi
 
 // A saved call as bytes, see tools/move/FORMAT.md. Only a call that asks can be saved. `number` comes back at import.
 int wall_export(const struct wall *, const struct wall_call *, uint64_t number, uint8_t **bytes, size_t *n); // 0 = done
-// Returns 0, or why the bytes are refused (enum row_verdict in row.h); then nothing changed.
+// Returns 0, or why the bytes are refused (enum row_verdict in row.h); then nothing changed. The wall never ends the
+// call of a refused row. Its host may do that only if row_stays says no: then the row is damaged, and not merely unknown here.
 int wall_import(struct wall *, const uint8_t *bytes, size_t n, struct wall_call **, uint64_t *number);
 #endif

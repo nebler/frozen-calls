@@ -9,10 +9,14 @@ enum { STAGE_ASKED = 0, STAGE_ANSWERED = 1, STAGE_WAITING = 2 };
 enum row_verdict {
     ROW_OK, ROW_NOT_A_ROW, ROW_BAD_FORMAT, ROW_BAD_DOOR_RULES, ROW_BAD_PROCESSOR, ROW_BAD_KEY, ROW_BAD_LENGTH, ROW_BAD_SEAL,
     ROW_BAD_STAGE, ROW_BAD_CHANGES, ROW_BAD_REGISTERS,
+    ROW_OTHER_STAGE,
     ROW_WRONG_PROGRAM, ROW_WRONG_START, // only a wall can say these two
     ROW_NO_MEMORY, ROW_VERDICTS
 };
 extern const char *const row_verdicts[];
+// Whether the call of a refused row must stay as it is: it is of a form, a program or a processor that is not known here, or
+// there was no memory. Another build or machine may continue it, so nobody may end it. The other verdicts are damage.
+int row_stays(enum row_verdict);
 struct row {
     uint8_t program[32], start[32], space[16], actor[16], call[16];
     uint64_t life, saves, cpu_ns, deadline, clock, saved_at;

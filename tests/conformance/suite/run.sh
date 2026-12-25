@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# run.sh [lies [NAME...] | kept ROWS_DIR]: the conformance suite against this system's wall. PRETEND=1 on Linux: the Mac's wall on a pretend
+# run.sh [lies [NAME...] | kept ROWS_DIR | speed [N]]: the conformance suite against this system's wall. PRETEND=1 on Linux: the Mac's wall on a pretend
 # hypervisor. `lies`: against a wall that lies about one thing at a time; every lie must be noticed.
+# `speed`: what entering and leaving the wall costs (speed.c); no test.
 # RUNNER: where kernel.c, boot.S and link.ld are (default: runner/). KEEP=DIR keeps the guest program there.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -18,12 +19,16 @@ pretend-Linux-aarch64) M=$W/apple.c; L="tests/conformance/pretend-apple/pretend.
 Darwin-arm64) M=$W/apple.c; L="-framework Hypervisor"; sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; } ;;
 *) echo "no wall for this system"; exit 1 ;;
 esac
+real() { $CC -Dmachine=real_machine ${L##*.c} -c $M -o "$OUT/real.o" 2>/dev/null || $CC -Dmachine=real_machine -Itests/conformance/pretend-apple -c $M -o "$OUT/real.o"; }
+if [ "${1:-}" = speed ]; then
+    real; $CC $S/speed.c ${COMMON#* } "$OUT/real.o" $L -o "$OUT/speed"; sign "$OUT/speed"; "$OUT/speed" "$OUT/guest.elf" ${2:-}; exit
+fi
 if [ "${1:-}" != lies ]; then # with `kept`: continue the rows that were saved long ago, with the program kept beside them
     $CC $COMMON $M $L -o "$OUT/suite"; sign "$OUT/suite"
     if [ "${1:-}" = kept ] || [ "${1:-}" = keep ]; then "$OUT/suite" "$2/guest.elf" "$1" "$2"; else "$OUT/suite" "$OUT/guest.elf"; fi
     exit
 fi
-$CC -Dmachine=real_machine ${L##*.c} -c $M -o "$OUT/real.o" 2>/dev/null || $CC -Dmachine=real_machine -Itests/conformance/pretend-apple -c $M -o "$OUT/real.o"
+real
 $CC $COMMON $S/liar.c "$OUT/real.o" $L -o "$OUT/suite"; sign "$OUT/suite"
 # A wall that does not hear a kick. The process wall still stops at the next tick of its child's own clock: nothing to notice there.
 [ $M = $W/process.c ] && DEAF= || DEAF=deaf
