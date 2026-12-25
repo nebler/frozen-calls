@@ -1,0 +1,2 @@
+/// Model 17: the end of a call in the commit of its last write.
+Package { name: "ending", caps: [], deps: [Dep { name: "verify" }] }
