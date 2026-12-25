@@ -5,6 +5,7 @@
 #include "answer.h"
 #include "clock.h"
 #include "dispatch.h"
+#include "effect.h"
 #include "images.h"
 #include "life.h"
 #include "queue.h"
@@ -142,6 +143,14 @@ static enum served serve(struct call *k) {
         return WAITING;
     case 25: {
         rk_str n = rt_(&r), d = rt_(&r);
+        if (set.effects && k->id && !k->kept) {
+            if (effect_make(k, n, d)) {
+                submit(k, AT_SAVE_SEND);
+                return WAITING;
+            }
+            deny(S("wall"), S("bad_event"), S("the arguments of an event have to be a CBOR array of a known length"));
+            return ANSWERED;
+        }
         rk_status s = rk_actor_ctx_broadcast(rt, ctx, n, (rk_bytes){(const uint8_t *)d.ptr, d.len}, &e);
         if (s)
             deny_with(e);
@@ -291,8 +300,20 @@ static void answer(struct call *k) {
     go(k, b.p, b.n);
     free(b.p);
 }
+// The request is saved, so it may leave. If this server dies before the next save, the call sends it again.
+static void send_out(struct call *k) {
+    k->sending = 1;
+    if (too_late(k)) // not sent yet: that is up to the next server
+        return;
+    effect_send(k);
+    k->sending = 0;
+    k->pend.n = 0;
+    go(k, ans.p, ans.n);
+}
 static void go_on(struct call *k) {
-    if (k->pend.n)
+    if (k->sending)
+        send_out(k);
+    else if (k->pend.n)
         answer(k);
     else
         rest(k);
@@ -380,7 +401,7 @@ static void ask_wake_up(struct call *k) {
 static void step(struct call *k, enum event e, const rk_completion *c) {
     struct next x = next_step(k->at, e, k->failures, k->saved);
     struct actor *a = k->a;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT))
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
@@ -412,6 +433,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             calls_job(a, 1);
         } else
             answer(k);
+        return;
+    case DO_SEND_OUT:
+        send_out(k);
         return;
     case DO_SLEEP:
         rest(k);

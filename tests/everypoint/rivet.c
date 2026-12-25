@@ -6,7 +6,7 @@
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, and the number of moments; LOG.n holds the answer to the n-th action
 //   FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more after it (0: all).
-//                  what: job unjob any begin statement save wait commit rollback load again end delete
+//                  what: job unjob stored any begin statement save wait commit rollback load again end delete
 //                  how: refuse (at once, not done), before (later, not done), after (done, but reported as failed)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
@@ -119,7 +119,8 @@ static long life, fail_n, fail_times, failed_ops, seen;
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
 static int is_kind(const struct op *o, const char *w) {
-    const char *k = o->what == RUN && strstr(o->sql, " _job")      ? (*o->sql == 'D' ? "unjob" : "job")
+    const char *k = o->what == RUN && strstr(o->sql, " _engine")   ? "stored"
+                    : o->what == RUN && strstr(o->sql, " _job")    ? (*o->sql == 'D' ? "unjob" : "job")
                     : o->what == BEGIN                             ? "begin"
                     : o->what == COMMIT                            ? "commit"
                     : o->what == ROLLBACK                          ? "rollback"
@@ -544,9 +545,11 @@ rk_status rk_cron_delete(rk_runtime *r, uint64_t a, rk_str name, uint64_t u, rk_
     const char *q = "DELETE FROM _job WHERE name = ?";
     return push(RUN, a, 0, (rk_str){q, strlen(q)}, &v, 1, u);
 }
-// The engine has the alarms of this actor: an answer like any other, at a moment of its own.
+// The engine has the alarms of this actor: an answer like any other, at a moment of its own. The worst case: it did not
+// have the alarm of a new job before (`_engine`), and forgets it as soon as the job is removed.
 rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *r, uint64_t a, uint64_t u, rk_error **e) {
-    return push(RUN, a, 0, (rk_str){"SELECT 1", 8}, 0, 0, u);
+    const char *q = "INSERT OR REPLACE INTO _engine SELECT 'alarm' FROM _job";
+    return push(RUN, a, 0, (rk_str){q, strlen(q)}, 0, 0, u);
 }
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
     fprintf(lg, "stopped\n");
@@ -575,7 +578,11 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
     must(!sqlite3_open(getenv("DB"), &db), "no DB");
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
-    sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action)", 0, 0, 0);
+    sqlite3_exec(db,
+                 "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action);"
+                 "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY);"
+                 "CREATE TRIGGER IF NOT EXISTS _gone AFTER DELETE ON _job BEGIN DELETE FROM _engine; END",
+                 0, 0, 0);
     return 0;
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {
@@ -652,7 +659,19 @@ rk_bytes rk_buffer_bytes(const rk_buffer *b) {
 void rk_buffer_free(rk_buffer *b) {
     free(b);
 }
+// Every attempt is a line in DB.sent: the name and the arguments in hexadecimal. The server can die before and after
+// it.
 rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b, rk_error **e) {
+    char path[1000];
+    snprintf(path, sizeof path, "%s.sent", getenv("DB"));
+    point();
+    FILE *f = fopen(path, "a");
+    fprintf(f, "%.*s ", (int)n.len, n.ptr);
+    for (size_t i = 0; i < b.len; i++)
+        fprintf(f, "%02x", b.ptr[i]);
+    fprintf(f, "\n");
+    fclose(f);
+    point();
     return 0;
 }
 rk_status rk_cancel_token_release(rk_runtime *r, uint64_t t, rk_error **e) {

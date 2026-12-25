@@ -22,16 +22,16 @@ struct actor {
     int busy;    // this actor is being worked on: it may not go away yet
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
-    int alarm_stored;                      // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
-    int up;                                // it has started: its saved calls are known
-    int waiting, room;                     // how many saved calls are in `left`, and how many fit
-    struct left *left;                     // those that could not be continued here
-    int nwas, at;                          // while they are read once more: how many there were, and the next one
-    struct left *was;                      // and which
-    long bytes;                            // of its frozen calls
-    u last;                                // the last saved call that was read while it starts
-    struct table *table;                   // its calls with a number of their caller (calls/)
-    struct call *all;                      // its calls, linked by `sister`
+    int alarm_stored;    // the engine has said that it has the alarm of that job (FROZEN_ALARM_STORED)
+    int up;              // it has started: its saved calls are known
+    int waiting, room;   // how many saved calls are in `left`, and how many fit
+    struct left *left;   // those that could not be continued here
+    int nwas, at;        // while they are read once more: how many there were, and the next one
+    struct left *was;    // and which
+    long bytes;          // of its frozen calls
+    u last;              // the last saved call that was read while it starts
+    struct table *table; // its calls with a number of their caller (calls/)
+    struct call *all;    // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`
     struct actor *after;                   // the actor whose turn is after this one
     struct actor *next;
@@ -50,10 +50,12 @@ struct call {
     int sent, queued, again, dead,
         held; // sent: a request is on its way. again: taken from the heap, it sends once more
     // held: read from its row, continued when its actor has started
+    u effects;         // how many numbered requests it has sent, or is about to send
+    int sending;       // its row says that the last of them is to be sent: `pend` holds it
     struct kept *kept; // a call of the table of calls (calls/)
     int job;           // no call: it only sees to the repeating job, for the table of calls
-    size_t mig, slot; // slot: its place in the heap, counted from 1
-    long counted;     // bytes in frozen_bytes
+    size_t mig, slot;  // slot: its place in the heap, counted from 1
+    long counted;      // bytes in frozen_bytes
     struct call *next, *sister, **me;
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };

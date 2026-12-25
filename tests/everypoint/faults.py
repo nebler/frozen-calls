@@ -4,7 +4,7 @@
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
-import collections, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
+import collections, hashlib, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
 
@@ -745,7 +745,7 @@ def frames(f): f.needs = "split"; return f
 def frame_of(row):
     """Function, layout, seed and pending request, then position, padding, unused, total and round. None: not a frame."""
     size, = struct.unpack_from("<Q", row, 96)
-    return struct.unpack_from("<4QHHIQQ", row, HEAD) if row[6:8] == b"\1\0" and size == 56 else None
+    return struct.unpack_from("<4QHHIQQ", row, HEAD) if row[6:8] == b"\1\0" and size == 64 else None
 
 
 def with_a_frame(a, image="split", **env):
@@ -820,6 +820,156 @@ def a_request_that_is_too_large_takes_its_frame_along(a):
     return wrong
 
 
+# `hand:5` is split by hand (guest.c): a write, a wrong statement, a wait, a write. Its total holds what each of them answered.
+HAND = ["H0 5", "H3 5173"]
+
+
+@test
+def a_statement_is_a_stop_for_a_frame(a):
+    # Frame, write and answer are saved together, and going on the statement is not sent again. A failed one leaves the row as it was.
+    wrong = []; seen = {0: set(), 1: set()}
+    for frames, then in ((1, 1), (1, 0), (0, 1)):
+        for kill in range(1, 200):
+            a.clean(); code = a.run("hand:5", image="probe", KILL=kill, FROZEN_FRAMES=frames)
+            rows = [r for r, in a.rows("SELECT computer FROM _frozen")] if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
+            begun = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+            for r in rows:
+                kind, answered = r[6], r[64]; seen[frames].add((kind, answered, len(begun), len(r) if kind else 0))
+                if kind != frames: wrong.append(f"FROZEN_FRAMES={frames}, killed at {kill}: kind {kind}")
+                if kind and struct.unpack_from("<4sIQQQ", r, HEAD)[:1] != (b"HAND",): wrong.append(f"killed at {kill}: not the frame of `hand`")
+            if bool(rows) != bool(begun) and code: wrong.append(f"FROZEN_FRAMES={frames}, killed at {kill}: {len(rows)} rows with {begun}") if not (begun == HAND and not rows) else None
+            again = a.run(image="probe", FROZEN_FRAMES=then) if code else 0
+            if again or told(a) != (HAND if begun else []) or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"FROZEN_FRAMES={frames}, killed at {kill}, then {then}: exit {again}, {told(a)}, {a.recorded()}, {a.err[-200:]}")
+            if not code: break
+    if len(seen[1]) != 3 or len(seen[0]) != 3: wrong.append(f"kinds of stops: {seen}")
+    return wrong
+
+
+@test
+def a_frame_belongs_to_one_request(a):
+    # Going on, the program makes another statement first: it may neither get the saved answer nor reach the database.
+    wrong = []; a.run("astray:5", image="probe", FROZEN_FRAMES=1); why = a.rows("SELECT code, message FROM _frozen_failed")
+    if told(a) != HAND[:1] or why != [("wall.damaged", "frame")]: wrong.append(f"astray: {told(a)}, {why}")
+    a.clean(); a.run("astray:5", image="probe") # as memory it never goes on from a frame, so it never goes astray
+    if told(a) != HAND or a.recorded(): wrong.append(f"astray as memory: {told(a)}, {a.recorded()}")
+    # Another request between the offer and its own: the frame says too little, so the call is saved as memory.
+    kinds = set()
+    for kill in range(1, 200):
+        a.clean(); code = a.run("between:5", image="probe", KILL=kill, FROZEN_FRAMES=1)
+        if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'"): kinds |= {r[6] for r, in a.rows("SELECT computer FROM _frozen")}
+        begun = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+        if code: a.run(image="probe", FROZEN_FRAMES=1)
+        if told(a) != (HAND if begun else []) or a.recorded(): wrong.append(f"between, killed at {kill}: {told(a)}, {a.recorded()}")
+        if not code: break
+    if kinds != {0}: wrong.append(f"between: kinds {kinds}")
+    return wrong
+
+
+def ask(row, counter):
+    """The number of a request, computed here: calls/README.md, "The bytes of the number"."""
+    return "ask:" + hashlib.sha256(row[8:40] + bytes(8) + row[48:56] + struct.pack("<Q", counter)).hexdigest()
+
+
+def sent(a):
+    """Every attempt to send: what the event says, its number, and all its bytes."""
+    try: lines = open(a.folder + "/db.sent").read().split()[1::2]
+    except FileNotFoundError: return []
+    out = []
+    for l in lines:
+        b = bytes.fromhex(l); mark = b"\xa1\x6afrozen_ask\x78\x44"
+        out.append((b[1], b[-68:].decode() if b[:-68].endswith(mark) and b[0] in (0x82, 0x83) else None, b))
+    return out
+
+
+@test
+def the_number_of_a_request(a):
+    # The value that calls/README.md gives for the server's own call 7: the same function makes the numbers that the next test expects.
+    row = bytes(8) + bytes(range(32)) + bytes(8) + struct.pack("<Q", 7)
+    return [] if ask(row, 3) == "ask:5d86a6a0f55730f15301997ec87438d95032b545f30bd95a73492e6cfcbf25e6" else [ask(row, 3)]
+
+
+@test
+def an_event_has_one_number(a):
+    # Killed at every moment and once more after the restart. Attempts may repeat, but only with the same number and bytes, and none
+    # leaves before the row says so. `tells` sends five events. Without the setting they repeat too, and nobody can see it: the control.
+    wrong = []; repeats = {0: 0, 1: 0}; stages = set()
+    for on, frames, again in ((1, 0, 1), (1, 0, 9), (1, 1, 4), (0, 0, 1)):
+        for kill in range(1, 300):
+            a.clean(); env = dict(image="probe", FROZEN_EFFECTS=on, FROZEN_FRAMES=frames); code = a.run("tells:1", KILL=kill, SEED=1, **env); first = code
+            where = f"FROZEN_EFFECTS={on}, killed at {kill}"; numbers = {}
+            for life in range(2):
+                if not code: break
+                rows = [r for r, in a.rows("SELECT computer FROM _frozen")] if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
+                out = sent(a)
+                if on and rows:
+                    row, = rows; flag = row[6] >> 1; stage = row[64]; count, = struct.unpack_from("<Q", row, 64); count >>= 8
+                    numbers = {i: ask(row, i) for i in range(1, 6)}
+                    if flag != (count > 0): wrong.append(f"{where}: flag {flag} with {count}")
+                    if flag: stages.add(stage)
+                    if any(w > count for w, _, _ in out): wrong.append(f"{where}: sent {[w for w, _, _ in out]} with {count} in the row")
+                code = a.run(image="probe", FROZEN_EFFECTS=on, FROZEN_FRAMES=frames, KILL=kill + again if life == 0 and again > 1 else 0, SEED=2 + life)
+            out = sent(a); begun = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+            if code or begun not in ([], ["T0", "T1"]) or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: exit {code}, {begun}, {a.recorded()}, {a.err[-200:]}")
+            if sorted({w for w, _, _ in out}) != ([1, 2, 3, 4, 5] if begun else []): wrong.append(f"{where}: sent {[w for w, _, _ in out]}")
+            repeats[on] += len(out) > len(set(o[0] for o in out))
+            if len(set(out)) != len({w for w, _, _ in out}): wrong.append(f"{where}: one event as two")
+            if on and (len({n for _, n, _ in out}) != len(set(out)) or any(n is None or numbers and n != numbers[w] for w, n, _ in out)): wrong.append(f"{where}: numbers {[(w, n) for w, n, _ in out]}")
+            if not on and any(n for _, n, _ in out): wrong.append(f"{where}: a number without the setting")
+            if not first: break
+    if not repeats[0] or not repeats[1]: wrong.append(f"no event was ever sent twice: {repeats}")
+    if stages != {0, 1, 2}: wrong.append(f"stages seen: {stages}")
+    print("      stories with a repeated event:", {f"FROZEN_EFFECTS={k}": v for k, v in repeats.items()})
+    return wrong
+
+
+@test
+def a_row_with_a_request(a):
+    # A row whose request is still to be sent, changed with a right sum; and storage that fails around the save before it.
+    wrong = []; good = None
+    for kill in range(1, 200):
+        a.clean(); a.run("tells:1", image="probe", KILL=kill, FROZEN_EFFECTS=1)
+        rows = a.rows("SELECT computer FROM _frozen") if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else []
+        if rows and rows[0][0][6] == 2 and rows[0][0][64] == 2: good = rows[0][0]; break
+    if not good: return ["no such row"]
+    saved = open(a.folder + "/db", "rb").read(); n, = struct.unpack_from("<Q", good, 96); at = HEAD + 12 * n + 8
+    def put(i, form, v): return sealed(good[:i] + struct.pack(form, v) + good[i + struct.calcsize(form):])
+    for name, row, why in (("stage 3", put(64, "<Q", 3 | 1 << 8), "stage"), ("no count", put(64, "<Q", 2), "stage"), ("another request", put(at, "<Q", 26), "answer"),
+                           ("a request without the flag", put(6, "<B", 0), "stage")):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", row); code = a.run(image="probe")
+        if code or a.recorded() != ["wall.damaged"] or f"call: {why} " not in a.err or sent(a): wrong.append(f"{name}: exit {code}, {a.recorded()}, {a.err[-200:]}, sent {len(sent(a))}")
+    # Lengths inside the request that point past its end, behind a right sum: nothing is read outside (the address checker is on).
+    for v in (2**64 - 1, 2**31, 70000):
+        a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", put(at + 8, "<Q", v)); code = a.run(image="probe")
+        if code: wrong.append(f"a length of {v}: exit {code}, {a.err[-300:]}")
+    for fail in ("wait:1:refuse", "wait:1:before", "wait:1:after", "wait:2:after:3", "wait:3:before:3"):
+        a.clean(); code = a.run("tells:1", image="probe", FROZEN_EFFECTS=1, FAIL=fail); out = sent(a)
+        if code or told(a) != ["T0", "T1"] or [w for w, _, _ in out] != [1, 2, 3, 4, 5]: wrong.append(f"FAIL={fail}: exit {code}, {told(a)}, sent {[w for w, _, _ in out]}")
+    a.clean(); code = a.run("tells:1", image="probe", FROZEN_EFFECTS=1, FAIL="wait:1:before:0") # it can never be saved, so it never leaves
+    if sent(a) or not any("wall.unknown" in h for h in a.heard): wrong.append(f"never saved: exit {code}, {a.heard}, sent {len(sent(a))}")
+    a.clean(); a.run("badtell:1", image="probe", FROZEN_EFFECTS=1)
+    if told(a) != ["before", "told wall.bad_event"] or sent(a): wrong.append(f"no array: {told(a)}, sent {len(sent(a))}")
+    return wrong
+
+
+@test
+def no_call_is_saved_before_the_engine_has_the_alarm(a):
+    # The stand-in's engine has an alarm only when somebody waited for it. A saved call without one is stranded if the server dies there.
+    wrong = []; stranded = {0: 0, 1: 0}
+    for stored in (0, 1):
+        for kill in range(1, 300):
+            a.clean(); code = a.run("order:a,sleep:idle,order:c", KILL=kill, program="everypoint", FROZEN_ALARM_STORED=stored, FROZEN_SLEEP_REMOVES_JOB=1)
+            if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") and a.rows("SELECT 1 FROM _frozen") and not a.rows("SELECT 1 FROM _engine"): stranded[stored] += 1
+            if code != 137: break
+        if code or (p := problems(a.folder)): wrong.append(f"FROZEN_ALARM_STORED={stored}: exit {code}")
+    if stranded[1] or not stranded[0]: wrong.append(f"stopped with a saved call and no alarm: {stranded}")
+    for how in ("refuse", "before", "after"): # the engine or the library fails once
+        a.clean(); code = a.run("order:a,order:c", FAIL=f"stored:1:{how}", FROZEN_ALARM_STORED=1)
+        if code or sorted(a.heard) != ["ok a", "ok c"] or problems(a.folder): wrong.append(f"{how}: exit {code}, heard {a.heard}")
+    a.clean(); code = a.run("order:a", FAIL="stored:1:before:0", FROZEN_ALARM_STORED=1) # it never answers well
+    if any(h.startswith("ok") for h in a.heard) or a.rows("SELECT 1 FROM started"): wrong.append(f"never stored: exit {code}, heard {a.heard}")
+    return wrong
+
+
 @test
 @frames
 def a_changed_frame_is_refused(a):
@@ -831,13 +981,13 @@ def a_changed_frame_is_refused(a):
     put = lambda at, form, v: good[:at] + struct.pack(form, v) + good[at + struct.calcsize(form):]
     check("unchanged", good, [], end=SPLIT[2:])
     # By accident: any changed byte of the frame record. The sum of the row notices.
-    for k in range(HEAD, HEAD + 56): check(f"byte {k}", good[:k] + bytes([good[k] ^ 1 << k % 8]) + good[k + 1:], ["wall.damaged"], "sum")
+    for k in range(HEAD, HEAD + 64): check(f"byte {k}", good[:k] + bytes([good[k] ^ 1 << k % 8]) + good[k + 1:], ["wall.damaged"], "sum")
     # On purpose, with the sum put right: whatever does not fit the function is refused in the call's own computer.
     f = HEAD
-    for name, at, form, v in [("a request of another round", f + 24, "<Q", 1), ("a request at another place", f + 24, "<Q", 4), ("no request", f + 24, "<Q", 0), ("an impossible request", f + 24, "<Q", 5), ("position 0", f + 32, "<H", 0), ("position 2", f + 32, "<H", 2), ("padding", f + 34, "<H", 8), ("an unused byte", f + 39, "<B", 1)]:
+    for name, at, form, v in [("a request of another round", f + 24, "<Q", 1), ("a request at another place", f + 24, "<Q", 4), ("no request", f + 24, "<Q", 0), ("an impossible request", f + 24, "<Q", 5), ("position 0", f + 32, "<H", 0), ("position 2", f + 32, "<H", 2), ("padding", f + 34, "<H", 8), ("an unused byte", f + 39, "<B", 1), ("a frame of another request", f + 56, "<Q", 1)]:
         check(name, sealed(put(at, form, v)), ["wall.damaged"], "frame")
-    for size in (0, 31, 32, 55, 57, 64, 80):
-        body = (good[f:f + 56] + bytes(100))[:size]; check(f"a record of {size} bytes", sealed(good[:96] + struct.pack("<Q", size) + body + good[f + 56:]), ["wall.damaged"], "frame")
+    for size in (0, 7, 8, 31, 40, 63, 65, 72, 88):
+        body = (good[f:f + 64] + bytes(100))[:size]; check(f"a record of {size} bytes", sealed(good[:96] + struct.pack("<Q", size) + body + good[f + 64:]), ["wall.damaged"], "frame")
     for size in (2**64 - 1, 2**32, 100000, 60000): check(f"a length of {size}", sealed(put(96, "<Q", size)), ["wall.damaged"], "changes")
     # Another function or another layout is another program's frame. That ends nothing: the call stays, with its wake-up.
     for name, at in (("another function", f), ("another layout", f + 8)):
@@ -849,7 +999,7 @@ def a_changed_frame_is_refused(a):
     # Another value with a right sum is another valid frame. No kind of saved call can know better: it goes on, once, with that value.
     check("another total", sealed(put(f + 40, "<Q", 17)), [], end=["S5 = 30"])
     # A kind that this server does not know may be a newer server's: it stays.
-    for kind in (2, 3, 0x101):
+    for kind in (4, 5, 0x101):
         a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", sealed(put(6, "<H", kind))); before = a.rows("SELECT * FROM _frozen")
         code = a.run(image="split", FROZEN_FRAMES=1)
         if code or a.rows("SELECT * FROM _frozen") != before or "call: format " not in a.err: wrong.append(f"the unknown kind {kind}: exit {code}, {a.err[-200:]}")

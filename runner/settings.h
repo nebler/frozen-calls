@@ -2,13 +2,14 @@
 #pragma once
 #include "wall.h"
 struct settings {
-    u cpu_ns;            // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
-    u turn_ns;           // FROZEN_TURN_US: computing time before others get their turn
-    u max_wait_ns;       // FROZEN_MAX_WAIT_MS: the longest single wait
-    u actor_calls;       // FROZEN_ACTOR_CALLS: calls of one actor at the same time
-    u actor_bytes;       // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
-    u alarm_stored;      // FROZEN_ALARM_STORED: 1: no call starts before the engine has the alarm that would wake its actor
-    u wake_ms;           // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
+    u cpu_ns;       // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
+    u turn_ns;      // FROZEN_TURN_US: computing time before others get their turn
+    u max_wait_ns;  // FROZEN_MAX_WAIT_MS: the longest single wait
+    u actor_calls;  // FROZEN_ACTOR_CALLS: calls of one actor at the same time
+    u actor_bytes;  // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
+    u effects;      // FROZEN_EFFECTS: 1: a broadcast has a number, and is saved before it is sent
+    u alarm_stored; // FROZEN_ALARM_STORED: 1: no call starts before the engine has the alarm that would wake its actor
+    u wake_ms;      // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
     u sleep_removes_job; // FROZEN_SLEEP_REMOVES_JOB: 1 if an actor that sleeps with nothing saved takes its job along
     u finish_ns;         // FROZEN_FINISH_MS: how long calls may go on when their actor has to leave this server
     u leave_ns;          // FROZEN_LEAVE_MS: how long this server waits for Rivet when it has to stop

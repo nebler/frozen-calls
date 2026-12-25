@@ -24,7 +24,8 @@ static rk_status save(struct call *k, int answered) {
                     answered ? k->pend.n : 0,
                     k->c.image,
                     k->c.frame,
-                    k->c.nframe};
+                    k->c.nframe,
+                    .effects = k->effects};
     blob.n = 0;
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
@@ -107,8 +108,8 @@ enum event store_send(struct call *k, enum place p) {
         raw(&k->pend, ans.p, ans.n);
     } else if (p == AT_UNDO)
         s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
-    else if (p == AT_SAVE || p == AT_SAVE_WAIT)
-        s = save(k, p == AT_SAVE);
+    else if (p == AT_SAVE || p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
+        s = save(k, p == AT_SAVE ? 1 : p == AT_SAVE_SEND ? 2 : 0);
     else if (p == AT_COMMIT)
         s = rk_sql_tx_commit(rt, k->tx, (u)k, 0);
     else if (p == AT_READ_BACK)
@@ -148,7 +149,8 @@ enum event store_event(const rk_completion *c, enum place at) {
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {
-    struct row r = {.owner = k->a->owner, .id = (u)v[0].integer, .due = (u)v[1].integer, .takes_frames = 1};
+    struct row r = {
+        .owner = k->a->owner, .id = (u)v[0].integer, .due = (u)v[1].integer, .takes_frames = 1, .takes_effects = 1};
     const void *p = v[2].bytes.ptr;
     size_t n = v[2].bytes.len;
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
@@ -172,6 +174,8 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->c.cpu = r.cpu;
     k->c.image = r.image;
     k->clock = r.clock;
+    k->effects = r.effects;
+    k->sending = r.answered == 2;
     k->clock_at = r.clock_at;
     k->clock_up = 0;
     k->c.n = k->c.cap = r.n;

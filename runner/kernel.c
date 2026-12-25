@@ -289,19 +289,48 @@ void wall_ready(void), wall_ask(void);
 // was started to go on from a frame, and wants the answer to its request. hvc 6: it cannot go on from that frame, because
 // that is another program's (mail.len 1) or damaged (0).
 static const void *record;
-static u record_n;
+static u record_n, record_op, bound, again;
 // The record goes out with the next request and not before: a request that is answered in here takes its record along.
 void wall_frame(const void *p, size_t n) {
-    record = p, record_n = n;
+    record = p, record_n = n, record_op = 0;
 }
-static void offer(void) {
+// The same for the next request of one kind, such as 26 for SQL. Questions about the time may come before it: they change
+// nothing. Any other request may, so it takes the record along, and the call is saved as memory.
+void wall_frame_for(u op, const void *p, size_t n) {
+    record = p, record_n = n, record_op = op;
+}
+// What a request asks for: its kind, and of SQL the text of the statement. Not the values: a program that goes on from a
+// frame may not have them any more.
+static u meaning(const char *ask, u n) {
+    u op = 0, k = 0;
+    if (n >= 8)
+        memcpy(&op, ask, 8);
+    if (op == 26 && n >= 16)
+        memcpy(&k, ask + 8, 8);
+    if (n < 16 || k > n - 16)
+        k = 0;
+    u h = (0xcbf29ce484222325 ^ op) * 0x100000001b3;
+    for (u i = 0; i < k; i++)
+        h = (h ^ (unsigned char)ask[16 + i]) * 0x100000001b3;
+    return h;
+}
+// The frame and what its request asks for: 8 bytes behind the record, which the program never sees.
+static void offer(const char *ask, u size) {
     const void *p = record;
-    u n = record_n;
+    u n = record_n, op = 0, h;
+    if (!n)
+        return;
+    if (size >= 8)
+        memcpy(&op, ask, 8);
+    if (record_op && op != record_op && op >= 21 && op <= 23)
+        return;
     record = 0, record_n = 0;
-    if (!n || n > BOX)
+    if (record_op && op != record_op || n > BOX - 8)
         return; // then the call is saved as memory
+    h = meaning(ask, size);
     memcpy((char *)mail.box, p, n);
-    mail.len = n;
+    memcpy((char *)mail.box + n, &h, 8);
+    mail.len = n + 8;
     __asm__ volatile("hvc #4" ::: "memory");
 }
 u wall_late_answer(void) {
@@ -319,13 +348,24 @@ void wall_refuse(void) {
 void wall_refuse_other(void) {
     refuse(1);
 }
+// The program has accepted its frame and makes the frame's request once more, to get to the place that reads the answer.
+// The request is not sent again: it gets the answer that was saved with it. It has to be the next one, and the same.
+void wall_again(void) {
+    again = 1;
+}
 u wall_door(const char *ask, size_t n) {
+    if (again) {
+        if (meaning(ask, n) != bound)
+            wall_refuse();
+        again = 0;
+        return wall_late_answer();
+    }
     if (n > BOX) { // answered in here: the outside never sees it
         record = 0, record_n = 0;
         *(volatile u *)mail.box = 1;
         return mail.len = put(put(put(8, "wall"), "too_large"), "a request can have at most 65472 bytes");
     }
-    offer();
+    offer(ask, n);
     memcpy((char *)mail.box, ask, n);
     mail.len = n;
     mail.used = used;
@@ -355,6 +395,14 @@ void kmain(void) {
     u n = mail.len;
     char *in = malloc(n + 1);
     memcpy(in, (char *)mail.box, n);
+    u kind = 0;
+    if (n >= 8)
+        memcpy(&kind, in, 8);
+    if (kind == 6) {
+        if (n < 16)
+            wall_refuse();
+        memcpy(&bound, in + (n -= 8), 8);
+    }
     u r = cell_call(in, n, (char *)mail.box, BOX);
     mail.trap = blood_cdylib_last_trap();
     mail.len = r;

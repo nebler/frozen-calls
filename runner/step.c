@@ -26,6 +26,8 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
         return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);
     case AT_SAVE_WAIT: // the same row again is harmless
         return e == EV_DONE ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_SAVE_WAIT, failures);
+    case AT_SAVE_SEND: // nothing has left yet, and the same row again is harmless
+        return e == EV_DONE ? go_to(DO_SEND_OUT, AT_COMPUTE, 0) : after_failure(AT_SAVE_SEND, failures);
     case AT_READ_BACK:
         if (e == EV_DONE)
             return go_to(DO_CONTINUE, AT_COMPUTE, failures);

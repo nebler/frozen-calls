@@ -32,6 +32,16 @@ A request that is too large is refused inside the computer and never reaches the
 
 A call without a server stop takes the same way as one after a stop: fresh computer, frame, answer. So the way back is used all the time and not only after accidents. The choice is made at each request: a call can be saved as a frame at one wait and, where it gives none, as memory at the next.
 
+### A statement as a stop
+
+A wait has no effect, so its answer can go to whoever asks. The answer to a write must reach the very statement that was carried out, or the next one would take it and never run. Three calls in `runner/kernel.c` serve a program whose compiled code comes back to the request itself:
+
+- `wall_frame_for(kind, record, bytes)`: the record is for the next request of this kind, 26 for SQL. Questions about the time may come in between, because they change nothing. Any other request takes the record away, and the call is saved as memory.
+- The kernel adds 8 bytes to every record: a number made of the kind of the request and, for SQL, the text of the statement. The program does not see them. The values are not in it, since a program that goes on from a frame may not have them any more. So it tells two statements apart, not two runs of the same statement: the position in the frame does that.
+- `wall_again()`, when the program has accepted its frame: the next request is not sent, it gets the saved answer. If the kind or the text differs, nothing is sent and the call ends as `wall.damaged`, `frame`.
+
+The server needed no change for this. Statement, frame and answer were already in one transaction. A statement that fails is rolled back alone; its error is the answer and is saved with the frame like any other. Transactions that the program opens itself are not offered (requests 2 to 4 are refused). If they ever are, a frame must be refused while one is open: its earlier statements are not committed, and no row could say so.
+
 ### Another way, and where it differs
 
 The generated wait may never call the door itself: that would stop the computer before the compiler's code has written the frame. It marks the pause and returns, every caller saves and returns, and only the root speaks to the server. That is common to both ways. The other way sends frame and request together as a special result, through the exit that ends a call.
@@ -59,7 +69,7 @@ The table `_frozen` and its columns stay. The head of 104 bytes stays; it names 
 | One write in code that is not split, saved as memory in both | 1,237 | 1,081 |
 | The whole call | 6,039 | 1,883 |
 
-A frame row is the head (104), the record (32 + 24), the answer, its length and the sum (16). The test actor is small and has no Blood runtime; saved calls of the Blood test actor hold 5,652 to 6,601 bytes, which is another program and no comparison.
+A frame row is the head (104), the record (32 + 24), the number of its request (8), the answer, its length and the sum (16). The test actor is small and has no Blood runtime; saved calls of the Blood test actor hold 5,652 to 6,601 bytes, which is another program and no comparison.
 
 ### A call that changes its kind
 
@@ -103,6 +113,7 @@ The test actor holds a split function: a loop with a total, two rounds that each
 - `run.py split frames`: the server is stopped at every moment and again after each restart, with split calls beside an unsplit one. Every story must get the same verdict in both kinds, so the stand-in gives calls the same numbers in both. `split-notx` and `frames-notx` are the controls that must fail, in the same stories.
 - `faults.py`: `a split call is saved as a frame`, `a changed frame is refused`, `a frame of another build is refused by name`, `a request that is too large takes its frame along`, `a frame has a seal too`. The second build keeps the same variables in each other's places: read wrongly, a frame gives a wrong total and no error.
 
+- `faults.py`, with a call split by hand that is in this repository (`hand` in `guest.c`), so these are never skipped: `a statement is a stop for a frame` stops the server at every moment of a call with two writes, a wrong statement and a wait. `a frame belongs to one request` goes on with another statement first, and puts another request between the offer and its own.
 - The Blood actor is a second program that is not in this repository (`ORDER_PROGRAM`). `run.py order order-frames` runs the calls of `normal` with it, as memory and with frames, and compares every story.
 - `split.py`, on Rivet's engine: the server of a waiting split call is killed or told to leave, another one finishes it.
 

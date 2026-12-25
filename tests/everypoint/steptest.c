@@ -21,10 +21,11 @@ int main(void) {
                     MUST(!(send && n.place == AT_COMMIT) || p == AT_SAVE && e == EV_DONE, "a commit without the save");
                     MUST(!(send && n.place == AT_SAVE) || p == AT_STATEMENT && e == EV_DONE,
                          "a save without the statement");
-                    MUST(n.act != DO_ANSWER ||
-                             e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO || p == AT_WAKE_UP_AGAIN ||
-                                              p == AT_ALARM_STORED),
+                    MUST(n.act != DO_ANSWER || e == EV_DONE && (p == AT_COMMIT || p == AT_UNDO ||
+                                                                p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED),
                          "the actor hears of a step that is not settled");
+                    MUST(n.act != DO_SEND_OUT || p == AT_SAVE_SEND && e == EV_DONE,
+                         "a request leaves that is not saved");
                     MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE, "an outcome that is not recorded");
                     MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
                     MUST(n.act != TELL_NOTHING_SAVED || p == AT_READ_BACK && e == EV_NO_ROW && !saved,
@@ -37,7 +38,7 @@ int main(void) {
                     MUST(e != EV_BROKEN || n.act == GIVE_UP || send && n.pause_ms > 0 && n.failures == f + 1,
                          "a failure that is not counted");
                     MUST(e != EV_BROKEN || f + 1 < MAX_FAILURES || n.act == GIVE_UP, "it never gives up");
-                    MUST(n.failures >= f || e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT ||
+                    MUST(n.failures >= f || e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_WAIT || p == AT_SAVE_SEND ||
                                                              p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED ||
                                                              p == AT_RECORD || p == AT_LOAD),
                          "failures forgotten without progress");

@@ -8,8 +8,12 @@
 #define FORMAT (LETTERS | 5ull << 32)
 #define SEALED (LETTERS | 6ull << 32) // the same, with a seal of 40 bytes (docs/seal.md) in the place of the sum
 #define FRAME (1ull << 48)
+// The call has sent numbered requests, or is about to. Then `answered` is the stage and, from its second byte on, how
+// many. Stage 2: the request in the answer's place is to be sent. A call without any has the row it always had.
+#define EFFECTS (1ull << 49)
 struct seal_keys row_keys;
 int row_unsealed;
+enum { BROADCAST = 25, SPARE = 256 }; // SPARE: what a request can grow by when it gets its number
 enum { HEAD = 104, CHANGE = sizeof(struct chg) };
 static u get(const char *p) {
     u v;
@@ -36,9 +40,10 @@ size_t row_size(const struct row *r) {
 }
 void row_write(const struct row *r, char *start) {
     char *o = start;
-    u format = (row_keys.n ? SEALED : FORMAT) | (r->frame ? FRAME : 0), len = r->len;
-    u head[8] = {wall_image_id(r->image),    r->id, r->due, r->answered, r->cpu, r->clock, r->clock_at,
-                 r->frame ? r->nframe : r->n};
+    u format = (row_keys.n ? SEALED : FORMAT) | (r->frame ? FRAME : 0) | (r->effects ? EFFECTS : 0), len = r->len;
+    u head[8] = {
+        wall_image_id(r->image),    r->id, r->due, r->answered | r->effects << 8, r->cpu, r->clock, r->clock_at,
+        r->frame ? r->nframe : r->n};
     memcpy(o, &format, 8);
     memcpy(o + 8, &r->owner, 32);
     memcpy(o + 40, head, 64);
@@ -57,7 +62,8 @@ void row_write(const struct row *r, char *start) {
     memcpy(o, &sum, 8);
 }
 u row_image(const void *p, size_t size) {
-    return size >= HEAD && ((get(p) & ~FRAME) == FORMAT || (get(p) & ~FRAME) == SEALED) ? get((const char *)p + 40) : 0;
+    u format = size >= HEAD ? get(p) & ~(FRAME | EFFECTS) : 0;
+    return format == FORMAT || format == SEALED ? get((const char *)p + 40) : 0;
 }
 int row_stays(const char *why) {
     return !strcmp(why, "format") || !strcmp(why, "no_seal") || !strncmp(why, "other_", 6);
@@ -72,6 +78,9 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     int frame = r->takes_frames && format & FRAME;
     if (frame)
         format &= ~FRAME;
+    int counted = r->takes_effects && format & EFFECTS;
+    if (counted)
+        format &= ~EFFECTS;
     if (format != FORMAT && format != SEALED)
         return "format";
     size_t end = format == SEALED ? SEAL_BYTES : 8;
@@ -100,7 +109,10 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     if (get(p + 48) != r->id || get(p + 56) != r->due)
         return "number";
     u answered = get(p + 64), cpu = get(p + 72), clock = get(p + 80), clock_at = get(p + 88), n = get(p + 96);
-    if (answered > 1)
+    u effects = counted ? answered >> 8 : 0;
+    if (counted)
+        answered &= 255;
+    if (answered > 1 + counted || counted && !effects)
         return "stage";
     if (cpu > cpu_limit)
         return "cpu";
@@ -116,10 +128,13 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     if (len != size - at - 8)
         return "length";
     // An answer starts with 0 or 1 and fits in the box. A call that waits for its time has none.
-    if (answered ? len < 8 || len > WALL_BOX || get(p + at + 8) > 1 : len != 0)
+    if (answered == 2 ? len < 8 || len > WALL_BOX + SPARE || get(p + at + 8) != BROADCAST
+        : answered    ? len < 8 || len > WALL_BOX || get(p + at + 8) > 1
+                      : len != 0)
         return "answer";
     *r = (struct row){r->owner,      r->id,  r->due,      cpu,        clock, clock_at,
                       (int)answered, change, (uint32_t)n, p + at + 8, len,   image};
+    r->effects = effects;
     if (frame)
         r->frame = change, r->nframe = (uint32_t)n, r->change = 0, r->n = 0;
     return 0;

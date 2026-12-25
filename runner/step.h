@@ -10,6 +10,7 @@ enum place {
     AT_SAVE,      // the call's new place in the code, in the same transaction
     AT_COMMIT,
     AT_SAVE_WAIT,     // the call's place, before a wait
+    AT_SAVE_SEND,     // the call's place and a request that leaves the actor, before that is sent
     AT_SLEEP,         // until its time
     AT_READ_BACK,     // nobody knows what the storage did: reads what is saved about this call
     AT_RECORD,        // the call is over: removes it, and keeps the reason if it failed
@@ -29,6 +30,7 @@ enum event {
 enum act {
     DO_SEND,            // send the request of `place`, after `pause_ms`
     DO_ANSWER,          // hand the kept answer to the computer and let it run
+    DO_SEND_OUT,        // the request that leaves the actor is saved: send it
     DO_SLEEP,           // wait for the call's time
     DO_CONTINUE,        // go on from the row that was read
     DO_START,           // the actor is ready; continue its saved calls

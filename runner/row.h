@@ -10,7 +10,7 @@ struct row {
     u cpu;              // computing time used so far
     u clock;            // what the call's own clock said last, 0 if it never asked
     u clock_at;         // the time of day at that moment
-    int answered;       // 1: `answer` is there. 0: the call waits for its time
+    int answered;       // 1: `answer` is there. 0: the call waits for its time. 2: it is a request, to be sent
     const char *change; // `n` changes of 12 bytes each; points into the bytes that were read
     uint32_t n;
     const char *answer;
@@ -18,7 +18,9 @@ struct row {
     struct image *image; // its program; 0: this server's own
     const char *frame;   // not 0: the call is this frame of `nframe` bytes, and has no changes
     uint32_t nframe;
-    int takes_frames; // for reading: the caller can go on from a frame. Otherwise it is a format it does not know
+    u effects;         // how many numbered requests have left the call, with the one to be sent
+    int takes_effects; // for reading: the caller knows such calls. Otherwise it is a format it does not know
+    int takes_frames;  // for reading: the caller can go on from a frame. Otherwise it is a format it does not know
 };
 extern struct seal_keys row_keys; // with a key every row is sealed (docs/seal.md); without one it has a sum
 extern int row_unsealed;          // with a key: rows without a seal are read all the same
