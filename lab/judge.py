@@ -23,6 +23,8 @@ def only_here(raw):
     for l in raw:
         if l["event"] in ("probe_read", "probe_write") and l["server"] == "A" and took and l["mono_ns"] > took[0] and not l["status"]:
             bad.append(("L1", None, f"the old owner could still {l['event'][6:]} the database", [])); break
+    if any(l["event"] == "plan" and l.get("old_reads") for l in raw) and not any(l["event"] == "probe_read" and l["server"] == "A" and took and l["mono_ns"] > took[0] for l in raw):
+        void.append("never tried: a read by the old owner after the move")
     # the race that a run about removing the guard is for
     gone, met = set(), 0
     for l in raw:
@@ -160,6 +162,10 @@ PLANTED = dict(drop_commit="A3 A4", written_twice="A3", lost_write="A3", wrong_m
 
 def planted(path):
     raw, ok = export.read(path), True
+    if any(l["event"] == "plan" and l.get("old_reads") for l in raw):    # in the lab's own notes: the old owner's reads work, and: it never reads
+        lets = "L1" in {b[0] for b in only_here([dict(l, status=0) if l["event"] == "probe_read" else l for l in raw])[0]}
+        none = any("never tried" in w for w in only_here([l for l in raw if l["event"] != "probe_read"])[1])
+        ok = lets and none; print(f"  planted old_owner_reads   {'noticed by L1' if lets else 'NOT NOTICED'}\n  planted no_read_tried     {'noticed: void' if none else 'NOT NOTICED'}")
     for name, want in PLANTED.items():
         h, L, f, u = copy.deepcopy(export.convert(raw))
         try: globals()["p_" + name](h, L, f, u)

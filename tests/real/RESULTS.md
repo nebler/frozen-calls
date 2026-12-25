@@ -509,6 +509,20 @@ One waiting call per actor; SIGTERM to its server while another one is connected
 - **Putting an actor to sleep until its call is due** instead of giving it back is not something this server can do.
 - Of 1,000 actors started with 64 on their way at a time, the engine's storage failed for 25 to 53 (`storage_failed`), and the engine stopped them. With 16 at a time it was still 10 to 26. They are not counted above.
 
+### Two servers that take the actors
+
+Do the starts come faster if two servers are there to take them? Commit 7ec1d01, engine 3.1.4, one waiting call per actor, nobody asks: `run.py give-100-to1-0`, `give-100-to2-0` and so on, one and two servers in turn within 12 minutes. Everything shared one busy Mac (load 33 to 46), so again only the comparison counts.
+
+| Mean time between one start and the next, each of three runs | One server takes them | Two servers take them | Each of the two |
+|---|---|---|---|
+| 100 actors | 19.8, 19.8, 23.9 ms | 20.2, 19.4, 19.8 ms | 32 to 48 ms |
+| 400 actors | 7.7, 35.2, 9.7 ms | 10.7, 34.2, 42.8 ms | 16 to 86 ms |
+
+- **A second server does not make it faster.** With 100 actors the starts come at the same pace, and each server gets about half of them (57, 61 and 59 of 100 on the first). So the receiving server does not set the pace.
+- **What does set it was not separated:** the engine, the server that leaves and the machine are shared by both. That needs receiving servers on machines of their own.
+- **It is not a fixed pause between two starts.** With 400 actors the mean went down to 7.7 ms, and in that run half of the starts came within 0.1 ms of the one before. The runs with 400 differ too much among themselves to compare one server with two.
+- Every call ended once: 1,500 of 1,500 with one server, 1,500 of 1,500 with two.
+
 ## 19. Planned calls from the save to their run: a first try
 
 **A smoke run on a commit that nobody had reviewed** (64bb9b3, the table of `calls/` with planned rows, `FROZEN_PLANS=1`), engine 3.1.4, once each, with no planted fault. It says that the way through exists, not that it is safe. The scenarios were called `later-*`; section 20 has their successors. Image: `tests/everypoint/guest.c`, whose action `later` writes two lines, so a second run would be seen. Each call is planned 9 s ahead, if nothing else is said; nobody asks for the actors after a kill.

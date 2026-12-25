@@ -127,7 +127,7 @@ async def main():
     rigs, few = [], 10 if o.quick else 1
     try:
         if o.only == "ending":
-            for i in (0, 1): r = Rig(folder, f"join-{i}", o.port + o.step * i, {}, o.pin, [ENDING + "/plain", ENDING + "/probe.elf"], DURABLE="1", FROZEN_KEY="", FROZEN_JOIN_END=str(i)); rigs.append(r); await r.up()
+            for k, (v, i) in enumerate((v, i) for v in o.variants.split(",") for i in (0, 1)): r = Rig(folder, f"{v}-join-{i}", o.port + o.step * k, VARIANTS[v], o.pin, [ENDING + "/plain", ENDING + "/probe.elf"], DURABLE="1", FROZEN_KEY="", FROZEN_JOIN_END=str(i)); rigs.append(r); await r.up()
             for n in range(o.rounds):
                 for r in rigs[::1 if n % 2 else -1]:
                     for width, count in ((1, 100), (64, 10)):
