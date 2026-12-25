@@ -123,9 +123,12 @@ static void sql_hash(sqlite3_context *c, int n, sqlite3_value **v) {
 #include "../../calls/letter.h"
 static void sql_reply(sqlite3_context *c, int n, sqlite3_value **v) { // the reply that a place holds: its hash, or as a fault
     const char *p = sqlite3_value_blob(v[0]);
-    uint64_t changes, len;
+    uint64_t place, len;
     struct rd r = {0};
-    if (sqlite3_value_bytes(v[0]) >= 112 && (memcpy(&changes, p + 96, 8), memcpy(&len, p + 104 + changes * 12, 8), 1)) r = (struct rd){p + 112 + changes * 12, 0, len};
+    if (sqlite3_value_bytes(v[0]) >= 112) { // as in runner/row.c: a frame counts bytes, memory counts changes of 12 bytes
+        memcpy(&place, p + 96, 8), place *= p[6] & 1 ? 1 : 12;
+        memcpy(&len, p + 104 + place, 8), r = (struct rd){p + 112 + place, 0, len};
+    }
     int fault = rn(&r) != 0;
     rk_str a = rt_(&r), b = rt_(&r), m = rt_(&r);
     char x[600];
