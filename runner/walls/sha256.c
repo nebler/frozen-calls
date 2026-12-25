@@ -22,17 +22,33 @@ static void block(uint32_t h[8], const uint8_t *p) {
     }
     for (int i = 0; i < 8; i++) h[i] += s[i];
 }
-void sha256(const void *d, size_t n, uint8_t out[32]) {
-    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+void sha256_start(struct sha256 *s) {
+    *s = (struct sha256){{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}, {0}, 0};
+}
+void sha256_add(struct sha256 *s, const void *d, size_t n) {
     const uint8_t *p = d;
-    size_t k = n;
-    for (; k >= 64; k -= 64, p += 64) block(h, p);
-    uint8_t t[128] = {0};
-    if (k) memcpy(t, p, k);
-    t[k] = 128;
-    size_t e = k < 56 ? 64 : 128;
-    for (int i = 0; i < 8; i++) t[e - 1 - i] = (uint64_t)n * 8 >> 8 * i;
-    block(h, t);
-    if (e == 128) block(h, t + 64);
-    for (int i = 0; i < 32; i++) out[i] = h[i / 4] >> (24 - 8 * (i % 4));
+    size_t have = s->n % 64;
+    s->n += n;
+    if (have) {
+        size_t k = n < 64 - have ? n : 64 - have;
+        if (k) memcpy(s->part + have, p, k);
+        p += k, n -= k;
+        if (have + k < 64) return;
+        block(s->h, s->part);
+    }
+    for (; n >= 64; n -= 64, p += 64) block(s->h, p);
+    if (n) memcpy(s->part, p, n);
+}
+void sha256_end(struct sha256 *s, uint8_t out[32]) {
+    size_t k = s->n % 64;
+    s->part[k++] = 128;
+    if (k > 56) memset(s->part + k, 0, 64 - k), block(s->h, s->part), k = 0;
+    memset(s->part + k, 0, 56 - k);
+    for (int i = 0; i < 8; i++) s->part[63 - i] = s->n * 8 >> 8 * i;
+    block(s->h, s->part);
+    for (int i = 0; i < 32; i++) out[i] = s->h[i / 4] >> (24 - 8 * (i % 4));
+}
+void sha256(const void *d, size_t n, uint8_t out[32]) {
+    struct sha256 s;
+    sha256_start(&s), sha256_add(&s, d, n), sha256_end(&s, out);
 }

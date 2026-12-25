@@ -1,0 +1,2 @@
+/// Model 12: messages that only the system may send, and a caller who forges, changes and repeats them.
+Package { name: "seal", caps: [], deps: [Dep { name: "verify" }] }

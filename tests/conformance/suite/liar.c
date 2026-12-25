@@ -29,6 +29,10 @@ static int l_run(void *m, struct regs *r, int starting, uint64_t turn, const int
         if (is("no-turns") && turn) turn = 1000000000;
     }
     int e = real_machine.run(m, r, starting, turn, stop, cpu);
+    if (is("record-lost") && e == 4) return real_machine.run(m, r, 0, turn, stop, cpu);
+    if (is("record-wrong") && e == 4) g.mem[g.data - g.base + 64 + 24] ^= 1;
+    if (is("late-lost") && e == 5) return real_machine.run(m, r, 0, turn, stop, cpu);
+    if (is("refusal-is-fault") && e == 6) return M_FAULT;
     if (starting) return e;
     if (is("door") && e == 5) return 3;
     if (is("fault-is-done") && e == M_FAULT) return 3;

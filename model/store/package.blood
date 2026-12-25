@@ -1,0 +1,2 @@
+/// Model 10: where images live, and a call that arrives on a machine without its image.
+Package { name: "store", caps: [], deps: [Dep { name: "verify" }] }

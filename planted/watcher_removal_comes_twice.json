@@ -1,0 +1,16 @@
+{
+ "what": "A removal that waits twice for one commit stops the watcher: it reads the number of a row that this commit removes already.",
+ "breaks": "watcher",
+ "scenario": "watcher",
+ "edits": [
+  {
+   "file": "sim/watcher.py",
+   "old": [
+    "            elif (rows.get(actor, self.rows.get(actor)) or (None,))[0] == x:  # None: this commit removes it already"
+   ],
+   "new": [
+    "            elif rows.get(actor, self.rows.get(actor, (None,)))[0] == x:"
+   ]
+  }
+ ]
+}

@@ -3,13 +3,15 @@
 /// Each actor alone follows models 2 and 3, so a commit is one step here and a stop loses only memory.
 /// R's row at B can go bad while B is stopped: then R ends as a failure, `DAMAGED`, and A hears that. A request can have a deadline:
 /// when it passes, A records `DEADLINE` as its own outcome and goes on, whatever B does. `gone`: B never comes back.
+/// The answer is kept until A confirms. A says thanks once, and that can be lost, or come before R has ended (after a deadline). So B
+/// asks from time to time whether the answer is still needed, and A says thanks again, but only when P is over.
 /// P computes R's input anew each time it runs, and may get another one (it read a clock, or data that changed).
 namespace between.tests
 
 @derive(Eq, Copy)
 priv enum Bug {
     None, SendsBeforeSave, FreshNumber, RepliesBeforeSave, ReceiverForgets, NoMarkerAfterThanks, SilenceIsFailure, NoResend, HoldsTurn,
-    DamagedWaits, LateReplyWins, DeadlineForgetsNumber,
+    DamagedWaits, LateReplyWins, DeadlineForgetsNumber, ThanksOnlyOnce, ThanksWhileOpen,
 }
 /// P: 0 accepted, 1 request saved, 2 reply saved, 3 ended.
 @derive(Eq, Ord, Hash, Copy)
@@ -25,7 +27,7 @@ priv struct State {
     // B's memory: somebody asked and has no reply yet. A stop loses it, and only another request brings it back.
     priv asked: bool,
     // Messages on their way: requests by input, a reply, a thank-you. Two copies of a request can travel.
-    priv way1: u8, priv way2: u8, priv reply: u8, priv thanks: bool, priv number: u8,
+    priv way1: u8, priv way2: u8, priv reply: u8, priv thanks: bool, priv needed: bool, priv number: u8,
     priv stops: u8, priv losses: u8, priv repeats: u8,
     // An outside observer: how often B did R's work, and its first outcome.
     priv done: u8, priv first: u8, priv callback: bool,
@@ -34,10 +36,10 @@ priv struct State {
 @derive(Eq, Ord, Hash, Copy, std.Show)
 priv enum Act {
     Load, Compute { input: u8 }, SaveRequest, Send, LoseRequest, Arrive, RunR { fails: bool }, AskBack, RunQ, GotBack, Reply, LoseReply, SaveReply,
-    Thanks, Retire, EndP, Pass, Damage, Refuse, Timeout, StopA, StopB, StartA, StartB, Rest,
+    AskNeeded, LoseNeeded, Thanks, LoseThanks, Retire, EndP, Pass, Damage, Refuse, Timeout, StopA, StopB, StartA, StartB, Rest,
 }
 @derive(Eq, Ord, Hash, Copy)
-priv enum Pred { Always, Over }
+priv enum Pred { Always, Over, Clean }
 @derive(Eq, Ord, Hash, Copy)
 priv enum Law { Go }
 @derive(Copy)
@@ -125,24 +127,39 @@ priv fn next(m: Pair, s: State, act: Act) -> Option<State> {
         .SaveReply => {
             if !s.a_up || s.reply == 0 { return .None }
             n.reply = 0
-            if s.p == 1 { n.p = 2; n.saved_reply = s.reply }
+            if s.p == 1 { n.p = 2; n.saved_reply = s.reply; n.thanks = true }
             if is_bug(m, .LateReplyWins) && s.p == 2 && s.reply != s.saved_reply { n.saved_reply = s.reply; n.changed = true }
             .Some(n)
         },
-        // After the reply is saved, A tells B that it will never ask again. B may then drop the answer, but keeps the number.
-        .Thanks => { if !s.a_up || s.p < 2 || s.thanks || !(s.r is .Ended) { return .None }; n.thanks = true; .Some(n) },
+        // B has kept the answer for long. The question stays on its way until P is over: before that A says nothing, and B asks again.
+        .AskNeeded => {
+            if !s.b_up || !(s.r is .Ended) || s.needed || s.thanks || is_bug(m, .ThanksOnlyOnce) { return .None }
+            n.needed = true
+            .Some(n)
+        },
+        .LoseNeeded => { if !s.needed || s.losses == 0 { return .None }; n.losses -= 1; n.needed = false; .Some(n) },
+        // A server that has lost A without knowing it may answer too, from old memory. That P is over stays true; that P does not
+        // wait (yet) does not. The planted mistake looks at the second.
+        .Thanks => {
+            if !s.a_up || !s.needed || s.thanks || !(s.p == 3 || is_bug(m, .ThanksWhileOpen)) { return .None }
+            n.needed = false
+            n.thanks = true
+            .Some(n)
+        },
+        .LoseThanks => { if !s.thanks || s.losses == 0 { return .None }; n.losses -= 1; n.thanks = false; .Some(n) },
+        // The thanks arrives. B may then drop the answer, but keeps the number. If R has not ended, it means nothing.
         .Retire => {
-            if !s.b_up || !(s.r is .Ended) { return .None }
-            if is_bug(m, .ReceiverForgets) { if s.repeats == 0 { return .None }; n.repeats -= 1; n.r = .Absent; return .Some(n) }
+            if !s.b_up { return .None }
+            if is_bug(m, .ReceiverForgets) && s.r is .Ended { if s.repeats == 0 { return .None }; n.repeats -= 1; n.r = .Absent; return .Some(n) }
             if !s.thanks { return .None }
-            n.r = if is_bug(m, .NoMarkerAfterThanks) || (is_bug(m, .DeadlineForgetsNumber) && s.saved_reply == DEADLINE) { Row.Absent } else { Row.Marker }
             n.thanks = false
+            if s.r is .Ended { n.r = if is_bug(m, .NoMarkerAfterThanks) || (is_bug(m, .DeadlineForgetsNumber) && s.saved_reply == DEADLINE) { Row.Absent } else { Row.Marker } }
             .Some(n)
         },
         .EndP => { if !s.a_up || s.p != 2 { return .None }; n.p = 3; .Some(n) },
         .Timeout => { if !is_bug(m, .SilenceIsFailure) || !s.a_up || s.p != 1 { return .None }; n.p = 2; n.saved_reply = FAILED; .Some(n) },
         // The clock is not in the model: the deadline can pass at any moment.
-        .Pass => { if !s.deadline || !s.a_up || s.p != 1 { return .None }; n.p = 2; n.saved_reply = DEADLINE; .Some(n) },
+        .Pass => { if !s.deadline || !s.a_up || s.p != 1 { return .None }; n.p = 2; n.saved_reply = DEADLINE; n.thanks = true; .Some(n) },
         .Damage => { if s.b_up || s.gone || s.damages == 0 || !(s.r is .Open | .Asked | .Back) { return .None }; n.damages -= 1; n.r = .Damaged; .Some(n) },
         // B finds the row, reports it, and records its end. R's work never took effect.
         .Refuse => {
@@ -160,7 +177,7 @@ priv fn next(m: Pair, s: State, act: Act) -> Option<State> {
     }
 }
 priv fn all(m: Pair, s: State, mut out: Vec<Act>) {
-    for a in [Act.Load, .Compute { input: 1 }, .Compute { input: 2 }, .SaveRequest, .Send, .LoseRequest, .Arrive, .RunR { fails: false }, .RunR { fails: true }, .AskBack, .RunQ, .GotBack, .Reply, .LoseReply, .SaveReply, .Thanks, .Retire, .EndP, .Timeout, .Pass, .Damage, .Refuse, .StopA, .StopB, .StartA, .StartB] {
+    for a in [Act.Load, .Compute { input: 1 }, .Compute { input: 2 }, .SaveRequest, .Send, .LoseRequest, .Arrive, .RunR { fails: false }, .RunR { fails: true }, .AskBack, .RunQ, .GotBack, .Reply, .LoseReply, .SaveReply, .AskNeeded, .LoseNeeded, .Thanks, .LoseThanks, .Retire, .EndP, .Timeout, .Pass, .Damage, .Refuse, .StopA, .StopB, .StartA, .StartB] {
         if next(m, s, a) is .Some(_) { out.push(a) }
     }
     if out.len() == 0 { out.push(.Rest) }
@@ -178,18 +195,19 @@ impl verify.Model<State, Act> for Pair {
     }
 }
 impl verify.Temporal<State, Act, Pred, Law> for Pair {
-    fn holds(_m: Self, p: Pred, s: State) -> bool { match p { .Always => true, .Over => s.p == 3 } }
+    fn holds(_m: Self, p: Pred, s: State) -> bool { match p { .Always => true, .Over => s.p == 3, .Clean => s.p == 3 && !(s.r is .Ended) } }
     fn law(_m: Self, a: Act) -> Option<Law> { if a is .Rest { .None } else { .Some(.Go) } }
     fn law_bit(_m: Self, _l: Law) -> u8 { 0 }
     fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
         props.push(.LeadsTo { trigger: .Always, response: .Over })
+        props.push(.LeadsTo { trigger: .Always, response: .Clean })
         fair.push(.Weak { law: .Go })
     }
 }
 priv fn story(stops: u8, losses: u8, repeats: u8, callback: bool) -> State {
     State {
         p: 0, saved_input: 0, saved_reply: 0, a_up: true, mem: .No, q: .Absent, r: .Absent, r_input: 0, r_out: 0, r2: .Absent, b_up: true,
-        told_early: false, asked: false, way1: 0, way2: 0, reply: 0, thanks: false, number: 0, stops, losses, repeats, done: 0, first: 0, callback, damages: 0, deadline: false, gone: false, changed: false,
+        told_early: false, asked: false, way1: 0, way2: 0, reply: 0, thanks: false, needed: false, number: 0, stops, losses, repeats, done: 0, first: 0, callback, damages: 0, deadline: false, gone: false, changed: false,
     }
 }
 priv fn trouble(stops: u8, losses: u8, repeats: u8, damages: u8, deadline: bool, gone: bool) -> State {
@@ -238,3 +256,5 @@ test "planted: HoldsTurn" { never_ends("HoldsTurn", .HoldsTurn, story(0, 0, 0, t
 test "planted: DamagedWaits" { never_ends("DamagedWaits", .DamagedWaits, trouble(1, 0, 0, 1, false, false)) }
 test "planted: LateReplyWins" { caught("LateReplyWins", .LateReplyWins, "a late reply changed what the asker had recorded", trouble(0, 0, 0, 0, true, false)) }
 test "planted: DeadlineForgetsNumber" { caught("DeadlineForgetsNumber", .DeadlineForgetsNumber, "one request ran twice", trouble(0, 0, 1, 0, true, false)) }
+test "planted: ThanksOnlyOnce" { never_ends("ThanksOnlyOnce", .ThanksOnlyOnce, story(0, 1, 0, false)) }
+test "planted: ThanksWhileOpen" { never_ends("ThanksWhileOpen", .ThanksWhileOpen, story(0, 0, 0, false)) }

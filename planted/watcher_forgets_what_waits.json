@@ -1,0 +1,16 @@
+{
+ "what": "A removal looks only at what is saved, not at a newer row that waits for the same commit.",
+ "breaks": "watcher",
+ "scenario": "watcher",
+ "edits": [
+  {
+   "file": "sim/watcher.py",
+   "old": [
+    "            elif (rows.get(actor, self.rows.get(actor)) or (None,))[0] == x:  # None: this commit removes it already"
+   ],
+   "new": [
+    "            elif self.rows.get(actor, (None,))[0] == x:"
+   ]
+  }
+ ]
+}

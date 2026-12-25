@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory() as t:
         "envelope_format": good[1][:4] + struct.pack("<H", 2) + good[1][6:],
         "length": good[1][:-1],
         "checksum": good[1][:200] + bytes([good[1][200] ^ 1]) + good[1][201:],
+        "seal": good[1][:13] + b"\1" + good[1][14:],
         "payload_kind": relabel(kind=99),
         "payload_format": relabel(payload_format=d["payload_format"] + 1),
         "processor_family": relabel(family=2),
@@ -57,7 +58,7 @@ with tempfile.TemporaryDirectory() as t:
         p = f"{t}/{name}"
         move.store(p, [good[0], b, good[2]])
         a = run("import", provider, program, p)
-        by_label = name in move.REFUSALS[4:]
+        by_label = name in move.REFUSALS[5:]
         return name, a, run("import", provider, program, p, planted=name) if by_label else None
 
     with ThreadPoolExecutor(2) as pool:

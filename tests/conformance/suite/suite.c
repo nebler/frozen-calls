@@ -481,6 +481,126 @@ static void damaged_rows_refused(void) {
     go_on(&c, 2); // the call itself is not touched by any of this
     free(b);
 }
+// ---- Calls that go on from a record
+static u split_sum(u rounds) { // what G_SPLIT returns when each question q is answered with q + 7
+    u s = 0;
+    for (u i = 0; i < rounds; i++) s += s * 31 + i + 7;
+    return s;
+}
+static void split_calls_keep_or_drop_their_memory(void) { // every choice at every request gives the same result
+    size_t n;
+    for (u way = 0; way < 64; way++) {
+        struct wall_call *c = 0;
+        static char rec[WALL_BOX];
+        u asked = 0, fresh = 0;
+        enum wall_result r = start(&c, G_SPLIT, 6, 0);
+        for (; r == WALL_ASKS; asked++) {
+            u q = value(c) + 7, cpu = wall_cpu(c);
+            const void *p = wall_record(c, &n);
+            NEED(!p == (asked % 3 == 2) && (p || !n));
+            if (p && way >> asked & 1) {
+                NEED(n > 4000 && n <= sizeof rec);
+                memcpy(rec, p, n);
+                wall_drop(&c);
+                if (asked % 2) whole(G_DIRTY, 0);
+                r = wall_continue(w, &c, rec, n, &q, 8, cpu, 0);
+                NEED(wall_cpu(c) >= cpu);
+                fresh++;
+            } else
+                r = answer(&c, q, 0);
+        }
+        NEED(r == WALL_DONE && asked == 6 && value(c) == split_sum(6) && fresh == (u)__builtin_popcountll(way & 27));
+        NEED(!wall_record(c, &n));
+        wall_drop(&c);
+    }
+}
+static void a_record_goes_on_in_another_machine(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    static char rec[WALL_BOX];
+    NEED(start(&c, G_SPLIT, 1, 0) == WALL_ASKS);
+    u q = value(c) + 7;
+    const void *p = wall_record(c, &n);
+    NEED(p);
+    memcpy(rec, p, n);
+    wall_drop(&c);
+    reopen((struct wall_limits){1000000000, 0});
+    for (int i = 0; i < 2; i++) {
+        NEED(wall_continue(w, &c, rec, n, &q, 8, 0, 0) == WALL_DONE && value(c) == split_sum(1));
+        wall_drop(&c);
+    }
+    rec[32] ^= 1; // the guest itself says that this is no record of its own
+    NEED(wall_continue(w, &c, rec, n, &q, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED);
+    NEED(answer(&c, 1, 0) == WALL_MISUSE);
+    wall_drop(&c);
+}
+static enum wall_result late(struct wall_call **c, u arg, const void *a, size_t n, u cpu, u turn) {
+    u in[2] = {G_LATE, arg};
+    return wall_continue(w, c, in, 16, a, n, cpu, turn);
+}
+static void odd_records(void) {
+    struct wall_call *c = 0;
+    size_t n;
+    traps(G_OFFERS, 0, WHY_BAD_FRAME), traps(G_OFFERS, 1, WHY_BAD_FRAME), traps(G_OFFERS, 2, WHY_BAD_FRAME), traps(G_OFFERS, 7, WHY_BAD_FRAME);
+    NEED(start(&c, G_OFFERS, 3, 0) == WALL_DONE && !wall_record(c, &n) && !n);
+    wall_drop(&c);
+    // The record stays with its request when the turn ends in between, however often.
+    int turns = 0;
+    enum wall_result r = start(&c, G_OFFERS, 4, 2000000);
+    for (; r == WALL_TURN_OVER; turns++) {
+        NEED(!wall_record(c, &n));
+        r = wall_run(w, &c, 0, 0, 2000000);
+    }
+    const u *p = wall_record(c, &n);
+    NEED(r == WALL_ASKS && turns && p && n == 16 && p[0] == 4 && p[1] == 7);
+    uint8_t *b = saved(c, 1, &n); // saved as memory it is a call like any other
+    NEED(answer(&c, 5, 0) == WALL_DONE && value(c) == 5);
+    wall_drop(&c);
+    NEED(!wall_import(w, b, n, &c, 0) && !wall_record(c, &n) && answer(&c, 5, 0) == WALL_DONE && value(c) == 5);
+    free(b);
+    wall_drop(&c);
+    NEED(start(&c, G_OFFERS, 5, 0) == WALL_ASKS && wall_record(c, &n) && answer(&c, 1, 0) == WALL_ASKS && value(c) == 2 && !wall_record(c, &n));
+    wall_drop(&c);
+    for (u i = 0; i < WALL_BOX; i++) big[i] = pattern(i, 21);
+    big[0] = G_OFFERS, memset(big + 1, 0, 15), big[8] = 6;
+    NEED(wall_run(w, &c, big, WALL_BOX, 0) == WALL_ASKS && value(c) == 3);
+    const void *all = wall_record(c, &n);
+    NEED(all && n == WALL_BOX);
+    wall_drop(&c);
+}
+static void the_answer_comes_when_it_is_asked_for(void) {
+    struct wall_call *c = 0;
+    u five = 5;
+    NEED(late(&c, 0, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // twice
+    NEED(late(&c, 1, &five, 8, 0, 0) == WALL_ASKS && value(c) == 9);
+    NEED(answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // it asked something else first
+    NEED(late(&c, 2, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
+    NEED(late(&c, 5, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
+    traps(G_LATE, 0, WHY_UNKNOWN_DOOR), traps(G_LATE, 2, WHY_UNKNOWN_DOOR); // a call from its start has no such doors
+    int turns = 0;
+    enum wall_result r = late(&c, 3, &five, 8, 0, 2000000);
+    for (; r == WALL_TURN_OVER; turns++) r = wall_run(w, &c, 0, 0, 2000000);
+    NEED(r == WALL_DONE && turns && value(c) == 5); wall_drop(&c);
+    for (turns = 0, r = late(&c, 6, &five, 8, 0, 2000000); r == WALL_TURN_OVER; turns++) r = wall_run(w, &c, 0, 0, 2000000);
+    NEED(r == WALL_TRAPPED && turns && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // twice, in different turns
+    for (u i = 0; i < WALL_BOX; i++) big[i] = pattern(i, 33);
+    NEED(late(&c, 4, big, WALL_BOX, 0, 0) == WALL_DONE && value(c) == hash(big, WALL_BOX)); wall_drop(&c);
+    NEED(late(&c, 4, 0, 0, 0, 0) == WALL_DONE && value(c) == hash(big, 0)); wall_drop(&c);
+    NEED(late(&c, 4, big, WALL_BOX + 1, 0, 0) == WALL_TOO_LARGE && !c);
+    NEED(late(&c, 3, &five, 8, 999000000, 0) == WALL_OVER_LIMIT && wall_why(c) == WHY_CPU); wall_drop(&c); // the time it used before counts
+    NEED(start(&c, G_ASK, 1, 0) == WALL_ASKS && late(&c, 0, &five, 8, 0, 0) == WALL_MISUSE);
+    go_on(&c, 1);
+    reopen((struct wall_limits){0, 20000}); // record and answer count as state
+    NEED(start(&c, G_OFFERS, 5, 0) == WALL_ASKS);
+    size_t with = wall_state_bytes(c);
+    NEED(answer(&c, 1, 0) == WALL_ASKS && with == wall_state_bytes(c) + 16); wall_drop(&c); // the same call without a record
+    reopen((struct wall_limits){0, with});
+    NEED(start(&c, G_OFFERS, 5, 0) == WALL_ASKS); wall_drop(&c);
+    reopen((struct wall_limits){0, with - 1});
+    NEED(start(&c, G_OFFERS, 5, 0) == WALL_OVER_LIMIT && wall_why(c) == WHY_STATE); wall_drop(&c);
+    reopen((struct wall_limits){0, 20000});
+    NEED(late(&c, 3, big, 30000, 0, 1000000) == WALL_OVER_LIMIT && wall_why(c) == WHY_STATE); wall_drop(&c);
+}
 // ---- Kept rows (tests/rows): calls saved once and continued by every later version
 static const struct { const char *name; int what; u arg, answers, answer; } kept[] = {
     {"ask-1", G_ASK, 1, 0, 0}, {"ask-3-first", G_ASK, 3, 0, 0}, {"ask-3-last", G_ASK, 3, 2, 0}, {"empty-question", G_EMPTY_ASK, 0, 0, 0},
@@ -535,7 +655,8 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
     C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(stops_while_it_starts_again), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
-    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused)};
+    C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused),
+    C(split_calls_keep_or_drop_their_memory), C(a_record_goes_on_in_another_machine), C(odd_records), C(the_answer_comes_when_it_is_asked_for)};
 enum { N = sizeof all / sizeof *all };
 static int one(const char *name) {
     void (*f)(void) = unknown;
