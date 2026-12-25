@@ -117,12 +117,12 @@ def settings(lab, name, go, port=0, pool=None, **more):
 
 class Kept:
     """A server under tools/keeper/keeper.py. Each process of it has a name of its own in the history: `name` and its process number."""
-    def __init__(self, lab, name, **more):
+    def __init__(self, lab, name, image=None, **more):
         self.lab, self.name, self.log = lab, name, f"{lab.folder}/{lab.name}.{name}.log"
-        self.p = subprocess.Popen([sys.executable, ROOT + "/tools/keeper/keeper.py", "/bin/sh", "-c", f'LAB_SERVER={name}$$ exec "$0" "$1"', SERVER, IMAGE],
+        self.p = subprocess.Popen([sys.executable, ROOT + "/tools/keeper/keeper.py", "/bin/sh", "-c", f'LAB_SERVER={name}$$ exec "$0" "$1"', SERVER, image or IMAGE],
                                   env=settings(lab, name, f"{lab.folder}/{lab.name}.{name}.go", **more), cwd=lab.folder, stdout=open(self.log, "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
-        lab.h.write("started", server=name, pid=self.p.pid, settings=more | {"keeper": True}, image=os.path.basename(IMAGE), pool=lab.name)
+        lab.h.write("started", server=name, pid=self.p.pid, settings=more | {"keeper": True}, image=os.path.basename(image or IMAGE), pool=lab.name)
 
     def lives(self): return [x["server"] for x in self.lab.h.lines() if x["event"] == "registry" and x["what"] == 2 and x["server"][:len(self.name)] == self.name and x["server"][len(self.name):].isdigit()]
 
@@ -224,6 +224,9 @@ class Wire:
                     if up and self.lose and not any(x in body for x in self.spare) and 9 < len(body) < 200 and body[-9] == 1 and 0 < int.from_bytes(body[-8:], "little") - time.time() * 1000 < self.within:
                         self.lost += 1; self.h.write("alarm_lost", size=len(body), in_ms=round(int.from_bytes(body[-8:], "little") - time.time() * 1000)); continue
                     if up and small and body[-9] == 1 and self.stall and not self.stalled and self.stall(body): self.stalled = w; self.h.write("stalled", held="the alarm and everything after it")
+                    if up and 9 < len(body) and body[-2:] == b"\x02\x00" and any(x in body for x in self.clears):    # "this actor has no alarm any more"
+                        if self.hold_clear and not self.stalled: self.stalled = w; self.h.write("stalled", held="that there is no alarm any more, and everything after it")
+                        else: self.h.write("clear_passes", size=len(body), held=self.stalled is w)
                     if self.stalled is w: self.after.append(raw); continue
                     if up and self.catch and self.catch in body and not self.caught:
                         self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
@@ -248,6 +251,7 @@ class Wire:
         self.lose, self.lost, self.within, self.spare = False, 0, 20000, []
         self.lose_answers, self.answers = False, 0
         self.stall, self.stalled, self.after = None, None, []
+        self.clears, self.hold_clear = [], False
         self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
