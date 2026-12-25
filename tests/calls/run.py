@@ -39,6 +39,8 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [HERE, os.environ.get("CHECKER", ROOT + "/history")]
 import check, history
+sys.path.insert(1, ROOT + "/tests/seal")
+import seal as sealing  # docs/seal.md in Python, without the server's code
 
 SERVER = os.environ.get("SERVER", ROOT + "/build/bin/calls"); IMAGE = os.environ.get("IMAGE", ROOT + "/build/images/calls.elf")
 START = 1_800_000_000_000_000_000; DAY = 86_400_000_000_000; WAIT = 150_000_000
@@ -437,16 +439,22 @@ def forge(db, number, image=None):
     """Breaks the place of a call and puts a right seal on it, as an actor could that writes to its own table. With `image` it names that program instead."""
     cols = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended".split(", ")
     row = list(db.execute(f"SELECT {', '.join(cols)} FROM _calls WHERE number = ?", (number,)).fetchone())
-    place = bytearray(row[6]); place[104:108], place[40:48] = (b"\xff\xff\xff\x7f", place[40:48]) if image is None else (place[104:108], image.to_bytes(8, "little")); row[6] = bytes(place)  # the first change now lies far outside the computer
-    h = len(place) - 8  # the sum at its end is right again (row_sum in runner/row.c)
-    for i in range(0, h - h % 8, 8): h = (h ^ int.from_bytes(place[i:i + 8], "little")) * 0x9e3779b97f4a7c15 % 2**64; h ^= h >> 32
-    rest = place[(len(place) - 8) // 8 * 8:-8]; h = (h ^ int.from_bytes(rest, "little")) * 0x9e3779b97f4a7c15 % 2**64
-    place[-8:] = (h ^ h >> 32).to_bytes(8, "little"); row[6] = bytes(place)
+    row[6] = forged_place(row[6], image)
     b = b""
     for c, v in zip(cols, row):
         if c in ("state", "step", "due", "life", "accepted", "saved", "ended"): b += v.to_bytes(8, "little")
         else: t = v.encode() if isinstance(v, str) else v or b""; b += len(t).to_bytes(8, "little") + t
     db.execute("UPDATE _calls SET place = ?, seal = ? WHERE number = ?", (row[6], hashlib.sha256(b).digest(), number))
+
+
+FIRST = bytes.fromhex(KEY.split(",")[0]); SPACE = sealing.space("one")
+def forged_place(place, image):
+    place = bytearray(place); place[104:108], place[40:48] = (b"\xff\xff\xff\x7f", place[40:48]) if image is None else (place[104:108], image.to_bytes(8, "little"))  # the first change now lies far outside the computer
+    if place[4] == 6: place[-40:] = sealing.make(FIRST, "row", SPACE, bytes(place[:-40])); return bytes(place)  # by somebody with the key
+    h = len(place) - 8  # the sum at its end is right again (row_sum in runner/row.c)
+    for i in range(0, h - h % 8, 8): h = (h ^ int.from_bytes(place[i:i + 8], "little")) * 0x9e3779b97f4a7c15 % 2**64; h ^= h >> 32
+    rest = place[(len(place) - 8) // 8 * 8:-8]; h = (h ^ int.from_bytes(rest, "little")) * 0x9e3779b97f4a7c15 % 2**64
+    place[-8:] = (h ^ h >> 32).to_bytes(8, "little"); return bytes(place)
 
 
 def m_damaged():
