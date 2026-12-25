@@ -36,7 +36,7 @@ Two things follow from this choice:
 
 ## What it costs not to know who is full
 
-A machine with 1,000 open memory calls leaves with 30 s of notice; the calls are due over the next ten minutes. The two others of its kind are full for five minutes. A new machine joins after 30 s. *Simulated*, five seeds, with the times for moving an actor that were measured on the real engine ([RESULTS](../tests/real/RESULTS.md) §18, one busy Mac):
+A machine with 1,000 open memory calls leaves with 30 s of notice; the calls are due over the next ten minutes. The two others of its kind are full for five minutes. A new machine joins after 30 s. *Simulated*, five seeds, with the times for moving an actor that were measured on the real engine ([RESULTS](../tests/real/RESULTS.md) §18, one busy Mac), among them one start every 16 ms on average:
 
 | Who chooses | The latest due call is late by |
 |---|---|
@@ -69,5 +69,5 @@ In the order of what it would save:
 
 - Whether the choice behaves as read. To run: two servers of one name, one with 100 awake actors and one empty; then 100 new actors. By the source nearly all go to the empty one until the counts meet.
 - Two servers with *different* hypervisors under one name. We give each kind a name of its own.
-- Whether one line for the whole engine limits how fast actors start (one every 16 ms there), or one for each receiving machine. The runs had one receiving server.
+- What sets the pace at which actors start. It is not constant: the means of single runs were 7.7 to 43 ms. A second receiving server did not make it faster, but all shared one Mac ([RESULTS](../tests/real/RESULTS.md) §18). In the table above the two rows "told who is full" become 34 to 35 s and 26 s with a start every 8 ms, and 58 to 64 s and 27 s with 40 ms; the order of these rows stays. The others were not run again.
 - What it costs to put an actor to sleep. Assumed above: as much as giving it back. The server of today cannot do it.

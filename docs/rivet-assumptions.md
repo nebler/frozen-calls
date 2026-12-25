@@ -13,7 +13,7 @@ After every change of version: `lab/all.sh`, then the scenarios named in the sec
 | # | Rivet's behaviour | What rests on it | How we know | If it changes |
 |---|---|---|---|---|
 | 1 | It refuses the commits of an actor's old owner, also when they arrive after the move | P2, P9; that a wrong notice of the keeper does no harm | Ran: §2, §5 (154 calls under random faults), §12 (22 wrong notices). Read: `gate/sqlite/mod.rs`, `HeadFenceMismatch` | Two servers can write for one actor, and a call can end twice. The life number of our own that the contract proposes (R1) is not built, so nothing else stops it |
-| 2 | A server that gets an actor back starts it afresh, and the handle of the old copy stays dead | P2, P9 | Ran: §13, 13 of 13. Read: `client/commands.rs`, `handle_commands` | The old copy could go on from old memory |
+| 2 | A server that gets an actor back starts it afresh, and the handle of the old copy stays dead: every read and write by an old owner fails | P2, P9. **A5** when the end of a call is saved with its last write (`FROZEN_JOIN_END=1`) | Ran: §2, all later reads and writes of the old owner fail; §13, 13 of 13. Read: `client/commands.rs`, `handle_commands` | The old copy could go on from old memory. **If only the reads worked again, a caller could hear a wrong answer:** A's last commit is lost, B runs the last write again and gets another answer, A finds no row, takes the call for done and tells the answer it had. So **for every new version of the engine, before it is used:** `run.py 'owner-*' refused`. A read that works after the move is reported as `L1` |
 | 3 | A confirmed commit is kept and is whole | P3, P4, P5 | Ran: every kill in §5, §8, §13. Loss of power was not run | Saved places and writes come apart |
 | 4 | Until a **new** actor is ready its commits are confirmed before they are stored; answers to callers wait for the storage | P5; that nothing is sent outside on the strength of the first save alone | Ran: §0, one lost start; `first-save` 6 of 6 kept the call. Read: `core/state.rs`, `run_startup_commit`, `wait_startup_commit` | If answers stopped waiting, a caller could hear of a call that is gone |
 | 5 | After a commit with an unknown outcome the database can be read again, or its handle is closed for good | P5, P7: we read the row before we say "failed" | Ran: §2, `false-failure` | We could report a failure for a call that goes on |
@@ -54,6 +54,17 @@ After every change of version: `lab/all.sh`, then the scenarios named in the sec
 | 24 | If the server dies with a request, the caller hears "unknown" (`request_outcome_unknown`, `ups.consumer_closed`) and not "failed" | P7 | Ran: §0, §2, §13. Our client treats every error without an answer as unknown | Callers without a number believe that nothing happened |
 | 25 | A broadcast is an attempt. It is not kept for a client that is away, and nobody learns whether it arrived | Why events carry a number, and why a client reads the state when it comes back | Ran: §13, of 9 events that were sent twice the client saw 4 never. Read: `core/context.rs`, `broadcast` returns nothing | |
 | 26 | The gateway starts a sleeping actor and hands it the request. It keeps no order between requests | The watcher's visits, and requests between actors (P10) | Ran: §0, `route`; §11, 72 kill points | Sleeping calls are not visited |
+
+## What our speed rests on
+
+No promise depends on these; they decide how long a call takes. Numbers: §21.
+
+| # | Rivet's behaviour | What rests on it | How we know | If it changes |
+|---|---|---|---|---|
+| 28 | A commit is answered only after a sync to the disk. An actor's commits come one after the other, so each has a sync of its own when nobody else commits | Fewer commits in a call make it shorter by about one sync each | Ran: §21, 600 commits, 1.0 per sync, on two machines | If answers came before the sync, calls would be faster and row 3 would no longer hold |
+| 29 | Commits of different actors share a sync: one batch fills while the one before it is written. There is no timer | Many calls at once do not need as many syncs | Ran: §21, 11 to 18 commits per sync with 64 actors on a Mac, 1.5 to 1.9 on one CPU of a small server. Read: the log shard in the engine's source | Each commit would wait for all others |
+| 30 | At most two requests to the log are under way per worker (`STORAGE__LOG_CLIENT_INFLIGHT_PER_WORKER`); what comes meanwhile goes together | How many share a sync | Ran: §21, with 1 more of them share it. Read: `engine/packages/depot-volume/src/ups/lanes.rs` | Only the times change |
+| 31 | Statements run in the server's own SQLite; only the commit goes to the engine | A statement costs little, a commit much | Ran: §21, about 0.2 ms for a statement and 2.8 ms for the commit after it | Every statement would cost a way to the engine |
 
 ## What we must not rest on
 

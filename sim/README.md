@@ -166,6 +166,7 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 - **3 to 7 minutes: some seconds.** Without notice the median call is about 25 s late with 6.4 s or less and 32 s with 45 s, at 6.67 minutes of life; 50 to 62 s against 70 s at 3.33 minutes. Whether the cluster keeps up does not depend on it.
 - **At 1.67 minutes and less without notice it never kept up,** whatever the recovery. There a long one even looks better, because a call that is not started is not lost again; that is no gain.
 - **The one place where it seems to decide:** 1.67 minutes of life with 30 s of notice. With 0.2 s three of five runs kept up, with 2 s one, with 15 s or more none.
+- The recovery time is the same for each actor here, however many move at once: no line for starts. With at most a few calls on each machine that makes little difference; with thousands of waiting actors see "Leaving when only some machines can take the calls".
 - So the notice of a killed process is worth building for the caller who waits (0.4 s instead of 45 s), not for the number of machines. How often machines are taken, and whether they say so, counts for much more.
 - Five seeds: a few seconds or one percent between neighbouring cells mean nothing.
 
@@ -202,7 +203,20 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 `sim/leaving_full.py`, simulator 8. A machine with a hypervisor gets 30 s of notice while many calls saved as memory are open on it, one in each actor. Each is due at some moment of the next ten minutes. A new machine is ordered at once and joins after 30 s. "Full": two others exist, and for about five minutes calls that compute hold all 64 places of each.
 
-**The times for moving an actor** are measured: engine 3.1.4 and server cd25f6b on one busy Mac, 100 and 1,000 waiting actors ([RESULTS](../tests/real/RESULTS.md) §18). Actors are given back one after another, 8 ms each (5 to 11), are up elsewhere 2.15 s after that, and start 16 ms apart. With these numbers the simulator has all actors elsewhere after 3.8 s and 18.2 s (measured: 3.5 to 4.0 and 15.7 to 20.5), as it must, because they were fitted to that. **Assumed:** an actor that slept is up after 120 ms, in the same line (81 to 151 ms were measured for one alone); putting one to sleep costs as much as giving it back, which the server of today cannot do; the line for starts is one for the whole engine (`--lanes each`: one for each machine).
+**The times for moving an actor** are measured: engine 3.1.4 and server cd25f6b on one busy Mac, 100 and 1,000 waiting actors ([RESULTS](../tests/real/RESULTS.md) §18). Actors are given back one after another, 8 ms each (5 to 11), are up elsewhere 2.15 s after that, and start 16 ms apart **on average**. With these numbers the simulator has all actors elsewhere after 3.8 s and 18.2 s (measured: 3.5 to 4.0 and 15.7 to 20.5), as it must, because they were fitted to that. **Assumed:** an actor that slept is up after 120 ms, in the same line (81 to 151 ms were measured for one alone); putting one to sleep costs as much as giving it back, which the server of today cannot do; actors start evenly, one after another, in one line for all machines.
+
+**The 16 ms are not a constant of the engine.** Later runs (§18, "Two servers that take the actors") had means between 7.7 and 43 ms, and in the fastest one half of the starts came in bunches. So read the seconds below as one example, and this as the range (three seeds with 1,000 calls, one with 10,000):
+
+| Latest due call is late by, if one actor starts every | 8 ms | 16 ms | 40 ms |
+|---|---|---|---|
+| 1,000 calls, two others have room | 1.2 to 1.4 s | 6 to 8 s | 31 s |
+| The same, put to sleep first | 1.1 to 1.2 s | 1.2 s | 1.2 s |
+| 1,000 calls, the others full, the scheduler knows | 34 to 35 s | 37 to 42 s | 58 to 64 s |
+| The same, put to sleep first | 26 s | 25 to 26 s | 27 s |
+| 10,000 calls, two others have room | 93 s | 134 s | 354 s |
+| The same, put to sleep first (not all in time) | 91 s | 138 s | 280 s |
+
+**Putting to sleep first makes the result independent of that pace**, as long as all get their turn within the notice. **More receiving machines do not shorten the line:** with 100 actors the starts came every 20 ms to two servers as to one. All servers shared one Mac there, so whether the pace belongs to the engine or to the machine is open.
 
 1,000 calls, the lowest and highest of five seeds (the last column: of two). In no run was a call missing, and the checker judged all of them (A21 and A15 to A17 included; A1 is replaced by "never ended"):
 
@@ -231,14 +245,14 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 - **Sleeping first helps as long as all get their turn within the notice.** 30 s are enough for about 3,000 to 5,500 actors (calculated: 8 ms each, 5 to 11). Whoever is still awake when the machine goes waits until it is given up (46 s after its last sign of life), and then all of them stand in line for a start, due or not. With 10,000 that eats up the whole gain.
 - So with more actors: let them sleep all the time while their calls wait, not only at the end. If that cannot be, begin with those that are due first. (That alone gave 101 s instead of 138 s for 10,000 calls, `--order due`.)
-- **100,000 calls, two others have room:** the latest call is **1,520 s** late with one line for all starts, and 539 s with a line for each machine (`--lanes each`). One seed each; runs of this size keep no history, so their calls were counted (none missing) and not judged by the checker. One start every 16 ms are about 62 in a second, so 100,000 take about 1,600 s. With sleep first it was not run. If all sleep, 167 are due in a second (calculated), and one line cannot keep up with that either. Several engines, or a line for each machine, would be needed. An earlier version of this page said 89 s and, with sleep first, 1.3 s: it assumed 120 ms for a start, 64 at once on each machine, and nothing for giving back.
+- **100,000 calls, two others have room:** the latest call was **1,520 s** late with one start every 16 ms. One seed; a run of this size keeps no history, so its calls were counted (none missing) and not judged by the checker. The time is little more than 100,000 starts in one line. At 8 to 43 ms that is 13 to 72 minutes (calculated). With sleep first it was not run; if all sleep, 167 are due in a second, and one line keeps up with that only below 6 ms for a start (calculated). An earlier version of this page also gave 539 s for a line of its own for each machine (`--lanes each`). **No measurement supports that**, so it is withdrawn. A still earlier one said 89 s and, with sleep first, 1.3 s: it assumed 120 ms for a start, 64 at once on each machine, and nothing for giving back.
 
 What follows:
 
 - **Where do they go when the others are full? Into their rows, where they are already.** The calls stay saved, the alarm stays, and a call that is not due needs no machine.
 - **What is read elsewhere** is small: 7 MB of memory images for 1,000 calls, 0.4 MB of frames at most. Frames save size, not time.
 - **Without knowing who is full**, the scheduler sends actors to full machines, also while the new one has free places. There they wait behind the work of these, up to five minutes here.
-- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back. Then nobody starts it before it is due, and due calls do not queue behind actors that have nothing to do yet. With 1,000 calls that saves 5 to 7 s if others have room, and 11 to 17 s if they are full and the scheduler knows it. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
+- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back. Then nobody starts it before it is due, and due calls do not queue behind actors that have nothing to do yet. With 1,000 calls and a start every 16 ms that saves 5 to 7 s if others have room, and 11 to 17 s if they are full and the scheduler knows it; with 8 ms nearly nothing and 8 to 9 s, with 40 ms 30 s and 31 to 37 s. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
 - **Rivet's own choice does not help here**, because in the first 30 s only full machines are there. If a full machine gives an actor back, it does. What Rivet offers and what is missing: [docs/placing.md](../docs/placing.md).
 
 What the scheduler has to know (for A21 and for this):
@@ -261,6 +275,7 @@ What the scheduler has to know (for A21 and for this):
 
 - **An actor must sleep while its calls wait.** The rules of the first rounds kept every actor with an open call on a server, and the repeating job of [LAB.md](LAB.md) would wake each one every 5 s. With a million waiting actors that is 200,000 starts a second. Now the actor sets the alarm to its earliest due time, waits until that is confirmed, and gives the server back. Proved in `model/sleep`.
 - **One actor is slow**, because it sends one commit at a time: about 70 calls a second at 0.2 to 3 ms for each message. Many calls belong into many actors, or several calls into one commit (not tried).
+- **The restart storm has no pace for starts:** an actor starts there as soon as its messages are through, up to 64 at once on each server. The real engine started one every 8 to 43 ms on average, and not faster with a second server ([RESULTS](../tests/real/RESULTS.md) §18). 10,000 actors would then need 80 to 430 s and not 5.6 s (calculated). What the row shows is that no call is lost, doubled or skipped.
 - 64 calls that compute for a long time fill a server's 64 places. Then a quiet call waits for one of them to save. Nothing here protects against that.
 
 ## A wake-up that is confirmed too early
