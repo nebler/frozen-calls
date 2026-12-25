@@ -69,3 +69,9 @@ With `FAR`, `--keeper` means `TOLD=on`. The driver chooses the successor. Only t
 For a single-host transport check use `python3 -m unittest test_far test_line` and `python3 loopback.py card.png` after building. This checks both placements through the real agent on loopback. It cannot measure a network outage or a machine losing power.
 
 The loopback check defaults to `LINE_PORT=27910 FAR_PORT=27919`. The page unit test uses `LINE_PORT + 4` (default 27874). Set both variables explicitly on hosts with a restricted port range.
+
+## Two-machine results
+
+At `35bd346` the machines team ran A on a Mac under Apple's Hypervisor and B with the engine and driver on Linux behind the test process wall. The wall provides no security boundary. Both machines stayed running. In all 26 process kills the stored tables showed all 3,072 pen points exactly once, in order. The second server loaded the call once and drew the entire remaining path. Only the known A2 appeared.
+
+With the keeper's notice, all ten stops in each direction finished. The median gap to the first new point was 3.6 seconds from Mac to Linux and 5.3 seconds from Linux to Mac. With the same engine settings and no notice, three stops each way gave medians of 15.0 and 17.4 seconds respectively. **The notice did not help in two runs.** Their gaps were 14.8 and 15.5 seconds despite a confirmed notice in each. See the [ranges and possible explanation](../TIMINGS.md#one-line-on-two-machines). These shared-machine rehearsal times are unsuitable for publication.
