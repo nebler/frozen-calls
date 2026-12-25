@@ -4,6 +4,10 @@
 
 Today a saved call is the memory that the call changed: 5 to 7 KB for the test actors, and only good on the same image. A compiler can split a function at a wait. The function then saves its live values itself: 24 bytes for a loop with a running total (**ran**, outside this server). A released Blood cannot do this yet. This page adds that as a second kind of saved call. The memory kind stays, stays the default, and stays the fallback for code that the compiler cannot split.
 
+## Before a deploy that changes frames
+
+A change to how a frame is checked or laid out ends every open frame call of an older image: on the new server such a call ends once as `wall.damaged`, `frame`, with nothing saved or sent after it, and its actor takes new calls (4 of 4 on Rivet's engine, with a real row from the image before the request binding). The caller gets a failure, never a wrong result. Whoever has frames on must let open frame calls finish on the old server first. Calls saved as memory go on as usual (4 of 4).
+
 ## Inside the computer
 
 At a wait, a split function writes its live values into a buffer and returns, and so does each caller up to the root (**read** in the generated code). The root is a small piece of runtime in the image. It then holds everything that matters in one **frame record**:

@@ -202,12 +202,13 @@ static void loop_ends_with_its_turn(void) {
     NEED(ms() - t < 2000);
     wall_drop(&c);
 }
+enum { LONG = 200000000 }; // rounds: far longer than a turn, also when a busy machine lets the clock wait
 static void registers_over_turns(void) {
     struct wall_call *c = 0;
-    u want = whole(G_REGS_TURN, 60000000);
+    u want = whole(G_REGS_TURN, LONG);
     int turns = 0;
     enum wall_result r;
-    for (r = start(&c, G_REGS_TURN, 60000000, 2000000); r == WALL_TURN_OVER; r = wall_run(w, &c, 0, 0, 2000000)) {
+    for (r = start(&c, G_REGS_TURN, LONG, 2000000); r == WALL_TURN_OVER; r = wall_run(w, &c, 0, 0, 2000000)) {
         turns++;
         if (turns < 4) whole(G_REGS_TURN, 11);
     }
@@ -216,7 +217,7 @@ static void registers_over_turns(void) {
 }
 static void turns_and_questions(void) {
     struct wall_call *c = 0;
-    u n = 30000000;
+    u n = LONG;
     int turns = 0;
     NEED(start(&c, G_ASK_LOOP, n, 1000000) == WALL_ASKS && value(c) == 1);
     enum wall_result r = answer(&c, 10, 1000000);
@@ -534,9 +535,35 @@ static void a_record_goes_on_in_another_machine(void) {
     NEED(answer(&c, 1, 0) == WALL_MISUSE);
     wall_drop(&c);
 }
+static void the_runners_kernel_and_this_wall_agree(void) { // on where the name of a request stands
+    for (u way = 0; way < 8; way++) {
+        struct wall_call *c = 0;
+        u sum = 0, asked = 0, in[5] = {6};
+        size_t n;
+        enum wall_result r = start(&c, G_BY_KERNEL, 0, 0);
+        for (; r == WALL_ASKS; asked++) {
+            u q = value(c) + 7;
+            const void *p = wall_record(c, &n);
+            NEED(p && n == 24 && q == sum * 31 + asked + 7);
+            sum += q;
+            if (way >> asked & 1) {
+                memcpy(in + 1, p, 24);
+                wall_drop(&c);
+                in[3] ^= 1; // the name of another request
+                NEED(wall_continue(w, &c, in, 32, &q, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME);
+                wall_drop(&c);
+                in[3] ^= 1;
+                r = wall_continue(w, &c, in, 32, &q, 8, 0, 0);
+            } else
+                r = answer(&c, q, 0);
+        }
+        NEED(r == WALL_DONE && asked == 3 && value(c) == sum);
+        wall_drop(&c);
+    }
+}
 static enum wall_result late(struct wall_call **c, u arg, const void *a, size_t n, u cpu, u turn) {
-    u in[2] = {G_LATE, arg};
-    return wall_continue(w, c, in, 16, a, n, cpu, turn);
+    u in[3] = {G_LATE, arg, 0x8877665544332211}; // the last 8 bytes name the request
+    return wall_continue(w, c, in, 24, a, n, cpu, turn);
 }
 static void odd_records(void) {
     struct wall_call *c = 0;
@@ -572,11 +599,29 @@ static void the_answer_comes_when_it_is_asked_for(void) {
     struct wall_call *c = 0;
     u five = 5;
     NEED(late(&c, 0, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // twice
-    NEED(late(&c, 1, &five, 8, 0, 0) == WALL_ASKS && value(c) == 9);
-    NEED(answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c); // it asked something else first
+    // The answer belongs to one request. Who names another one or none, asks something first or ends without it, is over.
+    for (int i = 0; i < 6; i++) {
+        NEED(late(&c, (u[]){1, 12, 13, 14, 15, 17}[i], &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME && !wall_text(c, &(size_t){0}));
+        wall_drop(&c);
+    }
+    enum wall_result r16 = late(&c, 16, &five, 8, 0, 2000000);
+    NEED(r16 == WALL_TURN_OVER);
+    while (r16 == WALL_TURN_OVER) r16 = wall_run(w, &c, 0, 0, 2000000);
+    NEED(r16 == WALL_TRAPPED && wall_why(c) == WHY_BAD_FRAME); wall_drop(&c);
+    NEED(late(&c, 19, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == 42); wall_drop(&c);
+    NEED(late(&c, 18, &five, 8, 0, 0) == WALL_ASKS && value(c) == 9 && answer(&c, 4, 0) == WALL_DONE && value(c) == 9); wall_drop(&c);
+    NEED(wall_continue(w, &c, &five, 7, &five, 8, 0, 0) == WALL_MISUSE && !c); // no room for a name
     NEED(late(&c, 2, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
     NEED(late(&c, 5, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
-    traps(G_LATE, 0, WHY_UNKNOWN_DOOR), traps(G_LATE, 2, WHY_UNKNOWN_DOOR); // a call from its start has no such doors
+    // Why it cannot go on: 1 says that the record is another program's, and only 1.
+    NEED(late(&c, 7, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_OTHER); wall_drop(&c);
+    NEED(late(&c, 8, &five, 8, 0, 0) == WALL_TRAPPED && wall_why(c) == WHY_FRAME_REFUSED); wall_drop(&c);
+    enum wall_result r9 = late(&c, 9, &five, 8, 0, 2000000);
+    NEED(r9 == WALL_TURN_OVER);
+    while (r9 == WALL_TURN_OVER) r9 = wall_run(w, &c, 0, 0, 2000000);
+    NEED(r9 == WALL_TRAPPED && wall_why(c) == WHY_FRAME_OTHER); wall_drop(&c);
+    NEED(late(&c, 11, &five, 8, 0, 0) == WALL_ASKS && answer(&c, 1, 0) == WALL_TRAPPED && wall_why(c) == WHY_UNKNOWN_DOOR); wall_drop(&c); // too late to refuse
+    traps(G_LATE, 0, WHY_UNKNOWN_DOOR), traps(G_LATE, 2, WHY_UNKNOWN_DOOR), traps(G_LATE, 7, WHY_UNKNOWN_DOOR); // a call from its start has no such doors
     int turns = 0;
     enum wall_result r = late(&c, 3, &five, 8, 0, 2000000);
     for (; r == WALL_TURN_OVER; turns++) r = wall_run(w, &c, 0, 0, 2000000);
@@ -656,7 +701,7 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
     C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(stops_while_it_starts_again), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
     C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused),
-    C(split_calls_keep_or_drop_their_memory), C(a_record_goes_on_in_another_machine), C(odd_records), C(the_answer_comes_when_it_is_asked_for)};
+    C(split_calls_keep_or_drop_their_memory), C(a_record_goes_on_in_another_machine), C(the_runners_kernel_and_this_wall_agree), C(odd_records), C(the_answer_comes_when_it_is_asked_for)};
 enum { N = sizeof all / sizeof *all };
 static int one(const char *name) {
     void (*f)(void) = unknown;

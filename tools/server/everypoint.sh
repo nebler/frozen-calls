@@ -9,6 +9,17 @@ tools/server/image.sh "$LIB" build/images/waiter.elf
 while read -r build heap name; do # three builds of one test actor
     $FREE -DBUILD=$build -c tests/everypoint/guest.c -o "$T/guest$build.o"; HEAP=$heap tools/server/image.sh "$T/guest$build.o" build/images/$name.elf
 done <<<$'1 0x60000 probe\n2 0x60000 probe-b\n3 0x80000 probe-c'
+# Two programs whose waits a compiler has split. They are not in this repository (docs/frames.md).
+FRAME_PROGRAM=${FRAME_PROGRAM:-private/frames} ORDER_PROGRAM=${ORDER_PROGRAM:-private/order7}; rm -f build/images/{split,order}*.elf*
+if [ -e "$FRAME_PROGRAM/sum.ll" ]; then
+    while read -r build code name; do
+        $FREE -DBUILD=$build -DSPLIT -Itests/everypoint -I"$FRAME_PROGRAM" -c tests/everypoint/guest.c -o "$T/split$build.o"; $FREE -c "$FRAME_PROGRAM/$code.ll" -o "$T/$code.o"
+        ld.lld -r "$T/split$build.o" "$T/$code.o" -o "$T/both.o"; HEAP=0x60000 tools/server/image.sh "$T/both.o" build/images/$name.elf
+    done <<<$'1 sum split\n2 sum-b split-b'
+else echo "no frame program: the tests of frames will be skipped"; fi
+if [ -e "$ORDER_PROGRAM/waiter.a" ]; then # an actor in Blood, whose `order` is a frame while it waits
+    $FREE -c "$ORDER_PROGRAM/bridge.c" -o "$T/bridge.o"; cp "$ORDER_PROGRAM/waiter.a" "$T/order.a"; ar r "$T/order.a" "$T/bridge.o"; tools/server/image.sh "$T/order.a" build/images/order.elf
+else echo "no Blood actor with frames: its tests will be skipped"; fi
 tools/server/header.sh # before the jobs below, which all need it
 tools/server/build.sh &
 CC="gcc -g -fsanitize=address" OUT=build/bin/everypoint-checked tools/server/build.sh &
