@@ -367,6 +367,8 @@ Planted: 79 of 79 damages in five of these histories were noticed (one of the 80
 | held after it has sent; the other server took over (3) | 1 | 1 | 1 | **2** | 1 |
 | no takeover (2) | 1 | 0 | 1 | 1 | 1 |
 
+These events had no numbers (`FROZEN_EFFECTS` was off). Two servers that both have the actor, with numbered events, were **not run**.
+
 So the state stays right, and what goes outside can go out twice. That is the same as after a kill at this point (section 6). Requests between actors carry a number, and there nothing was done twice (section 11).
 
 ## 13. Frames, the stored alarm and numbered events on one server
@@ -379,14 +381,14 @@ Server of commit 5e8fd5b, engine 3.1.4 with the 7 s threshold. Busy Mac, no time
 
 **`FROZEN_ALARM_STORED=1`**, which needs `lab/patches/rivet-alarm-stored.patch` in Rivet's library and a server built with `LAB_FLAGS=-DALARM_STORED`: the server waits until the engine has the alarm before it says that a call is saved. Killed or cut off at 43 points (`server-*`): no saved call was left without an alarm. Three controls without the protection (`alarm-lost`, `alarm-lost-first`, `server-slept-off`) stranded calls, as they should; `server-beat-off` was expected to pass and did. For an actor that sleeps while its call waits, 8 kills with the setting pass; without it, 4 of the same 8 strand a call (`server-slept-off-waiting*`, together with `FROZEN_SLEEP_REMOVES_JOB=1`).
 
-**`FROZEN_EFFECTS=1`** (`run.py 'effects*'`), with a client that stays connected. Each event carries a number as its last argument:
+**`FROZEN_EFFECTS=1`** (`run.py 'effects*'`), with a client that stays connected. Each event carries a number as its last argument. The calls themselves had no number of their caller; events of such calls were **not run**. The client is the lab's own, not `client.mjs`:
 
 | `kill -9` | Attempts to send | Bytes of the attempts |
 |---|---|---|
 | after the save, before the event is sent (6 runs) | 1, by the next server | |
 | after it is sent, before that is recorded (9 runs) | 2, one by each server | the same, with the same number |
 
-Of the 9 numbers that were sent twice, the client saw 4 never, 2 once and 3 twice. The 6 that only the next server sent it never saw, because it was still reconnecting. Twice only if it was connected both times; never is possible because an event sent right before the kill may not leave the process, and because a client that is reconnecting misses what is sent meanwhile. The counter was equal to the count of numbers. Without the setting the events have no number, and a receiver cannot tell a repetition from a new event.
+Of the 9 numbers that were sent twice, the client saw 4 never, 2 once and 3 twice. The 6 that only the next server sent it never saw, because it was still reconnecting. The 3 are `effects-twice1` to `effects-twice3`, in which the next server waits with its sending until the client is back. The first server is dead by then, so this does not show two living owners. Twice only if it was connected both times; never is possible because an event sent right before the kill may not leave the process, and because a client that is reconnecting misses what is sent meanwhile. The counter was equal to the count of numbers. Without the setting the events have no number, and a receiver cannot tell a repetition from a new event.
 
 **A late "no alarm" from the old server** (`run.py 'late-clear*'`): the message of the old owner is held, the actor moves, the new owner sets its alarm, and then the old message goes to the engine. The new owner is killed half a second later and nobody asks. 6 of 6: its alarm started the actor on another server, and the call ended once. The engine applies such a message only to the life of the actor that it names (read).
 
