@@ -56,7 +56,7 @@ FAULTS = {
     "a copy counts as the original": ("copy", [(C, "l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32)", "1")]),
     "the namespace is not part of the owner": ("copy", [("runner/owner.c", "            hash(space, o->space);", "            memset(o->space, 0, 16);")]),
     "the sum of a server without a key is not checked": ("damaged", [(C, "return seal->n == 32 && (sha256(t.p, t.n, s), !memcmp(seal->p, s, 32));", "return 1;")]),
-    "a sealed place is not checked": ("damaged", [(C, "(why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built", "0) built")]),
+    "a sealed place is not checked": ("damaged", [(C, "(why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) e->stays", "0) e->stays")]),
     "a damaged call stays open": ("damaged", [(D, "bool decide_ends_damaged = true;", "bool decide_ends_damaged = false;")]),
     "the table does not hear that the server stops": ("leaves", [(R, "        calls_leave(a), watching_leave(a);\n", "        ;\n")]),
     "an actor goes before the storage has answered": ("leaves", [(C, "if (w && a->leaving) want_add(&t->late, w);\n            else if (w)", "if (w)")]),
@@ -138,6 +138,14 @@ FAULTS = {
     "a cancelled call goes on computing": ("cancel", [(D, "        if (is_running(d, call)) ACT(A_KILL, d->run, .call = (char *)call), stop_running(d);\n        struct pair *p = take(&d->ready, call);\n        if (p) drop(p);", "")]),
     "a cancel is recorded without its reason": ("cancel", [(C, "if (!strcmp(c->fault ? c->fault : \"\", CANCELLED_FAULT)) e->failed", "if (0) e->failed")]),
     "a request that comes after its cancel is another input": ("cancel", [(C, "else if (!l->text[C_INPUT].n) r.input = 0;", ";")]),
+    # rows of a kind that this server does not know
+    "a state that is not known counts as open": ("unknown", [(C, 'return "state";', "return 0;")]),
+    "a row that is not known is ended": ("unknown", [(C, "    else if (e->stays) r.state = OPEN, r.due = 0;\n", "    else if (e->stays) r.state = DAMAGED, r.mine = 1;\n")]),
+    "a row that is not known is told to one who looks": ("unknown", [(C, "    if (e.stays) told_stays(&e), unknown(w);\n", "    if (e.stays) outcome(w, 1, e.out);\n")]),
+    "the sweep forgets answers that are not known": ("unknown", [(C, "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND \" JUDGED)", "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND (? + length(?) >= 0)\")")]),
+    "a row that is not known is not named": ("unknown", [(C, "        if (e->stays) told_stays(e);\n        else if (r.state", "        if (e->stays) ;\n        else if (r.state")]),
+    "a seal of another length counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
+    "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = strcmp(why, "format") ? 0 : "place", built', "built")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 # The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.

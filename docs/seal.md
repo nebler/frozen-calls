@@ -73,6 +73,8 @@ A frame needs its own checks as well. The actor's code hands the frame out, and 
 
 The column `seal` holds the 40 bytes in place of a SHA-256. The text is what `seal()` in `calls/calls.c` hashes today: every other column, texts and blobs with their length before them. The verdicts are as for a row: with `other_key` the line stays and its caller hears "unknown". A row inside the column `place` keeps its own seal.
 
+The length is the mark: a server that knows only the plain sum (32 bytes) sees 40 and leaves the line as it is. Whoever changes what the seal covers takes another length.
+
 ## In a message
 
 A message is an action that one actor of the system calls on another, such as the watcher's `_store`, `_remove` and `_visit`. Callers from outside can call an action of that name too. The seal tells them apart.

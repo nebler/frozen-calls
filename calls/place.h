@@ -11,6 +11,7 @@ void place_program(struct call *, const struct buf *build); // the call runs on 
 bool place_start(struct actor *, rk_str action, rk_str args, int scheduled, struct buf *out);
 void place_save(struct call *, int64_t step, int64_t due, int answered, struct buf *out); // answered: `pend` holds what the call gets next
 // 0: this place of this step can be continued here, by the program of `build`. Otherwise why not; `stays`: another build could, so it is no damage.
+int place_unknown(const struct buf *place); // a form that this server does not know: the letters are right and the format is another
 const char *place_check(struct actor *, const struct buf *build, const struct buf *place, int64_t step, int64_t due, int *stays);
 void place_resume(struct call *, const struct buf *place, int64_t step, int64_t due, struct buf *in); // `in`: what the call gets first
 // Runs a copy of the call one turn on with the answer in `pend`; the call itself stays as it is.

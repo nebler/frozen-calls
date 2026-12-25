@@ -68,7 +68,7 @@ A call without a number works as before and has none of these promises.
 
 **A row that this server cannot judge stays as it is:** one that is sealed with a key it does not have, or one without a seal while `FROZEN_UNSEALED` is 0. It is named in the log (`other_key`, `no_seal`), it keeps the job, and everybody who asks for its number hears "unknown". It goes on when a server has the key. A row of another namespace is told apart before its seal is looked at, because each namespace has its own key: a copy says "refused" as always.
 
-**Limits of the seal.** `_known` and `_askers` are not sealed: whoever can write there can send a request that is asked again to another actor of the namespace, or keep an answer from being thanked for. An answer under a key that is gone is still forgotten after the usual time. **A server from before this seal takes a sealed row for a damaged one and ends the call.** So every server needs this version before one of them has a key. If a key is set already (for the watcher or for requests), take it away for this deploy, or let the open calls end first.
+**Limits of the seal.** `_known` and `_askers` are not sealed: whoever can write there can send a request that is asked again to another actor of the namespace, or keep an answer from being thanked for. An answer under a key that is gone is not forgotten until that key is back. **Going back to an older version:** one with the rule of "Rows of a kind that this server does not know" leaves sealed rows as they are. One from before that rule takes a sealed row for a damaged one and ends the call, and nobody can undo that. So give the servers a key only when no version from before the rule can come back.
 
 ## Transitions
 
@@ -181,7 +181,7 @@ With `FROZEN_PLANS=1` a program can plan a call of its own actor for later (Rive
 - **Nothing falls between.** Whoever wants to remove the repeating job asks first whether a row waits for later, and then `calls_open` (is one open or due?). Never the other way round: a row that becomes due between the two questions would be in neither. A row that waits is in the first, and from its due time on in the second too. So the job may become slower while a row waits, but it never goes.
 - **Which program.** It starts on the image of the server that takes it up, because it has only its input so far. After that it stays on this image like every call.
 - **Cancelling** (`planned_cancel`) works until the table reads the row to start it. The number stays and never runs. After that it answers that there is no such row.
-- **Limits.** A planned call is late when the actor sleeps and its job fires late. If a server dies just after the job has fired and before it has set it again, the call waits for the job's next period: 15 s while a call is open, else up to `FROZEN_SLOW_WAKE_MS` (10 min). Listing and cancelling from a program are not offered yet. The watcher is no help here, because it does not know rows that only wait. All rows that are due at one time are read at once, each with its input. Nobody can ask for the outcome from outside. A server from before this section takes a waiting row for a call whose image is missing: it leaves the row alone and names it in its log (read from its code, not run). So going back to an older version strands planned calls until a newer server takes the actor.
+- **Limits.** A planned call is late when the actor sleeps and its job fires late. If a server dies just after the job has fired and before it has set it again, the call waits for the job's next period: 15 s while a call is open, else up to `FROZEN_SLOW_WAKE_MS` (10 min). Listing and cancelling from a program are not offered yet. The watcher is no help here, because it does not know rows that only wait. All rows that are due at one time are read at once, each with its input. Nobody can ask for the outcome from outside. An older version with the rule of "Rows of a kind that this server does not know" leaves a waiting row alone and names it in its log; it starts when a newer server has the actor again. A version from before that rule does the same only while the row has a plain sum; a sealed one it ends as damaged (both run, `tests/calls/run.py back`).
 
 ## Messages that only a server may send
 
@@ -213,6 +213,29 @@ A call belongs to the build that accepted it: its row names it, and only that pr
 
 When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the table takes nothing new. What waits is in its row already. What computes goes on until its next save, at most for `FROZEN_FINISH_MS`; then it is thrown away and goes on elsewhere from its row. Callers hear "unknown" as soon as the storage owes the actor no answer. Until then their open requests keep the actor here.
 
+## Rows of a kind that this server does not know
+
+A newer server may leave rows that an older one cannot judge. Such a row **stays byte for byte as it is**: it is not ended, not run, not forgotten. The log names it with a running count, whoever asks for its number hears "unknown", it keeps the job, and the actor's other calls go on. `call.damaged` is only for a row of a known kind whose check fails, because nobody can take that end back.
+
+| Not known | Known are | |
+|---|---|---|
+| the column `state` | 0 to 4 | looked at before the sum. 4, a call for later, is the mark by which older servers leave it alone |
+| the length of the column `seal` | 32 bytes, the plain sum, and 40, the keyed seal | looked at before the sum. No seal at all is damage. A seal under a key that is not here stays too |
+| the format of the place | those of `runner/row.c` | looked at after the sum |
+
+**So a change must show.** Whoever gives a column another meaning, or lets the sum cover something else, takes a new state or another length of the seal, never the old one.
+
+**Servers from before this rule** (run against such rows, commit ebea085):
+
+| Row | Such a server |
+|---|---|
+| a new state with a right plain sum | leaves it alone and runs the other calls. Who asks waits, or hears "conflict" for another input |
+| a new form of the place with a right plain sum | the same |
+| any row that has not ended, with a seal of another length | **ends it as `call.damaged`. This cannot be undone** |
+| an ended row with a seal of another length | says "unknown", but forgets the answer after `CALL_KEEP_MS`, or when another actor says thanks |
+
+So a server that writes another kind of seal may only run where going back stops at a version with this rule.
+
 ## Limits
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
@@ -226,6 +249,7 @@ When Rivet wants the actor to leave (`settled` in `runner/dispatch.c`), the tabl
     calls/build.sh                    the server of runner/server.files against the stand-in for Rivet
     tests/calls/image.sh              the test program (KIT=Rivet's Blood kit)
     tests/calls/run.py                every mode; they are described in its first lines
+    OLDER=file tests/calls/run.py back    an older server has the actor in between; build it from its own checkout with calls/build.sh
     tests/calls/planted.py            removes each check once; a test must turn red
     OUT=build/bin/everypoint STANDIN=tests/everypoint/rivet.c calls/build.sh    the same server for tests/everypoint
     tests/calls/watch.py 10           watch.c in the simulator, against the reference; watch_planted.py takes its rules out

@@ -74,7 +74,7 @@ struct kept { // a call in memory
     int broken;        // how often in a row the machine under its computer failed
     char child[CHILD + 1]; // the number of its request, as the row had it when it was read
     struct buf to;         // and whom it asks
-    const char *stays; // its row cannot be judged here (docs/seal.md), and why
+    const char *stays; // its row cannot be judged here: of a kind that this server does not know, or under another key (calls/README.md). And why
     int early;         // its end was committed together with its last write
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
@@ -243,6 +243,14 @@ static void line_read(struct line *l, const rk_sql_value *v) {
         if (IS_TEXT[i] || IS_BLOB[i]) put(&l->text[i], v[i].bytes.ptr, v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB ? v[i].bytes.len : 0);
         else l->n[i] = v[i].kind == RK_SQL_INTEGER ? v[i].integer : 0;
 }
+// What of a row this server does not know: another one wrote it, so nobody may end, change or run it here, or say what is in it. State
+// and seal come before the sum, whose rule may be another one too. Whoever changes what a column means, or what the sum covers, must
+// take a new state or another length of the seal. A row without a seal is no kind: it is damaged.
+static const char *line_unknown(struct line *l) {
+    if (l->n[C_STATE] < ROW_OPEN || l->n[C_STATE] > ROW_PLANNED) return "state";
+    if (l->n[C_STATE] != ROW_FORGOTTEN && l->text[C_SEAL].n && l->text[C_SEAL].n != 32 && l->text[C_SEAL].n != SEAL_BYTES) return "kind_of_seal";
+    return 0;
+}
 // Whether the seal is right. `stays`: this server cannot judge it, and why. Then nobody may change the row or hear what it says.
 static int line_whole(struct actor *a, struct line *l, const char **stays) {
     struct buf *seal = &l->text[C_SEAL];
@@ -268,6 +276,7 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     struct line *l = &e->row;
     int64_t s = l->n[C_STATE] == ROW_PLANNED ? ROW_OPEN : l->n[C_STATE]; // it is only read when it is due
     int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), whole = line_whole(a, l, &e->stays);
+    if (line_unknown(l)) e->stays = line_unknown(l), whole = 0;
     int elsewhere = row_keys.n && l->text[C_OWNER].n == 32 && memcmp(l->text[C_OWNER].p, a->owner.space, 16); // the key belongs to a namespace, so this server says nothing about the seal
     int built = s == ROW_OPEN && mine && whole && place_runs(&l->text[C_BUILD]); // here, or its image is in the store
     const char *why = 0;
@@ -286,7 +295,8 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
         child_number(&a->owner, e->number, l->n[C_STEP], number);
         if (!event_read(&l->text[C_PLACE], &v) || memcmp(v.number.ptr, number, CHILD)) why = "event";
     }
-    if (!why && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) built = 0, why = 0; // a later runner's form of a place
+    if (!why && built && l->n[C_STEP] && (why = place_check(a, &l->text[C_BUILD], &place, l->n[C_STEP], l->n[C_DUE], &stays)) && stays) e->stays = strcmp(why, "format") ? 0 : "place", built = 0, why = 0; // a later runner's form of a place
+    if (!e->stays && !why && s == ROW_OPEN && mine && whole && l->n[C_STEP] && place_unknown(&place)) e->stays = "place", built = 0;
     struct entry r = {.call = e->number, .input = input, .step = l->n[C_STEP], .due = l->n[C_DUE], .mine = mine, .runnable = built, .payload = "p", .parent = from_actor(e->number) ? e->number : 0};
     *input = 0;
     if (l->text[C_INPUT].n == 32) hex((uint8_t *)l->text[C_INPUT].p, input);
@@ -306,6 +316,12 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
 }
 static rk_sql_value text_(const char *s) { return (rk_sql_value){.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)s, strlen(s)}}; }
 static rk_sql_value count_(int64_t n) { return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = n}; }
+// The same question for a statement that changes rows without reading them: a plain sum and is that taken here, or a seal under one of our keys.
+#define JUDGED "CASE length(seal) WHEN 32 THEN ? WHEN 40 THEN instr(?, substr(seal, 1, 8)) > 0 ELSE 0 END"
+static rk_sql_value key_ids(uint8_t *out) {
+    for (int i = 0; i < row_keys.n; i++) memcpy(out + i * SEAL_ID, row_keys.key[i].id, SEAL_ID);
+    return (rk_sql_value){.kind = RK_SQL_BLOB, .bytes = {out, row_keys.n * SEAL_ID}};
+}
 static rk_status insert(struct table *t, struct actor *a, struct kept *e, struct want *w, u me) {
     rk_sql_value v[C_ALL + 1];
     for (int i = 0; i < C_ALL; i++) v[i] = cell(&e->next, i);
@@ -407,7 +423,7 @@ int calls_open(struct actor *a) {
     return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
 }
 static void pump(struct actor *);
-static void told_stays(struct kept *e) { fprintf(stderr, "one: saved call %s refused: %s; it stays as it is\n", e->number, e->stays); }
+static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)\n", e->number, e->stays, (unsigned long long)++n); }
 // ---- planned calls (planned.h)
 // Reads the rows that are due, and the next one after them, if the first is due by now. Otherwise the timer waits for it. A row stays
 // as it is until the call saves something, so a stop before that only means that another life reads it.
@@ -534,10 +550,11 @@ static int sweep(struct actor *a) { // answers that were kept long enough go; th
     if (w <= keep_ns() || (t->swept && w - t->swept < 60000000000ull)) return 0;
     t->swept = w;
     int64_t ms = w / 1000000;
-    rk_sql_value v[2] = {count_(w - keep_ns()), count_(t->life)}, x[4] = {count_(ms), count_(NEEDED_MOST_MS), count_(set.asks ? ms : 0), count_(t->life)}, life = count_(t->life);
+    uint8_t ids[SEAL_KEYS * SEAL_ID];
+    rk_sql_value v[4] = {count_(w - keep_ns()), count_(t->life), count_(!row_keys.n || row_unsealed), key_ids(ids)}, x[4] = {count_(ms), count_(NEEDED_MOST_MS), count_(set.asks ? ms : 0), count_(t->life)}, life = count_(t->life);
     u me = op_new(a, O_SWEEP, 0);
     if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
-                                   "WHERE state IN (1, 2) AND ended <= ? AND number NOT GLOB '" ASKED "*' AND (SELECT life FROM _life) = ?"), v, 2}, {S(OLD_KNOWN), &life, 1},
+                                   "WHERE state IN (1, 2) AND ended <= ? AND number NOT GLOB '" ASKED "*' AND (SELECT life FROM _life) = ? AND " JUDGED), v, 4}, {S(OLD_KNOWN), &life, 1},
                                    {S("UPDATE _askers SET again = ? + pause, pause = min(2 * pause, ?) WHERE number IN (SELECT number FROM _askers JOIN _calls USING (number) "
                                       "WHERE state IN (1, 2) AND again <= ? ORDER BY again LIMIT 20) AND (SELECT life FROM _life) = ? RETURNING number, whom, call"), x, 4}}, 3, me, 0)) op_refused(me);
     return 1;
@@ -848,10 +865,11 @@ static void end_unknown(struct actor *a, struct want *w) {
 static void begin(struct actor *a, struct want *w) {
     struct table *t = a->table;
     if (w->kind == THANKS) { // the asker has saved this answer: it goes, the number stays
-        rk_sql_value v[2] = {text_(w->number), count_(t->life)}, x[1] = {text_(w->number)};
+        uint8_t ids[SEAL_KEYS * SEAL_ID];
+        rk_sql_value v[4] = {text_(w->number), count_(t->life), count_(!row_keys.n || row_unsealed), key_ids(ids)}, x[1] = {text_(w->number)};
         u me = op_new(a, O_THANKS, w);
         if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
-                                       "WHERE number = ? AND state IN (1, 2) AND (SELECT life FROM _life) = ?"), v, 2},
+                                       "WHERE number = ? AND state IN (1, 2) AND (SELECT life FROM _life) = ? AND " JUDGED), v, 4},
                                        {S("DELETE FROM _askers WHERE number = ? AND number IN (SELECT number FROM _calls WHERE state = 3)"), x, 1}}, 2, me, 0)) op_refused(me);
         return;
     }
