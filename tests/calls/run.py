@@ -775,7 +775,9 @@ def m_planned():
             if int(s.log["jobs"]): bad.append("a row that is not there keeps the job")
         elif how == "leave": s.run(again(s, ORDERS), LEAVE=k, **on)
         elif how == "sleep": s.run(again(s, ORDERS), SLEEP=k, FROZEN_SLEEP_REMOVES_JOB=1, **on)
-        elif how == "cancel": s.run(again(s, ORDERS), UNPLAN=k, **on)
+        elif how == "cancel":
+            s.run(again(s, ORDERS), UNPLAN=k, **on)
+            if sum(l["event"] == "woke" for l in s.lines) > 1: bad.append("a cancel disturbs the other calls: the table is read again")
         elif how == "live": s.run(again(s, ORDERS), SETTLE=1, **on)
         else: s.run(again(s, ORDERS), k, **on)
         note()
@@ -794,6 +796,12 @@ def m_planned():
             if how == "due": db.execute("UPDATE _calls SET due = due - 1 WHERE number = ?", (hit,))
             else: db.execute(f"UPDATE _calls SET {how} = CAST(substr({how}, 1, 10) || x'07' || substr({how}, 12) AS BLOB) WHERE number = ?", (hit,))
             db.commit(); db.close(); s.lines.append(dict(writer="driver", event="damaged", call=hit, wall_ns=s.clock)); mine.add("a damaged planned row")
+        if how == "early":  # the first question of a start, before the table has read anything
+            if not dues: return bad + s.wrong
+            s.run([], EARLY=1, DURABLE=1, **on); said = open(s.f + "/log").read(); mine.add("asked before the start")
+            if "early " + min(dues, key=lambda x: (dues[x], x)) not in said: bad.append("the earliest row is not found before the start")
+            s.run([], EARLY=1, DURABLE=1, ACTOR_ID="copy", **on)
+            if "early none" not in open(s.f + "/log").read(): bad.append("a copy finds a row of the original before its start")
         # Nobody visits any more. A call that has not planned yet does so now.
         if how == "elsewhere" and not [r for r in rows(s) if r[1] == 0]: s.image = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); mine.add("taken up by another image") if dues else 0
         if k2: s.run([], k2, SETTLE=1, **on); note()
@@ -820,7 +828,7 @@ def m_planned():
     n = {p: base[p][0] for p in PLANS}; c = base["400"][1]; w = "400,30000"
     return ([("number", "0", 0)] + [("live", p, 0) for p in PLANS] + [("stop", p, k) for p in PLANS for k in range(1, n[p] + 1)] + [("twice", p, k, j) for p in ("400", "100000") for k in range(1, n[p] + 1, 13) for j in range(1 + k % 11, n[p] + 1, 11)]
             + [(h, "400", k) for h in ("lost", "refused") for k in range(1, c + 1)] + [("probe", p, k) for p in PLANS for k in range(1, n[p] + 1, 2)] + [(h, w, k) for h in ("leave", "sleep", "cancel", "phantom") for k in range(1, n[w] + 1)] + [("sleep", w, "idle")] + [("elsewhere", "100000", n["100000"] * 4 // 5, j) for j in range(1, n["100000"] - 80)] + [("cancel", "0", k) for k in range(1, n["0"] + 1, 2)]
-            + [(h, "100000", k) for h in ("copy", "due", "place", "input", "elsewhere", "fenced") for k in range(1, n["100000"] + 1, 3)]), play, ["told of a row that is not there", "stopped while a row waits", "cancelled", "cancelled too late", "a damaged planned row", "a copy with a planned row", "taken up by another image", "cancelled by an old server", "refused"]
+            + [(h, "100000", k) for h in ("early", "copy", "due", "place", "input", "elsewhere", "fenced") for k in range(1, n["100000"] + 1, 3)]), play, ["asked before the start", "told of a row that is not there", "stopped while a row waits", "cancelled", "cancelled too late", "a damaged planned row", "a copy with a planned row", "taken up by another image", "cancelled by an old server", "refused"]
 
 
 def m_deploys():
@@ -873,7 +881,7 @@ def m_deploys():
         if way != "late" or named: s.moment_names = s.moment_names | {"left " + way}
         return bad
     ks = range(1, n + 1)
-    return [(k, "there") for k in ks] + [(k, "late", j) for k in ks[::2] for j in (4, 40)] + [(k, "back", j) for k in ks[::4] for j in range(3, 60, 6)] + [(k, w) for k in ks[::3] for w in ("names mine", "names none")] + [(k, "late damage", j) for k in ks[::3] for j in (20, 30, 40)] + [(k, "reopened", (at, n)) for k in ks[::8] for at in (8, 14, 20, 30) for n in (3, 4, 5)], play, ["left " + w for w in ("there", "late", "back", "names mine", "names none", "late damage", "reopened")]
+    return [(k, "there") for k in ks] + [(k, "late", j) for k in ks[::2] for j in (4, 40)] + [(k, "back", j) for k in ks[::4] for j in range(3, 60, 6)] + [(k, w) for k in ks[::3] for w in ("names mine", "names none")] + [(k, "late damage", j) for k in ks[::3] for j in (20, 30, 40)] + [(k, "reopened", (at, n)) for k in ks[::8] for at in (8, 20, 32, 38) for n in (3, 4, 5)], play, ["left " + w for w in ("there", "late", "back", "names mine", "names none", "late damage", "reopened")]
 
 
 MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, cancel=m_cancel)

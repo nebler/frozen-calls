@@ -37,6 +37,7 @@
 //                 its own transaction, through calls/planned.h. While a row waits the repeating job is only made slower, never removed
 //   PROBE=n       at moment n the page of the waiting rows is asked, as somebody does who wants to remove the job
 //   PHANTOM=n:ms  from moment n on the table is told once of a row in so many ms that nobody has written
+//   EARLY=1       the earliest waiting row is asked for before the table of calls has begun its start. LOG: early NUMBER | early none
 //   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
@@ -740,7 +741,7 @@ static int fire(rk_completion *c) { // a job is due: its action
 }
 static int is_commit(struct op *o) { return o->what == COMMIT || o->what == BATCH || (o->what == RUN && !o->tx && strncmp(o->sql, "SELECT", 6) && strncmp(o->sql, "CREATE", 6)); }
 // ---- planned calls (calls/planned.h): what the runner does for them
-enum { ADDED = 0x71, PAGE = 0x75, UNPLANNED = 0x79 };
+enum { EARLY = 0x6d, ADDED = 0x71, PAGE = 0x75, UNPLANNED = 0x79 };
 static int64_t new_due[8];
 static int nnew, unplanned, probed;
 static struct actor *awake_actor(void) { struct actor *a = *find(LIFE + 1); return a && a->table && !a->ended && !a->stopping ? a : 0; }
@@ -749,6 +750,7 @@ static struct op *last_op(void) { // takes the request that was sent just now ou
     while ((*p)->next) p = &(*p)->next;
     return o = *p, *p = 0, o;
 }
+static long long number_(const char *q) { return number(q); } // `number` is a text below
 static void plan(struct op *w) { // `w`: a write of the actor that was done in the open transaction
     struct call *k = *find(LIFE + 1) ? (*find(LIFE + 1))->all : 0;
     while (k && k->tx != w->tx) k = k->sister;
@@ -788,12 +790,17 @@ static void plan(struct op *w) { // `w`: a write of the actor that was done in t
             p.due += 1000; // the first one stays as it is
         }
         new_due[nnew++] = p.due - 2000;
+        char q[200];
+        snprintf(q, sizeof q, "SELECT due FROM _calls WHERE number = '%s'", number);
+        must(number_(q) == p.due - 2000, "a row that is planned twice was changed");
     }
 }
 // Before each event: the server has finished its turn, and nothing that waits may be in neither of its two answers.
 static void planned_turn(void) {
     struct actor *a = awake_actor();
-    static int told;
+    static int told, asked_early;
+    struct actor *starting = *find(LIFE + 1);
+    if (getenv("EARLY") && !asked_early && phase == SEND && !answered && starting && !starting->table) asked_early = 1, must(planned_page(starting, 0, S(""), 1, EARLY), "planned_page at a start");
     if (!a || phase < REST || dead || open_tx) return;
     for (int i = 0; i < nnew; i++) planned_saved(a, new_due[i]);
     nnew = 0;
@@ -818,6 +825,7 @@ static void planned_turn(void) {
 static int mine(struct op *o) { // the answer to a request of the lines above
     struct actor *a = awake_actor();
     if (o->user == UNPLANNED) fprintf(lg, "unplanned %d\n", (int)res.row_count);
+    else if (o->user == EARLY) fprintf(lg, "early %s\n", res.row_count ? (char *)res.cells[0].bytes.ptr : "none");
     else if (o->user == PAGE) {
         fprintf(lg, "page %d\n", (int)res.row_count);
         if (!res.row_count && a && !calls_open(a) && number("SELECT count(*) FROM _calls WHERE state = 4") > 0) fprintf(lg, "stranded page\n");

@@ -28,6 +28,8 @@ int64_t planned_next(struct actor *);
 // number of the last row. A limit of 1 gives the earliest. false: not sent.
 // A row is on the page until its call has saved something, so for a moment it is here and counts in calls_open. The answer takes time: a
 // row that is saved after the request is not on it. planned_next knows that one.
+// It is a plain read, so it also works while the actor starts, before calls_opening: once the migrations are done and a->owner is set
+// (owner_ask). planned_next answers 0 until the start is over.
 bool planned_page(struct actor *, int64_t after_due, rk_str after_number, int limit, u user_data);
 // Cancels a row that has not started, in k->tx if there is one. One row = cancelled: its number stays and never runs. No row = it has
 // started or ended, there is no such number, or the table has begun a newer life. false: not sent.
