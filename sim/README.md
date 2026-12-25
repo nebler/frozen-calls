@@ -198,36 +198,40 @@ Then the faults end, **nobody asks any more**, and every accepted call must end 
 
 ### Leaving when only some machines can take the calls
 
-**In one sentence:** emptying the machine is quick for any number of calls, because calls that wait are in their rows already; what takes time is starting their actors elsewhere, and what goes wrong is that a scheduler which does not know who is full sends them to full machines.
+**In one sentence:** calls that wait are in their rows already, so nothing is lost; what takes time is giving their actors back one after another and starting them elsewhere, and what goes wrong is that a scheduler which does not know who is full sends them to full machines.
 
-`sim/leaving_full.py`, simulator 8. A machine with a hypervisor gets 30 s of notice while many calls saved as memory are open on it, one in each actor. Each is due at some moment of the next ten minutes. A new machine is ordered at once and joins after 30 s. "Full": two others exist, and for about five minutes calls that compute hold all 64 places of each. **Assumed:** an actor's start takes 120 ms (81 to 151 ms were measured on the real engine for a sleeping one), 64 at once on a machine. Not in the table: the processor time and messages for giving back an actor on the real engine, which nobody has measured. So "empty after" is a lower limit, and at 100,000 actors it is the number to measure first.
+`sim/leaving_full.py`, simulator 8. A machine with a hypervisor gets 30 s of notice while many calls saved as memory are open on it, one in each actor. Each is due at some moment of the next ten minutes. A new machine is ordered at once and joins after 30 s. "Full": two others exist, and for about five minutes calls that compute hold all 64 places of each.
 
-Each cell: when the last actor was started elsewhere; how late the latest due call was. One seed. Runs with 100,000 calls keep no history, so the checker did not judge them; their calls were counted, and all ended.
+**The times for moving an actor** are measured: engine 3.1.4 and server cd25f6b on one busy Mac, 100 and 1,000 waiting actors ([RESULTS](../tests/real/RESULTS.md) §18). Actors are given back one after another, 8 ms each (5 to 11), are up elsewhere 2.15 s after that, and start 16 ms apart. With these numbers the simulator has all actors elsewhere after 3.8 s and 18.2 s (measured: 3.5 to 4.0 and 15.7 to 20.5), as it must, because they were fitted to that. **Assumed:** an actor that slept is up after 120 ms, in the same line (81 to 151 ms were measured for one alone); putting one to sleep costs as much as giving it back, which the server of today cannot do; the line for starts is one for the whole engine (`--lanes each`: one for each machine).
 
-| Memory images, if not said otherwise | 1,000 calls | 10,000 | 100,000 |
+1,000 calls, one seed. In no run was a call missing, and the checker judged all of them (A21 and A15 to A17 included; A1 is replaced by "never ended"):
+
+| Memory images, if not said otherwise | All started elsewhere after | Latest due call is late by | The same if a start took 120 ms and nothing else |
 |---|---|---|---|
-| Two others have room | 1 s; 1.1 s | 10 s; 4.3 s | 94 s; **89 s** |
-| Two others have room, put to sleep first | when due; 1.1 s | when due; 1.1 s | when due; 1.3 s |
-| The others are full, no new machine | 1 s; 302 s | 10 s; 302 s | 94 s; 306 s |
-| The others are full, a new one comes | 1 s; **302 s** | 10 s; **302 s** | not run |
-| The same, chosen as Rivet does: of two at random, the one with fewer actors | 1 s; **302 s** | RIVET10 | not run |
-| The same, and a full machine gives the actor back for 5 s | 86 s; 59 s | GIVE10 | not run |
-| The same, and put to sleep first | when due; 52 s | GIVES10 | not run |
-| A new one comes, the scheduler knows who is full | 33 s; 27 s | 50 s; 42 s | 219 s; 213 s |
-| The same, and put to sleep first | when due; 26 s | when due; 27 s | when due; **34 s** |
-| It was the only one, a new one comes | 33 s; 27 s | 50 s; 44 s | 219 s; 212 s |
-| The same, put to sleep first | when due; 26 s | when due; 27 s | when due; 34 s |
-| Frames, 16 others without a hypervisor | 1 s; 1.1 s | 2 s; 1.1 s | 12 s; 6.9 s |
+| Two others have room | 18 s | **7.0 s** | 1.1 s |
+| The same, put to sleep first | when due | 1.2 s | 1.1 s |
+| The others are full, no new machine | 18 s | 300 s | 302 s |
+| The others are full, a new one comes | 18 s | **300 s** | 302 s |
+| The same, chosen as Rivet does: of two at random, the one with fewer actors | 18 s | **300 s** | 302 s |
+| The same, and a full machine gives the actor back for 5 s | 121 s | 97 s | 59 s |
+| The same, and put to sleep first | when due | 62 s | 52 s |
+| A new one comes, the scheduler knows who is full | 49 s | **36 s** | 27 s |
+| The same, and put to sleep first | when due | **27 s** | 26 s |
+| It was the only one, a new one comes | 49 s | 39 s | 27 s |
+| The same, put to sleep first | when due | 26 s | 26 s |
+| Frames, 16 others without a hypervisor | 18 s | 6.9 s | 1.1 s |
 
-**Empty after** 0.1 s in every run without sleeping first, and 2 s with it, whatever the number of calls. A second of each lateness comes from the scheduler here, which looks once a second.
+**More calls** ran only with the assumed 120 ms and with all actors given back at once (`--start 120`), so these are far too good: with room elsewhere the latest call was 4.3 s late for 10,000 calls and 89 s for 100,000, and 1.1 and 1.3 s if put to sleep first. Runs with 100,000 calls keep no history; their calls were counted. What the measured times say about them is calculated, not run:
 
-- **Where do they go when the others are full? Into their rows, where they are already.** Nothing is lost and nothing has to be moved: the calls stay saved, the alarm stays, and a call that is not due needs no machine. In no run was a call missing, and up to 10,000 calls the checker judged every run (A21 and A15 to A17 included; A1 is replaced by "never ended").
-- **What the machine itself has to do** does not grow with the calls: at most 64 compute. Each has until its next save, or until it is cut back to its last one. That is at most 64 times 7 KB, less than half a megabyte.
-- **What is read elsewhere** is small: 700 MB of memory images for 100,000 calls, 40 MB of frames at most. At 1 Gbit/s that is 5.6 s and 0.3 s (calculated). The starts take far longer.
-- **Without knowing who is full**, the scheduler sends actors to full machines, also while the new one has free places. There they wait behind the work of these, up to five minutes here. If it knows, nobody waits longer than until the new machine is there and has started them.
-- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back before the machine is emptied. Then nobody starts it before it is due. It costs 2 s of the notice here. With 1,000 calls it changes nothing. With 100,000 the latest call is 1.3 s late instead of 89 s, because due calls no longer queue behind actors that have nothing to do yet. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
-- **Frames** go to any machine, so sixteen others share the starts.
+- **30 s of notice are enough for about 3,000 to 5,500 actors** (8 ms each, 5 to 11). The others are still there when the machine goes, and wait until it is given up.
+- **One start every 16 ms are about 62 in a second.** 100,000 calls that are due within ten minutes are 167 in a second. If that line is one for the whole engine, they fall behind with or without sleeping first.
 
+What follows:
+
+- **Where do they go when the others are full? Into their rows, where they are already.** The calls stay saved, the alarm stays, and a call that is not due needs no machine.
+- **What is read elsewhere** is small: 7 MB of memory images for 1,000 calls, 0.4 MB of frames at most. Frames save size, not time.
+- **Without knowing who is full**, the scheduler sends actors to full machines, also while the new one has free places. There they wait behind the work of these, up to five minutes here.
+- **Put to sleep first:** an actor whose calls only wait sets its alarm to the first due time and gives itself back. Then nobody starts it before it is due, and due calls do not queue behind actors that have nothing to do yet. That gains 6 to 9 s here. It needs no new rule: the server says that it is leaving, so that it gets no new actors, and sends `rest` to all it has before `drain`.
 - **Rivet's own choice does not help here**, because in the first 30 s only full machines are there. If a full machine gives an actor back, it does. What Rivet offers and what is missing: [docs/placing.md](../docs/placing.md).
 
 What the scheduler has to know (for A21 and for this):
