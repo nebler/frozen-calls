@@ -128,6 +128,8 @@ MUTANTS = [
     ("a row that is not there counts as written", "runner/plan.c", "sql->row_count != 1)", "sql->row_count > 1)", [F, "cannot be planned"]),
     ("the beat stays where it was after planning", "runner/dispatch.c", "plan_saved(k)) // the second: it is planned, or planned again\n        beat(a, 0);", "plan_saved(k))\n        ;", [F, "wait for later"]),
     ("the job gets its usual period whatever waits", "runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms", [F, "never moves past"]),
+    ("a call that is due gets the usual period", "runner/plan.c", "return a->earliest ? plan_period(a->earliest, wallclock(), set.wake_ms)", "return a->earliest > wallclock() ? plan_period(a->earliest, wallclock(), set.wake_ms)", [F, "has its beat"]),
+    ("the earliest call counts only while it is not due", "tests/everypoint/planned.c", "WHERE begun IS NULL ORDER", "WHERE begun IS NULL AND due = (SELECT max(due) FROM _planned) ORDER", [F, "has its beat"]),
     ("a start sets the job before it knows what waits", "runner/dispatch.c", "            beat(a, c->reply);", "            submit(newcall(a, c->reply), AT_WAKE_UP);", [F, "never moves past"]),
     ("two changes of the job at a time", "runner/dispatch.c", "sets_job(p) && a->setting)", "0)", [F, "one change of the job"]),
     ("a change of the job that fails is forgotten", "runner/dispatch.c", "e == EV_BROKEN && ++k->failures < MAX_FAILURES)", "0)", [F, "one change of the job"]),

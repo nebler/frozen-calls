@@ -11,10 +11,10 @@ u plan_period(u due, u now, u longest) {
 // Another period counts from the moment it is set. So the job may not simply get its usual one back: that would push it
 // past a call that is due sooner.
 u plan_beat(const struct actor *a) {
-    u now = wallclock();
-    if (!a->earliest || a->up && a->earliest <= now) // the second: it has started here, and the next one is asked for
-        return set.wake_ms;
-    return plan_period(a->earliest, now, set.wake_ms);
+    // One that is due and has not started always gets the shortest period. Every other period would count from now, and
+    // calls planned for later could push its beat back again and again. The same period once more leaves the next beat
+    // where it is.
+    return a->earliest ? plan_period(a->earliest, wallclock(), set.wake_ms) : set.wake_ms;
 }
 #ifndef PLANNED // calls/ has no table for them yet
 const int plans_known = 0;
