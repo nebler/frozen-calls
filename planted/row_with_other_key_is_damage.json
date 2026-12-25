@@ -6,10 +6,10 @@
   {
    "file": "sim/cluster.py",
    "old": [
-    "                row.update(state=\"waiting\", due=None, child=None)"
+    "row.update(state=\"waiting\", due=None, child=None, sends=None)"
    ],
    "new": [
-    "                row.update(state=\"damaged\" if row[\"state\"] not in (\"ended\", \"forgotten\") else \"waiting\", due=None, child=None)"
+    "row.update(state=\"damaged\" if row[\"state\"] not in (\"ended\", \"forgotten\") else \"waiting\", due=None, child=None, sends=None)"
    ]
   }
  ]

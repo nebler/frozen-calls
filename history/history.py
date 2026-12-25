@@ -3,14 +3,17 @@ import json
 import os
 
 FIELDS = ("run", "seed", "writer", "seq", "mono_ns", "wall_ns", "server", "namespace", "actor", "life", "build",
-          "call", "attempt", "event", "step", "parent_call", "input_hash", "value_hash", "fault", "due_ns", "elapsed_ns", "tables", "successor", "restart_of")
+          "call", "attempt", "event", "step", "parent_call", "input_hash", "value_hash", "fault", "due_ns", "elapsed_ns", "tables", "successor", "restart_of",
+          "effect", "kind", "to", "receiver")
 DRIVER = ("sent", "heard", "gave_up", "image_deleted")
 FAULTS = ("stop", "pause", "split", "heal", "deploy", "fork", "drain", "damaged")
 SERVER = ("woke", "loaded", "refused_row", "accepting", "accepted", "saving", "saved", "save_unknown", "fenced", "trapped",
-          "ended", "replied", "waiting", "due", "outgoing", "incoming", "forgotten", "emptied", "taken_over")
+          "ended", "replied", "waiting", "due", "outgoing", "incoming", "forgotten", "emptied", "taken_over", "effect", "sending", "effect_done")
 # What a commit can be. One journal line for each, in the order in which the commits happened.
-JOURNAL = ("woke", "accepted", "saved", "waiting", "due", "outgoing", "incoming", "ended", "forgotten", "taken_over", "closed")
-EVENTS = {"driver": DRIVER + FAULTS, "server": SERVER, "journal": JOURNAL}
+JOURNAL = ("woke", "accepted", "saved", "waiting", "due", "outgoing", "incoming", "ended", "forgotten", "taken_over", "closed", "effect", "effect_done")
+# Whoever gets an outward request writes each time that it takes effect. Only runs with such requests have this writer.
+EVENTS = {"driver": DRIVER + FAULTS, "server": SERVER, "journal": JOURNAL, "receiver": ("performed",)}
+OPTIONAL = {"receiver"}
 # A caller may hear these words in `fault` without a recorded outcome: the request was turned away, nothing ran.
 TURNED_AWAY = ("conflict", "refused", "busy")
 
@@ -25,6 +28,8 @@ def source(line):
         return "server/%s" % line.get("server")
     if line["writer"] == "journal":
         return "journal/%s/%s" % (line.get("namespace"), line.get("actor"))
+    if line["writer"] == "receiver":
+        return "receiver/%s" % line.get("receiver")
     return line["writer"]
 
 
@@ -43,13 +48,13 @@ class Recorder:
         return line
 
 
-def header(lines, run, seed, versions, expect=(), end_ns=0, forks_continue=()):
+def header(lines, run, seed, versions, expect=(), end_ns=0, forks_continue=(), **more):
     """The first line of a history. `lines` holds the number of lines per writer, so that a lost tail is noticed."""
     count = {}
     for line in lines:
         count[source(line)] = count.get(source(line), 0) + 1
     return {"run": run, "seed": seed, "versions": versions, "lines": count, "expect": list(expect), "end_ns": end_ns,
-            "forks_continue": list(forks_continue)}
+            "forks_continue": list(forks_continue), **more}
 
 
 def write(folder, head, lines, final, undisturbed):
@@ -101,5 +106,5 @@ def validate(head, lines):
     for where in sorted(set(last) | set(head["lines"])):
         if last.get(where, 0) != head["lines"].get(where, 0):
             raise Malformed("%s: %d lines, %d expected" % (where, last.get(where, 0), head["lines"].get(where, 0)))
-    if writers != set(EVENTS):
-        raise Malformed("nothing from %s" % ", ".join(sorted(set(EVENTS) - writers)))
+    if set(EVENTS) - writers - OPTIONAL:
+        raise Malformed("nothing from %s" % ", ".join(sorted(set(EVENTS) - writers - OPTIONAL)))

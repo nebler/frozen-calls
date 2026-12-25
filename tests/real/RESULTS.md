@@ -439,6 +439,129 @@ Planted: a scenario that expects another period to keep the old time fails, as i
 - **Two settings without waiting for the first answer: the last one does not always count.** In 1 of 20 actors Rivet answered the second first, and the period of the first stayed. So wait for each answer before the next request.
 - So the next beat can be moved to any time at least 5 s ahead, earlier or later, by setting the period to the time that is left. The new period has to be counted from the earliest row of all, because the old beat is gone. It repeats from then on, until it is set again.
 
+## 16. Frames that are bound to their request
+
+Server and images of commit cf6064b, engine 3.1.4, `FROZEN_FRAMES=1`, one run each. There the server gives a frame's stored answer only to the request that the frame names. `run.py 'frames-*' 'kept-frames-*'`, with `LAB_OLD` naming a server and an image of 5e8fd5b, from before that.
+
+| | Calls accepted | Ended once |
+|---|---|---|
+| killed at 43 points (the points of section 13); a second server goes on, nobody visits | 170 | 170, of these 143 on the second server |
+| builds A to B to C and back to B, killed at each change, frames open | 16 | 16 |
+| the same without the image store (control) | 16 | 8; the others are stranded, and A1 says so |
+| told to leave; met by another build; saved as memory; all waiting | 16 | 16 |
+| under the keeper, Rivet's default threshold | 10 | 10; stored state after 244 to 736 ms |
+
+**A frame row of an image from before the commit**, on a new server that gets the old image from the store:
+
+| Saved by the old server as | Continued by | |
+|---|---|---|
+| a frame | the new server | **4 of 4 end as `wall.damaged`, `frame`**, once each. Nothing was saved or sent for them, no row is left, and each actor answered a new call |
+| a frame | the old server (control) | 4 of 4 end as usual |
+| memory | the new server | 4 of 4 end as usual |
+
+So a call that is a frame does not survive this change of server, and its caller gets no result. Before such a deploy the frames have to be finished on the old server. `FROZEN_FRAMES` is off by default, and calls saved as memory are not touched. A call with a number was not tried here; its recorded outcome would be the failure (read).
+
+**A program that asks for its answer the old way:** with `wall_late_answer` it does not link (`undefined symbol`). With the bare `hvc #5` and no request named it runs until its first wait; 4 of 4 calls ended as `wall.damaged`, their callers heard that, nothing was done after the wait, and the server went on.
+
+Planted damage in six of these histories: 96 of 96 noticed. Not run: frames under a pause or a network split.
+
+## 17. The job that wakes an actor for planned calls
+
+Server of commit cd25f6b with `FROZEN_PLANS=1` and `FROZEN_WAKE_MS=15000`, engine 3.1.4. The table of planned calls is the stand-in of `tests/everypoint`, which starts none of them, so only the job is looked at: no planned call was run. `run.py 'plan-*'`; the servers are in `build/lab/servers/plans` (the comment at `planner` says how they differ).
+
+| | Seen |
+|---|---|
+| The job at each stage: a call is open; a planned one waits; its time comes while a call is open; none is left; only one in 2030 is left | as it should be, in 10 of 10 actors, 5 of them with `FROZEN_ALARM_STORED=1`. When a call ends the job changes only at its next beat |
+| Killed while a call is open, while only a planned one waits, and with a planned one sooner than the usual beat; nobody asks | 48 of 48 actors started elsewhere, 1.1 to 3.3 s after the time that counts |
+| Many calls and plans at once, every message to and from the engine 40 ms late | 1,965 changes in 50 actors, never two at the same time; the last one asked for is the one that stays |
+| Rivet refuses a period: at the start once and three times, for a planned call once, at a beat once | 24 of 24 refusals are in the log; every call was answered; the job is right again before the planned time |
+| A caller from outside asks for the action `_frozen` | 30 of 30 times "no action named", as for any unknown name; the job stays |
+
+**A planned call whose time has come can be passed over, again and again.** When the job is set again, the server looks for the earliest call that is not yet due. One that is due and has not had its beat is not among them, and the job can move later. 5 of 5 actors each:
+
+| Rounds of two further plans, 3 s before a planned time and 0.7 s after it | First beat after the first planned time |
+|---|---|
+| 0 | 0.0 to 0.1 s |
+| 1 | 9.8 s |
+| 3 | 29.4 s |
+
+In the runs with many calls, 59 of 1,280 planned calls got their beat more than 5.5 s late, at worst 11.9 s. `plan-pushed-1` and `-3` expect this failure; they have to pass when it is repaired.
+
+After the last planned time has passed with a call still open, the job keeps its short period (9 s instead of 15 s in these runs) until that call ends. That costs beats and nothing else.
+
+Planted: a server that sends two changes of the job at once (seen in 31 of 40 actors), one whose job does not know what is planned (it started the actors 27.0 to 28.6 s late), and the server of cf6064b, which carries out the outside call. All fail, as they should.
+
+## 18. Giving back the actors of a server that leaves
+
+One waiting call per actor; SIGTERM to its server while another one is connected. Server of commit cd25f6b, engine 3.1.4, both with their default settings. `run.py give-100-0` and so on, one at a time, three runs each. **Two servers, the engine and the callers shared one Mac that was busy with other work (load 7 to 20).** So these are not speeds of Rivet or of the server; what counts is their shape.
+
+| Seconds after the signal, for the last actor | 100, nobody asks | 100, all asked for at once | 1,000, nobody asks | 1,000, all asked for |
+|---|---|---|---|---|
+| it has left its server | 0.5 to 0.9 | 0.5 to 0.8 | 5.4 to 10.4 | 9.0 to 11.3 |
+| it is started on the other | 3.5 to 3.9 | 3.0 to 3.5 | 15.7 to 18.2 | 13.8 to 17.6 |
+| its call is known there | 3.5 to 4.0 | 3.1 to 3.5 | 15.7 to 20.5 | 16.4 to 20.5 |
+| **One actor, middle:** from leaving to its start | 2.3 to 2.6 | 2.0 to 2.3 | 5.6 to 10.9 | 8.4 to 9.8 |
+
+- Every call ended once: 600 of 600 with 100 actors, 5,903 of 5,903 with 1,000 (974 to 990 in each run, see below). The calls that waited until later were at most 0.2 s late with 100 actors, and 0.9 to 1.5 s with 1,000, which were due almost together.
+- The actors are told to leave one after another. An actor whose calls only wait leaves within milliseconds of being told.
+- Most of the time lies between leaving one server and starting on the other. When the engine itself has the actor back was not seen.
+- **Waiting actors do not wait for busy ones:** with 10 more actors whose calls still ran, the 100 others were started after 3.5 to 4.0 s. With 1,000 it was not shown: only 19 to 26 of the 100 further calls were running at the signal.
+- **Putting an actor to sleep until its call is due** instead of giving it back is not something this server can do.
+- Of 1,000 actors started with 64 on their way at a time, the engine's storage failed for 25 to 53 (`storage_failed`), and the engine stopped them. With 16 at a time it was still 10 to 26. They are not counted above.
+
+## 19. Planned calls from the save to their run: a first try
+
+**A smoke run on a commit that nobody had reviewed** (64bb9b3, the table of `calls/` with planned rows, `FROZEN_PLANS=1`), engine 3.1.4, once each, with no planted fault. It says that the way through exists, not that it is safe. The scenarios were called `later-*`; section 20 has their successors. Image: `tests/everypoint/guest.c`, whose action `later` writes two lines, so a second run would be seen. Each call is planned 9 s ahead, if nothing else is said; nobody asks for the actors after a kill.
+
+| | Planned calls that ran once | When, after it was planned |
+|---|---|---|
+| nothing happens | 4 of 4 | 9.0 s |
+| planned by a call with a number, asked for twice | 4 of 4, planned once | 9.0 s |
+| planned 75 s ahead; all actors sleep; their server is killed 30 s before the time | 4 of 4 | 75.1 s |
+| killed at save 1, 2 or 3 of the planning call. 2 lies between the save of the plan and the change of the job | 3 of 3 | killed after the plan was saved: 16.5 and 17.5 s |
+| the same for a call with a number, at the rows 1 to 5; the fifth is a save of the planned call itself | 5 of 5 | killed after the plan was saved: 16.7 and 16.8 s; at the fifth 25.8 s, 16.8 s after the kill |
+
+The lateness after a kill is the time until the engine starts the actor elsewhere. Killed before the plan was saved, the planning call went on there and planned anew.
+
+## 20. Planned calls and sealed rows, judged
+
+**On a commit whose own tests were still running** (7ec1d01: planned calls, the table of `calls/`, sealed rows), engine 3.1.4 with `node_lost_threshold` 7 s, on a busy Mac. Servers and program: `lab/planned.sh 7ec1d01 8354942`; scenarios: `run.py 'timed-*' 'pushed-*' plan-pushed-3`. A planned call writes a line, waits 3 s and writes another. Nobody asks for the actors again. If nothing else is said, `FROZEN_KEY` is set and the call is planned 9 to 12 s ahead.
+
+`history/check.py` judges the runs with its rules for planned calls (A22, A11, A2). The lab records them with triggers in the actor's database, in the transaction of each commit (`lab/planned.py`). `lab/test_planned.py` damages such a history in eight ways, and each is named. Not seen: a start up to 1 ms too early.
+
+| | Planned calls that ran exactly once | Began after their time |
+|---|---|---|
+| 30 s ahead: without a number, with one, without `FROZEN_KEY` | 24 of 24 | 0.04 s at most |
+| 20 min ahead, the actors asleep in between; in one of two runs their server is killed half-way | 16 of 16 | 0.35 to 0.45 s |
+| 75 s ahead, all actors asleep, their server killed before the time: the same three kinds | 12 of 12 | 0.1 s |
+| 12 calls for each of 4 actors, almost together; without and with a number | 96 of 96 | 0.02 s |
+| killed at 25 points, three times each: before, at and after every save of the planning call and of the planned one, between the save of the plan and the change of the job, and after that change | 75 of 75 | 46 within 1 s; 29 later, at most 19.9 s |
+| killed as the time comes: 0.1 s before it, at it, 30 ms, 100 ms and 1 s after it | 96 of 96 | up to 20.0 s |
+
+- **Killed before the first save**, nothing is there and nobody was told otherwise: 3 of 3. Killed while the first save of a call with a number was on its way: nothing in 5 of 6; in 1 the save had arrived, and the call was planned and ran.
+- **The push-back is gone.** With the stand-in table of section 17, further plans made close to the time no longer move the job: it came 2.0 to 2.1 s after the time (0, 1 and 3 rounds, 5 actors each). The same scenario on cd25f6b still fails.
+- **Planted faults:** a table that starts calls 0.2 s early breaks A11, 4 of 4; a start that does not look for planned rows breaks A22, 4 of 4.
+
+### Going back to the build before, and forward
+
+The other server is `main` 8354942, which knows neither planned calls nor sealed rows. 4 actors in each run.
+
+| | With `FROZEN_KEY` | Without |
+|---|---|---|
+| planned call, back to `main` | **lost**: ended as `call.damaged`, 4 of 4, and never ran | waits, 4 of 4 |
+| planned call, back to `main` for 60 s, then the newer build again | **lost**, 4 of 4 | ran once, 4 of 4, 61 to 64 s late |
+| an open call with a number that waits, back to `main` | **lost**: `call.damaged` after its first write, 4 of 4 | ran to its end, 4 of 4 |
+| the same, forward from `main` to 7ec1d01 | **stands still**: "refused: no_seal; it stays as it is", 4 of 4, still so 30 s after its time | ran to its end, 4 of 4 |
+
+- **Why it is lost** (read, and it fits the log): `main` computes a plain sum over the row, and a sealed row has another one. It takes the row for damaged, and a start is where such calls end. The newer build leaves a row alone that it cannot judge.
+- `docs/seal.md` says this, and gives the order that avoids it: first a build that knows sealed rows everywhere, without a key; then the key with `FROZEN_UNSEALED=1`; then `FROZEN_UNSEALED=0`. These runs skip the first two steps on purpose and show what that costs. The order itself was not run here.
+- **The contract** (section on rolling back past scheduled calls) speaks of rows that are stranded. That is so without a key. With one they are lost, and nothing can bring them back. It also expects them to stay stranded when the newer build returns; here the actors still had their repeating job, and all 4 ran.
+- The setting `FROZEN_PLANS=0` on the same build does not strand what is planned already: 4 of 4 ran, 1.2 to 2.6 s after their time, although their server was killed 15 s before.
+
+### What was wrong with the lab first
+
+The first run of the rollback for open calls killed the server after the calls had ended, so its four passes said nothing. The first planted early start had no effect. Six runs at the due time did not begin, because of a wrong pool name. All were corrected and run again; the numbers above are from the corrected runs. Not run: a stop of the engine itself, planned calls on two machines, a change of the key.
+
 ## Limits
 
 One Mac, one engine process, one clock. A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

@@ -37,7 +37,7 @@ class History:
         with open(self.path, "a") as f: f.write(json.dumps(line) + "\n")
         return line
 
-    def lines(self): return [json.loads(l) for l in open(self.path)]
+    def lines(self): return [json.loads(l) for l in open(self.path) if l.endswith("\n")]    # the last one may still be on its way
 
     async def until(self, what, limit, /, **match):
         """Waits for a line where every given field has the given value. Returns it, or None after `limit` seconds."""
@@ -112,7 +112,7 @@ class Engine:
 def settings(lab, name, go, port=0, pool=None, **more):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
     return env | dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN=TOKEN, FROZEN_KEY=KEY, RIVET_POOL=pool or lab.name,
-                      LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=go, **more)
+                      LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=go) | more
 
 
 class Kept:
@@ -148,14 +148,14 @@ class Kept:
 
 class Server:
     """One process of build/lab/server. `more` are the LAB_ settings of lab/shim.c."""
-    def __init__(self, lab, name, port=0, image=None, pool=None, **more):
+    def __init__(self, lab, name, port=0, image=None, pool=None, binary=None, **more):
         self.lab, self.name, self.pool = lab, name, pool or lab.name
         self.go = f"{lab.folder}/{lab.name}.{name}.go"
         env = settings(lab, name, self.go, port, pool, **more)
-        self.p = subprocess.Popen([SERVER, image or IMAGE], env=env, cwd=lab.folder,
+        self.p = subprocess.Popen([binary or SERVER, image or IMAGE], env=env, cwd=lab.folder,
                                   stdout=open(f"{lab.folder}/{lab.name}.{name}.log", "w"), stderr=subprocess.STDOUT)
         lab.servers.append(self)
-        lab.h.write("started", server=name, pid=self.p.pid, settings=more, image=os.path.basename(image or IMAGE), pool=pool or lab.name)
+        lab.h.write("started", server=name, pid=self.p.pid, settings=more, image=os.path.basename(image or IMAGE), pool=pool or lab.name, **({"binary": sha(binary)} if binary else {}))
 
     async def envoy(self):
         """What the engine lists for this server's pool. The server must be the only one in it."""
@@ -186,7 +186,7 @@ class Wire:
     then says is noted as `engine_said`. With `lose` set to True it drops every message that gives the engine an actor's new alarm;
     the server is not told, which is what happens when it dies before the message has left. `spare`: actor IDs whose alarms still pass.
     `stall` (says yes to a message): from the first alarm that it wants on, nothing more goes from the server to the engine on that connection, in the
-    order in which it was said; the engine's words still arrive. `snap` breaks the connection, and what was held is gone, as on a real network."""
+    order in which it was said; the engine's words still arrive. `delay`: every piece waits so many seconds in both directions, a slow engine. `snap` breaks the connection, and what was held is gone, as on a real network."""
     def frames(self, buf):
         """Cuts whole WebSocket frames off the front of `buf`: (bytes, content without its mask)."""
         while len(buf) >= 2:
@@ -251,7 +251,7 @@ class Wire:
         self.lose, self.lost, self.within, self.spare = False, 0, 20000, []
         self.lose_answers, self.answers = False, 0
         self.stall, self.stalled, self.after = None, None, []
-        self.clears, self.hold_clear = [], False
+        self.clears, self.hold_clear, self.delay = [], False, 0
         self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
@@ -261,6 +261,7 @@ class Wire:
                     self.passed += len(d)
                     if up and not self.open.is_set(): self.held += len(d)
                     await self.open.wait()
+                    if self.delay: await asyncio.sleep(self.delay)
                     w.write(d); await w.drain()
             except OSError: pass
             finally: w.close()

@@ -1,0 +1,18 @@
+{
+ "what": "A new call computes although the job has its long period.",
+ "breaks": "the call goes on late",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/plan.py",
+   "old": [
+    "        if self.job == \"usual\" and not self.changing:",
+    "            self.out"
+   ],
+   "new": [
+    "        if self.job in (\"usual\", \"slow\") and not self.changing:",
+    "            self.out"
+   ]
+  }
+ ]
+}

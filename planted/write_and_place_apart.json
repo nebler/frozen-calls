@@ -7,14 +7,14 @@
    "file": "sim/cluster.py",
    "old": [
     "        apply(row, c, c.get(\"due\"))",
-    "        row[\"elapsed\"]"
+    "        if c.get(\"sends\"):"
    ],
    "new": [
     "        if kind == \"saved\" and self.w.rng.random() < 0.05:",
     "            a[\"data\"].append({\"call\": c[\"call\"], \"step\": c[\"step\"], \"value_hash\": c[\"value\"]})",
     "            return \"fenced\"",
     "        apply(row, c, c.get(\"due\"))",
-    "        row[\"elapsed\"]"
+    "        if c.get(\"sends\"):"
    ]
   }
  ]

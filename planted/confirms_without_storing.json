@@ -7,13 +7,13 @@
    "file": "sim/cluster.py",
    "old": [
     "        apply(row, c, c.get(\"due\"))",
-    "        row[\"elapsed\"]"
+    "        if c.get(\"sends\"):"
    ],
    "new": [
     "        if kind == \"saved\" and self.w.rng.random() < 0.05:",
     "            return \"committed\"",
     "        apply(row, c, c.get(\"due\"))",
-    "        row[\"elapsed\"]"
+    "        if c.get(\"sends\"):"
    ]
   }
  ]

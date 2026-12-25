@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The judge is judged: one good story passes, 17 stories with one fault each are broken by exactly the right rule, and a
+"""The judge is judged: one good story passes, stories with one fault each are broken by exactly the right rule, and a
 story with missing lines, a missing writer or an unreached moment does not count."""
 import copy
 import os
@@ -34,6 +34,34 @@ def woke(server, actor, life, build="b1", wall_ns=0):
     return [line("journal", "woke", actor, **f), line(server, "woke", actor, n="woke %s %d" % (actor, life), **f)]
 
 
+def outward():
+    """Actor `d`: c6 schedules a call and asks the service `mail`. s5 stops after sending. s6 sends again, `mail` drops the repeat.
+    Then a broadcast, which one of two clients sees. The scheduled call runs when it is due."""
+    one, two = dict(life=1, build="b1"), dict(life=2, build="b1")
+    row = dict(effect="due:c6.1", kind="schedule", to="d", input_hash="i61", due_ns=50 * S)
+    ask, tell = dict(effect="c6#2", to="mail", input_hash="m2"), dict(effect="c6#4", to="d", input_hash="m4")
+    return sum([
+        woke("s5", "d", 1), [line("driver", "sent", "d", "c6", attempt=1, input_hash="i6")],
+        commit("s5", "accepted", "d", "c6", step=0, input_hash="i6", **one),
+        [line("journal", "effect", "d", "c6", step=1, n="row", **row, **one)],
+        commit("s5", "saved", "d", "c6", step=1, value_hash="v61", n="save c6", **one),
+        commit("s5", "effect", "d", "c6", step=2, kind="request", n="ask", **ask, **one),
+        [line("s5", "sending", "d", "c6", life=1, n="send 1", **ask),
+         line("receiver:mail", "performed", "d", effect="c6#2", input_hash="m2", n="mail"), line("driver", "stop", server="s5")],
+        woke("s6", "d", 2),
+        [line("s6", "loaded", "d", "c6", step=2, **two), line("s6", "sending", "d", "c6", life=2, n="send 2", **ask)],
+        commit("s6", "effect_done", "d", "c6", step=3, effect="c6#2", n="asked", **two),
+        commit("s6", "effect", "d", "c6", step=4, kind="broadcast", n="tell", **tell, **two),
+        [line("s6", "sending", "d", "c6", life=2, n="send 3", **tell),
+         line("receiver:client 1", "performed", "d", effect="c6#4", input_hash="m4", n="client 1"),
+         line("journal", "effect_done", "d", "c6", step=5, effect="c6#4", n="told", **two)],
+        commit("s6", "ended", "d", "c6", step=5, value_hash="r6", n="end c6", **two),
+        [line("s6", "replied", "d", "c6", attempt=1, value_hash="r6", life=2), line("driver", "heard", "d", "c6", attempt=1, value_hash="r6")],
+        commit("s6", "accepted", "d", "due:c6.1", step=0, input_hash="i61", wall_ns=50 * S, n="begin", **two),
+        commit("s6", "ended", "d", "due:c6.1", step=1, value_hash="r61", n="end due", **two),
+    ], [])
+
+
 def good():
     """Actor `a`: c1 saves, waits, moves from server s1 to s2 and answers. c2 fails. c3 asks actor `b` (c3.1). s1 comes back
     late and is refused. `x` is a copy of `a` made while c1 waited. c9 has a damaged row and ends with that reason. c8 was saved by a build that is gone."""
@@ -46,6 +74,7 @@ def good():
         commit("s0", "saved", "o", "c8", step=1, value_hash="v8", **old),
         [line("s0", "emptied", "o", life=1, n="empty o"), line("driver", "stop", server="s0"), line("driver", "deploy", fault="b0 to b1"),
          line("driver", "gave_up", "o", "c8", attempt=1)],
+        outward(),
         woke("s1", "a", 1), woke("s1", "b", 1),
         [line("driver", "sent", "a", "c1", attempt=1, input_hash="i1"), line("driver", "sent", "a", "c9", attempt=1, input_hash="i9")],
         commit("s1", "accepted", "a", "c1", step=0, input_hash="i1", n="accept c1", **one),
@@ -102,18 +131,20 @@ def final():
 
     def actor(name, data, calls):
         return {"namespace": "n", "actor": name, "data": [dict(call=c, step=s, value_hash=v) for c, s, v in data], "calls": calls}
-    return {"builds": ["b1"], "lives_with": {"b1": [1]}, "answers_left": [], "frame_machines": ["s7"], "memory_calls": ["c1"], "actors": [
+    return {"builds": ["b1"], "lives_with": {"b1": [1]}, "answers_left": [], "frame_machines": ["s7"], "memory_calls": ["c1"], "keeps_numbers": {"mail": True, "client 1": False}, "actors": [
         actor("a", [("c1", 1, "v11"), ("c1", 4, "v14"), ("c2", 1, "v21")],
               [row("c1", value_hash="r1"), row("c2", fault="divide by zero"), row("c3", value_hash="r3"), row("c9", fault="damaged")]),
         actor("b", [], [row("c3.1", value_hash="r31"), row("c4", fault="cancelled"), row("c4+", value_hash="r4")]),
         actor("x", [("c1", 1, "v11")], [row("c1")]),
-        actor("o", [("c8", 1, "v8")], [row("c8", build="b0")])]}
+        actor("o", [("c8", 1, "v8")], [row("c8", build="b0")]),
+        actor("d", [("c6", 1, "v61")], [row("c6", value_hash="r6"), row("due:c6.1", value_hash="r61")])]}
 
 
 UNDISTURBED = {"moves": [{"server": "s0", "namespace": "n", "actor": "o", "told_ns": 1, "limit_ns": 10, "empty_ns": 5,
                           "next_ns": 6}], "calls": {
     "c1": {"steps": {"1": "v11", "4": "v14"}, "outcome": ["r1", None]},
-    "c3": {"steps": {}, "outcome": ["r3", None]}}}
+    "c3": {"steps": {}, "outcome": ["r3", None]},
+    "c6": {"steps": {"1": "v61"}, "outcome": ["r6", None], "effects": {"1": ["due:c6.1"], "2": ["c6#2"], "4": ["c6#4"]}}}}
 
 
 def build(story, expect=(), last=100 * S):
@@ -122,12 +153,13 @@ def build(story, expect=(), last=100 * S):
         f = {k: v for k, v in x.items() if k not in ("who", "n", "event")}
         if x["who"] == "driver":
             f["mono_ns"] = i + (last if i == len(story) - 1 else 0)
-        if x["who"] not in ("driver", "journal"):
-            f["server"] = x["who"]
+        who, _, name = x["who"].partition(":")
+        if who not in ("driver", "journal"):
+            f["receiver" if name else "server"] = name or who
         if f.get("actor"):
             f["namespace"] = "n"
-        r.add(x["who"] if x["who"] in ("driver", "journal") else "server", x["event"], **f)
-    return H.header(r.lines, "test", 1, {"checker": "test"}, expect, end_ns=50 * S), r.lines
+        r.add(who if name or who in ("driver", "journal") else "server", x["event"], **f)
+    return H.header(r.lines, "test", 1, {"checker": "test"}, expect, end_ns=50 * S, ended_wall_ns=200 * S), r.lines
 
 
 def find(story, name):
@@ -274,7 +306,12 @@ def a21(s, f, k):
     f["frame_machines"], f["memory_calls"] = ["s2"], ["c1"]
 
 
-FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21]
+def a22(s, f, k):
+    """After the stop s6 computes the request again and sends other bytes under the same number."""
+    s[find(s, "send 2")]["input_hash"] = "m9"
+
+
+FAULTS = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22]
 
 
 def elapsed_falls(s, f, k):
@@ -387,11 +424,94 @@ def taken_value_changed(s, f, k):
     k["calls"]["c5"]["steps"]["2"] = "other"
 
 
-MORE = [(taken_over, []), (taken_undeclared, ["A12"]), (taken_by_the_old_name, ["A12"]), (taken_into_closed, ["A12"]), (taken_wait_cut_short, ["A11"]), (taken_value_changed, ["A4"]),
+def effect_fault(name, change):
+    def fault(s, f, k):
+        change(s, f, k)
+    fault.__name__ = name
+    return fault
+
+
+def move(s, name, before):
+    x = s.pop(find(s, name))
+    s.insert(find(s, before), x)
+
+
+def drop(*names):
+    def change(s, f, k):
+        for n in names:
+            del s[find(s, n)]
+    return change
+
+
+def put(name, **f):
+    return lambda s, _, k: s[find(s, name)].update(f)
+
+
+def not_begun(due_ns):
+    """The scheduled call never runs. Whether that is a fault depends on its time: the run ended at 200 s, and 50 s are allowed."""
+    def change(s, f, k):
+        i = find(s, "J begin") - 1
+        del s[i:find(s, "S end due") + 1]
+        calls(f, "d").pop()
+        s[find(s, "row")]["due_ns"] = due_ns
+    return change
+
+
+def begun_twice(s, f, k):
+    i = find(s, "J begin") - 1
+    s[i:i] = commit("s6", "accepted", "d", "due:c6.1", step=0, input_hash="i61", wall_ns=50 * S, life=2, build="b1")
+
+
+def cancelled_before_its_time(s, f, k):
+    for n in ("J begin", "S begin"):
+        s[find(s, n)]["wall_ns"] = 9 * S
+    # The two lines stand next to each other in the journal, whatever a server writes between them.
+    for n in ("J end due", "S end due"):
+        s[find(s, n)].update(value_hash=None, fault="cancelled")
+    calls(f, "d")[1].update(value_hash=None, fault="cancelled")
+
+
+def number_twice(s, f, k):
+    """c6 gives its broadcast the number of its request."""
+    for n in ("J tell", "S tell", "send 3", "client 1", "told"):
+        s[find(s, n)]["effect"] = "c6#2"
+
+
+def performed_again(name):
+    def change(s, f, k):
+        s.insert(find(s, name), dict(s[find(s, name)], n=None))
+    return change
+
+
+OUTWARD = [effect_fault(*x[:2]) for x in (
+    ("saved after it was sent", lambda s, f, k: move(s, "send 1", "J ask")),
+    ("another receiver", put("send 2", to="other")),
+    ("the receiver did something else", put("mail", input_hash="m9")),
+    ("done twice where numbers are kept", performed_again("mail")),
+    ("recorded as done and never sent", drop("send 1", "send 2")),
+    ("recorded as done and nobody did it", drop("mail")),
+    ("a broadcast never tried", drop("send 3", "client 1")),
+    ("a broadcast sent after the end", lambda s, f, k: s.append(s.pop(find(s, "send 3")))),
+    ("the call ended with an open request", lambda s, f, k: [drop("told", "send 3", "client 1")(s, f, k)]),
+    ("one number for two requests", number_twice),
+    ("a scheduled call with another input", put("J begin", input_hash="i9")),
+    ("a scheduled call that nobody scheduled", drop("row")),
+    ("a scheduled call that never got its row", lambda s, f, k: [not_begun(0)(s, f, k), s.pop(find(s, "row"))]),
+    ("a scheduled call that is never begun", not_begun(100 * S)),
+)]
+OUTWARD_OTHER = [(effect_fault("a scheduled call too early", put("J begin", wall_ns=50 * S - 1)), ["A11"]),
+                 (begun_twice, ["A2"]),
+                 (effect_fault("never saved", drop("J ask", "S ask", "J asked", "S asked")), ["A4", "A22"]),
+                 (effect_fault("two steps for one commit", put("J save c6", step=2)), ["A3", "A4"]),
+                 (cancelled_before_its_time, []),
+                 (effect_fault("not due yet", not_begun(201 * S)), []),
+                 (effect_fault("a broadcast that nobody saw", drop("client 1")), []),
+                 (effect_fault("a broadcast seen twice", performed_again("client 1")), [])]
+MORE = [(x, ["A22"]) for x in OUTWARD] + OUTWARD_OTHER + [(taken_over, []), (taken_undeclared, ["A12"]), (taken_by_the_old_name, ["A12"]), (taken_into_closed, ["A12"]), (taken_wait_cut_short, ["A11"]), (taken_value_changed, ["A4"]),
         (damaged_for_another_input, []), (damaged_without_damage, ["A6", "A7"]), (deadline, []), (deadline_too_early, ["A11"]), (deadline_never_saved, ["A10"]), (damaged_other_reason, ["A14"]), (untold_failure, ["A7"]), (elapsed_falls, ["A11"]), (forgotten_and_told_gone, []), (gone_but_kept, ["A7"]), (other_request, ["A10"])]
 MOMENTS = ["a stale commit refused", "a call continued by another life", "a wait that ended in another life", "a repeated call",
            "another input under a used number", "a failed call", "a call between actors", "fork", "deploy", "a damaged row refused",
-           "a stop during a call", "pause"]
+           "a stop during a call", "pause", "a request sent by two lives", "a scheduled call that ran"]
 
 
 class Judge(unittest.TestCase):
@@ -448,6 +568,17 @@ class Judge(unittest.TestCase):
         v = check.judge(*build(good(), ["a lost reply to a commit that happened"]), final(), UNDISTURBED)
         self.assertEqual(v.word, "does not count", v.text())
 
+    def test_a_scheduled_call_that_is_just_due_does_not_count(self):
+        s, f = good(), copy.deepcopy(final())
+        not_begun(190 * S)(s, f, None)
+        v = check.judge(*build(s), f, UNDISTURBED)
+        self.assertEqual(v.word, "does not count", v.text())
+
+    def test_nobody_says_whether_a_receiver_keeps_numbers(self):
+        f = copy.deepcopy(final())
+        del f["keeps_numbers"]
+        self.assertEqual(check.judge(*build(good()), f, UNDISTURBED).word, "does not count")
+
     def test_a_run_that_ends_too_soon_does_not_count(self):
         s, f, k = good(), copy.deepcopy(final()), copy.deepcopy(UNDISTURBED)
         a1(s, f, k)
@@ -491,6 +622,7 @@ class Judge(unittest.TestCase):
             self.assertEqual([x["seq"] for x in rows], [1, 2, 3])
             self.assertEqual({k for x in rows for k in x} - set(H.FIELDS), set())
             self.assertNotIn("fault", rows[0])
+            self.assertEqual([rows[2][k] for k in ("effect", "kind", "to")], ["c#2", "request", "mail"])
             self.assertEqual(rows[1]["step"], 0)
         finally:
             shutil.rmtree(folder)

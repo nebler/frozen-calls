@@ -13,7 +13,7 @@ import sys
 import run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEFT_OUT = {}  # scenario: reason
+LEFT_OUT = {"outward": "the C decisions leave outward requests and rows for later to the server. That is the scenario `planned`"}  # scenario: reason
 MODES = ({"ENDS_DAMAGED": "1"}, {"ENDS_DAMAGED": "1", "LIKE_THE_REFERENCE": "1"})  # as the server uses them, and as the reference decides
 
 
@@ -28,6 +28,9 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(a.program)), exist_ok=True)
     subprocess.run(["cc", "-O2", "-w", "-o", a.program, os.path.join(a.calls, "pipe.c"), os.path.join(a.calls, "decide.c")], check=True)
     bad = 0
+    with open(os.path.join(a.calls, "pipe.c")) as f:
+        if '"planned"' not in f.read():  # from the day it is there, the scenario counts
+            LEFT_OUT["planned"] = "calls/pipe.c does not have the event `planned` yet"
     for mode in modes:
         for s in run.SCENARIOS:
             seeds = 2 if s in LEFT_OUT else max(1, a.seeds // 3) if s == "releases" else a.seeds  # that one takes as long as all others together

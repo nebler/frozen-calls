@@ -22,7 +22,10 @@ static rk_status save(struct call *k, int answered) {
                     k->c.n,
                     k->pend.p,
                     answered ? k->pend.n : 0,
-                    k->c.image};
+                    k->c.image,
+                    k->c.frame,
+                    k->c.nframe,
+                    .effects = k->effects};
     blob.n = 0;
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
@@ -55,6 +58,11 @@ static rk_status record(struct call *k) {
         {gone, &id, 1}};
     return rk_sql_execute_batch(rt, k->a->h, s, 2, (u)k, 0);
 }
+#ifdef ALARM_STORED // Rivet's library with lab/patches/rivet-alarm-stored.patch
+rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *, uint64_t, uint64_t, rk_error **);
+#else
+#define rk_actor_ctx_wait_alarm_stored(...) RK_STATUS_ERROR
+#endif
 // The statement in the box, in the transaction of this step if there is one. An event other than EV_DONE means that it
 // was not sent, and `ans` says why.
 enum event send_statement(struct call *k) {
@@ -100,8 +108,8 @@ enum event store_send(struct call *k, enum place p) {
         raw(&k->pend, ans.p, ans.n);
     } else if (p == AT_UNDO)
         s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
-    else if (p == AT_SAVE || p == AT_SAVE_WAIT)
-        s = save(k, p == AT_SAVE);
+    else if (p == AT_SAVE || p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
+        s = save(k, p == AT_SAVE ? 1 : p == AT_SAVE_SEND ? 2 : 0);
     else if (p == AT_COMMIT)
         s = rk_sql_tx_commit(rt, k->tx, (u)k, 0);
     else if (p == AT_READ_BACK)
@@ -110,6 +118,8 @@ enum event store_send(struct call *k, enum place p) {
         s = record(k);
     else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN)
         s = rk_cron_every(rt, k->a->h, S(WAKE_UP), (int64_t)set.wake_ms, S(WAKE_UP), (rk_bytes){0}, true, 0, (u)k, 0);
+    else if (p == AT_ALARM_STORED)
+        s = rk_actor_ctx_wait_alarm_stored(rt, k->a->h, (u)k, 0);
     else if (p == AT_NO_WAKE_UP)
         s = rk_cron_delete(rt, k->a->h, S(WAKE_UP), (u)k, 0);
     else if (p == AT_LOAD) {
@@ -139,7 +149,8 @@ enum event store_event(const rk_completion *c, enum place at) {
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {
-    struct row r = {k->a->owner, (u)v[0].integer, (u)v[1].integer};
+    struct row r = {
+        .owner = k->a->owner, .id = (u)v[0].integer, .due = (u)v[1].integer, .takes_frames = 1, .takes_effects = 1};
     const void *p = v[2].bytes.ptr;
     size_t n = v[2].bytes.len;
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
@@ -151,6 +162,8 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
         count.refused++;
         if (!strcmp(why, "other_build") || !strcmp(why, "format"))
             leaves(k->a, (u)v[0].integer, row_image(p, n));
+        else if (row_stays(why) && strcmp(why, "other_namespace") && strcmp(why, "other_actor")) // it is this actor's
+            leaves(k->a, (u)v[0].integer, 0);
         fprintf(stderr, "one: refused a saved call: %s (number %lld)\n", why, (long long)v[0].integer);
         return why;
     }
@@ -161,11 +174,18 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->c.cpu = r.cpu;
     k->c.image = r.image;
     k->clock = r.clock;
+    k->effects = r.effects;
+    k->sending = r.answered == 2;
     k->clock_at = r.clock_at;
     k->clock_up = 0;
     k->c.n = k->c.cap = r.n;
     k->c.c = malloc(r.n * sizeof(struct chg) + 1);
     memcpy(k->c.c, r.change, r.n * sizeof(struct chg));
+    if (r.frame) {
+        k->c.nframe = r.nframe;
+        k->c.frame = malloc(r.nframe + 1);
+        memcpy(k->c.frame, r.frame, r.nframe);
+    }
     k->c.state = W_DOOR;
     k->pend.n = 0;
     if (r.answered)

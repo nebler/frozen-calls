@@ -15,7 +15,7 @@ import row5
 # name: the call, the moment to stop at, what its table must say in the end
 STORIES = {"waits": ("wait:60000", "0", ["before", "after"]), "answered": ("swallow:1", "1", ["one", "two", "three"]), "last-answer": ("fail:1", "1", ["before"]),
            "clock": ("clock:70000", "0", ["clock ok"] * 3), "computes": ("burn:3", "1", ["burnt"] * 3), "large-request": ("ask:60000", "1", ["n" + "x" * 59926])}
-VERDICTS = "ok too_short letters format sum other_namespace other_actor other_build number stage cpu clock changes place length answer".split()
+VERDICTS = "ok too_short letters format sum other_namespace other_actor other_build number other_stage cpu clock changes place length answer".split()
 
 
 def serve(folder, image, **env):
@@ -68,7 +68,7 @@ def reader(folder):
         subprocess.run(["gcc", "-O1", "-w", "-D_GNU_SOURCE", "-I" + play, "-c", play + "/pretend.c", "-o", folder + "/pretend.o"], check=True)
     r = root + "/runner"
     subprocess.run(["clang" if len(more) == 2 else "gcc", "-O1", "-g", "-w", "-D_GNU_SOURCE", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I" + r, "-I" + root + "/build/include",
-                    root + "/tools/row/row5.c", r + "/row.c", r + "/wall.c", *more, "-o", folder + "/row5"], check=True)
+                    root + "/tools/row/row5.c", r + "/row.c", r + "/seal.c", r + "/walls/sha256.c", r + "/wall.c", *more, "-o", folder + "/row5"], check=True)
     if len(more) == 2: subprocess.run(["codesign", "-s", "-", "--entitlements", r + "/ent.plist", "-f", folder + "/row5"], check=True)
     return folder + "/row5"
 

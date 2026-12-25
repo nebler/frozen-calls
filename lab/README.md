@@ -11,7 +11,7 @@ python3 lab/judge.py --planted build/lab/runs/RUN/owner-paused.jsonl   # can the
 python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run in the format of history/FORMAT.md
 ```
 
-`LAB_BIN` and `LAB_IMAGE` name another server and its image, to compare two. `FC_BUILD=folder` takes the kit, and the image if there is none here, from another checkout's `build` folder. The image (`waiter.elf` and its `.map`) has to be linked from this checkout's `runner/`: `tests/everypoint/build.sh` does that in seconds. `LAB_FLAGS` is handed to the compiler by `build.sh`, for example `-DALARM_STORED` with a patched library. `LAB_FRAMES` names a folder in `build/lab/` with `a.elf`, `b.elf` and `c.elf` for `frames-*`. The lab starts engines of its own on 23 ports from 27420 (`LAB_PORT=number` moves them), refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
+`LAB_BIN` and `LAB_IMAGE` name another server and its image, to compare two. `FC_BUILD=folder` takes the kit, and the image if there is none here, from another checkout's `build` folder. The image (`waiter.elf` and its `.map`) has to be linked from this checkout's `runner/`: `tests/everypoint/build.sh` does that in seconds. `LAB_FLAGS` is handed to the compiler by `build.sh`, for example `-DALARM_STORED` with a patched library. `LAB_FRAMES` names a folder in `build/lab/` with `a.elf`, `b.elf` and `c.elf` for `frames-*`. `LAB_OLD` names a folder (whole path) with an older `server` and its `a.elf`, for `frames-before*`; `oldway.elf` in the folder of `LAB_FRAMES` is a program that asks for its answer without naming the request, for `frames-old-way`. The lab starts engines of its own on 23 ports from 27420 (`LAB_PORT=number` moves them), refuses to start if those ports are in use, and deletes their data at the end. The histories stay in `build/lab/runs/`.
 
 | File | What it is |
 |---|---|
@@ -26,6 +26,8 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | `lab.py` | engine, servers, callers, faults and the history file |
 | `export.py` | turns the lab's raw notes into the shared history format |
 | `judge.py` | gives that history to `history/check.py`; adds the few checks that format cannot carry, and 16 planted mistakes |
+| `planned.py`, `test_planned.py` | record planned calls with triggers in the actor's database and turn them into the shared format (`timed-*`); the test needs no engine and damages a history in eight ways |
+| `planned.sh` | builds the servers for `timed-*` and `pushed-*` from other commits, also with planted mistakes |
 | `wake-up.md` | the design by which a saved call continues without a visit |
 | `patches/` | small additions to Rivet's library and C header for commit `cfa0e60`, sent to nobody: `rivet-alarm-stored` (wait until the engine has an actor's alarm), `rivet-engine-time` (the engine's time), `rivet-run-wake`. Each applies by itself; the first two also together; the first and the last add a function at the same place and need a merge by hand. Test: `cargo test -p rivet-envoy-client --lib events::`, then the scenarios `safe-stored*`, `stored-order*`, `told-time*` with a server built from the patched library (`RIVETKIT_FFI`) |
 | `../tests/real/SETTINGS.md` | the engine settings that matter for tests |

@@ -18,7 +18,7 @@ class M:
 
 
 class T:
-    numbers, open, engine, stamp, versions, end, stop, gone, gone_at = False, "SELECT id FROM _frozen", 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
+    numbers, frames, open, engine, stamp, versions, end, stop, gone, gone_at = False, False, "SELECT id FROM _frozen", 0, "t", {"test": "stand-in"}, 60, 7, {}, {}
 
 
 class Story(pool.Run):
@@ -101,6 +101,41 @@ def values(journal):
     return out
 
 
+def splits(look):
+    """--frames without its program, which is not in the repository: two split calls of one actor in made-up tables, as the program writes
+    them. Every value is worked out from the numbers the rows got, so the rows of the other call in between change nothing."""
+    names = ("split-a0", "split-a0-late"); start = {n: sum(map(ord, n[6:])) for n in names}; line, rows, final = [], {}, []
+    steps = [(1, names[0], 1), (2, names[1], 1), (3, names[1], 3), (4, names[0], 3)]; ends = [(1, names[1], 2 + 3), (2, names[0], 1 + 4)]
+    def tables(wrong=0): return dict(steps=[[i, f"#{n}#", k, start[n]] for i, n, k in steps], finished=[[i, f"#{n}#", start[n] + ids + 4018 + wrong] for i, n, ids in ends])
+    def judge(spoil=None, wrong=0):
+        t = tables(wrong); L, calls = [], []
+        def put(w, **f): L.append(dict(run="r", seed=1, writer=w, seq=1 + sum(l["writer"] == w for l in L), mono_ns=len(L), wall_ns=len(L), **f))
+        for n in names: put("driver", event="sent", namespace="default", actor="a0", call=n, attempt=1, input_hash="x")
+        for w in ("server", "journal"): put(w, event="woke", namespace="default", actor="a0", life=1, server="s", build="b")
+        for n in names:
+            c = dict(namespace="default", actor="a0", call=n, life=1, server="s", build="b"); own = [f"steps|{'|'.join(map(str, r))}" for r in t["steps"] if r[1] == f"#{n}#"]
+            end = next(f"finished|{'|'.join(map(str, r))}" for r in t["finished"] if r[1] == f"#{n}#"); out = pool.Run.outcome(n, t)
+            put("journal", event="accepted", step=0, **c)
+            for k, v in ((1, own[0]), (2, None), (3, own[1]), (4, None), (5, end)): put("journal", event="saved" if v else "waiting", step=k, **c, **(dict(value_hash=v) if v else dict(due_ns=1)))
+            put("journal", event="ended", step=6, value_hash=out, **c); calls.append(dict(call=n, build="b", ended=True, value_hash=out))
+        if spoil: spoil(L)
+        data = [f"steps|{'|'.join(map(str, r))}" for r in t["steps"]] + [f"finished|{'|'.join(map(str, r))}" for r in t["finished"]]
+        head = H.header(L, "r", 1, T.versions, ["A1", "A3", "A4"]); head["ended_ns"] = len(L)
+        return check.judge(head, L, dict(builds=["b"], actors=[dict(namespace="default", actor="a0", data=pool.Run.place("a0", data, L), calls=calls, saved=0)]), dict(calls={n: pool.Run.alone(n, t) for n in names}))
+    def end(L): next(l for l in L if l["event"] == "ended").update(value_hash=f"#{names[0]}# gave 1|2")
+    look("two split calls in one actor", judge(), None)
+    look("planted: a split call wrote a wrong sum", judge(wrong=1), "A4")
+    look("planted: a split call gave another sum", judge(end), "A4")
+    bad = 0
+    for value, want in ((None, "1"), ("0", "0")):  # the driver decides for both machines, frames unless it says otherwise
+        old = os.environ.pop("FROZEN_FRAMES", None)
+        if value: os.environ["FROZEN_FRAMES"] = value
+        got = pool.Test(0, "", frames=True).wake.get("FROZEN_FRAMES"); os.environ.pop("FROZEN_FRAMES", None)
+        if old is not None: os.environ["FROZEN_FRAMES"] = old
+        ok = got == want and "FROZEN_FRAMES" not in pool.Test(0, "").wake; bad += not ok; print("ok " if ok else "BAD", f"the driver sends FROZEN_FRAMES={want}")
+    return bad
+
+
 def main():
     bad = 0; seen = collections.Counter()
     def look(name, v, want, moved=None):
@@ -137,7 +172,7 @@ def main():
     look("planted: another build went on", story(["tour"], 4, plain, "UPDATE _journal SET build = 'other' WHERE life = 2")[0], "A12")
     look("planted: a call never ended", story(["tour"], 4, plain, "DELETE FROM _journal WHERE event = 'ended'")[0], "A1")
     SERVER["run-X1"] = "journal-early"; look("planted: the answer leaves before the end is kept", story(["tour"], 0, plain)[0], "A5"); SERVER.clear()
-    look("planted: write and save not one transaction", next((v for v in (story(["tour"], 0, plain, KILL=str(k), NOTX="1")[0] for k in range(16, 60)) if "A3" in v.rules), check.Verdict()), "A3")
+    look("planted: write and save not one transaction", next((v for v in (story(["tour"], 0, plain, KILL=str(k), NOTX="1")[0] for k in range(16, 120)) if "A3" in v.rules), check.Verdict()), "A3")
     for off, want in ((0, set()), (10**18, {"A11"})):
         got = waits(off); ok = got == want; bad += not ok
         print(f"{'ok ' if ok else 'BAD'} {'planted: a wait ends before its time' if off else 'a wait ends in time, history read from its folder':46} broken: {','.join(sorted(got)) or 'nothing'}")
@@ -145,6 +180,7 @@ def main():
                             ("planted: it needs too long", (20, 21), {"A17"}), ("planted: it goes on after it is empty", (1, 1.1, True), {"A15"})):
         got = leaves(*how); ok = got == want; bad += not ok
         print(f"{'ok ' if ok else 'BAD'} {name:46} broken: {','.join(sorted(got)) or 'nothing'}")
+    more = splits(look); bad += more  # in two steps: `look` counts in `bad` too
     print("TEST", "FAILED" if bad else "passed"); return bad
 
 

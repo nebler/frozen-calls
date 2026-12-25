@@ -21,13 +21,14 @@ actions = on(actor, event, fields)
 |---|---|
 | `call` | The number |
 | `step` | 0 when accepted, +1 with every commit of this call |
-| `state` | `open` (can compute), `waiting` (for a time), `asking` (another actor), `ended`, `forgotten`, `damaged` |
+| `state` | `open` (can compute), `waiting` (for a time), `asking` (another actor), `sending` (a request to somebody outside), `later` (a scheduled call that is not due yet: `step` 0, no open call), `ended`, `forgotten`, `damaged` |
 | `input` | Hash of the input, or null for a call that was cancelled before it came |
 | `parent` | The call of another actor that asks, or null for a caller from outside |
 | `of` | Namespace and ID of the actor that made the row. Differs from `me` in a copy |
 | `runnable` | The image of its build is here. The server finds this out, the decisions never see a build |
-| `due` | `waiting`: wall time in ns when it ends |
+| `due` | `waiting`, `later`: wall time in ns when it ends |
 | `child` | `asking` (then `due` is the deadline of the request, or null): `call`, `to` and `input` of the saved request |
+| `sends` | `sending`: `effect` (the number), `how` (`broadcast` or `request`), `to` and `input` of the saved request. Otherwise null |
 | `reply` | `[value, fault]` right after a reply was saved, null after the next commit |
 | `value`, `fault` | `ended`: the outcome. A failure has a `fault` and no `value` |
 | `payload` | Null before the first save and after the end |
@@ -42,11 +43,13 @@ actions = on(actor, event, fields)
 | `again` | `conn`, `call`, `successor` | A person starts this call again on new code, under the number `successor`. Can come more than once. Optional, like `rest`. A program that does not know it gets `cancel` |
 | `alarm_set` | | The alarm of the last `set_alarm` is stored |
 | `effect` | `call`, `run`, `op` | The computing of this `run` reached its next request. At most once for each `run`, never after `kill` |
-| `committed` | `ticket`, `due` | The transaction happened. `due` for a wait or a request with a deadline, else null |
+| `committed` | `ticket`, `due`, `later` | The transaction happened. `due` for a wait or a request with a deadline, else null. `later` only if the change had a scheduled call: its time |
 | `fenced` | `ticket` | It was refused and **certainly did not happen**: another life, or the saved place has moved |
 | `unknown` | `ticket` | No answer in time, or an error that does not say whether it happened |
 | `due` | `call`, `step` | The time of `wake_at` has come. The same `step` as there, because the call may have moved on. It also means nothing while a commit for this call is on its way: that is its cancel, or a takeover, and the call must not get the turn (planted `wait_ends_during_its_cancel`). After a takeover or `kept`, ask for the time again (planted `time_lost_during_a_takeover`). So it can come twice for one `step`: a call that computes or has its turn already gets no second one (planted `time_told_twice_runs_twice`) |
 | `answer` | `call`, `child`, `value`, `fault` | The other actor's outcome for request `child`. Can come more than once |
+| `sent` | `call`, `effect` | A broadcast was handed to the engine, or the receiver of a request has confirmed this number. Comes again until `send_done` |
+| `planned` | `call`, `row` | Only from a server that works from the rows, see below: a scheduled call is due. `row` is in the form of the rows of `new`, with the state `open` and without a time, or `damaged` |
 | `thanks` | `call` | The asker has saved our answer |
 | `needed` | `call`, `child`, `to` | The actor `to` still keeps its answer to our request `child`. Say `thanks` only if `call` is **over**. "It does not wait for this" is not enough: another server may have the actor by now, and its row may be further than the memory here (planted `thanks_while_the_asker_is_open`) |
 | `forget` | `call` | The time to keep an outcome is over |
@@ -60,7 +63,7 @@ actions = on(actor, event, fields)
 
 Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a takeover also `kept`. Whatever comes after it for this ticket is dropped by the server. **An error like Rivet's `internal_error` is `unknown`, never `fenced`.**
 
-`op` has `kind` and the new `payload`, and: `saved` (`value`: hash of the write), `waiting` (`wait`: ns), `outgoing` (`child`, `to`, `input`, and `wait`: ns until its deadline, or null), `ended` (`value` or `fault`, no payload).
+`op` has `kind` and the new `payload`, and: `saved` (`value`: hash of the write), `waiting` (`wait`: ns), `outgoing` (`child`, `to`, `input`, and `wait`: ns until its deadline, or null), `effect` (`effect`, `how`, `to`, `input`), `ended` (`value` or `fault`, no payload). `saved` can have `later`: `call` (a number that begins with `due:`), `input` and `wait` of a scheduled call.
 
 ## Actions
 
@@ -75,6 +78,8 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a t
 | `forget_at` | `call` | Send `forget` when an outcome has been kept long enough |
 | `request` | `call`, `child`, `to`, `input` | Send the saved request, **the same bytes** every time, again and again until `request_done` |
 | `request_done` | `child` | Stop that |
+| `send` | `call`, `effect`, `how`, `to`, `input` | Send this saved request, **the same number and bytes** every time. A `broadcast` once in each life, then `sent`. A `request` again and again, and `sent` when its receiver confirms |
+| `send_done` | `effect` | Stop that |
 | `thanks` | `child`, `to` | Tell the other actor, once. It can be lost, or come before the answer exists. `ask_needed` makes up for both |
 | `ask_needed` | `call`, `parent` | Send `needed` to the asker's actor. That may have to be started first: some tries, until `thanks` comes. The asker's address must be in the row, so put it into `parent`, which the decisions only store. Optional: a program that never sends it keeps some answers for ever. With `--cleans` the simulator checks that none stays |
 | `refuse_row` | `call` | Report a damaged row, once in each life. A `commit` that ends the call with the fault `damaged` follows |
@@ -87,6 +92,34 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a t
 | `gone` | | Another life exists. Stop acting for this actor |
 | `empty` | | Nothing of this actor is left here. Say so to the placement service |
 
+## A server that works from the rows
+
+The table in `calls/` keeps two things from its decisions. Both ways are right, and each has its scenario: `outward` for the one above, `planned` for this one.
+
+- **Scheduled calls.** The commit that makes the row does not come back with `later`. The server knows when the first row is due, reads the rows that are due then, and says `planned` for each. The decisions ask for the alarm if they have none, and treat the row like one of `new`. Nothing is saved for that: no `begun`. **The row waits for later until the call's first save**, and another life reads it again. In the history the call's `accepted` belongs to that first save.
+- **Requests to somebody outside.** The computing asks for a plain `saved`; that the saved place holds a request is the server's business. After that commit comes `run` as usual, and the server **first sends what the row says and waits until it is handed over or confirmed**, then lets the call compute (planted `event_does_not_hold_the_call`). The same after a start, because the row still says it (planted `saved_event_sent_only_by_its_life`). The next save of the call says that it was sent. In the history `effect` and `effect_done` stand right before that commit's own line, with its step.
+
+What the server then has to do itself:
+
+1. **`drop_alarm` and `alarm_at` come from decisions that do not know the waiting rows.** Ask first whether a row waits for later. If one does: do not remove the alarm but set it to that time (planted `open_or_due_before_later`), and never sleep longer than until then (planted `sleeps_past_a_planned_row`).
+2. **Cancel a row that waits** with one statement of its own, which must not end a row that was already read to start it (planted `cancel_ends_a_row_that_begins`). From then on `cancel` goes to the decisions.
+3. **Send a request only after the commit that saves it** (planted `saved_event_sent_before_its_save`).
+
+`sim/pipe_check.py` runs `planned` with the C decisions from the day `calls/pipe.c` knows the event `planned`, and says until then that it is left out.
+
+## The repeating job of an actor
+
+On Rivet the alarm is one repeating job for each actor. [plan.py](plan.py) says when it has to fire, as a function of events like the decisions; `sim/test_plan.py` tells stories with it, and `sim/plan_check.py` compares the runner's own functions (`plan_period`, `plan_beat`, `next_step`) with it. The rules, each with a planted mistake:
+
+1. A start asks for the rows first and sets the job then (`start_sets_the_job_before_it_reads`).
+2. While a call is open the job has its usual period, or a shorter one if a row is due sooner (`usual_period_pushes_the_job_past_a_row`, `slow_job_kept_for_a_new_call`).
+3. Before the job goes or gets its long period: first "does a row wait for later?", then "is any call open or due?". A row counts as waiting until its call has saved something, so it is never in neither answer (`due_row_is_in_neither_answer`; the order itself is proved in `model/later`, planted `AsksForOpenOnesFirst`).
+4. An answer is thrown away if a row was written since the question. That is counted when the commit is sent and again when it is answered (`answer_from_before_a_plan_counts`).
+5. One change of the job at a time. The period is computed when the change is sent (`two_changes_of_the_job_at_once`).
+6. When the first row has begun, ask which one is next (`next_row_unknown_after_the_first`), and ask only for rows that are **not due yet**: one that has begun and has not saved anything would hide the next (`begun_row_hides_the_next`). This holds only if the server itself starts what is due, with a timer of its own. If only the job starts calls, a due row that is not among the answers is passed over again and again (seen on the real engine, [RESULTS](../tests/real/RESULTS.md) §17). Right in both cases: the first row that has **not begun here**, due or not.
+
+**What no rule can take away:** when the job fires, Rivet moves it on by its *present* period. A server that dies before it has set the job again leaves the next beat one whole period later: up to the longest period (`FROZEN_SLOW_WAKE_MS`), for every row of the actor, also one that was not due yet. So the longest period is the price of one stop at a bad moment.
+
 ## The transaction behind `commit`
 
 `change` has `kind`, `call`, `step`, and by kind:
@@ -94,7 +127,10 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a t
 | `kind` | More fields | Row afterwards |
 |---|---|---|
 | `accepted` | `input`, `parent` | New: step 0, `open`. The server adds build, `of` and start time |
-| `saved` | `value`, `payload` | `open`. The call's writes are in the same transaction |
+| `saved` | `value`, `payload`, `later` | `open`. The call's writes are in the same transaction, and so is the row of the scheduled call: step 0, `later`, `due` computed once from its `wait` (planted `schedule_after_the_commit`, `schedule_before_the_commit`) |
+| `begun` | `input` | For a row in the state `later`, otherwise `fenced` (planted `scheduled_call_begins_twice`): `open`, step 0. In the history this is the call's `accepted` |
+| `effect` | `effect`, `how`, `to`, `input`, `payload` | `sending`, with `sends` |
+| `effect_done` | `effect` | `open`. Only after `sent`. What came back is not kept |
 | `waiting` | `wait`, `payload` | `waiting`. The server computes `due` once, saves it, and returns it with `committed` |
 | `outgoing` | `child`, `to`, `input`, `wait`, `payload` | `asking`. The server computes `due` from `wait` once and saves it |
 | `incoming` | `child`, `value`, `fault` | `open`, with `reply`. The payload stays. The fault `deadline` is the asker's own: the time was over. A reply that comes later changes nothing |
@@ -104,7 +140,7 @@ Every `commit` gets exactly one of `committed`, `fenced`, `unknown`, and for a t
 
 A takeover has two more guards in its transaction. The new image is not closed in this actor (planted `takeover_into_a_closed_image`). And it can live with the actor's tables, or this call was the last one that held their change back; then the change is made in the same transaction (planted `takeover_ignores_the_tables`). If one of them says no: nothing is written, `kept`.
 
-In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, otherwise the row's step is `step` - 1, and a damaged row can only get `ended` with a fault, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
+In one transaction: (1) the life is still the newest, (2) for `accepted` there is no row and the build is not closed, for `begun` the row is `later`, otherwise the row's step is `step` - 1, and a damaged row can only get `ended` with a fault, (3) write data and row. If (1) or (2) fails: nothing is written, `fenced`.
 
 ## What stays with the server
 
@@ -149,4 +185,5 @@ The decisions are only right if the server around them does this. For points 1 t
 - **A request without a deadline whose receiver lost its image for good** waits until a person cancels one of them. That is decided, not a gap.
 - An answer for another actor whose own actor never starts again stays stored: nothing wakes an actor only to clean up.
 - After `cancel` of an asking call, the other actor is not told and finishes its work.
+- **The C decisions** leave outward requests and scheduled calls to the server, so `sim/pipe_check.py` runs `planned` with them and not `outward`.
 - The database changes between builds are not covered.

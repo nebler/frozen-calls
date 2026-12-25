@@ -30,6 +30,9 @@
 //       rk_cron_every under a name that is the same each time. The server has no such request of its own yet
 //   action lab_every, "EVERY:60000,20000;;": sets the repeating job "beat" (action `lab_fire`) to these periods, one right after the other without
 //       waiting for the answers. Each answer is a line `every_stored`; the caller hears the last one
+//   LAB_JOB_BAD=n:count the n-th request of an actor's start for the server's repeating job, and the ones after it up to `count`, ask for a
+//       period of 1 s instead, which Rivet refuses
+//   LAB_PLANNED=1       makes the two tables that tests/everypoint/planned.c expects, for a server that is built with it
 //   LAB_FIRE=lose       a scheduled job that Rivet hands over is written down and then neither done nor answered
 //   LAB_ALL=1           LAB_HOLD also stops at calls without a number
 //   LAB_ONLY=name       this server registers only the actors with this name, so it can serve no others
@@ -56,7 +59,7 @@ static rk_str S(const char *s) { return (rk_str){s, strlen(s)}; }
 uint64_t lab_true_ns(clockid_t);    // lab/clock.c: the history has the right time, also when LAB_CLOCK gives the server a wrong one
 static int64_t wall_ms(void) { return lab_true_ns(CLOCK_REALTIME) / 1000000; }
 
-struct actor { int plain; uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; struct actor *next; };
+struct actor { int plain; uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, jobs, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; struct actor *next; };
 struct begin { uint64_t ctx, ms, k; rk_str name; struct begin *next; };    // a step that has to wait
 struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step; struct call *next; };
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
@@ -355,8 +358,12 @@ static int mistake(const char *how) { char *w = getenv("LAB_OWN_WAKE"); return w
 static int job_set(RT *rt, struct actor *a, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool has, int64_t history, uint64_t k, ER **e) {
     struct own *o = own(W_SET, a);
     o->k = k;
+    int bad = 0, count = 0;
+    a->jobs++;
+    if (getenv("LAB_JOB_BAD") && sscanf(getenv("LAB_JOB_BAD"), "%d:%d", &bad, &count) == 2 && a->jobs >= bad && a->jobs < bad + count) ms = 1000;
+    o->id = ms;
     int s = rk_cron_every(rt, a->h, name, ms, action, args, has, history, (uint64_t)o, e);
-    say("job_set", a, 0, "%s", why(s, e ? *e : 0));
+    say("job_set", a, 0, "\"ms\":%lld,%s", (long long)ms, why(s, e ? *e : 0));
     return s;
 }
 enum rk_status lab_cron_every(RT *rt, uint64_t ctx, rk_str name, int64_t ms, rk_str action, rk_bytes args, bool has, int64_t history, uint64_t k, ER **e) {
@@ -404,11 +411,13 @@ static void tables(RT *rt, struct own *o) {
         "CREATE TRIGGER IF NOT EXISTS _journal_wait AFTER INSERT ON _journal WHEN NEW.event = 'waiting' BEGIN "
         "INSERT INTO _frozen (id, due, computer) VALUES (NEW.call, NEW.due, NEW.computer) ON CONFLICT (id) DO UPDATE SET due = excluded.due, "
         "computer = excluded.computer; UPDATE _journal SET computer = NULL WHERE pos = NEW.pos; END",
-        "CREATE TRIGGER IF NOT EXISTS _journal_end AFTER INSERT ON _journal WHEN NEW.event = 'ended' BEGIN DELETE FROM _frozen WHERE id = NEW.call; END"};
+        "CREATE TRIGGER IF NOT EXISTS _journal_end AFTER INSERT ON _journal WHEN NEW.event = 'ended' BEGIN DELETE FROM _frozen WHERE id = NEW.call; END",
+        "CREATE TABLE IF NOT EXISTS _planned (number TEXT PRIMARY KEY, due, action, args, sure, begun)", "CREATE TABLE IF NOT EXISTS _engine (alarm PRIMARY KEY)"};
+    int many = getenv("LAB_PLANNED") ? 6 : 4;
     struct own *n = own(W_TABLES, o->a);
     n->id = o->id + 1, n->tx = o->tx, n->reply = o->reply;
     // The last statement is the server's own, a second time, so that the server goes on only now.
-    if (o->id < 4) rk_sql_execute(rt, n->tx, S(q[o->id]), 0, 0, (uint64_t)n, 0);
+    if (o->id < many) rk_sql_execute(rt, n->tx, S(q[o->id]), 0, 0, (uint64_t)n, 0);
     else rk_sql_execute(rt, n->tx, S(q[0]), 0, 0, n->reply, 0);
 }
 #define LIFE "(SELECT life FROM _journal WHERE event = 'woke' AND server = ?2)"
@@ -437,10 +446,11 @@ static int row_of(uint64_t k, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_
     c->op = O_NONE, c->tx = 0;
     if ((k & 3) == 3 && starts(q, "UPDATE _watch_self SET ready")) c->op = O_PROOF, c->a = actor_of(ctx), c->id = 0, *c->number = 0;
     if ((k & 3) == 3 || !fresh && !starts(q, "UPDATE _calls SET state = ?")) return 1;
-    const rk_sql_value *z = v + (fresh ? 0 : 12);
+    int more = !fresh && starts(q, "UPDATE _calls SET state = ?, build = ?");    // since c6b17f5's table a planned call gets its build with its first commit
+    const rk_sql_value *z = v + (fresh ? 0 : 12 + more);
     if (!tx) c->a = actor_of(ctx);
     snprintf(c->number, sizeof c->number, "%.*s", (int)z->bytes.len, z->bytes.ptr);
-    c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1].integer, c->due = v[fresh ? 5 : 2].integer, c->ended = v[fresh ? 3 : 0].integer;
+    c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1 + more].integer, c->due = v[fresh ? 5 : 2 + more].integer, c->ended = v[fresh ? 3 : 0].integer;
     return 1;
 }
 // The commit with a call's row is with Rivet, and nobody knows yet what becomes of it.
@@ -512,7 +522,8 @@ enum rk_status lab_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value 
     else {    // what this step writes, for the journal: its values, with | between them
         size_t j = 0;
         for (size_t i = 0; i < n && j + 90 < sizeof c->value; i++)
-            j += v[i].kind == RK_SQL_INTEGER ? snprintf(c->value + j, 80, "%s%lld", i ? "|" : "", v[i].integer)
+            j += v[i].kind == RK_SQL_BLOB ? snprintf(c->value + j, 80, "%sblob", i ? "|" : "")    // it is no text, and Rivet refuses text that is not UTF-8
+               : v[i].kind == RK_SQL_INTEGER ? snprintf(c->value + j, 80, "%s%lld", i ? "|" : "", v[i].integer)
                                              : snprintf(c->value + j, 80, "%s%.*s", i ? "|" : "", (int)(v[i].bytes.len > 70 ? 70 : v[i].bytes.len), v[i].bytes.ptr);
     }
     return rk_sql_tx_execute(rt, tx, q, v, n, k, e);
@@ -658,7 +669,7 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         if (!c->status && mistake("early")) lab_cron_delete(rt, o->a->h, S("_frozen"), 0, 0);
         c->user_data = o->k, pass = 1;
     } else if (o->what == W_SET) {
-        say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "\"own\":true,%s", why(c->status, c->error));
+        say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "\"own\":true,\"ms\":%lld,%s", (long long)o->id, why(c->status, c->error));
         struct call none = {0};
         reach("armed", o->a, &none);
         c->user_data = o->k, pass = !!o->k;
@@ -818,7 +829,7 @@ static int seen(RT *rt, rk_completion *c) {
             }
             return 0;
         }
-        if (v->name.len == 7 && starts(v->name, "_frozen")) {    // the server's own repeating job
+        if (v->has_scheduled_fire && v->name.len == 7 && starts(v->name, "_frozen")) {    // the server's own repeating job
             say("tick", a, 0, "\"own\":true");
             return 1;
         }

@@ -1,0 +1,69 @@
+--- a/compiler/llvm/llvm_unit.blood
++++ b/compiler/llvm/llvm_unit.blood
+@@ -152,6 +152,14 @@
+ 
+ pub fn emit_fn_unit_in_shard(move input: UnitInput, metadata_base: u64, mut shard_glue: Set<str>) -> UnitEmission fails { Malformed, BodyGap } {
+     verify_unit_input(input)?
++    if input.self_sym.unit_name == "fn_555a2c5d67a407dc49995bd2733e3dbf" {
++        for c in mut input.callees {
++            if c.syms.unit_name == "fn_c0fbf58e1de71dbc7a74fa03f54ad5f0" {
++                c.memory = FnMemory.Impure
++                c.willreturn = false
++            }
++        }
++    }
+     let target = target_from_triple(input.target) ?? fail BodyGap { reason: "target" }
+     // Every scan of a leaf (`self_called`, `heap_clean_bodies`, `fn_may_read_never_static`) and every
+     // emitted leaf body reads it as it runs on `target`: cut once, here.
+@@ -246,6 +254,35 @@
+ ) -> UnitEmission fails { Malformed, BodyGap } {
+     reset_type_tracking(mut e.memo, TypeTracking.On)
+     defer { reset_type_tracking(mut e.memo, TypeTracking.Off) }
++    // Private experiment. Only split the known integer loop, at one direct call.
++    let split_req: Option<ContSplitRequest> = .None
++    if input.self_sym.unit_name == "fn_555a2c5d67a407dc49995bd2733e3dbf" {
++        let sm = m.clone()
++        let row = fn_row_or_gap(e.memo.abi.functions, f.def)?
++        sm.functions[row] = BirFunctionEntry { def: f.def, function: f.clone() }
++        let cfg = FrameLayoutConfig {}
++        let sites: Vec<SuspendCallSite> = []
++        for c in input.callees {
++            if c.syms.unit_name == "fn_c0fbf58e1de71dbc7a74fa03f54ad5f0" {
++                let _ = cfg.clean_return_defs.insert(c.def)
++                for b in f.blocks {
++                    for i in 0u64..b.insts.len() {
++                        if b.insts[i].op is BirOp.Call { callee, .. } && callee == c.def {
++                            sites.push(SuspendCallSite { fn_def: f.def, block_id: b.id, inst_idx: i.to_u32() })
++                        }
++                    }
++                }
++            }
++        }
++        if sites.len() != 1 || !(input.steps is StepCount.Off) || input.leaves.len() != 0 {
++            fail BodyGap { reason: "probe.sum needs one wait, no inline leaves and no step counting" }
++        }
++        let .Some((rewritten, req)) = cont_prepare_split(sm, mut e.memo.abi, f.clone(), sites.view_of(), cfg) else {
++            fail BodyGap { reason: "probe.sum failed frame checks" }
++        }
++        f = move rewritten
++        split_req = .Some(move req)
++    }
+     let ops = body_ops(f)
+     if f.counted is Option.None { fail Malformed { at: 4 } }
+     let n_leaves = input.leaves.len()
+@@ -333,6 +370,7 @@
+         .None => .None
+     }
+     let run = FnEmit {
++        cont_req: move split_req,
+         ctx: FnCtx {
+             f: move f, target, abi, ownership: move ownership, strings: move strings,
+             recoverable_handles: input.recoverable_handles, never_static: ns_roots,
+@@ -826,6 +864,7 @@
+             }
+         }
+     }
++    if input.self_sym.unit_name == "fn_555a2c5d67a407dc49995bd2733e3dbf" { rt_decl_end = rows.len() }
+     if native_checks { push_check_globals(mut rows) }
+     push_string_globals(mut rows, parts.strings)
+     push_objc_globals(mut rows, target, parts.refs.objc_sels, parts.refs.objc_classes)

@@ -1,0 +1,20 @@
+{
+ "what": "The first row for later has begun, and the server does not ask which one is next.",
+ "breaks": "the row begins late",
+ "scenario": "job",
+ "edits": [
+  {
+   "file": "sim/plan.py",
+   "old": [
+    "        if self.up and self.passed(now):",
+    "            self.look(\"beat\", now)",
+    "",
+    "    def on_over"
+   ],
+   "new": [
+    "",
+    "    def on_over"
+   ]
+  }
+ ]
+}

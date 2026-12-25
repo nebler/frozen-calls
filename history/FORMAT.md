@@ -78,23 +78,43 @@ The author of an image may declare how it takes over frames of an older one. One
 
 - **A21** An actor is started only on a machine that can continue all its open calls. `final.json` has `frame_machines` (servers without a hypervisor) and `memory_calls` (calls that are saved as a memory image). Without these fields the rule is not checked.
 
-## Outward requests (A22, proposed; the checker does not know it yet)
+## Outward requests (A22)
 
-- **A22** Every outward request of a call (broadcast, schedule, request to another actor) has one number, saved before it is first sent. Every attempt to send a number has the same receiver and the same bytes. A receiver that keeps numbers does it at most once. A call that has ended has tried each of its requests at least once. Where the receiver confirms, each was also done.
+- **A22** Every outward request of a call (a broadcast, a request to a service outside) has one number, saved before it is first sent. Every attempt to send a number has the same receiver and the same bytes. A receiver that keeps numbers does it at most once. A call that has ended has tried each of its requests at least once. Where the receiver confirms, each was also done.
 
-**A broadcast is tried, not promised.** Nobody confirms it, and a client that is not connected at that moment does not see it. Ran on the real engine, killed between sending and recording (9 runs): two attempts each time, with the same number and bytes; the connected client saw the number not at all in 4 runs, once in 2, twice in 3. So the checker must accept "attempted, not delivered" for a broadcast, and a client that comes back reads the state.
+**A broadcast is tried, not promised.** Nobody confirms it, and a client that is not connected at that moment does not see it. Ran on the real engine, killed between sending and recording (9 runs): two attempts each time, with the same number and bytes; the connected client saw the number not at all in 4 runs, once in 2, twice in 3. So "attempted, not delivered" passes for a broadcast, and a client that comes back reads the state.
 
-| Writer | Event | Fields |
-|---|---|---|
-| journal | `effect` | The commit that saves the request: `call`, `step`, `effect` (its number), `kind` (`broadcast`, `schedule`, `request`), `to`, `input_hash` (of the content) |
-| server | `sending` | Before each attempt: `call`, `effect`, `to`, `input_hash` (of the bytes that go out) |
-| receiver | `performed` | Each time that the effect happens: `effect`, `input_hash`. A new writer, numbered for each receiver |
-| journal | `effect_done` | The commit after which the request is not sent again: `call`, `step`, `effect`. With a receiver that confirms, it records the confirmation; for a broadcast, only that it was handed to the engine |
+| Writer | Event | When | Fields besides `namespace`, `actor` |
+|---|---|---|---|
+| journal | `effect` | The commit that saves the request | `call`, `step`, `life`, `build`, `wall_ns`, `effect` (its number, unique in this actor), `kind` (`broadcast`, `request` or `schedule`), `to`, `input_hash` (of the content); for `schedule` also `due_ns` |
+| server | `effect` | The server knows that this commit happened. Not for `schedule` | `call`, `step`, `life`, `effect` |
+| server | `sending` | Before each attempt | `call`, `life`, `effect`, `to`, `input_hash` (of the bytes that go out now, not copied from the row) |
+| receiver | `performed` | Each time that the request takes effect; a repeat that was dropped is no line | `receiver`, `effect`, `input_hash` (of the bytes that came in) |
+| journal | `effect_done` | The commit after which the request is not sent again. For `request` it records the confirmation, for `broadcast` only that it was handed over | `call`, `step`, `life`, `build`, `wall_ns`, `effect` |
+| server | `effect_done` | The server knows that this commit happened | `call`, `step`, `life`, `effect` |
 
-`final.json` needs `keeps_numbers`: for each receiver, true or false. For one that does not, more than one `performed` is allowed and only counted. For a broadcast each client is a receiver of its own; it keeps numbers if its library drops repeats. The checker compares: no `sending` before its `effect`; equal receivers and hashes on every attempt; one `effect` line for each number and no number twice; at least one `sending` before `effect_done`; at most one `performed` where numbers are kept. At least one `performed` before `effect_done` is demanded for `schedule` and `request`, **never for `broadcast`**. A request between actors has these lines already: `outgoing`, `accepted` and `incoming` are its `effect`, `performed` and `effect_done`, and A10 is A22 for it.
+- **Steps.** An `effect` or `effect_done` that shares its commit with another line of the call stands right before that line and has the same `step`. If it is a commit of its own, it has a step of its own.
+- **`receiver`** is a new writer. Its name stands in the field `receiver`, and `seq` counts per receiver. `actor` is the actor that asked. Only runs with outward requests have this writer. Each client of a broadcast is a receiver.
+- **`final.json`** has `keeps_numbers`: for each receiver, true or false. For false, more than one `performed` is allowed. A client keeps numbers if its library drops repeats.
+- **`undisturbed.json`** may name for each call its `effects`: step to list of numbers. If a request was lost before it had a row, no line tells of it. Only with this field does the checker see that a step was committed without its request.
+- **The first line** of a run with scheduled calls has `ended_wall_ns`: the driver's wall clock at the end.
+
+The checker also takes the meaning of `effect_done` at its word: a `sending` after it breaks A22. A call that was cancelled or damaged may leave requests untried. One life is one server, so a server's own `effect` line before `sending` shows that it knew of the commit; a later life has read the row.
+
+A request between actors has these lines already: `outgoing`, `accepted` and `incoming`. A10 is A22 for it.
+
+### Scheduled calls
+
+A scheduled call is no outward request: it is a row that the caller's own commit writes.
+
+- The caller's commit has a journal line `effect` with `kind` `schedule`, `effect` = the number of the new call (`due:...`), `to` = the actor, `input_hash`, `due_ns`. No `sending` and no `effect_done`.
+- When it is due, the scheduled call's own `accepted` follows (`call` = the `due:` number, `step` 0, the same `input_hash`, no `parent_call`). From here on it is a call like any other: A1 to A4, A11, A12.
+- `accepted` before `due_ns` breaks A11, twice breaks A2. With another input, without an `effect` line, or never although `end_ns` have passed since `due_ns`: A22. A run that ends between `due_ns` and that limit does not count. A row that is not due at the end is no fault.
+- Cancelled before it is due: `accepted` and `ended` with `cancelled` as neighbours in the journal, at any time.
+- An implementation that starts the call without a commit of its own writes `accepted` right before the first step, from the same commit.
 
 ## Verdicts
 
 A history that breaks the format or misses a line **does not count**, and nothing else is said about it. Otherwise any broken rule makes the run **broken**. A run that breaks nothing but misses an expected moment, or accepted no call, **does not count**.
 
-`history.h` writes the lines from C. `test_check.py` holds a good story, 21 stories with one fault each and some more, and the check that each rule is the only one that finds its fault.
+`history.h` writes the lines from C. `test_check.py` holds a good story, one story with one fault for each rule and some more, and the check that each rule is the only one that finds its fault.

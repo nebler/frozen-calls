@@ -2,12 +2,14 @@
 #pragma once
 #include "wall.h"
 struct settings {
-    u cpu_ns;            // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
-    u turn_ns;           // FROZEN_TURN_US: computing time before others get their turn
-    u max_wait_ns;       // FROZEN_MAX_WAIT_MS: the longest single wait
-    u actor_calls;       // FROZEN_ACTOR_CALLS: calls of one actor at the same time
-    u actor_bytes;       // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
-    u wake_ms;           // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
+    u cpu_ns;       // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
+    u turn_ns;      // FROZEN_TURN_US: computing time before others get their turn
+    u max_wait_ns;  // FROZEN_MAX_WAIT_MS: the longest single wait
+    u actor_calls;  // FROZEN_ACTOR_CALLS: calls of one actor at the same time
+    u actor_bytes;  // FROZEN_ACTOR_BYTES: memory of one actor's frozen calls
+    u effects;      // FROZEN_EFFECTS: 1: a broadcast has a number, and is saved before it is sent
+    u alarm_stored; // FROZEN_ALARM_STORED: 1: no call starts before the engine has the alarm that would wake its actor
+    u wake_ms;      // FROZEN_WAKE_MS: how often an actor with saved calls is woken, if nothing else does
     u sleep_removes_job; // FROZEN_SLEEP_REMOVES_JOB: 1 if an actor that sleeps with nothing saved takes its job along
     u finish_ns;         // FROZEN_FINISH_MS: how long calls may go on when their actor has to leave this server
     u leave_ns;          // FROZEN_LEAVE_MS: how long this server waits for Rivet when it has to stop
@@ -15,6 +17,7 @@ struct settings {
     u watcher;           // FROZEN_WATCHER: 1 if no call counts as saved before the watcher of the pool has its actor (calls/watch.h)
     u asks;              // FROZEN_ASKS: 1 if a call may ask other actors (calls/other.h)
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
+    u frames;            // FROZEN_FRAMES: 1 if a call is saved as a frame where its program offers one
     u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };
 enum { MOST_CPU_S = 3600, MOST_PROCESSES = 64 };

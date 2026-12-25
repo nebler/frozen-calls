@@ -2,7 +2,8 @@
 """The one gate of the repository. See check.sh.
 
 A part passes only if its command ends with 0, in time, AND its output shows that it did its work (`proof`). A command that did
-nothing and ended well is a failure. What cannot run here is SKIPPED, with the reason; a part without any result is a failure."""
+nothing and ended well is a failure. What cannot run here is SKIPPED, with the reason; a part without any result is a failure.
+The last line is the verdict. Exit code: 0 GREEN, 1 RED, 2 it did not begin, 3 NOT COMPLETE: nothing failed, but something was skipped."""
 import argparse
 import concurrent.futures
 import datetime
@@ -38,6 +39,14 @@ def blood():
         return "Blood's package `verify` is not here: run setup.sh or set BLOOD_VERIFY"
 
 
+def wrong_setting():
+    """A variable that is set and useless must stop the gate. Otherwise all models are skipped, and nobody notices."""
+    folder = os.environ.get("BLOOD_VERIFY")
+    if folder and not os.path.isfile(os.path.join(folder, "package.blood")):
+        return "BLOOD_VERIFY is set to %r, and that is %s. It must be the folder of Blood's package `verify`, or not be set" % (
+            folder, "a folder without package.blood" if os.path.isdir(folder) else "not a folder")
+
+
 def compiler():
     if not shutil.which("cc"):
         return "no C compiler"
@@ -55,9 +64,11 @@ def parts(full):
     day = datetime.date.today().toordinal()
     seeds = {s: "250" if full else "8" if s == "releases" else "15" if s == "leaving" else "25" for s in run.SCENARIOS}
     out = [
-        Part("gate-itself", 60, r"^OK$", PY, sim + "/test_check_all.py"),
+        Part("gate-itself", 60, gate_proof(no_limit()), PY, sim + "/test_check_all.py"),
         Part("history-checker", 60, r"^OK$", PY, ROOT + "/history/test_check.py"),
         Part("watcher", 60, r"^[1-9]\d* stories of the watcher: all as the table says", PY, sim + "/test_watcher.py", "20000" if full else "3000"),
+        Part("sim-repeating-job", 120, r"^[1-9]\d* stories, .*: all rows began on time$", PY, sim + "/test_plan.py", "30000" if full else "6000"),
+        Part("sim-planned-on-time", 60, r"^40 stories: every scheduled call began on time$", PY, sim + "/test_rows.py"),
         Part("interface", 300, r"(?s)all the same.*all documented", PY, sim + "/test_remote.py", *(["2"] if full else ["1", "", "releases"])),
         Part("payload", 300, r"all the same", PY, sim + "/test_payload.py", *(["2"] if full else ["1", "releases"])),
     ]
@@ -66,6 +77,7 @@ def parts(full):
     out += [Part("sim-as-lab", 600, (r"^ok .*$", 28), PY, sim + "/as_lab.py", "--seeds", "20" if full else "2"),
             Part("sim-wake-table", 300, r"^as proved: every good way strands nothing", PY, sim + "/wake.py", "--seeds", "30" if full else "3", "--jobs", "1"),
             Part("sim-scale", 300, r"all limits hold", PY, sim + "/scale.py", *(["busy", "query", "sparse"] if full else ["busy"])),
+            Part("sim-leaving-full", 300, r"rules broken: none", PY, sim + "/leaving_full.py", "--calls", "2000" if full else "200", "--jobs", "1"),
             Part("planted-0", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "0", "--only-planted", "--jobs", "1"),
             Part("planted-1", 1200, r"^[1-9]\d* planted mistakes, all found", PY, planted, "--half", "1", "--only-planted", "--jobs", "1"),
             Part("planted-in-models-listed", 30, r"^[1-9]\d* planted mistakes in the models, all listed", PY, planted, "--listed")]
@@ -87,11 +99,26 @@ def parts(full):
         out.append(Part("sim-measure", 900, (r"^\|.*\| 0 \| 0 \|.*$", 27), PY, sim + "/measure.py", "--seeds", "5", "--jobs", "1"))
         out.append(Part("sim-economics", 1800, r"rules broken: none", PY, sim + "/economics.py", "--quick", "--seeds", "1", "--jobs", "1"))
         out.append(Part("sim-scale-wakes", 900, r"all limits hold", PY, sim + "/scale.py", "wakes"))
+    out.append(Part("job-to-runner", 60, r"^([1-9]\d* questions about the repeating job, 0 answered otherwise|left out: .*)$", PY, sim + "/plan_check.py", os.path.join(ROOT, "build", "check", "plan"), needs=compiler))
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
     decide = os.path.join(ROOT, "build", "check", "decide")
     out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "3", *([] if full else ["--one-mode"]), needs=c_decisions))
     return out
+
+
+LIMIT = "ulimit -v %d" % MEMORY
+
+
+def no_limit():
+    """macOS refuses this limit. The parts run there without it."""
+    if subprocess.run(["sh", "-c", LIMIT], stderr=subprocess.DEVNULL).returncode:
+        return "this system does not let a process limit its memory (`ulimit -v`)"
+
+
+def gate_proof(reason):
+    """Where memory has no limit, the test of the limit must be skipped for exactly this reason. No other test may be skipped anywhere."""
+    return r"(?s)\.\.\. skipped '%s'$.*^OK \(skipped=1\)$" % re.escape(reason) if reason else r"^OK$"
 
 
 def run_part(p, logs=LOGS):
@@ -102,7 +129,7 @@ def run_part(p, logs=LOGS):
     began, log = time.time(), os.path.join(logs, p.name + ".log")
     with open(log, "w") as f:
         # A session of its own, so that everything the part has started ends with it.
-        limited = ("sh", "-c", 'ulimit -v %d; exec "$@"' % MEMORY, "sh") if p.command[0] == PY else ()
+        limited = ("sh", "-c", LIMIT + ' 2>/dev/null; exec "$@"', "sh") if p.command[0] == PY else ()
         process = subprocess.Popen(limited + tuple(p.command), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT, start_new_session=True, env=dict(os.environ, **p.env))
         RUNNING[process] = (p.name, began, p.command)
         try:
@@ -162,7 +189,7 @@ def stop(process):
         pass
 
 
-def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
+def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True), about=None):
     os.makedirs(logs, exist_ok=True)
     results = {}
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -185,10 +212,12 @@ def run_all(todo, jobs, logs=LOGS, say=lambda x: print(x, flush=True)):
             results[p.name] = ("FAILED", 0, "no result")
             say("FAILED  %s: no result" % p.name)
     count = {w: sum(r[0] == w for r in results.values()) for w in ("ok", "FAILED", "SKIPPED")}
-    good = bool(count["ok"]) and not count["FAILED"] and len(results) == len(todo)
-    say("%s: %d of %d parts passed, %d failed, %d skipped%s" % ("GREEN" if good else "RED", count["ok"], len(todo), count["FAILED"], count["SKIPPED"],
+    word = "RED" if count["FAILED"] or len(results) != len(todo) else "NOT COMPLETE" if count["SKIPPED"] or not count["ok"] else "GREEN"
+    if about:
+        say(about())
+    say("%s: %d of %d parts passed, %d failed, %d skipped%s" % (word, count["ok"], len(todo), count["FAILED"], count["SKIPPED"],
         " (" + ", ".join(n for n, r in results.items() if r[0] == "SKIPPED") + ")" if count["SKIPPED"] else ""))
-    return good
+    return word
 
 
 TOLD = threading.Event()
@@ -237,14 +266,17 @@ def main():
     todo = [p for p in todo if not a.names or any(p.name.startswith(n) for n in a.names)]
     if a.list:
         return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
+    if wrong_setting():
+        print("NOT RUN: " + wrong_setting())
+        sys.exit(2)
     began = time.time()
+    about = lambda: "%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; only with --full: eight slow proofs (seven of the handover, the largest of the images), the model `first`, the second mode of the C decisions, the table of clocks and the large tables of scale.py")
     own_folder()
     try:
-        good = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs)
+        word = run_all(sorted(todo, key=lambda p: not p.name.startswith(("model-handover", "planted"))), a.jobs, about=about)
     finally:
         clean()
-    print("%s mode, %d s, logs in build/check" % ("full" if a.full else "short", time.time() - began) + ("" if a.full or a.names else "; only with --full: eight slow proofs (seven of the handover, the largest of the images), the model `first`, the second mode of the C decisions, the table of clocks and the large tables of scale.py"))
-    sys.exit(0 if good else 1)
+    sys.exit({"GREEN": 0, "RED": 1, "NOT COMPLETE": 3}[word])
 
 
 if __name__ == "__main__":

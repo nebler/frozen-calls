@@ -5,6 +5,7 @@
 #include "answer.h"
 #include "clock.h"
 #include "dispatch.h"
+#include "effect.h"
 #include "images.h"
 #include "life.h"
 #include "queue.h"
@@ -144,6 +145,14 @@ static enum served serve(struct call *k) {
         return WAITING;
     case 25: {
         rk_str n = rt_(&r), d = rt_(&r);
+        if (set.effects && k->id && !k->kept) {
+            if (effect_make(k, n, d)) {
+                submit(k, AT_SAVE_SEND);
+                return WAITING;
+            }
+            deny(S("wall"), S("bad_event"), S("the arguments of an event have to be a CBOR array of a known length"));
+            return ANSWERED;
+        }
         rk_status s = rk_actor_ctx_broadcast(rt, ctx, n, (rk_bytes){(const uint8_t *)d.ptr, d.len}, &e);
         if (s)
             deny_with(e);
@@ -207,6 +216,7 @@ static void broken(struct call *k) {
 }
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
+    k->c.frames = set.frames && k->id; // a call with a number of its caller is saved by calls/, which knows only memory
     frozen(k, 0);
     rests(k, 0);
     for (int asked = 1;; asked++) {
@@ -246,9 +256,21 @@ void go(struct call *k, const char *in, size_t n) {
             return;
         }
         if (k->c.state == W_CRASHED) {
+            if (k->c.why == WHY_OTHER_FRAME &&
+                k->saved) { // nothing is wrong with the call: the program that knows it is missing
+                count.refused++;
+                fprintf(stderr, "one: refused a saved call: other_layout (number %llu)\n", k->id);
+                leaves(k->a, k->id, 0);
+                tell_error(k, S("wall"), S("unknown"),
+                           S("this server cannot go on with the call: it may still finish"));
+                drop(k);
+                return;
+            }
             count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
                 fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
+            else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)
+                fail(k, S("wall"), S("damaged"), S("frame"));
             else
                 fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
             return;
@@ -291,8 +313,20 @@ static void answer(struct call *k) {
     go(k, b.p, b.n);
     free(b.p);
 }
+// The request is saved, so it may leave. If this server dies before the next save, the call sends it again.
+static void send_out(struct call *k) {
+    k->sending = 1;
+    if (too_late(k)) // not sent yet: that is up to the next server
+        return;
+    effect_send(k);
+    k->sending = 0;
+    k->pend.n = 0;
+    go(k, ans.p, ans.n);
+}
 static void go_on(struct call *k) {
-    if (k->pend.n)
+    if (k->sending)
+        send_out(k);
+    else if (k->pend.n)
         answer(k);
     else
         rest(k);
@@ -361,11 +395,26 @@ void started(struct actor *a) {
         go_on(k);
     }
 }
+// Whether something outside this server will start the actor again if the server dies now. The job is in the actor's
+// database, but its alarm goes to the engine by itself, a little later. At a start nobody can wait for that: the alarm
+// leaves only when the start is answered.
+static int can_wake(struct actor *a) {
+    return a->wake_up == THERE && (a->alarm_stored || !set.alarm_stored);
+}
+// Makes sure of it, for a call that may not start before.
+static void ask_wake_up(struct call *k) {
+    if (k->a->wake_up == THERE)
+        submit(k, AT_ALARM_STORED);
+    else if (k->a->wake_up == REMOVED)
+        submit(k, AT_WAKE_UP_AGAIN);
+    else
+        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+}
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
     struct next x = next_step(k->at, e, k->failures, k->saved);
     struct actor *a = k->a;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT))
+    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
     int over = e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_UNDO);
     if (k->tx && (x.act != DO_SEND || x.place < AT_BEGIN || x.place > AT_COMMIT)) { // the transaction is left
@@ -376,7 +425,13 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     }
     k->failures = x.failures;
     if (e == EV_DONE && (k->at == AT_WAKE_UP || k->at == AT_WAKE_UP_AGAIN))
-        a->wake_up = THERE;
+        a->wake_up = THERE, a->alarm_stored = 0;
+    if (e == EV_DONE && k->at == AT_ALARM_STORED)
+        a->alarm_stored = 1;
+    if (e == EV_DONE && k->at == AT_WAKE_UP_AGAIN && !can_wake(a)) { // this call waits a little longer
+        submit(k, AT_ALARM_STORED);
+        return;
+    }
     switch (x.act) {
     case DO_SEND:
         k->at = x.place;
@@ -391,6 +446,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
             calls_job(a, 1);
         } else
             answer(k);
+        return;
+    case DO_SEND_OUT:
+        send_out(k);
         return;
     case DO_SLEEP:
         rest(k);
@@ -515,16 +573,13 @@ static void woken(struct actor *a, const rk_completion *c) {
         no_wake_up(a, 0, 1);
 }
 void need_job(struct actor *a) {
-    if (a->ended || a->stopping || a->wake_up == THERE) {
-        calls_job(a, a->wake_up == THERE);
+    if (a->ended || a->stopping || can_wake(a)) {
+        calls_job(a, can_wake(a));
         return;
     }
     struct call *k = newcall(a, 0);
     k->job = 1;
-    if (a->wake_up == REMOVED)
-        submit(k, AT_WAKE_UP_AGAIN);
-    else
-        k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+    ask_wake_up(k);
 }
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
@@ -587,12 +642,9 @@ static void handle(const rk_completion *c, struct actor *a) {
             fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
         else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
-        else if (durable && a->wake_up != THERE) {
+        else if (durable && !can_wake(a)) {
             raw(&k->pend, in.p, in.n);
-            if (a->wake_up == REMOVED)
-                submit(k, AT_WAKE_UP_AGAIN);
-            else
-                k->at = AT_WAKE_UP_AGAIN; // sent when the old one is gone
+            ask_wake_up(k);
         } else
             go(k, in.p, in.n);
         free(in.p);
