@@ -332,6 +332,7 @@ def m_released():
 
 def m_late():
     def play(t, which, starts):
+        t.more = dict(FROZEN_ASK_MS=3 * 365 * 86_400_000)  # the asker still waits, however late it is
         PLAYS[which](t); t.run("a1", t.asks["a1"]); t.run("w1"); t.answers.clear()
         for i in range(starts): t.s["w1"].clock += 365 * DAY // starts; t.run("w1", [Ask(f"n-{i}", "order", f"x{i}")], letters=False)
         t.run("a1")  # asked whether it still needs the answer, it does not say thanks: its call is not over
