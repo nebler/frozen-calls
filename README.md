@@ -201,7 +201,7 @@ Still open:
 - **Failures are kept for ever.** A call that fails after writing leaves a line in the table `_frozen_failed`. Nothing deletes or shows it. A call that fails before its first write leaves none.
 - **A wait longer than `FROZEN_MAX_WAIT_MS` (one hour) ends the call** with `wall.wait_too_long`, because `sleep` has no way to tell the actor.
 - **One busy actor's effect on the response time of others is not measured.**
-- **The Linux process wall in `runner/walls/process.c` is locked down and tested against 18 escape attempts, on one Linux server. It has had no outside security review.** Use KVM for code you do not trust. With an ordinary user as host it rests on one thing, the filter that forbids every system call; what stands behind that filter does not stop everything ([docs/process-wall.md](docs/process-wall.md)).
+- **The Linux process wall in `runner/walls/process.c` is locked down and tested against 18 escape attempts, on one Linux server. It has had no outside security review.** Don't use it for code you do not trust: that needs a hypervisor, and a wall for Linux with KVM is not built yet. With an ordinary user as host it rests on one thing, the filter that forbids every system call; what stands behind that filter does not stop everything ([docs/process-wall.md](docs/process-wall.md)).
 
 Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named otherwise, and `mutants.py` checks that each notices when its fix is taken out:
 

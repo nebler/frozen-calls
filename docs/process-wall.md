@@ -1,6 +1,6 @@
 # The Linux process wall: what holds a guest
 
-**State: locked down and tested against 18 ways out on one Linux server. No outside security review: use KVM for code you do not trust.** Each of the 18 was stopped. A second team of this project read the wall and tried to get past it; what it found is below. That shows that the parts named here work. It does not show that somebody who attacks the wall would fail.
+**State: locked down and tested against 18 ways out on one Linux server. No outside security review. Not for code you do not trust: that needs a hypervisor, and a wall with KVM is not built yet.** Each of the 18 was stopped. A second team of this project read the wall and tried to get past it; what it found is below. That shows that the parts named here work. It does not show that somebody who attacks the wall would fail.
 
 The wall (`runner/walls/process.c`) runs a guest as plain code in a child process, on Linux for ARM64, for machines without a hypervisor. Labels: **ran** here, **read** in the source or the manual, **inferred**.
 
