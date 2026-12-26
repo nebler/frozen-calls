@@ -1212,9 +1212,16 @@ def m_refused():
     def play(s, what, kind, k, k2=0):
         s.actor = "careless"; s.used = (); mine = asks(kind); how, after = kind; first = again(s, mine); env = dict(LOSE=f"{k}:{what}") if what in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") else dict(LEAVE=k) if what == "leave" else {}
         if what == "cancel": first.append(s.send(mine[0], k, "cancel"))
+        if what == "moved": env = dict(MEDDLE=k, MEDDLE_SQL="BEGIN IMMEDIATE; CREATE TABLE _sim_before AS SELECT life FROM _life; " + MEDDLE["life"] + "; CREATE TABLE _sim_then AS SELECT number, state, step FROM _calls; COMMIT")  # the actor has another owner from this moment on. This server still hears the refusal of its own SQLite
         s.run(first, k if what == "stop" else 0, **env); hit = "refused\n" in open(s.f + "/log").read()
         def ask(q): db = sqlite3.connect(s.f + "/db"); r = db.execute(q).fetchall(); db.close(); return r
         bad = []
+        if what == "moved" and ask("SELECT 1 FROM sqlite_master WHERE name = '_sim_then'") and ask("SELECT 1 FROM _sim_before"):
+            then = {r[0]: r[1:] for r in ask("SELECT * FROM _sim_then")}; now = {r[0]: r[1:] for r in ask("SELECT number, state, step FROM _calls")}
+            if then != now: bad.append("an old owner wrote")
+            if any(l.get("fault") == REFUSED for l in s.heard("n-a")) and now.get("n-a", (0,))[0] != 2: bad.append("an old owner told a refusal that is not saved")
+            if hit and now.get("n-a", (0,))[0] == 0: s.moment_names = {"an old owner's commit was refused"}
+        named = getattr(s, "moment_names", set())
         if what == "live":
             if ask("SELECT life FROM _life") != [(1,)]: bad.append("the actor's calls began a new life")
             if any(l.get("fault") == "unknown" for l in s.heard()) or len(s.heard()) != 2: bad.append("a caller got no answer")
@@ -1228,14 +1235,14 @@ def m_refused():
         wrote = [x for x, in ask("SELECT step FROM done WHERE name = 'a' ORDER BY id")]; want = [] if how == "first" else list(range(after + 1)) if how == "ends" else [0, 1, 2]; children = ask("SELECT parent FROM children")
         if wrote != want and not (gone and wrote == want[:len(wrote)]): bad.append(f"it wrote {wrote}")
         if children != ([(7,)] if how == "goes on" else []) and not (gone and not children): bad.append(f"{len(children)} children")
-        judged = s.judge(mine[1:] + [late] if gone else mine + [late], plain={} if gone else known[kind]); s.moment_names = set(getattr(s, "moment_names", ())) | ({"a commit was refused"} if hit else set())
+        s.moment_names = set(); judged = s.judge(mine[1:] + [late] if gone else mine + [late], plain={} if gone else known[kind]); s.moment_names = set(s.moment_names) | named | ({"a commit was refused"} if hit else set())
         return bad + judged
     jobs = []
     for x in kinds:
         n, c = size[x]; few = 1 if x in (("ends", 1), ("goes on", 0)) else 3
         jobs += [("live", x, 0)] + [("stop", x, k) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(8, n + 1, few) for j in range(1 + k % STEP, 50, STEP)]
-        jobs += [(h, x, k) for h in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)]
-    return jobs, play, ["a commit was refused", "a stop between commit and reply"]
+        jobs += [(h, x, k) for h in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)] + [("moved", x, k) for k in range(1, n + 1)]
+    return jobs, play, ["a commit was refused", "an old owner's commit was refused", "a stop between commit and reply"]
 
 
 def m_deploys():
