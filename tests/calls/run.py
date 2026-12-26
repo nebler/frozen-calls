@@ -1262,10 +1262,17 @@ def m_refused():
 FULL_AT = {"BEGIN": "a write found the queue full", "INSERT INTO _life": "a start found the queue full", "INSERT INTO _calls": "a new call found the queue full",
            "UPDATE _calls SET state = ?": "a step without a transaction found the queue full", "FROM _calls LEFT JOIN": "the open rows found the queue full",
            "FROM _calls WHERE state = 4": "the due rows found the queue full", "FROM _calls WHERE number": "somebody who fetches found the queue full"}
+NO_WORDS = "wall.not_saved: the call failed, and the words of its failure could not be saved"
 def m_numbers():
     # A number that Rivet's library would not take: the caller hears so, and nobody else notices anything.
     n, _, known, _ = undisturbed(ORDERS); bad_ones = ("\udcff", "x\udcc3", "\udcc0\udc80", "\udced\udca0\udc80", "\udcf4\udc90\udc80\udc80", "\udce2\udc82"); good = ("\u00e9", "\u20ac", "\U0001f600", "\ud7ff", "\U0010ffff")
     def play(s, k, kind):
+        if kind == "words":  # Rivet refuses the words of a failure, whatever the reason: that call ends all the same, and alone
+            mine = FAILS["refuse"]; s.actor = "careless"; s.run(again(s, mine), SETTLE=1, NOTEXT="account"); hit = "no text" in open(s.f + "/log").read()
+            s.run(again(s, mine), SETTLE=1, NOTEXT="account"); said = {a.number: {l.get("fault") for l in s.heard(a.number)} for a in mine}; bad = list(s.wrong)
+            if said != {"n-1": {NO_WORDS}, "n-2": {None}, "n-3": {NO_WORDS}}: bad.append(f"the callers heard {said}")
+            if "the actor stops" in s.stderr or [r for r in rows(s) if r[1] == 0]: bad.append("the actor stopped, or a call was stranded")
+            s.moment_names = ["the words of a failure were refused"] * hit; return bad
         odd = [Ask(x, "order", f"q{i}") for i, x in enumerate(bad_ones)]
         if kind == "good":
             mine = [Ask(x, "order", f"q{i}") for i, x in enumerate(good)]; s.run(again(s, mine), SETTLE=1); s.run([s.send(a, 0, "attach") for a in mine], SETTLE=1)
@@ -1278,7 +1285,7 @@ def m_numbers():
         if rows(s, "count(*)") != [(len(ORDERS),)]: bad.append("such a number has a row")
         db = sqlite3.connect(s.f + "/db"); bad += ["the actor's calls began a new life"] * (db.execute("SELECT life FROM _life").fetchall() != [(1,)]); db.close()
         return bad + s.judge(ORDERS, plain=known)
-    return [(k, h) for h in ("send", "attach", "cancel", "peek") for k in range(1, n + 1, 2)] + [(0, "good")], play, []
+    return [(k, h) for h in ("send", "attach", "cancel", "peek") for k in range(1, n + 1, 2)] + [(0, "good"), (0, "words")], play, ["the words of a failure were refused"]
 
 
 BUSY_AT = {"COMMIT": "a commit found the storage busy", "the save": "a save in a transaction found the storage busy", "the statement": "a statement of the program found the storage busy"}

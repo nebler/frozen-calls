@@ -12,6 +12,7 @@
 //                 not taken, and it hears that at once. LOG: "full" and the beginning of the statement, of a SELECT from its FROM on
 //                 FULL=n:ms:slow   the storage has too much to do instead: it carries out nothing of that, also inside a transaction
 //   LOOKFAIL=n[:times]   from the n-th question for the due rows on, so many (1) fail
+//   NOTEXT=word   a text with this word in it is no text for Rivet: whoever binds it hears INVALID_ARG at once
 //   JOBFAIL=n     the first n repeating jobs are not set
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
@@ -50,6 +51,8 @@
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
 #define rk_cq_wait base_cq_wait
+#define rk_sql_execute base_sql_execute
+#define rk_sql_tx_execute base_sql_tx_execute
 #define rk_reply_unit base_reply_unit
 #define rk_reply_bytes base_reply_bytes
 #define rk_reply_error base_reply_error
@@ -62,6 +65,8 @@
 #define rk_actor_ctx_broadcast base_broadcast
 #define cbor_text base_cbor_text
 #include "../everypoint/rivet.c"
+#undef rk_sql_execute
+#undef rk_sql_tx_execute
 #undef cbor_text
 #undef test_run
 int test_run(uint64_t c) {
@@ -545,6 +550,13 @@ static int is_watcher(void) { return !strcmp(getenv("ACTOR") ?: "", "_frozen_wat
 static const char *fires(void) { return is_watcher() && phase == REST ? "1" : "known = 1"; }
 static long long next_job(void) { char q[100]; snprintf(q, sizeof q, "SELECT coalesce(min(next), -1) FROM _sim_jobs WHERE %s", fires()); return number(q); }
 
+static int not_a_text(const rk_sql_value *v, size_t n) {
+    const char *w = getenv("NOTEXT");
+    for (size_t i = 0; w && i < n; i++) if (v[i].kind == RK_SQL_TEXT && memmem(v[i].bytes.ptr, v[i].bytes.len, w, strlen(w))) return fprintf(lg, "no text\n"), fflush(lg), 1;
+    return 0;
+}
+rk_status rk_sql_execute(rk_runtime *r, uint64_t a, rk_str q, const rk_sql_value *v, size_t n, uint64_t u, rk_error **e) { return not_a_text(v, n) ? RK_STATUS_INVALID_ARG : base_sql_execute(r, a, q, v, n, u, e); }
+rk_status rk_sql_tx_execute(rk_runtime *r, uint64_t t, rk_str q, const rk_sql_value *v, size_t n, uint64_t u, rk_error **e) { return not_a_text(v, n) ? RK_STATUS_INVALID_ARG : base_sql_tx_execute(r, t, q, v, n, u, e); }
 static void watch_open(void);
 rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     rk_status s = base_runtime_new(w, b, o, e);

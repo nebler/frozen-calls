@@ -393,7 +393,7 @@ static rk_status insert(struct table *t, struct actor *a, struct kept *e, struct
     return rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ?, ?, ?, ? WHERE (SELECT life FROM _life) = ? "
                                                                   "AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT (number) DO NOTHING"), x, 7}, {q, v, C_ALL + 1}}, 2, me, 0);
 }
-static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+static rk_status update_once(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
     static const int I[] = {C_STATE, C_BUILD, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_OWNER, C_SEAL};
     rk_sql_value v[18];
     for (int i = 0; i < 14; i++) v[i] = cell(&e->next, I[i]);
@@ -404,6 +404,17 @@ static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, 
                  "seal = ? WHERE number = ? AND (step = ? OR (? AND typeof(step) <> 'integer')) AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step");
     count.saves++, count.saved_bytes += e->next.text[C_PLACE].n;
     return tx ? rk_sql_tx_execute(rt, tx, q, v, 18, me, 0) : rk_sql_execute(rt, a->h, q, v, 18, me, 0);
+}
+static void end_line(struct kept *);
+static void finish_line(struct kept *);
+// Rivet refuses the texts of a failure at once: it would each time, and the call could never end. So it ends without them, and the actor's
+// other calls do not notice. put_text leaves no reason that is known (docs/rivet-errors.md, story 1).
+static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+    rk_status bad = update_once(t, a, e, tx, me);
+    if (bad != RK_STATUS_INVALID_ARG || e->next.n[C_STATE] != ROW_FAILED || a->ended) return bad;
+    put(&e->out[1], "wall", 4), put(&e->out[2], "not_saved", 9), put(&e->out[3], "the call failed, and the words of its failure could not be saved", 64);
+    end_line(e), finish_line(e);
+    return update_once(t, a, e, tx, me);
 }
 // The row after the next commit: a step further, nothing waits. The caller fills in the rest and seals it.
 static struct line *after(struct table *t, struct kept *e, int steps) {
