@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks every model in every order of events, and every planted mistake. One command:
-#   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.19> model/run.sh [part...]
+#   BLOOD_VERIFY=<folder of Blood's pkg/verify, version 0.0.23> model/run.sh [part...]
 # With --list it only names the parts. A part is MODEL, or MODEL:TEXT for the tests whose name contains TEXT (TEXT+TEXT: one of both). Two parts run at the same time (JOBS=1 for one).
 # WRAP=<command> puts a command in front of every part, for a machine with a job limiter.
 # Without BLOOD_VERIFY it uses model/pkg/verify, or the copy that setup.sh leaves in build/.
@@ -31,6 +31,10 @@ list=; [ "${1:-}" != --list ] || { list=1; shift; }
     table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:reply is lost" "handover:a machine that hangs" first:proof first:planted \
     sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted images:slow images:proof images:planted tables:proof tables:planted wake:proof wake:planted store:proof store:planted frames:proof frames:planted seal:proof seal:planted effects:proof effects:planted notice:proof notice:planted due:proof due:planted later:proof later:planted ending:proof ending:planted savings:proof savings:planted
 [ -z "$list" ] || { printf '%s\n' "$@"; exit; }
+if [ -n "${BLOOD_VERIFY:-}" ] && [ -e pkg/verify ] && ! diff -qr -x .blood "$BLOOD_VERIFY" pkg/verify >/dev/null; then
+    echo "model/pkg/verify differs from BLOOD_VERIFY. Move the old copy aside before running the models." >&2
+    exit 2
+fi
 if [ ! -e pkg/verify ]; then
     from="${BLOOD_VERIFY:-../build/inside/pkg/verify}"
     [ -f "$from/package.blood" ] || { echo "no verify package at $from; set BLOOD_VERIFY" >&2; exit 2; }

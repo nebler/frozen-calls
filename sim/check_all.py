@@ -36,7 +36,7 @@ def blood():
         return "Blood is not installed"
     package = os.environ.get("BLOOD_VERIFY") or os.path.join(ROOT, "build", "inside", "pkg", "verify")
     if not any(os.path.exists(os.path.join(p, "package.blood")) for p in (os.path.join(ROOT, "model", "pkg", "verify"), package)):
-        return "Blood's package `verify` is not here: run setup.sh or set BLOOD_VERIFY"
+        return "Blood's package `verify` is not here: use tools/blood.sh after installation or set BLOOD_VERIFY"
 
 
 def wrong_setting():

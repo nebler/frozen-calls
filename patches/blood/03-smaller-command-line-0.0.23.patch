@@ -1,0 +1,90 @@
+--- a/compiler/drive/cli.blood
++++ b/compiler/drive/cli.blood
+@@ -573,11 +573,7 @@
+         record_rendered_fallback_fault(mut tel, inv.verb, refused, false)
+         return blood.diag.CallTelemetry.finish_and(mut tel, move refused, blood.drive_core.RunProfile.off(), identity.image)
+     }
+-    if route is DriveRoute.NoStore {
+-        let out = exec_self_opening(mut disk, inv, identity, mut tel)
+-        record_rendered_fallback_fault(mut tel, inv.verb, out, cli_exit_is_non_error(inv.cmd, out.code))
+-        return blood.diag.CallTelemetry.finish_and(mut tel, move out, blood.drive_core.RunProfile.off(), identity.image)
+-    }
++    if !(inv.cmd is Command.Build { .. } || inv.cmd is Command.Load { .. } || route is DriveRoute.K2Test) { return cli_usage_refusal("private build and load driver", inv.format) }
+     let prof_out = inv.profile.clone()
+     let t_start = blood.drive_core.clock_now_ns()
+     let sink: blood.drive_core.ProfileSink = match prof_out {
+@@ -842,16 +838,6 @@
+     let profile = inv.profile.clone()
+     let scope = cmd_style_scope(inv.cmd)
+     let route = drive_route_of(mut disk, inv)
+-    if disk.is_system() && identity is Option.None && route is DriveRoute.K2Query {
+-        if daemon_try_route_cli(mut disk, args, inv, default_db, default_format) is Option.Some((out, to_stdout)) {
+-            let style_eligible: bool = match scope {
+-                StyleScope.Always => true
+-                StyleScope.OnFailureOnly => out.code != 0u8
+-                StyleScope.Never => false
+-            }
+-            return DriveOutput { rendered: out, to_stdout, color, format, profile, style_eligible }
+-        }
+-    }
+     let id_res: Result<blood.emit.BinaryIdentity, blood.emit.EmitFault> = match identity {
+         Option.Some(value) => Result<blood.emit.BinaryIdentity, blood.emit.EmitFault>.Ok(value.clone())
+         Option.None => try {
+@@ -894,46 +880,6 @@
+
+ /// Process entrypoint for the new driver CLI.
+ pub fn main() -> u8 {
+-    // Zero-store fast path: internal worker, daemon, and toolchain dispatch skip $BLOOD_DB, telemetry and color streams.
+-    let fast_args = provide { std.sys.SystemEnv } { std.os.args() }
+-    if std.os.linux() && fast_args.len() > 0 {
+-        if fast_args[0] == blood.dev_x64.WORKER_FLAG { return blood.dev_x64.worker_main(fast_args) }
+-        if fast_args[0] == blood.dev_x64.RUN_FLAG { return blood.dev_x64.run_main(fast_args) }
+-    }
+-    if fast_args.len() > 0 && fast_args[0] == blood.dev_arm64.WORKER_FLAG {
+-        return blood.dev_arm64.worker_main(fast_args)
+-    }
+-    if fast_args.len() == std.u64.MAX { // compat: expires: 2027-01-20 (#3590) delete once pinned seed bumps past v0.0.22 and includes this removal
+-        blood.comptime.comptime_exec()
+-        blood.comptime.comptime_prepare_derive()
+-        blood.comptime.comptime_build_cold()
+-        blood.comptime.comptime_exec_cached()
+-    }
+-    if fast_args.len() > 0 && fast_args[0] == DAEMON_INTERNAL_FLAG {
+-        return daemon_internal_main(fast_args)
+-    }
+-    if provide { std.sys.SystemEnv, std.os.Libc } {
+-        cli_invalid_rewrite_args_from_env(fast_args)
+-    } is .Some((msg, to_stdout)) {
+-        provide { std.os.Libc } {
+-            let _ = if to_stdout { try std.os.print(msg) } else { try std.os.eprint(msg) }
+-        }
+-        return 2u8
+-    }
+-    let install_mode: blood.drive_core.ToolchainInstallMode = if scan_disables_toolchain_install(fast_args) {
+-        .Deny
+-    } else {
+-        provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+-            if !is_agent_env() && !is_ci_env() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) {
+-                .Interactive
+-            } else {
+-                .NonInteractive
+-            }
+-        }
+-    }
+-    if provide { std.os.Libc } { blood.drive_core.toolchain_maybe_dispatch(fast_args, install_mode) } is .Some(code) {
+-        return code
+-    }
+     let disk = blood.drive_core.system_disk()
+     provide { std.sys.SystemEnv, std.os.Libc } {
+         let (default_db, db_from_env) = cli_default_db()
+--- a/compiler/drive/query_v2.blood
++++ b/compiler/drive/query_v2.blood
+@@ -836,8 +836,6 @@
+
+ pub fn dispatch_query_v2(inv: CliInvocation, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, mut tel: blood.diag.CallTelemetry) -> blood.diag.Rendered needs { std.os.Libc } {
+     match inv.cmd {
+-        Command.Lint { .. } => return dispatch_lint_v2(inv, identity, mut prof)
+-        Command.Bench { .. } => return dispatch_bench_v2(inv, identity, mut prof)
+         Command.Profile { .. } => return dispatch_profile_v2(inv, identity, mut prof)
+         _ => ()
+     }

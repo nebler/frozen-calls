@@ -1,6 +1,6 @@
 # Models: every order of events, before code
 
-Written for `verify`, the model checker in Blood's packages (Blood 0.0.19).
+Use `verify` from Blood 0.0.23. Run `tools/blood.sh install` and `tools/blood.sh model/run.sh` from the repository root.
 
 ```sh
 BLOOD_VERIFY=/path/to/pkg/verify model/run.sh                 # everything, three to six minutes

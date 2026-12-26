@@ -170,7 +170,7 @@ class Town:
             for num, state, ans, g, c, m, build in self.q(name, "SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
                 builds.add(build); rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=short(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
             final.append(dict(at, data=[dict(call=c, step=s, value_hash=v) for c, s, v in self.q(name, "SELECT call, step, value_hash FROM _sim_data")], calls=rows))
-        head = history.header(rec.lines, "between", 1, dict(runner="this checkout", blood="0.0.19", rivet="stand-in"), list(expect), end_ns=0)
+        head = history.header(rec.lines, "between", 1, dict(runner="this checkout", blood="0.0.23", rivet="stand-in"), list(expect), end_ns=0)
         fin = dict(builds=sorted(builds) or ["none"], actors=final); v = check.judge(head, rec.lines, fin, dict(calls={})); self.moments = v.moments; self.checked = v.checked
         if os.environ.get("KEEP") and v.broken: history.write(f"{os.environ['KEEP']}/{os.getpid()}-{time.time_ns()}", head, rec.lines, fin, dict(calls={}))
         return sorted(set(self.bad + [f"{r} {m.split(':')[0]}" for r, _, m, _ in v.broken] + ["does not count: " + w for w in v.why]))

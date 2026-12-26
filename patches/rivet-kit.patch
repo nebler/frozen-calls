@@ -1,3 +1,29 @@
+diff --git a/rivetkit-blood/pkg/http/client/client.blood b/rivetkit-blood/pkg/http/client/client.blood
+index 1060a17..6b21355 100644
+--- a/rivetkit-blood/pkg/http/client/client.blood
++++ b/rivetkit-blood/pkg/http/client/client.blood
+@@ -86,7 +86,7 @@ priv fn authority_has_at(url: str) -> bool {
+
+ @cold
+ priv fn parse_url_slow(url: str) -> http.Url fails { http.BadUrl } {
+-    let u: std.url.UrlView = try {
++    let u: std.url.View = try {
+         std.url.parse_view(url)?
+     } catch {
+         std.Malformed { at: _ } => fail http.BadUrl { url: url.clone() },
+diff --git a/rivetkit-blood/pkg/http/client/ws_client.blood b/rivetkit-blood/pkg/http/client/ws_client.blood
+index 0440bf3..c9e1d9b 100644
+--- a/rivetkit-blood/pkg/http/client/ws_client.blood
++++ b/rivetkit-blood/pkg/http/client/ws_client.blood
+@@ -1297,7 +1297,7 @@ impl std.Show for http.WsConnError {
+ /// `Scheme.Https`, default ports `80` / `443`), rejecting userinfo, `#` fragments, port `0`,
+ /// and invalid hosts or targets.
+ pub fn http.ws_parse_url(url: str) -> http.Url fails { WsError } {
+-    let u: std.url.UrlView = try { std.url.parse_view(url)? } catch {
++    let u: std.url.View = try { std.url.parse_view(url)? } catch {
+         std.Malformed { .. } => fail WsError.BadUrl { url: url.clone() },
+     }
+     let scheme: Scheme = if std.text.eq_ignore_ascii_case(u.scheme, "wss") {
 diff --git a/rivetkit-blood/rivet/package.blood b/rivetkit-blood/rivet/package.blood
 index b8b0dcd..a6fe18c 100644
 --- a/rivetkit-blood/rivet/package.blood
@@ -10,10 +36,13 @@ index b8b0dcd..a6fe18c 100644
      }
  }
 diff --git a/rivetkit-blood/workspace.blood b/rivetkit-blood/workspace.blood
-index e0f523c..885e5d2 100644
+index e0f523c..ff08f5c 100644
 --- a/rivetkit-blood/workspace.blood
 +++ b/rivetkit-blood/workspace.blood
-@@ -3,6 +3,6 @@ Workspace {
+@@ -1,8 +1,8 @@
+ Workspace {
+-    toolchain: "0.0.19"
++    toolchain: "0.0.23"
      members: [
          "rivet", "pkg/*", "pkg/tls/io",
          "examples/counter/*", "examples/chat-room/*", "examples/order-machine/*", "examples/multiplayer-agent/*",

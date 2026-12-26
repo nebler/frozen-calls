@@ -208,17 +208,21 @@ Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named 
 
 ## Run it
 
-You need an Apple Silicon Mac, [Blood](https://github.com/anomalyco/blood) 0.0.19, Rust, Zig 0.16, LLVM and LLD (`brew install llvm lld`), Python 3 and about 10 GB of free disk space.
+You need an Apple Silicon Mac, [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Rust, Zig 0.16, LLVM and LLD (`brew install llvm lld`), Python 3 and about 10 GB of free disk space.
 
 ```sh
-./setup.sh    # downloads Rivet's kit and builds its library; the Rust build is slow the first time
-./build.sh    # about 3 minutes
+tools/blood.sh install    # installs the compiler and verify in build/blood-0.0.23
+./setup.sh                # downloads Rivet's kit and builds its Rust library
+tools/blood.sh ./build.sh
+tools/blood.sh ./check.sh
 
 build/bin/standalone calls 1e5     # needs no engine
 build/bin/standalone frozen 1e6    # needs about 4 GB of memory
 ```
 
-The other tests need a Rivet engine. Running any example of Rivet's kit once with `RIVETKIT_ENGINE_AUTO_DOWNLOAD=1` downloads it.
+Start in a fresh checkout when changing compilers. Keep the previous checkout and its saved images for calls still in progress. Run Blood commands through `tools/blood.sh` so they use the local compiler and model checker. The installer checks the release archive's SHA-256 and leaves your usual Blood installation alone. It also supports Linux ARM64 for the [stand-in tests](tools/server/README.md).
+
+The following engine tests need a Rivet engine. Running any example of Rivet's kit once with `RIVETKIT_ENGINE_AUTO_DOWNLOAD=1` downloads it.
 
 ```sh
 ./start-engine.sh                                      # terminal 1
@@ -226,7 +230,7 @@ DURABLE=1 python3 tests/chaos.py server 600 20 3       # terminal 2: 600 orders,
 python3 tests/chaos.py waiter-plain 600 20 3           # the same with Rivet's kit
 ```
 
-For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `python3 tests/everypoint/run.py` stops the server at each of 111 moments, and after each restart at each later moment again, and needs no engine (about 4 minutes; `STEP=9` is shorter). `tests/load.py` and `tests/latency.py` describe their use in the first line.
+For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `python3 tests/everypoint/run.py` stops the server at each moment and again after each restart, and needs no engine (about 4 minutes; `STEP=9` is shorter). `tests/load.py` and `tests/latency.py` describe their use in the first line.
 
 ## Where things are
 
