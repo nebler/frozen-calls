@@ -14,7 +14,7 @@
 | `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
-| `queue.c` | who runs next. Knows no clock |
+| `queue.c` | who runs next, and who may ask the database next. Knows no clock |
 | `query.c` | finds what a saved call may not ask of the database connection ("The connection", below) |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |

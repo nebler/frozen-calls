@@ -86,3 +86,32 @@ struct call *due(u time) {
 u next_due(void) {
     return nheap ? heap[0]->wake : ~0ull;
 }
+void hold_back(struct call *k) {
+    struct actor *a = k->a;
+    k->in_wait = 1;
+    k->behind = 0;
+    k->before = a->line_last;
+    if (a->line_last)
+        a->line_last->behind = k;
+    else
+        a->line_first = k;
+    a->line_last = k;
+}
+void not_held_back(struct call *k) {
+    struct actor *a = k->a;
+    k->in_wait = 0;
+    if (k->before)
+        k->before->behind = k->behind;
+    else
+        a->line_first = k->behind;
+    if (k->behind)
+        k->behind->before = k->before;
+    else
+        a->line_last = k->before;
+}
+struct call *held_back(struct actor *a) {
+    struct call *k = a->line_first;
+    if (k)
+        not_held_back(k);
+    return k;
+}

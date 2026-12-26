@@ -67,6 +67,8 @@ void drop(struct call *k) {
     rests(k, 0);
     if (k->slot)
         not_later(k);
+    if (k->in_wait)
+        not_held_back(k);
     if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back
         k->dead = 1;
         return;

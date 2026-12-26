@@ -134,6 +134,13 @@ MUTANTS = [
     ("a refusal is saved without its answer", "runner/store.c", "p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1", "p == AT_SAVE_SEND ? 2 : 0", [F, "refused commit is stopped"]),
     ("after a refused commit the call goes on with the end it did not have", "runner/dispatch.c", " || k->at == AT_COMMIT && e == EV_WRONG))", "))", [F, "always refused"]),
     ("a refusal as the first save does not count as saved", "runner/dispatch.c", "(k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || ", "(k->at == AT_COMMIT || ", [F, "always refused"]),
+    # more calls at once than Rivet lets wait (docs/many-calls.md)
+    ("no limit for what one actor asks at once", "runner/dispatch.c", "MOST_ASKING = 64", "MOST_ASKING = 100000", [F, "many calls at once"]),
+    ("calls that are not saved ask without a limit", "runner/dispatch.c", "else if (k->a->asking >= MOST_ASKING)", "else if (0)", [F, "many calls at once"]),
+    ("a full queue counts as a doubt", "runner/dispatch.c", "if (not_taken(c)) {", "if (0) {", [F, "full queue"]),
+    ("an answer does not make room for the next", "runner/dispatch.c", "        a->asking--;\n", "", [F, "many calls at once"]),
+    ("nobody in the line is asked to go on", "runner/dispatch.c", "        next_asking(a);\n", "", [F, "many calls at once"]),
+    ("a call that is dropped stays in the line", "runner/life.c", "    if (k->in_wait)\n        not_held_back(k);\n", "", [F, "many calls and a stop"]),
     # what a saved call may not ask of the connection (runner/query.c)
     ("last_insert_rowid() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"last_insert_rowid()\") == why)) {", [F, "statement before"]),
     ("changes() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"changes()\") == why)) {", [F, "statement before"]),

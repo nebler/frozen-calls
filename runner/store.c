@@ -113,7 +113,7 @@ enum event store_send(struct call *k, enum place p) {
     rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
     if (p == AT_BEGIN)
         s = rk_sql_begin_transaction(rt, k->inv ? k->inv : k->a->h, 0, S("step"), (u)k, 0);
-    else if (p == AT_STATEMENT) {
+    else if (p == AT_STATEMENT || p == AT_DIRECT) {
         k->plan = 0;
         e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);
         k->pend.n = 0;
@@ -160,6 +160,11 @@ enum event store_send(struct call *k, enum place p) {
     }
     return s ? EV_BROKEN : e;
 }
+#define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
+int not_taken(const rk_completion *c) {
+    return c->status == RK_STATUS_ERROR && c->error && IS(rk_error_group(c->error), "sqlite") &&
+           IS(rk_error_code(c->error), "transaction_queue_full");
+}
 // What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
 // this list does not know counts as the statement's: undoing it then shows whether the storage still works.
 enum event store_event(const rk_completion *c, enum place at) {
@@ -168,7 +173,6 @@ enum event store_event(const rk_completion *c, enum place at) {
     if (!c->error || c->status != RK_STATUS_ERROR)
         return EV_BROKEN;
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
-#define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
     if (at == AT_COMMIT)
         return commit_refused(c) ? EV_WRONG : EV_BROKEN;
     int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");

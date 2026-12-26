@@ -15,6 +15,7 @@
 //                  These are for a commit and say what the engine says (tests/real/RESULTS.md). In all of them nobody
 //                  knows for sure: old: not done, another server has the actor. disk: done, with the same words.
 //                  expired: not done, it took too long
+//   QUEUE=n        how many requests outside a transaction may wait (128, as in Rivet)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
@@ -250,6 +251,14 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
             return RK_STATUS_OVERLOADED;
         o->fail = fail_how;
     }
+    // Outside a transaction QUEUE requests (128) can wait. Rivet refuses the next, and does not let it wait for that.
+    size_t waiting = 0;
+    for (struct op *i = ops; i && !tx && user; i = i->next) // without `user` it is a part of a batch
+        waiting += !i->tx && i->fail != 'q';
+    if (waiting >= (size_t)atol(getenv("QUEUE") ?: "128")) {
+        fprintf(lg, "queue full\n"), fflush(lg);
+        o->fail = 'q';
+    }
     // Rivet may read before a commit and answer after it.
     if (getenv("EARLY") && is_kind(o, "earliest")) {
         sqlite3 *d = db;
@@ -367,7 +376,7 @@ enum { READY, START, MIGRATE, WAKE, SEND, REST };
 enum { SLEEP_REPLY = 2 };
 static int phase = -1, answered = 1, asked, open_replies, regions, sleeping, hears_sleep;
 static char *calls;
-static char names[200][64], waits[200];
+static char names[2000][64], waits[2000];
 static uint8_t args[200000]; // the longest text a test may ask for
 static const char *actor;
 static rk_ev_registry ev_reg;
@@ -555,6 +564,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             return 0;
         }
         phase = REST;
+    }
+    for (struct op **p = &ops; *p; p = &(*p)->next) { // told at once, whatever the others wait for
+        struct op *o = *p;
+        if (o->fail == 'q') {
+            *p = o->next;
+            set_err("sqlite", "transaction_queue_full",
+                    "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
+            return 0;
+        }
     }
     for (struct op **p = &ops; *p; p = &(*p)->next) {
         struct op *o = *p;

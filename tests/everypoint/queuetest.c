@@ -36,6 +36,14 @@ int main(void) {
     // A call that comes back after the queue was empty is found.
     ready(&calls[1][0]);
     MUST(next_ready() == &calls[1][0] && !any_ready(), "lost after the queue was empty");
+    // The line of one actor: in order, and whoever leaves it from any place is not in it any more.
+    for (int i = 0; i < 6; i++)
+        hold_back(&calls[0][i]);
+    not_held_back(&calls[0][0]), not_held_back(&calls[0][3]), not_held_back(&calls[0][5]), hold_back(&calls[0][0]);
+    static const int left[] = {1, 2, 4, 0};
+    for (int i = 0; i < 4; i++)
+        MUST(held_back(actor) == &calls[0][left[i]], "the line: not call %d", left[i]);
+    MUST(!held_back(actor) && !calls[0][4].in_wait, "the line is not empty");
     printf("turns %d %d %d %d, %d wrong\n", served[0], served[1], served[2], served[4], wrong);
     return wrong != 0;
 }

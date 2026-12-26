@@ -534,6 +534,53 @@ def a_joined_wait_is_stopped_at_every_moment(a):
     return wrong + [f"{kinds[k][0]}: never saved at its wait" for k in range(len(kinds)) if not seen[k, "waiting"]]
 
 
+def crowd(a, where, n, code, whole=True, **env):
+    """n calls at once, each writes, waits a second and writes: all of them end once, whatever the queue of Rivet does."""
+    wrong = [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if code not in ((0,) if whole else (0, 137)): return [f"{where}: the server ended with {code}: {a.err[-300:]}"]
+    if "the actor stops" in a.err: wrong.append(f"{where}: the actor stopped")
+    if whole and a.heard != ["ok 1000"] * n: wrong.append(f"{where}: heard {dict(collections.Counter(a.heard))}")
+    if not whole:  # whoever began goes on after the restart, and nobody twice
+        heard = a.heard; code = a.run(image="probe", program="everypoint", **{**env, "KILL": None, "LEAVE": None, "END": None})
+        if code: return wrong + [f"{where}: the restart ended with {code}: {a.err[-300:]}"]
+        if sum(h.startswith("ok") for h in heard) > n: wrong.append(f"{where}: heard {len(heard)}")
+    got = collections.Counter(told(a))
+    if got["before"] != got["after"] or got["before"] > n or whole and got["before"] != n or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: then it wrote {dict(got)}, recorded {a.recorded()[:3]}")
+    return wrong
+
+
+@test
+def many_calls_at_once(a):
+    # Rivet lets 128 requests of an actor wait. The server never asks for more, so nobody is refused.
+    def work(a, job):
+        n, env = job; code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", **env); full = a.log.count("queue full")
+        return crowd(a, f"{n} calls {env}", n, code) + [f"{n} calls {env}: refused {full} times"] * bool(full)
+    return in_parts(work, [(n, env) for n in (100, 129, 200, 1000) for env in ({}, JOINED, dict(COMMIT_MS=25), dict(FROZEN_JOIN_END=None), dict(DURABLE=None))])
+
+
+@test
+def a_full_queue_is_no_failure(a):
+    # Others fill the queue too: here it is so short that the server's own limit does not help. Each refused request is sent again, for as long as it takes.
+    def work(a, job):
+        n, room, env = job; code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", QUEUE=room, **env); full = a.log.count("queue full")
+        return crowd(a, f"{n} calls, room for {room} {env}", n, code) + [f"{n} calls, room for {room} {env}: never refused"] * (not full)
+    return in_parts(work, [(n, room, env) for n, room in ((129, 40), (200, 40), (200, 5), (100, 1)) for env in ({}, JOINED, dict(DURABLE=None))])
+
+
+@test
+def many_calls_and_a_stop(a):
+    # Killed, told to leave, or the actor ends in the same process, while calls stand in the server's line and in Rivet's.
+    wrong, jobs = [], []
+    for n, room in ((129, 128), (129, 40), (200, 128)):
+        a.clean(); a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", QUEUE=room); m = a.moments()
+        jobs += [(n, room, what, at) for what in ("KILL", "LEAVE", "END") for at in range(1 + n % 7, m, m // 60)]
+    def work(a, job):
+        n, room, what, at = job; env = {"QUEUE": room, what: at}
+        code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint-checked" if what == "END" else "everypoint", **env)
+        return crowd(a, f"{n} calls, room for {room}, {what} at {at}", n, code, False, **env)
+    print("     ", len(jobs), "stories"); return wrong + in_parts(work, jobs)
+
+
 ADOPT = ["before", "told wall.not_committed", "parent", "after"]
 
 
