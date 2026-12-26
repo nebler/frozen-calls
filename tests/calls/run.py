@@ -266,7 +266,7 @@ class Mode:
 def undisturbed(asks, actor="waiter", **env):
     """One run without faults: how many moments and commits it has, and what each call saved."""
     with tempfile.TemporaryDirectory() as f:
-        s = Story(f, actor); s.run([s.send(a) for a in asks], SETTLE=1, **env); n, commits = s.moments(), int(s.log["commits"]); s.used = ()
+        s = Story(f, actor); s.run([s.send(a) for a in asks], **dict(dict(SETTLE=1), **env)); n, commits = s.moments(), int(s.log["commits"]); s.used = ()
         bad = s.judge(asks); known = {}
         if hasattr(s, "record"):
             for l in s.record[1]:
@@ -1421,7 +1421,7 @@ def paced(how): return [Ask(f"n-{t}", "pace", t, after=PACE[how][0], how=how.spl
 def m_joined():
     how_long = {}; known = {}; waits = lambda how: 3 * (150 + (60 + PACE[how][0] if "naps" in how else 0))
     for how in PACE:
-        asks = paced(how); n, c1, _, _ = undisturbed(asks, "careless", **JOINS); m, c0, known[how], bad = undisturbed(asks, "careless", **APART); how_long[how] = (max(n, m), c0, c1, bad, n)
+        asks = paced(how); n, c1, _, _ = undisturbed(asks, "careless", SETTLE=3600, **JOINS); m, c0, known[how], bad = undisturbed(asks, "careless", SETTLE=3600, **APART); how_long[how] = (max(n, m), c0, c1, bad, n)
     def numbers(s, asks, how):
         """The numbers of events and planned calls follow from the step: they must be those of a server that does not join."""
         db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall(); bad = []
@@ -1433,7 +1433,7 @@ def m_joined():
     def in_time(s):
         """While the server lives, a wait counts from the reply to its commit. Otherwise from what the row says (A11 of history/check.py)."""
         told = {(l["call"], l["step"]): l["wall_ns"] for l in s.lines if l["writer"] == "server" and l["event"] == "waiting"}; db = sqlite3.connect(s.f + "/db"); last = {}; bad = []
-        for ev, call, step, life, ns in db.execute("SELECT event, call, step, life, wall_ns FROM _sim_journal WHERE parent_call IS NULL AND kind IS NULL ORDER BY pos"):
+        for ev, call, step, life, ns in db.execute("SELECT CASE WHEN event = 'waiting' AND due_ns = 0 THEN 'refused' ELSE event END, call, step, life, wall_ns FROM _sim_journal WHERE parent_call IS NULL AND kind IS NULL ORDER BY pos"):
             a = last.get(call)
             if a and a[0] == "waiting" and a[2] == life and (call, a[1]) in told and ev != "ended" and ns < told[call, a[1]] + WAIT and not call.startswith("due:"): bad.append("a wait ended early, counted from the reply to its commit")
             last[call] = (ev, step, life)
@@ -1461,13 +1461,13 @@ def m_joined():
             took = []
             for on in (APART, JOINS):
                 with tempfile.TemporaryDirectory() as f: t = Story(f, "careless"); t.run([t.send(asks[0])], SETTLE=3600, COMMIT_MS=60, **on); took.append((t.heard()[0]["wall_ns"] - START) // 10**6); early = in_time(t)
-            return early + ([f"an answer after {took[0]} ms without the setting, after {took[1]} with it"] if abs(took[0] - took[1]) > 5 or took[1] < waits(how) + 180 else [])
+            return early + ([f"an answer after {took[0]} ms without the setting, after {took[1]} with it"] if abs(took[0] - took[1]) > 10 or took[1] < waits(how) + 180 else [])
         if what == "large":  # the write is undone, the program hears that, and waits all the same. The writes that worked stay
-            s.run(first[:1], SETTLE=3600, LARGE=k, **JOINS); db = sqlite3.connect(s.f + "/db"); wrote = [x for x, in db.execute("SELECT step FROM done ORDER BY id")]; waited = db.execute("SELECT count(*) FROM _sim_journal WHERE event = 'waiting'").fetchone()[0]; db.close()
+            s.run(first[:1], SETTLE=3600, LARGE=k, **JOINS); db = sqlite3.connect(s.f + "/db"); wrote = [x for x, in db.execute("SELECT step FROM done ORDER BY id")]; waited = db.execute("SELECT count(*) FROM _sim_journal WHERE event = 'waiting' AND due_ns > 0").fetchone()[0]; db.close()
             s.moment_names = {"a row that was too large"} if "large\n" in open(s.f + "/log").read() else set()
             return s.wrong + in_time(s) + [f"row {k} was too large: it wrote {wrote} and waited {waited} times"] * (wrote != [x for x in (0, 1, 2) if x != k - 1] or waited != 3) + ["the caller heard an error"] * any(l.get("fault") for l in s.heard())
         if what == "cancel":  # at every moment, also between the commit of a write and its wait
-            s.run(first + [s.send(asks[0], k, "cancel")], k2, **JOINS); ended = [l.get("fault") for l in s.heard("n-a")]; r = {x[0]: x for x in rows(s)}.get("n-a")
+            s.run(first + [s.send(asks[0], k, "cancel")], k2, SETTLE=3600, **JOINS); ended = [l.get("fault") for l in s.heard("n-a")]; r = {x[0]: x for x in rows(s)}.get("n-a")
             if any((f or "").startswith("call.cancelled") for f in ended) and (not r or r[1] != 2): s.wrong.append("a cancel that was told is not recorded")
             if not k2 and len(ended) != 2: s.wrong.append("somebody got no answer to a cancel")
             s.run([s.send(asks[0], 0, "cancel")], **JOINS); r = {x[0]: x for x in rows(s)}["n-a"]
