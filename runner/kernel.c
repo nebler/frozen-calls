@@ -69,6 +69,13 @@ void *memmove(void *d, const void *a, size_t k) {
             p[k] = q[k];
     return d;
 }
+void *memchr(const void *src, int c, size_t len) {
+    const unsigned char *p = src;
+    for (size_t i = 0; i < len; i++)
+        if (p[i] == (unsigned char)c)
+            return (void *)(p + i);
+    return 0;
+}
 int bcmp(const void *a, const void *b, size_t k) {
     const char *p = a, *q = b;
     while (k--)
@@ -236,6 +243,14 @@ int atexit(void (*f)(void)) {
 }
 void *dlsym(void *h, const char *p) {
     return 0;
+}
+// There is no dynamic loader. Blood drains its error after a missing optional symbol.
+char *dlerror(void) {
+    return 0;
+}
+int nanosleep(const void *request, void *remaining) {
+    err = 38; // ENOSYS. Blood's callers bound their own retries.
+    return -1;
 }
 int pthread_atfork(void *a, void *b, void *c) {
     return 0;

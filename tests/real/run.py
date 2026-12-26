@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scenarios on Rivet's real engine, side by side, each with its own pool. See lab/README.md.
 
-usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; needs lab/build.sh first
+usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; !NAME leaves out; needs lab/build.sh first
        run.py --judge FOLDER    judges the histories of an earlier run again
 """
 import re, asyncio, collections, fnmatch, json, os, random, signal, subprocess, sys, time, urllib.parse
@@ -1188,7 +1188,7 @@ def effects(hold=None, on="1", late=False, frames=None, numbered=False):
                 if late: b.fault("go")
             await job
             await asyncio.sleep(4)
-            value = (await l.sql("k", "SELECT value FROM counter", "counter"))[0][0]
+            value = (await l.sql("k", "SELECT COALESCE(MAX(value), 0) FROM counter", "counter"))[0][0]    # killed before the first commit: no row, unless the writer went on
             left = (await l.sql("k", "SELECT COUNT(*) FROM _frozen", "counter"))[0][0]
             calls = await l.sql("k", "SELECT number, state FROM _calls ORDER BY number", "counter") if numbered else []
         finally: view.cancel()
@@ -2492,16 +2492,16 @@ def numbered_pause(seconds, n=6):
     return go
 
 
-def deploy(how="drain", store=True, version=4, n=4, wait=25000, watch=60, images="variants", **also):
+def deploy(how="drain", store=True, version=4, n=4, wait=25000, watch=60, images="variants", servers=None, **also):
     """Build A, then B, then C, then B again (a rollback), each on a server of its own. Every server gets orders that wait 25 s, and has to go (`how`)
     when the next one is there. All go on, on the last server, each in its own build. `version`: of the rollback; the engine gives actors to the
-    highest version that is connected. Without a `store` the servers cannot get each other's images."""
+    highest version that is connected. Without a `store` the servers cannot get each other's images. `servers`: the server for the images a, b and c."""
     async def go(l):
         l.plan(end_s=watch - 2, limit_s=8, expect=["a planned move" if how == "drain" else "a stop during a call"], guard_gone=False, reads="FROZEN_FRAMES" in also)
         more = also | {"FROZEN_WAKE_MS": "5000"} | ({"FROZEN_IMAGES": f"{l.folder}/{l.name}.images"} if store else {})
         words, jobs, old = {}, [], None
         for build, image, v, word in (("A", "a", 1, " was number "), ("B", "b", 2, " wasB number"), ("C", "c", 3, " wasC number"), ("D", "b", version, " wasB number")):
-            s = await Server(l, build, image=f"{ROOT}/build/lab/{images}/{image}.elf", RIVET_ENVOY_VERSION=str(v), **more).ready()
+            s = await Server(l, build, image=f"{ROOT}/build/lab/{images}/{image}.elf", RIVET_ENVOY_VERSION=str(v), **more, **({"binary": servers[image]} if servers else {})).ready()
             await asyncio.sleep(1.5)
             mine = {f"o-{build}{i}": f"{build}{i}" for i in range(n)}
             if build == "D" and version < 3: word = " wasC number"    # the engine still prefers C
@@ -2523,7 +2523,7 @@ def deploy(how="drain", store=True, version=4, n=4, wait=25000, watch=60, images
     return go
 
 
-def numbered_deploy(how="drain", store=True, n=4, wait=20000, watch=45):
+def numbered_deploy(how="drain", store=True, n=4, wait=20000, watch=45, images="variants-abc", servers=None):
     """Build A, then B, then C, and callers with call numbers who ask again until they have an outcome. Each server gets orders that wait 20 s and
     has to go when the next one is there. Every call ends once, and its caller hears the answer of the build that accepted it."""
     async def go(l):
@@ -2531,7 +2531,7 @@ def numbered_deploy(how="drain", store=True, n=4, wait=20000, watch=45):
         more = {"FROZEN_WAKE_MS": "5000"} | ({"FROZEN_IMAGES": f"{l.folder}/{l.name}.images"} if store else {})
         words, jobs, old = {}, [], None
         for v, (build, word) in enumerate((("A", " was number "), ("B", " wasB number"), ("C", " wasC number")), 1):
-            s = await Server(l, build, image=f"{ROOT}/build/lab/variants-abc/{build.lower()}.elf", RIVET_ENVOY_VERSION=str(v), **more).ready()
+            s = await Server(l, build, image=f"{ROOT}/build/lab/{images}/{build.lower()}.elf", RIVET_ENVOY_VERSION=str(v), **more, **({"binary": servers[build.lower()]} if servers else {})).ready()
             await asyncio.sleep(1.5)
             mine = {f"o-{build}{i}": f"{build}{i}" for i in range(n)}
             words |= dict.fromkeys(mine, word)
@@ -2553,6 +2553,61 @@ def numbered_deploy(how="drain", store=True, n=4, wait=20000, watch=45):
         wrong = [f"A4 {c}: not the answer of its build: {said.get(c, 'none')[:120]}" for c, w in words.items() if w not in said.get(c, "")]
         l.h.write("facts", own_build=len(words) - len(wrong), calls=len(words))
         if wrong: l.h.write("numbered", accepted=len(words), stranded=0, bad=wrong)
+    return go
+
+
+# ---- calls that are saved by a program from one compiler and continued beside a program from the other one. Programs and servers: lab/compilers.sh
+CROSS = f"{ROOT}/build/lab/compilers"
+
+
+def crossed(first, then, kept, numbered=False, n=4, wait=15000, away=25):
+    """Calls of a program built with Blood 0.0.`first` wait, and their server is killed. The next server and its program are built with 0.0.`then`. With `kept` it finds the first program's image in the folder
+    and goes on with the calls. Without, it has to leave them alone, byte for byte, name each in its log and serve new calls; the first build comes back after `away` s and ends them."""
+    async def go(l):
+        l.plan(end_s=20, expect=["a call continued by another life"], guard_gone=False)
+        bad, keys = [], [f"k{i}" for i in range(n)]
+        folder = {v: f"{l.folder}/{l.name}.images{'' if kept else v}" for v in (first, then)}
+        def s(name, v, version): return Server(l, name, image=f"{CROSS}/{v}/waiter.elf", binary=f"{CROSS}/{v}/server", FROZEN_IMAGES=folder[v], FROZEN_WAKE_MS="5000", RIVET_ENVOY_VERSION=str(version)).ready()
+        a = await s("A", first, 1)
+        call = (lambda k, c, w: l.numbered(k, c, w, limit=15, again=150)) if numbered else (lambda k, c, w: l.order(k, c, w, limit=wait / 1000 + 60))
+        jobs = [asyncio.create_task(call(k, f"o-{k}", wait)) for k in keys]
+        for k in keys:
+            if numbered:
+                end = time.time() + 15
+                while not any(x["event"] == "row" and x["due_ns"] and x["call"] == f"o-{k}" for x in l.h.lines()):
+                    if time.time() > end: raise RuntimeError(f"{k} never waited")
+                    await asyncio.sleep(0.05)
+            elif not await l.h.until("waiting", 15, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
+        table = ("SELECT number, state, step, due, length(place), hex(place), hex(seal) FROM _calls WHERE number LIKE 'o-%'" if numbered else "SELECT id, due, length(computer), hex(computer) FROM _frozen WHERE id = (SELECT MIN(id) FROM _frozen)")
+        rows = lambda: asyncio.gather(*(l.sql(k, table) for k in keys))
+        await asyncio.sleep(0.5); was = await rows()
+        size = sorted({x[0][4 if numbered else 2] for x in was if x})
+        a.fault("stop"); b = await s("B", then, 2)
+        facts = dict(saved_by=first, met_by=then, kept=kept, numbered=numbered, row_bytes=size)
+        if kept: await asyncio.sleep(wait / 1000 + 25)
+        else:
+            await asyncio.sleep(away)
+            now = await rows()    # this asks for the actors, so they are on B
+            if now != was: bad.append(f"A8 rows were changed by the build that does not know their program: {sum(x != y for x, y in zip(was, now))} of {n}")
+            if not numbered:    # another call of the same actor, on the new build
+                for k in keys:
+                    await l.order(k, f"z-{k}", 300)
+                    if not any(x["event"] == "heard" and x["call"] == f"z-{k}" and x["ok"] for x in l.h.lines()): bad.append(f"A8 {k}: a new call was not served beside the one that stands still")
+            await asyncio.sleep(6)
+            log = open(f"{l.folder}/{l.name}.B.log", errors="replace").read(); said = collections.Counter(re.findall(r"one: (?:refused a saved call: (\w+)|saved call \S+ refused: (\w+))", log))
+            facts["log_of_the_next_build"] = {"".join(k): v for k, v in said.items()}; facts["first_line"] = next((x[:200] for x in log.splitlines() if "refused" in x), None)
+            if not log.count("refused") >= n: bad.append(f"C the log names {log.count('refused')} calls, and {n} stand still")
+            if len(set(re.findall(r"saved call (\S+) refused" if numbered else r"refused a saved call: other_build", log))) < (n if numbered else 1): bad.append("C the log does not name each call, or not why")
+            b.fault("stop"); await s("C", first, 3); await asyncio.sleep(30)
+        l.h.write("facts", **facts)
+        l.h.write("watch_over", keys=keys, visited=None)
+        if not numbered: await asyncio.gather(*(l.visit(k) for k in keys)); await asyncio.sleep(2)
+        await asyncio.gather(*jobs)
+        if numbered:
+            await l.judge_numbered(keys, answered=True)
+            if bad: l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+        else: await l.collect(keys); l.h.write("own_checks", bad=bad)
+    go.limit = wait / 1000 + 260
     return go
 
 
@@ -3105,7 +3160,7 @@ PATCHED = {**{f"stored-order{i}": (FAST, safe_first("stored-order", 8, 24), "pas
     "run-wake": (FAST, wake("run:5000"), "pass"), "run-wake-clear": (FAST, wake("run-clear:5000"), "A1"), "run-wake-clobber": (FAST, wake("run-clobber:5000"), "pass")}
 # Needs a server of a branch with FROZEN_EFFECTS, and one with FROZEN_ALARM_STORED (lab/build.sh, LAB_FLAGS) and Rivet's patched library.
 EFFECTS = {"effects": (FAST, effects(), "pass"), "effects-off": (FAST, effects("after_send:2:kill", "0"), "A22"),
-    **{f"effects-{p.replace('_', '-')}{i}": (FAST, effects(f"{p}:{i}:kill"), "pass") for p, most in (("before_commit", 3), ("after_commit", 3), ("before_send", 3), ("after_send", 3), ("before_end", 3)) for i in range(1, most + 1)},
+    **{f"effects-{p.replace('_', '-')}{i}": (FAST, effects(f"{p}:{i}:kill"), "either" if (p, i) == ("before_commit", 1) else "pass") for p, most in (("before_commit", 3), ("after_commit", 3), ("before_send", 3), ("after_send", 3), ("before_end", 3)) for i in range(1, most + 1)},
     **{f"effects-twice{i}": (FAST, effects(f"after_send:{i}:stuck", late=True), "pass") for i in (1, 2, 3)}}
 EFFECTS |= {"effects-numbered": (FAST, effects(numbered=True), "pass"), **{f"effects-numbered-{n}{i}": (FAST, effects(f"{p}:{i}:{how}", late=late, numbered=True), "pass") for n, p, how, late in    # calls that have a number of their caller
     (("before-send", "before_send", "kill", False), ("after-send", "after_send", "kill", False), ("twice", "after_send", "stuck", True)) for i in (1, 2, 3)}}
@@ -3217,7 +3272,12 @@ JOINWAIT = {**{f"joinwait-{j}{e}-{p.replace('_', '-')}{i}": (FAST, joinwait(f"{p
     "joinwait-planted-early": (FAST, joinwait("live", 1, 0, "planted-early"), "A11"), "joinwait-planted-early-slow": (FAST, joinwait("live", 1, 0, "planted-early", delay=0.1), "A11"),
     **{f"joinwait-planted-job-{j}": (FAST, timed(**_WP, stop=-30, late=2, open_after=True, FROZEN_JOIN_WAIT=str(j), LAB_OWN_WAKE="waits"), "A1+A22+A3+T+never") for j in (0, 1)}}
 JOINCOUNT = {f"joincount-{j}{e}{'-number' * n}": (FAST, counted(j, e, bool(n)), "pass") for j, e in _JW for n in (0, 1)}
-ALL = JOINWAIT | JOINCOUNT | RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+_S = lambda *v: dict(zip("abc", (f"{CROSS}/{x}/server" for x in v)))
+CROSSED = {**{f"cross-{a}-{b}-{'kept' if k else 'without'}{'-number' * n}-{i}": (FAST, crossed(a, b, k, bool(n)), "pass") for a, b in (("19", "23"), ("23", "19")) for k in (True, False) for n in (0, 1) for i in range(3)},
+    **{f"cross-deploy-{f}-{how}": (FAST, deploy(how, images=f"variants-{f}", servers=_S(*v)), "pass") for f, v in (("23", ("19", "23", "19")), ("32", ("23", "19", "23"))) for how in ("drain", "stop")},
+    **{f"cross-deploy-{f}-{how}-number": (FAST, numbered_deploy(how, images=f"variants-{f}", servers=_S(*v)), "pass") for f, v in (("23", ("19", "23", "19")), ("32", ("23", "19", "23"))) for how in ("drain", "stop")},
+    "cross-alone": (FAST, deploy(store=False, images="variants-23", servers=_S("19", "23", "19")), "A1"), "cross-alone-number": (FAST, numbered_deploy("stop", store=False, images="variants-23", servers=_S("19", "23", "19")), "A1+A4")}
+ALL = CROSSED | JOINWAIT | JOINCOUNT | RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
@@ -3235,9 +3295,10 @@ def report(folder, names):
 
 
 async def main():
+    out = [a[1:] for a in sys.argv[1:] if a[0] == "!"]; sys.argv = [a for a in sys.argv if a[0] != "!"]    # !timed-20min*: not these
     unknown = [a for a in sys.argv[1:] if not fnmatch.filter(ALL, a)]    # a typing error must not start everything
     if unknown: sys.exit(f"no scenario is called {' or '.join(unknown)}")
-    names = [n for a in sys.argv[1:] for n in fnmatch.filter(ALL, a)]
+    names = [n for n in dict.fromkeys(n for a in sys.argv[1:] for n in fnmatch.filter(ALL, a)) if not any(fnmatch.fnmatch(n, a) for a in out)]
     if not names: sys.exit("name the scenarios, for example 'wake-*'; 'all' would be '*'")
     folder = f"{ROOT}/build/lab/runs/{time.strftime('%m%dT%H%M%S')}"
     engines = []

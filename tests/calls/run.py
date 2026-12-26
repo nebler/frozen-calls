@@ -220,7 +220,7 @@ class Story:
         data = [dict(call=c, step=s, value_hash=v) for c, s, v in q("SELECT call, step, value_hash FROM _sim_data")]
         final = dict(builds=sorted({r["build"] for r in rows}) or ["none"], actors=[dict(at, data=data, calls=rows)], keeps_numbers=dict(everybody=False))  # a client of our own does (client.mjs)
         und = dict(calls=plain or {})
-        head = history.header(rec.lines, "calls", 1, dict(runner="this checkout", blood="0.0.19", rivet="stand-in"), expect, end_ns=0, ended_wall_ns=max(l["wall_ns"] for l in rec.lines))
+        head = history.header(rec.lines, "calls", 1, dict(runner="this checkout", blood="0.0.23", rivet="stand-in"), expect, end_ns=0, ended_wall_ns=max(l["wall_ns"] for l in rec.lines))
         db.close(); v = check.judge(head, rec.lines, final, und); self.moment_names = v.moments
         self.record = (head, rec.lines, final, und)
         for rule, call, message, _ in v.broken: out.append(f"{rule} {message.split(':')[0] if 'steps are' not in message else 'the steps have a gap or a repeat'}")

@@ -7,6 +7,7 @@ void *memcpy(void *, const void *, size_t);
 void *memset(void *, int, size_t);
 void *malloc(size_t);
 size_t strlen(const char *);
+int nanosleep(const void *, void *), clock_gettime(int, long *), sched_yield(void), *__errno_location(void);
 u wall_door(const char *ask, size_t n);
 void wall_take(char *out, size_t n);
 int blood_cdylib_last_trap(void) {
@@ -574,6 +575,18 @@ u cell_call(const char *in, u n, char *out, u cap) {
             u d = ask_clock(23) - t;
             note(d >= v * 1000000 && d < (v + 5000) * 1000000 ? "clock ok" : "clock wrong", 0);
         }
+        v = 8;
+    } else if (is(act, alen,
+                  "doze")) { // waits v ms as Blood's own library does where no system waits for it: by asking for
+        note("before", 0);   // short sleeps until its clock says that the time is over (std/rt/futex.blood)
+        long t[2], short_[2] = {0, 10000000};
+        clock_gettime(1, t);
+        long end = t[0] * 1000000000 + t[1] + v * 1000000, refused = 1;
+        while (t[0] * 1000000000 + t[1] < end) {
+            refused &= nanosleep(short_, 0) == -1 && *__errno_location() == 38;
+            sched_yield(), clock_gettime(1, t);
+        }
+        note(refused ? "after" : "slept", 0);
         v = 8;
     } else if (is(act, alen, "swallow")) { // goes on whatever it is told
         for (int i = 0; i < 3; i++)
