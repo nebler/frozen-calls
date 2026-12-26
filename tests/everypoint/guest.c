@@ -593,6 +593,20 @@ u cell_call(const char *in, u n, char *out, u cap) {
         }
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "orphan")) { // the database refuses the commit: a child without its parent, looked at only then
+        // v = 0: that is the first thing the call does, and the table is there
+        if (v && (note("before", 0) ||
+                  sql("CREATE TABLE IF NOT EXISTS orphan (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)")) ||
+            sql("INSERT INTO orphan VALUES (1000)"))
+            note_error();
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "undoes")) { // a statement that fails and ends the server's transaction with it
+        note("before", 0);
+        if (sql("INSERT OR ROLLBACK INTO log (id, what) VALUES (1, 'taken')"))
+            note_error();
+        note("after", 0);
+        v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

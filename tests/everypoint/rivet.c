@@ -12,6 +12,8 @@
 //                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
 //                  large: not done, because its transaction has got too large, so trying again is no use
+//                  These are for a commit and say what the engine says (tests/real/RESULTS.md). In all of them nobody knows for sure:
+//                  old: not done, another server has the actor. disk: done, with the same words. expired: not done, it took too long
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
@@ -25,6 +27,7 @@
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
+//   ACTOR_KEY=x    the key of the actor (default a1), which callers choose. Rivet puts it into the metadata of an error
 //   ACTOR_ID=x NAMESPACE=y   what Rivet calls this actor (default a1 in one). NAMELESS=n: it cannot say in the first n
 //   lives NOTX=1         breaks the promise on purpose: a write and its save are no longer one transaction
 #include <signal.h>
@@ -98,12 +101,29 @@ static char *dup_(const void *p, size_t n) {
     return d;
 }
 struct rk_error {
-    char g[32], c[48], m[256];
+    char g[32], c[48], m[256], x[1200]; // x: its metadata, as JSON
 };
 static rk_error err;
 static void set_err(const char *g, const char *c, const char *m) {
     snprintf(err.g, sizeof err.g, "%s", g), snprintf(err.c, sizeof err.c, "%s", c);
-    snprintf(err.m, sizeof err.m, "%s", m);
+    snprintf(err.m, sizeof err.m, "%s", m), err.x[0] = 0;
+}
+// An error without a name of its own, as Rivet's C interface hands it on: only the metadata says what it was, behind the actor.
+static void set_plain_err(const char *why) {
+    char key[400];
+    size_t n = 0;
+    for (const char *k = getenv("ACTOR_KEY") ?: "a1"; *k && n < sizeof key - 2; key[n++] = *k++)
+        if (*k == '"' || *k == '\\')
+            key[n++] = '\\';
+    key[n] = 0;
+    set_err("core", "internal_error", "An internal error occurred");
+    snprintf(err.x, sizeof err.x,
+             "{\"error\":\"actor %s generation 1 key %s\\n\\nCaused by:\\n    failed to step sqlite execute statement: %s\"}",
+             getenv("ACTOR_ID") ?: "a1", key, why);
+}
+static void set_doubt(void) {
+    set_err("sqlite", "remote_indeterminate_result", "it may have happened");
+    snprintf(err.x, sizeof err.x, "{\"operation\":\"commit\"}");
 }
 // Requests to the database, worked off one at a time. An open transaction keeps the others waiting.
 enum { RUN, BEGIN, COMMIT, ROLLBACK, BATCH };
@@ -115,7 +135,7 @@ struct op {
     rk_sql_value *v;
     long life;
     rk_sql_result *early;   // with EARLY: the answer as it was when the question came
-    int fail;               // 0, or 'b' (not done), 'l' (not done, for good) or 'a' (done, reported as failed)
+    int fail;               // 0, or the first letter of how: 'a' and 'd' are done and reported as failed, the others are not done
     struct op *more, *next; // more: the other statements of a batch
 };
 static struct op *ops;
@@ -307,6 +327,21 @@ static int sql(const char *q) {
         return 0;
     set_err("sqlite", "remote_execution_failed", sqlite3_errmsg(db));
     return 1;
+}
+// The end of a transaction, as Rivet's library does it (finish_transaction_inner in rivetkit-core): one that SQLite refuses to
+// commit is taken back, and one that is over already, as after INSERT OR ROLLBACK, is no error when it is taken back.
+static int finish(int commit) {
+    int bad = commit && sql("COMMIT");
+    char why[sizeof err.m];
+    snprintf(why, sizeof why, "%s", err.m);
+    if (bad)
+        fprintf(lg, "refused %s\n", err.m), fflush(lg);
+    if ((bad || !commit) && !sqlite3_get_autocommit(db)) {
+        must(!sql("ROLLBACK"), "a transaction cannot be taken back");
+    }
+    if (bad)
+        set_plain_err(why), fprintf(lg, "metadata %s\n", err.x), fflush(lg);
+    return bad;
 }
 // What the actor's life looks like: it starts, moves its tables forward, wakes, and gets its calls.
 enum { READY, START, MIGRATE, WAKE, SEND, REST };
@@ -522,13 +557,19 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         int bad = 0;
         long wrote = sqlite3_total_changes(db);
         requests++;
-        if (closed || o->tx && o->tx != open_tx || o->fail == 'b' || o->fail == 'l') {
+        if (closed || o->tx && o->tx != open_tx || o->fail && !strchr("ad", o->fail)) {
             bad = 1;
             set_err("sqlite",
                     !closed && o->fail == 'l' ? "transaction_too_large"
                     : closed || o->fail       ? "remote_unavailable"
                                               : "transaction_terminal",
                     "not done");
+            if (o->fail == 'o')
+                set_plain_err("disk I/O error");
+            else if (o->fail == 'e')
+                set_err("sqlite", "transaction_expired", "SQLite transaction expired.");
+            else if (o->fail == 'b' && o->what == COMMIT && !closed)
+                set_doubt();
             if (o->fail && o->what == COMMIT) // it is over either way
                 sql("ROLLBACK"), open_tx = 0;
         } else if (o->what == RUN) {
@@ -539,7 +580,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad = sql("BEGIN IMMEDIATE");
             for (struct op *i = o->more; i && !bad; i = i->next)
                 bad = execute(i);
-            if (sql(bad ? "ROLLBACK" : "COMMIT"))
+            if (finish(!bad))
                 bad = 1;
         } else if (o->what == BEGIN) {
             bad = sql("BEGIN IMMEDIATE");
@@ -548,14 +589,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             else if (!bad)
                 sql("ROLLBACK");
         } else {
-            bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK");
+            bad = finish(o->what == COMMIT);
             open_tx = 0;
         }
         if (!bad &&
             (o->what == COMMIT || o->what == BATCH || o->what == RUN && !o->tx && sqlite3_total_changes(db) > wrote))
             commits++, clock_ns += o->what == COMMIT ? atol(getenv("COMMIT_MS") ?: "0") * 1000000 : 0;
         if (o->fail == 'a')
-            bad = 1, set_err("sqlite", "remote_indeterminate_result", "it may have happened");
+            bad = 1, set_doubt();
+        if (o->fail == 'd')
+            bad = 1, set_plain_err("disk I/O error");
         if (o->fail && getenv("CLOSED")) {
             closed = 1;
             if (open_tx)
@@ -853,6 +896,9 @@ rk_str rk_error_code(const rk_error *e) {
 }
 rk_str rk_error_message(const rk_error *e) {
     return (rk_str){e->m, strlen(e->m)};
+}
+rk_str rk_error_metadata_json(const rk_error *e) {
+    return (rk_str){e->x, strlen(e->x)};
 }
 void rk_error_free(rk_error *e) {}
 // One that is still open then expires on Rivet's timeout: here after 1 s.

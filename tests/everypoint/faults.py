@@ -4,7 +4,7 @@
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
-import collections, hashlib, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
+import collections, hashlib, json, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from run import problems
 import story
@@ -694,6 +694,66 @@ def a_saved_call_cannot_end_the_transaction_of_the_server(a):
     for how, env in SAVING[1:]:
         a.clean(); code = a.run("ends:1", image="probe", **env)
         if code or not a.heard[0].startswith("ok") or told(a) != [x for i in range(5) for x in (f"W{i}", "told wall.no_transactions")] + ["after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+ORPHANS = "CREATE TABLE IF NOT EXISTS orphan (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)"
+
+
+@test
+def a_refused_commit_is_taken_back(a):
+    # The stand-in itself: like Rivet's library it takes back what SQLite refuses to commit, and the actor's next request works.
+    # The first request of a call, so that the server does not try again: nothing of the call was saved.
+    a.run("hand:5", image="probe"); a.rows(ORPHANS); before = told(a)
+    code = a.run("orphan:0,undoes:7", image="probe", ACTOR_KEY='["x"]'); refused = [l for l in a.log if l.startswith("refused")]
+    if code or refused != ["refused FOREIGN KEY constraint failed"] or sorted(a.heard) != ["error 0 wall.not_saved", "ok 7"]: return [f"exit {code}, {refused[:3]}, heard {a.heard}, {a.err[-300:]}"]
+    said = [l[9:] for l in a.log if l.startswith("metadata")] # Rivet's words, as JSON; the rule for a refusal looks at their end
+    if len(said) != 1 or "key [\"x\"]" not in json.loads(said[0])["error"] or not said[0].endswith(': FOREIGN KEY constraint failed"}'): return [f"metadata {said}"]
+    return [] if told(a) == before + ["before", "told sqlite.remote_execution_failed", "after"] and not a.rows("SELECT * FROM orphan") else [f"{told(a)}"]
+
+
+@test
+def today_a_commit_that_is_refused_every_time_stops_the_actor(a):
+    # KNOWN MISTAKE, written down as it is (docs/transactions-judged.md, exception h): the server takes the refusal for a failure of the
+    # storage. A child without its parent, in a saved call: the actor stops after the seventh refused commit, starts, and stops again.
+    # When it is fixed this test turns red. Then: no stop, both callers are answered, and the program hears an error.
+    wrong = []
+    for how, env, heard in (("saved", {}, ["error 1 wall.unknown", "ok 5"]), ("with a number", dict(NUMBERED=1), ["error 1 call.unknown", "error 5 call.unknown"])):
+        a.clean(); code = a.run("orphan:1,hand:5", image="probe", **env)
+        what = [l.split()[0] for l in a.log if l.startswith(("refused", "stopped"))]; n = what.count("stopped")
+        if n < 3 or what != (["refused"] * 7 + ["stopped"]) * n or sorted(a.heard) != heard or code != 3 or a.rows("SELECT * FROM orphan"): wrong.append(f"{how}: exit {code}, {n} stops, {what[:9]}, heard {a.heard}")
+        # Whoever writes the parent sets the actor free.
+        a.rows("INSERT INTO log (id, what) VALUES (1000, 'parent')"); code = a.run(image="probe", **env)
+        if code or any(l.startswith(("refused", "stopped")) for l in a.log) or "after" not in told(a) or a.rows("SELECT a FROM orphan") != [(1000,)] or a.rows("SELECT * FROM _frozen"): wrong.append(f"{how}, with the parent: exit {code}, {told(a)}, {a.err[-200:]}")
+    return wrong
+
+
+@test
+def a_commit_that_failed_in_another_way_stays_a_doubt(a):
+    # What the engine says when another server has the actor, when nobody knows, and when the transaction took too long. None of it says
+    # that the database refused the commit, whatever the name of the actor is: callers choose its key, and the error quotes it. The server
+    # reads its row, and every line is there once. A server that searches the text for the refusal instead of comparing its end is caught here.
+    wrong = []; refusal = "FOREIGN KEY constraint failed"
+    for key in (None, refusal, f': {refusal}"}}'):
+        for how in ("old", "disk", "expired", "before", "after"):
+            for way, env in SAVING[1:]:
+                for n in range(1, 5):
+                    a.clean(); code = a.run("swallow:1", image="probe", FAIL=f"commit:{n}:{how}", ACTOR_KEY=key, may_miss=True, **env)
+                    if not any(l.startswith("fault") for l in a.log): break
+                    if code == 0: code = a.run(image="probe", **env)
+                    lines = told(a); nothing = a.heard and a.heard[0].endswith("wall.not_saved") and not lines
+                    if code or lines not in (["one", "two", "three"], []) or (not lines and n > 1 and way == "saved"): wrong.append(f"key {key}, {way}, commit {n} {how}: exit {code}, {lines}, {a.err[-200:]}")
+                if n < 3: wrong.append(f"{way}: only {n} commits")
+    return wrong
+
+
+@test
+def a_statement_that_ends_the_transaction_itself(a):
+    # INSERT OR ROLLBACK that meets a key which is there. The program hears its error once, and nothing else is disturbed.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("undoes:1", image="probe", **env)
+        if code or not a.heard[0].startswith("ok") or told(a) != ["before", "told sqlite.remote_execution_failed", "after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
     return wrong
 
 
