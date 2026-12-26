@@ -1398,8 +1398,20 @@ A group is about five times as fast near the engine and eight times farther away
 
 - After the fix the call that waited beside it and all nine new calls were answered.
 - **An old owner:** it slept during the wait, or was stopped between the statement and its commit. It told nobody of the refusal that comes from its old data; the caller hears "unknown". In these runs the parent came too late for the new owner as well, which was then rightly refused too. So they show that the old owner said nothing, not that its silence made a difference.
-- **Backtraces hid the refusal at 59f86f8.** With `RUST_BACKTRACE=1` in the server's environment the actor stopped 9 times (no number) and 15 times (with one), as before the fix. The server now switches them off (`RUST_LIB_BACKTRACE=0`); that this works in the library is in section 35. **The server with it has not run these cases yet.**
-- **Over 128 MiB:** the text of that refusal is known from the library (section 35). The server's answer to it has not run on the engine.
+- **Backtraces hid the refusal at 59f86f8.** With `RUST_BACKTRACE=1` in the server's environment the actor stopped 9 times (no number) and 15 times (with one), as before the fix. The server now switches them off (`RUST_LIB_BACKTRACE=0`); that this works in the library is in section 35, and on the engine in the next table.
+
+**The same cases on the code that is in `main`** (d56521e; `main` d2e7d1d differs from it only in texts), `lab/stops.py 'orphan-*'`, one run of each of 15 cases:
+
+| Case | The actor stopped | The program hears |
+|---|---:|---|
+| no number; with a number | 0; 0 | `wall.not_committed` |
+| the same two with `RUST_BACKTRACE=1` | 0; 0 (9 and 15 at 59f86f8) | `wall.not_committed` |
+| the child is the first request, no number; with one | 0; 0 | `wall.not_committed` |
+| a write of 140 MB, no number; with one | 0; 0 | `wall.not_committed`: "it changes more than one commit can hold; nothing of it is there; split it into smaller ones" |
+| not saved; a key that is checked at once | 0; 0 | Rivet's own error, as before |
+
+- In all ten the call beside it and all nine new calls were answered, and nothing ran twice. The write of 140 MB has no run on a server from before the fix to compare with.
+- **An old owner, five cases:** the caller hears "unknown" in all five, and the new owner never stopped. The old owner itself stopped once in the two saved cases without a number, and not in the other three. The two calls with a number, asked again, heard `wall.not_committed` from the new owner: the parent came too late there too, so the limit named above stays.
 
 ### Many calls at once (`queue-*`, server f7be178)
 
@@ -1480,8 +1492,8 @@ So a program can be told that its statement was wrong when only a page did not c
 
 Server efcf504, `lab/info.blood`, `lab/stops.py 'info-*'`, one run each, Linux, engine 3.1.4. The program asks who it is, waits, asks again, and writes down each part of the answer. Compared with the engine's own list of actors and with the key that was asked for.
 
-- **Right for 10 of 11 keys in each of five ways** (13 of 14 where the three keys below were tried too): saved, not saved, with a number, and saved and with a number at another server after a kill during the wait. Keys: several parts, quotes, slashes and commas, an empty part, brackets, line breaks and control characters, other scripts and emoji, words that look like code, spaces; once also no key at all, 1,015 letters, and 250 emoji.
-- **A key of 200 parts was not checked in full:** the call was answered in all five, but the test program ran out of its 256 KB of memory when it read the 406 rows back at once. It reads them in pages now; that has not run yet.
+- **Right for all 11 keys in each of five ways** (14 of 14 where the three keys below were tried too): saved, not saved, with a number, and saved and with a number at another server after a kill during the wait. Keys: 200 parts, several parts, quotes, slashes and commas, an empty part, brackets, line breaks and control characters, other scripts and emoji, words that look like code, spaces; once also no key at all, 1,015 letters, and 250 emoji.
+- These are the numbers of the second run. In the first the test program ran out of its 256 KB of memory when it read the 406 rows of the key of 200 parts back at once; it reads them in pages now.
 - **A server from before it** (432a4ce) answers `wall.not_offered` both times for all 11 keys. That is also the check that the comparison can fail.
 - **The datacenter** is always the empty text, on purpose: it would change under a call that moves.
 
