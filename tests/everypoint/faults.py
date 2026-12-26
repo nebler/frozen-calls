@@ -827,6 +827,18 @@ def the_clock_never_runs_backwards(a):
 
 
 @test
+def a_wait_inside_the_program_ends_and_the_call_goes_on(a):
+    # Blood's library waits by itself in a few places. No system is there to sleep for it, so it computes until the time is over.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("doze:50", image="probe", **env)
+        if code or a.heard != ["ok 50"] or told(a) != ["before", "after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+        a.clean(); code = a.run("doze:3000", image="probe", FROZEN_CPU_MS=100, **env)
+        if code or a.heard != ["error 3000 user.actor_crashed"] or told(a) != ["before"]: wrong.append(f"{how}, longer than it may compute: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
 def a_wait_of_25_hours_ends_once_and_not_early(a):
     wrong = []; ms = 90000000; a.run(image="probe"); start = a.moments() # counted: another start has other moments
     a.clean(); a.run(f"wait:{ms}", image="probe", HOURS=30, FROZEN_MAX_WAIT_MS=ms); waits = a.moments() - 7
