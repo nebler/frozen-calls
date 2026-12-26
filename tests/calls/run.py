@@ -48,6 +48,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   numbers  a call number that is no text in UTF-8, at every moment: refused, and nobody else notices
   full     Rivet's queue is full for a second, from every moment on: running, stopped, leaving, cancelled; nobody may notice
   crowd    many wait for one long call or fetch answers at once: others get in, a cancel too, nobody waits longer than an action may take
+  inputs   ten large inputs at once, where the calls of an actor may hold no more than about four of them (FROZEN_ACTOR_BYTES): the others are
+           refused before anything is written, can still ask and cancel, and get in later. Stopped at every moment, leaving, lost commits
   busy     the same with a storage that asks for a pause, also inside a transaction; and a look at the due planned calls that fails
   joined   FROZEN_JOIN_WAIT=1 (docs/join-wait-numbered.md): a wait right after a write is in the commit of that write. Fewer commits, and
            else nothing changes: stopped at every moment and once more in the restart, every commit in doubt, cancelled at every moment, a
@@ -133,8 +135,9 @@ class Story:
             if l.startswith("one: saved call ") and " refused: " in l:
                 call, why = l[16:].split(" refused: ", 1); self.refused.append((call, why))
                 if why.startswith("damaged"): new.insert(woke + 1, dict(writer="server", event="refused_row", server=name, call=call, life=new[woke]["life"], wall_ns=new[woke]["wall_ns"], fault="damaged"))
-        left = re.search(r"one: ended;.*?(?:, (\d+) copies left)?$", self.stderr, re.M)
+        left = re.search(r"one: ended;.*?(?:, (\d+) copies left, (\d+) actors counted wrong)?$", self.stderr, re.M)
         if not stopped and left and (left[1] or "0" * (self.server != SERVER)) != "0" and "a copy of a call was never freed" not in self.wrong: self.wrong.append("a copy of a call was never freed")  # runner/ahead.h: every call has ended or left by then
+        if left and left[2] not in (None, "0"): self.wrong.append("what an actor holds is not 0 at its end")  # a->bytes, for FROZEN_ACTOR_BYTES
         self.lines += new; self.end(name, stopped); self.recorded()
         return stopped
 
@@ -1422,6 +1425,48 @@ JOINS = dict(FROZEN_JOIN_WAIT=1, FROZEN_EFFECTS=1, FROZEN_PLANS=1, FROZEN_SLEEP_
 def paced(how): return [Ask(f"n-{t}", "pace", t, after=PACE[how][0], how=how.split()[0]) for t in "ab"]
 
 
+INPUT = 4_000  # with much more the program itself runs out of memory
+HOLDS = dict(FROZEN_ACTOR_BYTES=4 * INPUT)
+def m_inputs():
+    """Story 1 of docs/callers-judged.md. What an actor holds counts the inputs of numbered calls, from the request to the end of the call."""
+    asks = [Ask(f"n-{i}", "order", f"{i}" + "x" * INPUT) for i in range(10)]; small = Ask("n-small", "order", "s"); late = [Ask(f"m-{i}", "order", f"{i}" + "y" * INPUT) for i in range(3)]
+    n, commits, _, _ = undisturbed(asks[:5], **dict(HOLDS, SETTLE=900))
+    def waves(s): return [s.send(a, f"+{3000 * t}") for t in range(1, 6) for a in asks]  # whoever was refused asks again, and the others too
+    def play(s, what, k=0):
+        found = set(); bad = []; said = lambda w: open(s.f + "/log").read().count("told " + w); FULL_ = "wall.too_much_memory"
+        if what == "fill":
+            s.run(again(s, asks), SETTLE=900, **HOLDS); no = said(FULL_); took = len(rows(s)); found.add("the actor held too much")
+            if not 3 <= took <= 5 or took + no != 10: bad.append(f"{took} of 10 were taken and {no} refused")
+            s.run(again(s, late), SETTLE=900, **HOLDS); bad += ["what has ended still counts"] * bool(said(FULL_))
+            bad += s.judge([a for a in asks if a.number in {r[0] for r in rows(s)}] + late); s.moment_names = set(s.moment_names) | found; return bad
+        if what == "known":  # the full actor takes the same number again, tells an outcome and takes a cancel
+            s.run([s.send(small)], SETTLE=1, **HOLDS); s.run(again(s, asks) + [s.send(small, "+1", "attach"), s.send(asks[0], "+1"), s.send(asks[0], "+1", "attach"), s.send(asks[1], "+1", "peek"), s.send(asks[1], "+2", "cancel")], SETTLE=900, **HOLDS)
+            if said(FULL_) < 5: bad.append("the actor was not full")
+            if any(l.get("fault") == "busy" for a in asks[:2] + [small] for l in s.heard(a.number)): bad.append("somebody whose call was taken is turned away")
+            return bad + s.wrong
+        if what == "many":  # the same number again and again brings nothing that stays
+            s.run([s.send(asks[0])] + [s.send(asks[0], "+50") for _ in range(60)] + [s.send(asks[1], "+51")], SETTLE=900, FROZEN_ACTOR_BYTES=45 * INPUT)  # the one call holds about a third of that while it waits, and all these inputs would be more
+            return ["the repeats of one input fill the actor"] * bool(said(FULL_)) + s.judge(asks[:2])
+        if what == "twins":  # the same before the call is accepted: once it is, one input is enough
+            s.run([s.send(asks[0]) for _ in range(31)] + [s.send(asks[1], "+51")], SETTLE=900, FROZEN_ACTOR_BYTES=40 * INPUT)
+            return ["those who sent one input together fill the actor"] * bool(said(FULL_)) + s.judge(asks[:2])
+        if what == "rows":  # 100 small calls that wait: about 6 KB of each is its computer, and 14 KB is all
+            many = [Ask(f"s-{i}", "order", str(i), wait_ms=60_000) for i in range(100)]
+            s.run(again(s, many) + [s.send(small, "+50000")], SETTLE=900, FROZEN_ACTOR_BYTES=k)
+            if (said(FULL_) == 1) != (k < 1_440_000): bad.append("their rows do not count" if k < 1_440_000 else "they count for more than they need")
+            return bad + s.judge(many)
+        first = again(s, asks) + waves(s)
+        if what == "stop": s.run(first, k, **HOLDS)
+        elif what == "leave": s.run(first, LEAVE=k, **HOLDS)
+        elif what == "full": s.held_ns = 10**9 + 1700 * 10**6; s.run(first, FULL=f"{k}:1000:slow", **HOLDS)
+        else: s.run(first, LOSE=f"{k}:{what}", **HOLDS)
+        if said(FULL_): found.add("stopped with a full actor" if what == "stop" else "the actor held too much")
+        s.run([], SETTLE=900, **HOLDS); s.run(first, SETTLE=900, **HOLDS); s.run(again(s, asks[:5]), SETTLE=900, **HOLDS); s.run(again(s, asks[5:]), SETTLE=900, **HOLDS)
+        bad = s.judge(asks); s.moment_names = set(s.moment_names) | found; return bad
+    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", 1_000_000), ("rows", 2_000_000)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
+    return jobs, play, ["the actor held too much", "stopped with a full actor"]
+
+
 def m_joined():
     how_long = {}; known = {}; waits = lambda how: 3 * (150 + (60 + PACE[how][0] if "naps" in how else 0))
     for how in PACE:
@@ -1576,7 +1621,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, crowd=m_crowd, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames, joined=m_joined)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, crowd=m_crowd, inputs=m_inputs, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames, joined=m_joined)
 
 
 def main(name):

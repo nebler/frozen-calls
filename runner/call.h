@@ -89,7 +89,7 @@ struct call {
 };
 struct counters {
     u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, starts, refused, saves,
-        saved_bytes, copies; // copies: of calls at a wait after their write (ahead.h), that nobody has freed yet
+        saved_bytes, copies, uneven; // copies: of calls at a wait after their write (ahead.h), that nobody has freed yet. uneven: actors that ended with `bytes` not 0
 };
 extern struct counters count;
 extern rk_runtime *rt;

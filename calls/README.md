@@ -53,6 +53,8 @@ Waiting costs a caller one small request, but it takes one of the actor's places
 - **A full actor still takes a cancel**, up to 16 at a time, because a cancel makes room.
 - **At most 32 ask the database at the same time for the answer of a call that is over.** The others stand in a line.
 
+- **Inputs count.** What the requests and open calls of an actor hold in memory, with their inputs, counts against `FROZEN_ACTOR_BYTES`. While it is more than that, a new call hears `wall.too_much_memory`; nothing was run, and the same number may ask again. The limit is looked at before the request, so the last one taken can go over it. A caller who sends the number of a call that is open here adds no input, and is never refused for this. Fetching and cancelling are not refused for it either.
+
 Somebody who starts many different calls can still fill an actor.
 
 ## The table
