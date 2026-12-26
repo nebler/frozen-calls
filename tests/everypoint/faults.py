@@ -2117,7 +2117,7 @@ def a_request_that_rivet_never_accepts_ends_one_call(a):
                     elif none and not (kind != "delete" and inside and n <= 2): wrong.append(f"{where}: heard {a.heard}")
                     elif times == 1 and bool(lost) == inside: wrong.append(f"{where}: heard {a.heard}")
                     elif left > len(lost) or left and not a.rows("SELECT 1 FROM _job"): wrong.append(f"{where}: {left} saved calls, jobs {a.rows('SELECT 1 FROM _job')}")
-    a.clean(); code = a.run("wait:300,pass:20000", image="probe", FAIL="begin:2:invalid")  # the job fires, and stays for the saved call
+    a.clean(); code = a.run("wait:300,pass:20000,pass:20000", image="probe", FAIL="begin:2:invalid")  # the job fires afterwards, and stays for the saved call
     if code or "error 300 wall.unknown" not in a.heard or len(a.rows("SELECT 1 FROM _frozen")) != 1 or not a.rows("SELECT 1 FROM _job"): wrong.append(f"when the job fires: exit {code}, {a.heard}, jobs {a.rows('SELECT 1 FROM _job')}, rows {len(a.rows('SELECT 1 FROM _frozen'))}")
     want = told(a); code = a.run("", image="probe")
     if code or told(a)[:len(want)] != want or told(a)[-1:] != ["after"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"the next start: exit {code}, wrote {told(a)}")
