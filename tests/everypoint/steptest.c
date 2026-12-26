@@ -23,10 +23,10 @@ int main(void) {
                     MUST(!(send && n.place == AT_COMMIT) || p == AT_SAVE && e == EV_DONE, "a commit without the save");
                     MUST(!(send && n.place == AT_SAVE) || p == AT_STATEMENT && e == EV_DONE,
                          "a save without the statement");
-                    MUST(p != AT_READ || n.act == (e == EV_NEVER          ? LET_GO
-                                                   : e != EV_BROKEN       ? DO_ANSWER
-                                                   : f + 1 < MAX_FAILURES ? DO_SEND
-                                                                          : GIVE_UP) &&
+                    MUST(p != AT_READ || n.act == (e == EV_NEVER                       ? LET_GO
+                                                   : e != EV_BROKEN && e != EV_EXPIRED ? DO_ANSWER
+                                                   : f + 1 < MAX_FAILURES              ? DO_SEND
+                                                                                       : GIVE_UP) &&
                                              (!send || n.place == AT_READ_BACK),
                          "a read without an answer is not read again from the row");
                     MUST(n.act != DO_ANSWER || p == AT_READ && e == EV_WRONG ||
@@ -35,10 +35,14 @@ int main(void) {
                          "the actor hears of a step that is not settled");
                     MUST((send && n.place == AT_SAVE_REFUSED) ==
                              (p == AT_COMMIT && e == EV_WRONG ||
+                              (p == AT_STATEMENT || p == AT_SAVE) && e == EV_EXPIRED ||
                               p == AT_SAVE_REFUSED && e != EV_DONE && n.act != GIVE_UP && n.act != LET_GO),
                          "a refused commit is not saved");
                     MUST(p != AT_COMMIT || e != EV_WRONG || !n.failures,
                          "a refused commit counts as a failure of the storage");
+                    MUST(!(send && n.place == AT_BEGIN) || p == AT_BEGIN ||
+                             p == AT_READ_BACK && e == EV_NO_ROW && !saved && f == 1,
+                         "a step begins again that may be done");
                     MUST(n.act != DO_SEND_OUT || p == AT_SAVE_SEND && e == EV_DONE,
                          "a request leaves that is not saved");
                     MUST(n.act != DO_END || p == AT_RECORD && e == EV_DONE ||
@@ -74,6 +78,7 @@ int main(void) {
                     MUST(e != EV_NEVER || f + 1 < MAX_FAILURES || n.act == LET_GO || n.act == GIVE_UP,
                          "what is not accepted is asked for ever");
                     MUST(n.failures >= f || n.act == DO_END || p == AT_COMMIT && e == EV_WRONG ||
+                             e == EV_EXPIRED && n.place == AT_SAVE_REFUSED ||
                              e == EV_DONE &&
                                  (p == AT_COMMIT || p == AT_SAVE_REFUSED || p == AT_SAVE_WAIT || p == AT_SAVE_SEND ||
                                   p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED || p == AT_RECORD || p == AT_LOAD),

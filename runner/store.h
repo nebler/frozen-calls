@@ -10,6 +10,7 @@ enum event store_send(struct call *, enum place);
 enum event send_statement(struct call *);
 // Whether Rivet did not even take the request, because too many of this actor's are waiting (docs/many-calls.md).
 int not_taken(const rk_completion *);
+int not_tried(const rk_completion *); // the storage has too much to do and did not begin: the same again after a pause
 // What a completion means for a call that is at this place.
 enum event store_event(const rk_completion *, enum place);
 // If this answer to a COMMIT says for certain that it did not happen and never will (docs/refused-commit.md): what to

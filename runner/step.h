@@ -29,6 +29,7 @@ enum event {
     EV_DONE,
     EV_WRONG,   // the statement itself is wrong; that is the actor's business. A commit: the database refused it
     EV_BROKEN,  // the storage failed, and may or may not have done it
+    EV_EXPIRED, // the transaction of this step took longer than Rivet allows: certainly not done
     EV_NEVER,   // Rivet does not accept this request (INVALID_ARG): not done, and the same again never will be
     EV_NO_ROW,  // read back: nothing is saved about this call. Asked for the earliest: none waits
     EV_BAD_ROW, // read back: what is saved cannot be continued

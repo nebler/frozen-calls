@@ -81,6 +81,12 @@ enum event send_statement(struct call *k) {
     // Saving a call writes on the same connection after each of its statements, and after a stop the connection is new.
     const char *code;
     char why[400];
+    if (!k->id && !k->kept && query_is_transaction(q)) {
+        deny(S("wall"), S("no_transactions"),
+             S("a call cannot begin or end transactions by itself: the actor's other calls use the same connection, so "
+               "their writes would land in it. Put what belongs together into one statement"));
+        return EV_WRONG;
+    }
     if ((k->id || k->kept) && query_refused(q, &code, why)) {
         deny(S("wall"), (rk_str){code, strlen(code)}, (rk_str){why, strlen(why)});
         return EV_WRONG;
@@ -165,6 +171,13 @@ enum event store_send(struct call *k, enum place p) {
     return s == RK_STATUS_INVALID_ARG ? EV_NEVER : s ? EV_BROKEN : e;
 }
 #define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
+int not_tried(const rk_completion *c) {
+    if (c->status != RK_STATUS_ERROR || !c->error)
+        return 0;
+    rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
+    return IS(g, "sqlite") && (IS(d, "storage_overloaded") || IS(d, "storage_timeout") || IS(d, "writer_busy")) ||
+           IS(g, "actor") && IS(d, "overloaded");
+}
 int not_taken(const rk_completion *c) {
     return c->status == RK_STATUS_ERROR && c->error && IS(rk_error_group(c->error), "sqlite") &&
            IS(rk_error_code(c->error), "transaction_queue_full");
@@ -192,6 +205,9 @@ enum event store_event(const rk_completion *c, enum place at) {
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
     if (at == AT_COMMIT)
         return commit_refused(c) ? EV_WRONG : EV_BROKEN;
+    if (at == AT_STATEMENT || at == AT_SAVE)
+        if (IS(g, "sqlite") && IS(d, "transaction_expired"))
+            return EV_EXPIRED;
     int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");
     if (at == AT_STATEMENT)
         return page_failed(c) || IS(g, "actor") ||
@@ -216,6 +232,10 @@ const char *commit_refused(const rk_completion *c) {
     if (!c->error || c->status != RK_STATUS_ERROR)
         return 0;
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error), why = rk_error_metadata_json(c->error);
+    // Rivet has ended it by itself, and nothing of it is stored (tests/real/RESULTS.md).
+    if (IS(g, "sqlite") && IS(d, "transaction_expired"))
+        return "the write was not carried out: its transaction took longer than Rivet allows, which is a minute; "
+               "nothing of it is there; split it into smaller ones";
     if (!IS(g, "core") || !IS(d, "internal_error"))
         return 0;
     for (int i = 0; i < 2; i++)

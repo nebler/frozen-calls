@@ -19,6 +19,12 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
             return go_to(LET_GO, AT_COMPUTE, failures);
         e = EV_BROKEN; // nobody's in particular: the start and the job
     }
+    if (e == EV_EXPIRED) {
+        // It would take as long each time. The transaction is over, so the program's error is saved outside of it.
+        if (at == AT_STATEMENT || at == AT_SAVE)
+            return go_to(DO_SEND, AT_SAVE_REFUSED, 0);
+        e = EV_BROKEN; // it only waited behind another one
+    }
     switch (at) {
     case AT_BEGIN: // nothing has happened yet, so it can simply be tried again
         return e == EV_DONE ? go_to(DO_SEND, AT_STATEMENT, failures) : after_failure(AT_BEGIN, failures);
@@ -52,6 +58,8 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
             return go_to(DO_CONTINUE, AT_COMPUTE, failures);
         if (e == EV_NO_ROW && saved == ENDS) // nothing else deletes the row, so the commit happened
             return go_to(DO_END, AT_COMPUTE, 0);
+        if (e == EV_NO_ROW && !saved && failures == 1) // nothing of it is there: the whole step once more
+            return go_to(DO_SEND, AT_BEGIN, failures);
         if (e == EV_NO_ROW)
             return go_to(saved ? TELL_LOST : TELL_NOTHING_SAVED, AT_COMPUTE, failures);
         return e == EV_BAD_ROW ? go_to(TELL_LOST, AT_COMPUTE, failures) : after_failure(AT_READ_BACK, failures);
