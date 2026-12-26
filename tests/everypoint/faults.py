@@ -516,7 +516,10 @@ def a_joined_wait_is_stopped_at_every_moment(a):
     kinds = [(call, lines, dict(JOINED, FROZEN_FRAMES=frames, FROZEN_KEY=k)) for call, lines, frames in (("rounds:150", ROUNDS, 0), ("learns:150", LEARNT, 0), ("hand:0", ["H0 0", "H3 173"], 1)) for k in (None, key(OLD))[:1 + (lines != LEARNT)]]
     wrong, seen, jobs = [], collections.Counter(), []
     for kind, (call, lines, env) in enumerate(kinds):
-        a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and a.heard == [f"ok {call.split(':')[1]}"] and told(a) == lines, a.heard
+        a.clean(); code = a.run(call, image="probe", program="everypoint", **env)
+        # A place that is saved outside the transaction of the write waits for that transaction, which waits for it: "a call never finished".
+        if code or a.heard != [f"ok {call.split(':')[1]}"] or told(a) != lines: return [f"{call} {env}, never stopped: exit {code}, heard {a.heard}, {(a.err.splitlines() or [''])[-1]}"]
+        n = a.moments(); assert n > 25
         jobs += [(kind, k, j) for k in range(1, n + 1) for j in range(k % 4, n, 4 + 5 * bool(env["FROZEN_KEY"]))]
     def work(a, job):
         kind, k, again = job; call, lines, env = kinds[kind]; code = a.run(call, image="probe", KILL=k, program="everypoint", **env); where = f"{call} {env}, stopped at {k}, then at {again}"
