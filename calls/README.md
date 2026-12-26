@@ -236,6 +236,29 @@ A newer server may leave rows that an older one cannot judge. Such a row **stays
 
 So a server that writes another kind of seal may only run where going back stops at a version with this rule.
 
+## A damaged value must not hide a row
+
+A damaged row can only end if a query still finds it and the write that ends it still matches it. So we asked each query: can one damaged value make a row invisible? The test is `run.py hidden`.
+
+| Query | Can it hide a row? | What the server does |
+|---|---|---|
+| start: rows that are open | No. Every row with another state than 1 to 4 is read, and judged by its seal | |
+| planned rows that are due, by `owner` and `due` | It did, by `owner` | It leaves out only the owners that a right row of another actor has shown, and reads the rest |
+| the next planned time, for the timer and the job | It did, by `owner`, and a `due` of 0 counted as "none": then no planned call of the actor started | The same, and 0 counts as due now |
+| a planned row whose `due` is far too late | It waits for that time | Each start also reads the row that is due last |
+| the write that saves or ends a call, by `number` and `step` | It did, if the number was empty or a blob, or the step no number. The write matched nothing, and **the whole actor stood still** | It asks for exactly what it read |
+| in memory, by `number` | It could, if a damaged number looks like another call's | Such a row gets a name that no caller can use |
+| forgetting old answers, by `state`, `ended` and `seal` | Yes: the answer is kept for ever | Nothing. Nobody waits for it, and who asks hears "unknown" |
+| cancelling a planned call, by `number` and `due` | Yes: it says that there is no such call | Nothing. The call ends as damaged when it is read |
+| one row by its `number` (who sends or asks) | **Yes, and that stays:** a call whose number is damaged has lost its name | It ends as damaged. Whoever sends the old number again starts a new call |
+| any, by `state` | **Yes, and that stays:** an open row that says 1, 2 or 3 is read by nobody until somebody asks for it; then the seal fails and they hear "unknown" | Finding it would mean reading every kept answer |
+
+No query looks for `build`. The columns with a fixed length (`owner`, `build`, `input`) and the number are checked before the seal: with another length the row is damaged, also under a key that is not here.
+
+With a key, a row whose first 16 bytes of `owner` are changed looks like another namespace's. It stays, and no log line names it, because a copy of a database is full of such rows.
+
+A copy of a copy holds planned rows of two other actors. It knows the one whose row is due last at once, the other when a row of that one is due; until then its job stays.
+
 ## Limits
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.

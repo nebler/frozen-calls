@@ -827,6 +827,61 @@ def damaged(keyed, binary="server", cuts=False):
     return go
 
 
+HIDES = {"number-empty": "number = ''", "number-blob": "number = CAST(number AS BLOB)", "step-text": "step = 'abc'", "due-0": "due = 0", "owner-cut": "owner = substr(owner, 1, 16)",
+         "owner-changed": "owner = CAST(substr(owner, 1, 31) || CASE WHEN substr(owner, 32) = x'5a' THEN x'a5' ELSE x'5a' END AS BLOB)", "none": "due = due"}
+def hidden(keyed, binary="server"):
+    """P14. A damaged value in the table of numbered calls must not hide its call or hold up others. Every actor has four calls: an open one with a number and one without, a planned one, and the one that is
+    damaged, which is open or planned itself. The server is killed and the next one gets one request for each actor. The damaged call has to end as damaged, the other three once, and the actor takes new calls.
+    A planned call whose step is no number is read as step 0, which is what it was: it may run, once. `none`: nothing is damaged, and all four end."""
+    more = dict(FROZEN_KEY=K1 if keyed else "", FROZEN_PLANS="1")
+    keys = [f"{v}-{w}" for v in HIDES for w in ("open", "planned") if not (v == "due-0" and w == "open")]
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, facts, row, jobs = Asker(l), [], {}, {}, []; a = await ask.server("A", **more); sql = lambda k, q: l.sql(k, q, "probe")
+        async def ready(k):
+            if k.endswith("open"): jobs.append(asyncio.create_task(ask(k, "d", "wait", 40000)))
+            else: await ask(k, "p1", "soon", 40000, False)
+            jobs.extend(asyncio.create_task(ask(k, n, "wait", 40000, n == "g")) for n in "gu"); await ask(k, "p2", "soon", 42000, False)
+            while (await sql(k, "SELECT (SELECT count(*) FROM _calls WHERE due > 0) + (SELECT count(*) FROM _frozen WHERE due > 0)"))[0][0] < 4: await asyncio.sleep(0.1)
+            row[k] = (await sql(k, "SELECT rowid FROM _calls WHERE " + ("number = 'd'" if k.endswith("open") else "state = 4 ORDER BY due LIMIT 1")))[0][0]
+            v = k.rpartition("-")[0]; value = lambda: sql(k, f"SELECT typeof({v.split('-')[0]}) || hex({v.split('-')[0]}) FROM _calls WHERE rowid = {row[k]}") if v != "none" else asyncio.sleep(0, row[k])
+            old = await value(); await sql(k, f"UPDATE _calls SET {HIDES[v]} WHERE rowid = {row[k]}")
+            if v != "none" and await value() == old: bad.append(f"lab: {k} was not damaged")
+        await asyncio.gather(*map(ready, keys)); early = [k for k in keys if (await ask.wrote(k)).count("after")]
+        a.fault("stop"); b = await ask.server("B", binary, **more); born = time.time()
+        if early: bad.append(f"lab: a call went on before the fault: {early}")
+        async def judge(k):
+            v, w = k.rsplit("-", 1); may = v == "none" or v == "step-text" and w == "planned"; fact = facts[k] = {}
+            async def look():
+                try: return (await asyncio.wait_for(sql(k, f"SELECT state, fault_group || '.' || fault_code, (SELECT count(*) FROM _calls WHERE state NOT IN (1, 2, 3)) + (SELECT count(*) FROM _frozen) FROM _calls WHERE rowid = {row[k]}"), 15))[0]
+                except (RuntimeError, asyncio.TimeoutError): return
+            await look(); end = born + 100
+            while True:
+                r = await look()
+                if r: fact.update(damaged_call=r[:2], still_open=r[2])
+                if r and not r[2] or time.time() > end or b.p.poll() is not None: break
+                await asyncio.sleep(2)
+            fact["after_s"] = round(time.time() - born)
+            try: wrote = await asyncio.wait_for(ask.wrote(k), 15)
+            except (RuntimeError, asyncio.TimeoutError): wrote = None
+            ran = fact.get("damaged_call", [0])[0] == 1; opened = w == "open"
+            want = (4, 4) if ran else (3 + opened, 3); got = fact["lines"] = wrote and (wrote.count("before"), wrote.count("after"))
+            if not fact.get("damaged_call"): bad.append(f"A14 {k}: the actor does not answer")
+            elif fact["damaged_call"] != [2, "call.damaged"] and not (may and ran): bad.append(f"A14 {k}: the damaged call is {fact['damaged_call']}")
+            if fact.get("still_open", 1): bad.append(f"A14 {k}: {fact.get('still_open')} calls of its actor are still open after {fact['after_s']} s")
+            if got != want: bad.append(f"A14 {k}: the calls of its actor wrote {got}, not {want}")
+            fact["new_call"] = (await ask.until(k, "x", "wait", 100, limit=10))[0]
+            if fact["new_call"] != "answered": bad.append(f"A14 {k}: the actor takes no new call")
+            if opened and not v.startswith("number") and v != "none":
+                fact["heard"] = (await ask.until(k, "d", "wait", 40000, limit=3))[0]
+                if fact["heard"] != "failed": bad.append(f"A14 {k}: its caller hears {fact['heard']}")
+        await asyncio.gather(*map(judge, keys))
+        if b.p.poll() is not None: bad.append(f"A14 the server has ended with {b.p.returncode}")
+        words = collections.Counter(re.sub(r"saved call .* refused", "saved call refused", re.sub(r"[(]number .*|[(]\d+ so far.*", "", x)).strip() for x in ask.log("B").splitlines() if "refused" in x or "the actor stops" in x)
+        l.h.write("facts", hidden=facts, log=dict(words)); await asyncio.gather(*jobs); l.h.write("numbered", accepted=4 * len(keys), stranded=0, bad=bad)
+    go.limit = 320
+    return go
+
+
 def elapsed(shift_ms=0, binary="server", back=False):
     """P11. Two calls, with and without a number, read their own clock and the time of day around each of eight waits of 1.5 s. Their server is killed, and later the next one, so they stand
     still twice. `shift_ms`: the clock of the second server is wrong by so much, that of the third is right. A call
@@ -878,6 +933,125 @@ def week(days, binary="server"):
             if h != [want] * 3 + ["gone" if days > 7 else "failed", "answered"]: bad.append(f"A6 on {name}: {h}")
         if wrote.count("after") != 3 or wrote.count("before") != 4: bad.append(f"A3 something ran again: {wrote}")    # c, two new ones, and `fail`, which writes only before
         l.h.write("facts", days=days, said=said, rows=rows, wrote=wrote); l.h.write("numbered", accepted=4, stranded=0, bad=bad)
+    go.limit = 200
+    return go
+
+
+def reads(writer, end, taken=False):
+    """Can a plain SELECT see another call's write that is not committed yet (A3)? Something writes one line of the table `log`, its commit is held back on the wire, and meanwhile reads outside a
+    transaction reach the same actor. What counts is what the server A hears, not what the caller hears.
+    `writer`: call (the first write of a call of the test program, with its saved place), plain (one INSERT outside a transaction), tx (a transaction that has stood open for a second before),
+              manual (wrong on purpose: BEGIN as a plain statement, which Rivet does not take for a transaction)
+    `end`: kept (the commit goes on after 3 s), moved (another server has taken the actor over before it goes on), split (A is cut off, the engine gives the actor to B, then A is back and its commit arrives), hung (it goes on after 45 s, when Rivet has given up on it), broken (the connection breaks), killed (the server dies); of an open transaction also
+           rolled (taken back) and left (the server dies, no commit was sent)
+    `taken`: A has taken the actor over from a dead server, and these are the first requests it gets."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, text = Asker(l), [], "before" if writer == "call" else "w-held-1"
+        w = await Wire().start(l, l.engine.port, catch=lambda b: b"mark-zz" in b and text.encode() in b)    # both lines are in one page of `log`; a saved place alone has the text, too
+        sql = lambda q: l.sql("k", q, "probe")
+        if taken: old = await ask.server("O")
+        else: a = await Server(l, "A", port=w.port, image=f"{PROMISES_}/probe.elf", binary=f"{PROMISES_}/server").ready()
+        for i in range(3): await sql(f"INSERT INTO log (what) VALUES ('mark-zz-{i}')")
+        if taken: old.fault("stop"); a = await Server(l, "A", port=w.port, image=f"{PROMISES_}/probe.elf", binary=f"{PROMISES_}/server").ready()
+        n, tasks, act = 0, [], lambda name, arg, limit=40: l.action("k", name, arg, limit, actor="probe")
+        async def quiet(job):
+            try: return await job
+            except (asyncio.TimeoutError, OSError): pass
+        def read():
+            nonlocal n; n += 1; tasks.append(asyncio.create_task(quiet(act("lab_sql", f"SQL:SELECT 'r{n}', group_concat(what) FROM log;;"))))
+        async def some(secs):
+            until = time.time() + secs
+            while time.time() < until: read(); await asyncio.sleep(0.2)
+        insert = f"INSERT INTO log (what) VALUES ('{text}')"
+        if writer == "call": tasks.append(asyncio.create_task(quiet(ask("k", "c", "wait", 1000, False))))
+        elif writer == "plain": tasks.append(asyncio.create_task(quiet(act("lab_sql", f"SQL:{insert};;"))))
+        elif writer == "tx": tasks.append(asyncio.create_task(quiet(act("lab_tx", f"SQL:{insert};;" + {"rolled": "rollback", "left": ""}.get(end, "commit")))))
+        else: await sql("BEGIN"); await sql(insert)
+        if taken: read(); read()
+        if writer == "tx":
+            if not await l.h.until("tx_open", 30, server="A"): raise RuntimeError("no transaction was opened")
+            await some(1)    # after that the server ends it
+        if writer != "manual" and end not in ("rolled", "left") and not await l.h.until("caught", 30): raise RuntimeError("the commit was not seen on the wire")
+        b = None
+        if end == "moved":
+            await some(1); b = await ask.server("B"); await some(1)
+            actor = next(x["actor"] for x in l.h.lines() if x["event"] == "read_asked")
+            l.h.write("reschedule", answer=await http(l.engine.port, "POST", f"/actors/{actor}/reschedule?namespace=default", {}))    # A lets the actor go only when it has given up on its commit, after 30 s
+            for _ in range(25):
+                read()
+                if await l.h.until("read_told", 3, server="B"): break
+            else: raise RuntimeError("B did not get the actor")
+            await some(2)
+        elif end == "split":    # A's reads still wait when B has the actor
+            await some(1); w.cut(); b = await ask.server("B")
+            for _ in range(20):
+                read()
+                if await l.h.until("read_told", 2, server="B"): break
+            else: raise RuntimeError("B did not get the actor")
+            await some(2)
+        elif end == "hung": await some(45)
+        elif end != "rolled": await some(3)
+        over = l.h.write("hold_over", end=end)["mono_ns"]
+        if end == "rolled": over = (await l.h.until("tx_ended", 20))["mono_ns"]
+        if end == "split": w.heal()
+        if end in ("kept", "moved", "split", "hung") and writer != "manual": w.let_go()
+        elif end == "broken": w.caught[1].close()
+        elif end in ("killed", "left"): a.fault("stop"); b = await ask.server("B")
+        elif writer == "manual": await sql("ROLLBACK")
+        if end != "killed": await some(2)
+        await asyncio.gather(*tasks)
+        there = [r[0] for r in await sql("SELECT what FROM log")]; stays = text in there
+        lines = l.h.lines(); told = [x for x in lines if x["event"] == "read_told" and (x["server"] == "A" or b and writer != "call")]    # B goes on with the call and writes the line itself
+        saw = lambda x: text in x["told"]
+        for x in told:
+            if saw(x) and (x["mono_ns"] < over or not stays or end in ("moved", "split", "hung", "killed", "left", "rolled")): bad.append(f"A3 {x['server']} read a line whose commit had not come through: {x['told'][:80]}")
+        kinds = lambda x: dict(collections.Counter("error" if "error" in y["told"] else "the line" if saw(y) else "without it" for y in x)); on = [x for x in lines if x["event"] == "read_told"]; asked = sum(x["event"] == "read_asked" and x["server"] == "A" and x["mono_ns"] < over for x in lines)
+        waited = asked - sum(not saw(x) and "error" not in x["told"] and x["server"] == "A" and x["mono_ns"] < over for x in on)
+        if waited < 2 and writer != "manual": bad.append(f"lab: only {waited} reads waited on A while the write was open")
+        if (end == "kept" and writer != "manual") != stays and end != "broken" and writer != "call": bad.append(f"lab: is the line there at the end? {stays}")
+        l.h.write("facts", writer=writer, end=end, taken=taken, asked_meanwhile=asked, told_meanwhile=kinds(x for x in on if x["server"] == "A" and x["mono_ns"] <= over), told_later=kinds(x for x in on if x["server"] == "A" and x["mono_ns"] > over),
+            told_on_B=kinds(x for x in on if x["server"] == "B"), at_the_end=stays)
+        l.h.write("numbered", accepted=1, stranded=0, bad=bad)
+    go.limit = 240
+    return go
+
+
+def reads_new(n=25):
+    """The same for actors that are new. Rivet confirms what a new actor writes at its start before it is stored. No commit of theirs ever reaches the engine; then the server dies."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); bad, tasks = [], []; w = await Wire().start(l, l.engine.port, catch=b"CREATE TABLE"); w.every = True
+        a = await Server(l, "A", LAB_READ_WOKE="1", port=w.port, image=f"{PROMISES_}/probe.elf", binary=f"{PROMISES_}/server").ready()
+        async def act(k, name, arg):
+            try: await l.action(k, name, arg, 15, actor="probe")
+            except (asyncio.TimeoutError, OSError): pass
+        for i in range(n):
+            tasks.append(asyncio.create_task(act(f"n{i}", "lab_sql", "SQL:INSERT INTO log (what) VALUES ('w-held-1');;") if i % 2 else act(f"n{i}", "wait", "20000#c#")))    # every other one is a call of the test program
+            tasks += [asyncio.create_task(act(f"n{i}", "lab_sql", f"SQL:SELECT 'r{j}', (SELECT group_concat(what) FROM log), (SELECT count(*) FROM _journal);;")) for j in range(6)]
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(6); a.fault("stop"); await asyncio.gather(*tasks); await Asker(l).server("B")
+        there = [await l.sql(f"n{i}", "SELECT count(*) FROM log", "probe") for i in range(n)]
+        lines = l.h.lines(); on = [x for x in lines if x["event"] == "read_told" and x["server"] == "A"]
+        asked = [x for x in lines if x["event"] == "read_asked" and x["server"] == "A"]; saw = [x for x in on if "w-held-1" in x["told"] or "before" in x["told"]]
+        woke = [x for x in on if '"woke"' in x["told"]]; on = [x for x in on if x not in woke] + woke
+        if any(r != [[0]] for r in there): bad.append(f"lab: something was stored: {there}")
+        if saw: bad.append(f"A3 {len(saw)} reads saw a line that was never stored")
+        l.h.write("facts", actors=n, actors_asked=len({x["actor"] for x in asked}), asked=len(asked), told=len(on) - len(woke), read_at_the_start=dict(collections.Counter(x["told"] for x in woke)), saw=len(saw), examples=[x["told"][:100] for x in on[:4]], held=sum(x["event"] == "caught" for x in lines), saves_confirmed_though_not_stored=sum(x["event"] == "saved" for x in lines))
+        l.h.write("numbered", accepted=n, stranded=0, bad=bad)
+    go.limit = 200
+    return go
+
+
+def reads_big(parts):
+    """The same with a commit that is refused while its server and the engine are well: one transaction with too much in it. The table had one line before."""
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); await Asker(l).server("A"); act = lambda name, arg: l.action("k", name, arg, 100, actor="probe"); tasks = []
+        await act("lab_put", "PUT:10,1;;"); put = asyncio.create_task(act("lab_put", f"PUT:700000,{parts};;")); i = 0
+        while not put.done() and i < 90: i += 1; tasks.append(asyncio.create_task(act("lab_sql", f"SQL:SELECT 'r{i}', count(*) FROM _big;;"))); await asyncio.sleep(0.2)
+        said = str((await put)[1])[:400]; await asyncio.gather(*tasks); after = (await l.sql("k", "SELECT count(*) FROM _big", "probe"))[0][0]
+        told = collections.Counter(x["told"].partition(",")[2] for x in l.h.lines() if x["event"] == "read_told")
+        bad = [f"A3 a read saw {k} lines"  for k in told if after == 1 and str(parts) in k]
+        if after != 1: bad.append(f"lab: it was not refused: {after} lines")
+        l.h.write("facts", mib=round(parts * 0.7e6 / 2**20, 1), said=said, reads=dict(told), after=after); l.h.write("numbered", accepted=1, stranded=0, bad=bad)
     go.limit = 200
     return go
 
@@ -2693,14 +2867,18 @@ PROMISES = {**{f"cpu-{n}-{i}": (FAST, too_long(x), "pass") for i in range(3) for
     **{f"cpu-together{m}-{i}": (FAST, too_long(True, m), "pass") for i in range(3) for m in (2, 8)}, "cpu-planted-endless": (FAST, too_long(True, FROZEN_CPU_MS="60000"), "A8+A6"), "cpu-planted-turn": (FAST, too_long(True, FROZEN_TURN_US="1000000"), "A8"),    # a limit nobody reaches; one turn of 1 s
     **{f"damaged-{n}-{i}": (FAST, damaged(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, "damaged-planted-key": (FAST, damaged(True, "planted-trust"), "A14"), "damaged-planted-nokey": (FAST, damaged(False, "planted-trust"), "A14"),
     **{f"damaged-before-{n}": (FAST, damaged(k, "before"), "A14") for n, k in (("key", True), ("nokey", False))},    # the build before the fix for a line that is cut to nothing
+    **{f"damaged-hidden-{n}-{i}": (FAST, hidden(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, **{f"damaged-hiding-{n}": (FAST, hidden(k, "hiding"), "A14") for n, k in (("key", True), ("nokey", False))},    # `hiding`: the build before that fix
     **{f"cut-{i}": (FAST, damaged(True, cuts=True), "pass") for i in range(3)}, "cut-before": (FAST, damaged(True, "before", True), "A14"), "cut-planted": (FAST, damaged(True, "planted-length", True), "A14"),
     **{f"elapsed-{n}-{i}": (FAST, elapsed(ms), "pass") for i in range(3) for n, ms in (("same", 0), ("behind", -5000), ("ahead", 5000))}, **{f"elapsed-back-{i}": (FAST, elapsed(45000, back=True), "pass") for i in range(3)}, "elapsed-planted": (FAST, elapsed(0, "planted-clock"), "A11"), "elapsed-planted-back": (FAST, elapsed(45000, "planted-back", True), "A11"),
     **{f"week-{n}-{i}": (FAST, week(d), "pass") for i in range(3) for n, d in (("6days", 6), ("8days", 8))}, "week-planted": (FAST, week(8, "planted-forget"), "A6+A3")}
+# Does a read outside a transaction see what is not committed? Servers: lab/promises.sh
+READS = {**{f"reads-{w}-{e}{'-taken' * t}": (FAST, reads(w, e, t), "pass") for t in (0, 1) for w in ("call", "plain", "tx") for e in ("kept", "moved", "split", "hung", "broken", "killed") + (("rolled", "left") if w == "tx" else ())},
+    **{f"reads-new-{i}": (FAST, reads_new(), "pass") for i in range(3)}, **{f"reads-big-{n}": (FAST, reads_big(n), "pass") for n in (195,)}, "reads-planted": (FAST, reads("manual", "kept"), "A3")}
 # The last thing that a call writes is a call planned for 5 s later. Servers: lab/ending.sh, from a commit that has scheduled calls
 _L = dict(ms=5000, over=25, action="lastplan", at=f"{ROOT}/build/lab/servers/ending")
 LAST = {**{f"last-plan-{j}-{w}-{i}": (FAST, timed(**_L, **x, FROZEN_JOIN_END=str(j)), "pass") for j in (0, 1) for i in range(3) for w, x in (("quiet", {}), ("lost", dict(LAB_LOSE="2")), ("before", dict(hold="before_commit:2:kill", n=1)), ("after", dict(hold="after_commit:2:kill", n=1)))},
     "last-plan-planted": (FAST, timed(**_L | dict(over=90), binary="planted-plan", LAB_LOSE="2", FROZEN_JOIN_END="1"), "A22+A3")}
-ALL = LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+ALL = READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
