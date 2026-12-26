@@ -105,7 +105,7 @@ async def sleep(c, *first):    # the actor may sleep after 2 s without work; the
     c.say("the actor, seconds after the group was opened:", [(x["what"], round((x["at"] - b["at"]) / 1000, 1)) for x in s.lines(job="actor")]); await c.look(s)
 
 async def leave(c, open_, by_itself=False):    # SIGTERM: how long until it is empty?
-    a = await c.server("a"); c.ask("a", *((["begin 0", "x " + row(1), "x " + row(2)] if open_ else ["r " + row(1)]) + ["wait 1500", "rollback"] * by_itself + ["wait 100000"])); await a.until(20, job="a", step=3 if open_ else 1)
+    a = await c.server("a"); c.ask("a", *((["begin 0", "x " + row(1), "x " + row(2)] if open_ else ["r " + row(1)]) + (["wait 1500", "rollback"] if by_itself else ["wait 100000"] * open_))); await a.until(20, job="a", step=3 if open_ else 1)
     b = await c.server("b"); a.p.send_signal(signal.SIGTERM); left = await a.until(100, job="server", what="has left"); t = a.lines(job="server", what="is told to leave")[0]["at"]
     c.say("seconds after it was told to leave:", [(x["what"], round((x["at"] - t) / 1000, 2)) for x in a.lines() if x["at"] >= t and x["job"] != "a" and x["what"] != "is told to leave"], "" if left else "NOT EMPTY after 100 s"); c.out += a.story("a")
     await c.look(b)
@@ -171,7 +171,7 @@ CASES = {
     "5-1s-100": (crowd, 1000, 100), "5-1s-200": (crowd, 1000, 200), "5-3s-200": (crowd, 3000, 200),
     "6-job-none": (job, 0, 30), "6-job-1s": (job, 1000, 30), "6-job-12s": (job, 12000, 2), "6-sleep-in-the-call": (sleep,), "6-sleep-after-the-answer": (sleep, "reply"),
     "7-leave-open": (leave, True), "7-leave-rolls-back": (leave, True, True), "7-leave-none": (leave, False),
-    **{f"8-old-{n}": (old, w) for n, w in {"write": "x " + row(3), "read": "x SELECT count(*) FROM rows", "read-outside": "r SELECT count(*) FROM rows", "commit": "commit", "rollback": "rollback"}.items()},
+    **{f"8-old-{n}": (old, w) for n, w in {"write": "x " + row(3), "read": "x SELECT count(*) FROM rows", "read-outside": "r SELECT count(*) FROM rows", "commit": "commit", "rollback": "rollback", "refused": "x INSERT INTO child VALUES (9)"}.items()},
     "9-broken-statement": (broken, 0, "x " + row(3), "commit"), "9-broken-commit": (broken, 0, "commit"), "9-broken-rollback": (broken, 0, "rollback"), "9-broken-3s": (broken, 3, "x " + row(3), "commit"),
     "10-new-commit": (new, "begin 0", "x " + row(1), "x " + row(2), "commit"), "10-new-open": (new, "begin 0", "x " + row(1), "x " + row(2)),
     "11-speed-near": (speed, 0), "11-speed-far": (speed, 5),

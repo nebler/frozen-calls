@@ -143,7 +143,7 @@ int main(void) {
             else if (c->kind == RK_EV_ACTION) action(c);
             else if (c->kind == RK_EV_OP_COMPLETE && (c->user_data & 3) == 1) { CK(c->status); CK(rk_reply_unit(rt, c->user_data >> 2, &e)); }    // the tables are there
             else if (c->kind == RK_EV_OP_COMPLETE && (c->user_data & 3) == 2 && c->user_data > 4) {
-                struct beat *t = (struct beat *)(c->user_data & ~3ull); line("beat", 1, "write", t->t, c->status, c->error, "", 0); rk_reply_unit(rt, t->reply, &e);
+                struct beat *t = (struct beat *)(c->user_data & ~3ull); line("beat", 1, "write", t->t, c->status, c->error, "", 0); rk_reply_bytes(rt, t->reply, (rk_bytes){(uint8_t *)"\x64" "done", 5}, &e);
                 if (t->inv) rk_actor_ctx_release(rt, t->inv, &e); if (t->cancel) rk_cancel_token_release(rt, t->cancel, &e); if (t->conn) rk_conn_release(rt, t->conn, &e); free(t);
             } else if (c->kind == RK_EV_OP_COMPLETE && c->user_data > 4) done((struct job *)c->user_data, c);
             else if (c->kind == RK_EV_REGISTRY) {

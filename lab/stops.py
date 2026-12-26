@@ -92,7 +92,7 @@ async def doors(c, image="nosy", numbered=False, saved="1", **more):
     return dict(call=said, stops=c.stops(), wrong=[f"{n}: {lines.get(n)}" for n, code in NOT.items() if not lines.get(n, "").startswith(f"wall.{code} ")] + [x for x in [f"cancelled: {lines.get('cancelled')}"] if x != "cancelled: false"] + [f"{len(lines)} lines"] * (len(lines) != 14), transaction=lines.get("transaction"))
 
 
-CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"), first=dict(action="first"), number=dict(action="orphan", numbered=True), unsaved=dict(action="orphan", saved=None), strict=dict(action="strict")).items()},
+CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"), first=dict(action="first"), **{"first-number": dict(action="first", numbered=True)}, number=dict(action="orphan", numbered=True), unsaved=dict(action="orphan", saved=None), strict=dict(action="strict")).items()},
     **{f"queue-{n}": (queue, a) for n, a in {"100": dict(n=100), "200": dict(n=200), "1000": dict(n=1000), "100-cut3": dict(n=100, cut=3), "200-cut1": dict(n=200, cut=1), "200-cut3": dict(n=200, cut=3), "100-far": dict(n=100, delay=25), "129-far": dict(n=129, delay=25), "200-far": dict(n=200, delay=25),
         "200-far-number": dict(n=200, delay=25, numbered=True), "200-cut3-number": dict(n=200, cut=3, numbered=True), "200-far-unsaved": dict(n=200, delay=25, saved=None)}.items()},
     **{f"doors-{n}": (doors, a) for n, a in dict(saved={}, unsaved=dict(saved=None), number=dict(numbered=True), planted=dict(image="nosy-planted")).items()}}
