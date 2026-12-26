@@ -248,9 +248,8 @@ void *dlsym(void *h, const char *p) {
 char *dlerror(void) {
     return 0;
 }
-// The profiler's contended lock path cannot sleep in a single-threaded guest.
 int nanosleep(const void *request, void *remaining) {
-    _exit(8);
+    err = 38; // ENOSYS. Blood's callers bound their own retries.
     return -1;
 }
 int pthread_atfork(void *a, void *b, void *c) {
