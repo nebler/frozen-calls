@@ -31,8 +31,9 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | `export.py` | turns the lab's raw notes into the shared history format |
 | `judge.py` | gives that history to `history/check.py`; adds the few checks that format cannot carry, and 16 planted mistakes |
 | `planned.py`, `test_planned.py` | record planned calls with triggers in the actor's database and turn them into the shared format (`timed-*`); the test needs no engine and damages a history in eight ways |
-| `from.sh` | sourced by `planned.sh`, `overdue.sh`, `returning.sh`, `rollback.sh`, `ending.sh` and `promises.sh`: takes another commit's files and builds from them, on a Mac or on Linux for ARM64 (process wall, a test wall) |
+| `from.sh` | sourced by `planned.sh`, `overdue.sh`, `returning.sh`, `rollback.sh`, `ending.sh`, `joinwait.sh` and `promises.sh`: takes another commit's files and builds from them, on a Mac or on Linux for ARM64 (process wall, a test wall) |
 | `promises.sh` | builds the servers and the program for `cpu-*`, `damaged-*`, `cut-*`, `elapsed-*` and `week-*` (four promises of `docs/contract.md`) and for `reads-*`, also with planted mistakes. Run the `cpu-*` one at a time: they measure how a neighbour is served, and each of them keeps a processor busy |
+| `joinwait.sh` | builds the servers for `joinwait-*` and `joincount-*` (the commit of a write also holds the wait after it, docs/join-wait.md), also with planted mistakes |
 | `overdue.sh` | builds the servers for `overdue-*` (a planned call whose time the server has forgotten, and answers that come late) and `foreign-*`, also with planted mistakes |
 | `returning.blood`, `returning.sh` | a program with Rivet's kit that sends what a saved call may not have, and uses `RETURNING`; the program and the servers for `connection-*` and `returning-*` |
 | `planned.sh` | builds the servers for `timed-*` and `pushed-*` from other commits, also with planted mistakes |

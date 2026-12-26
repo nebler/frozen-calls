@@ -90,7 +90,8 @@ def verdict(path):
     new, known = split(v, strict)
     new += bad
     why = void + v.why
-    return ("broken" if new else "does not count" if why else "pass"), [f"{r} call {c}: {m}" for r, c, m, _ in new] + why, known
+    own = [w for l in raw if l["event"] == "own_checks" for w in l["bad"]]
+    return ("broken" if new or own else "does not count" if why else "pass"), [f"{r} call {c}: {m}" for r, c, m, _ in new] + own + why, known
 
 
 def split(v, strict=()):

@@ -15,7 +15,9 @@
 //   LAB_OWN_WAKE=how    the server's own repeating job (FROZEN_WAKE_MS):
 //       off (the server believes it has one: what Rivet does without it) |
 //       keep (a remedy: instead of removing the job, make it come every 12 s) |
-//       early (wrong on purpose: removed when any call ends) | late (wrong on purpose: made after the first save)
+//       early (wrong on purpose: removed when any call ends) | late (wrong on purpose: made after the first save) |
+//       waits (wrong on purpose: removed as soon as a call waits)
+//   LAB_BEGINS=1        each begin of a step is a line `begins`: with `saved` and `waiting` it says how long a call has waited
 //   LAB_SAFE=how        no step of a call begins, so nothing is saved, before somebody outside this server will start the actor again:
 //       stored (the engine has the actor's alarm; needs lab/patches/rivet-alarm-stored.patch) |
 //       stored-order | stored-order-wrong (the same, but first twenty alarms at once, an hour ahead and in 5 s in turn; the last
@@ -70,12 +72,13 @@ static int64_t wall_ms(void) { return lab_true_ns(CLOCK_REALTIME) / 1000000; }
 
 struct actor { int plain; uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, jobs, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; int late; int64_t late_at; char late_call[80]; struct late *kept; struct actor *next; };
 struct begin { uint64_t ctx, ms, k; rk_str name; struct begin *next; };    // a step that has to wait
-struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step, joined, end, plans; struct call *next; };    // joined: the commit on its way holds the call's end too, as step `end` (docs/ending.md)
+struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step, joined, end, plans, rests, waits; struct call *next; };    // joined: the commit on its way holds the call's end too, as step `end` (docs/ending.md); rests: or the wait after it (docs/join-wait.md)
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id, at; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
 enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK, O_ROW, O_PROOF, O_DUE, O_NEXT };
 enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY, W_JOIN, W_TX, W_TX_SQL, W_TX_END, W_LATE };
 void lab_outcome(uint64_t, char *, size_t);    // lab/peek.c
+int lab_rests(uint64_t);
 static struct actor *actors;
 static struct call *calls;
 static struct inv *invs;
@@ -571,7 +574,9 @@ enum rk_status lab_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_
     }
     if (k & 1) return call_of(k)->op = O_NONE, rk_sql_begin_transaction(rt, ctx, ms, name, k, e);
     struct call *c = begun(k, ctx);
-    c->op = O_BEGIN, *c->value = 0, c->joined = 0, c->plans = 0;
+    c->op = O_BEGIN, *c->value = 0, c->joined = 0, c->plans = 0, c->rests = 0;
+    if (getenv("LAB_BEGINS")) say("begins", c->a, c, 0);
+    if (c->waits) c->waits = 0, reach("wait_over", c->a, c);
     if (getenv("LAB_SAFE") && c->a->safe != 2 && !strstr(c->a->key, "-watch\"")) {
         make_safe(rt, c->a);
         if (!safe_by("watcher-late")) {
@@ -733,6 +738,13 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
             s = rk_sql_tx_execute(rt, o->tx, S("INSERT INTO _journal (event, call, number, step, life, server, value, wall) SELECT 'ended', ?1, "
                 "(SELECT number FROM _journal WHERE call = ?1 LIMIT 1), (SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, ?3, ?4 "
                 "RETURNING step"), v, 4, (uint64_t)n, &e);
+        } else if (!s && o->what == W_ROW && (k->rests = lab_rests(o->k))) {    // the row that is in this transaction already says until when
+            struct own *n = own(W_JOIN, o->a);
+            n->k = o->k, n->tx = o->tx, n->id = o->id, k->step = step;
+            rk_sql_value v[] = {I(k->id), T(o->a->life), I(wall_ns())};
+            s = rk_sql_tx_execute(rt, o->tx, S("INSERT INTO _journal (event, call, number, step, life, server, due, computer, wall) SELECT 'waiting', ?1, "
+                "(SELECT number FROM _journal WHERE call = ?1 LIMIT 1), (SELECT MAX(step) + 1 FROM _journal WHERE call = ?1), " LIFE ", ?2, due, computer, ?3 "
+                "FROM _frozen WHERE id = ?1 RETURNING step"), v, 3, (uint64_t)n, &e);
         } else if (!s) {
             if (o->what == W_JOIN) k->end = step;
             else k->step = step;
@@ -844,6 +856,13 @@ static int seen(RT *rt, rk_completion *c) {
             say("saved", k->a, k, 0);
             if (k->joined) joined_end(k->a, k, "ended", why(0, 0));
             if (k->joined && mistake("early")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
+            if (k->rests) {
+                struct call z = *k;
+                z.step = k->end;
+                say("waiting", k->a, &z, "\"joined\":true,%s", why(0, 0));
+                reach("waiting", k->a, k), k->waits = 1;
+                if (mistake("waits")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
+            }
             arm(rt, k->a, 0);
             if (k->plans && k->a->kept && late_by("plan")) k->a->late_at = wall_ms() + 300;
             if (getenv("LAB_LOSE") && *k->number && k->step == atoi(getenv("LAB_LOSE"))) lost = 1, say("reply_lost", k->a, k, "\"joined\":%s", k->joined ? "true" : "false"), c->status = RK_STATUS_ERROR;    // without an error object: the server knows only that it failed
@@ -875,7 +894,8 @@ static int seen(RT *rt, rk_completion *c) {
         else if (op == O_WAIT) {
             if (q && q->row_count) k->step = q->cells[0].integer;
             say(c->status ? "refused" : "waiting", k->a, k, "\"during\":\"wait\",%s", why(c->status, c->error));
-            if (!c->status) reach("waiting", k->a, k), arm(rt, k->a, 0);
+            if (!c->status) reach("waiting", k->a, k), arm(rt, k->a, 0), k->waits = 1;
+            if (!c->status && mistake("waits")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
         } else if (op && c->status)
             say("refused", k->a, k, "\"during\":\"%s\",%s", op == O_BEGIN ? "begin" : op == O_SAVE ? "save" : "write", why(c->status, c->error));
         return 1;
