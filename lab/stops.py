@@ -6,6 +6,7 @@
   orphan-old* the owner sleeps during the call's wait and tries the refused commit after the actor has moved. Nobody may hear of it
   orphan-held* the same, but stopped between the statement and its commit: then the old owner does hear the refusal. Needs LAB_HELD, the server with lab/shim.c
   speed-N    calls for each second with N callers at once, two servers in turns (LAB_SPEED=name=server,name=server); run it alone, LAB_ROOM=1
+  burst-N    N callers at once, each once, two or more servers in turns (LAB_SPEED): seconds until the last answer, and the engine's log records for each call. -far: 25 ms away. LAB_ROOM=1
   info-*     Context.info() of the kit for hard keys, before and after a wait, and at another server after a kill. LAB_INFO: the server; LAB_OLDER: one from before it (info-older); LAB_IMAGE: lab/info.blood
   doors-*    an actor in Blood reaches for everything of Rivet's kit that the server does not offer; `wrong` names each answer that is not wall.not_offered, no_plans or no_transactions.
              doors-planted must find some. lab/doors.sh builds the server and the images; LAB_DOORS is their folder
@@ -140,6 +141,32 @@ async def speed(c, n, rounds=6, seconds=3, saved="1", numbered=False):
         for k in cases: k.down()
 
 
+async def burst(c, n, rounds=5, delay=0, saved="1", watch=100):
+    """n callers at once on one actor, each asks once and waits a second in between; round after round, the servers in turns."""
+    from commits import counters
+    if len(SPEED) < 2: return dict(did_not_run="LAB_SPEED names no two servers")
+    records = lambda: counters(c.engine.port).get("depot_log_shard_disk_frames_total", 0)
+    cases, got = [], {}
+    try:
+        for name, path in SPEED:
+            k = Case(c.folder, c.engine, f"{c.name}-{name}"); k.server = os.path.abspath(path); cases.append(k); got[name] = []; await k.up(delay / 1000, DURABLE=saved); await k.totals()
+        for i in range(rounds):
+            for (name, _), k in list(zip(SPEED, cases))[::1 if i % 2 else -1]:
+                before, t, took = records(), time.time(), []
+                async def caller(j):
+                    x = await k.ask("order", dict(text=f"r{i}-{j}", wait_ms=1000), None, watch)
+                    if isinstance(x, dict) and "text" in x: took.append(time.time() - t)
+                await asyncio.gather(*(caller(j) for j in range(n))); took.sort()
+                got[name].append([round(took[-1], 2) if took else None, round(took[len(took) // 2], 2) if took else None, n - len(took), round((records() - before) / n, 2)])
+        r = {}
+        for (name, v), k in zip(got.items(), cases):
+            t = await k.totals(); middle = lambda at: sorted(x[at] for x in v if x[at] is not None)[len([x for x in v if x[at] is not None]) // 2] if any(x[at] is not None for x in v) else None
+            r[name] = dict(last_answer_s=[x[0] for x in v], middle_last=middle(0), middle_half=middle(1), records_a_call=middle(3), not_answered=sum(x[2] for x in v), stops=k.stops(), totals=t)
+        return r
+    finally:
+        for k in cases: k.down()
+
+
 async def queue(c, n, delay=0, cut=0, numbered=False, saved="1", watch=50):
     await c.up(delay / 1000, DURABLE=saved); await c.totals()
     jobs = [asyncio.create_task(c.ask("order", dict(text=f"o-{i}", wait_ms=1000), f"o-{i}" if numbered else None, watch + 60)) for i in range(n)]
@@ -206,6 +233,7 @@ CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"
         "200-far-number": dict(n=200, delay=25, numbered=True), "200-cut3-number": dict(n=200, cut=3, numbered=True), "200-far-unsaved": dict(n=200, delay=25, saved=None), "129": dict(n=129), "1000-far": dict(n=1000, delay=25, watch=280),
         "129-number": dict(n=129, numbered=True), "200-number": dict(n=200, numbered=True), "1000-number": dict(n=1000, numbered=True), "129-far-number": dict(n=129, delay=25, numbered=True), "1000-far-number": dict(n=1000, delay=25, numbered=True, watch=280)}.items()},
     **{f"speed-{n}{w}": (speed, dict(n=n) | a) for w, a in {"": {}, "-number": dict(numbered=True), "-unsaved": dict(saved=None)}.items() for n in (1, 16, 64)},
+    **{f"burst-{n}{w}": (burst, dict(n=n) | a) for w, a in {"": {}, "-far": dict(delay=25, rounds=3)}.items() for n in (100, 128)},
     "info-saved": (info, {}), "info-unsaved": (info, dict(saved=None)), "info-number": (info, dict(numbered=True)), "info-saved-moved": (info, dict(move=True)), "info-number-moved": (info, dict(move=True, numbered=True)),
     "info-older": (info, dict(server=os.environ.get("LAB_OLDER", "?"))),    # a server from before Context.info: every answer has to be wall.not_offered, and none is right
     **{f"doors-{n}": (doors, a) for n, a in dict(saved={}, unsaved=dict(saved=None), number=dict(numbered=True), planted=dict(image="nosy-planted")).items()}}
