@@ -20,4 +20,4 @@ For each of the 111 moments: two orders and a tour run, the server is stopped at
 - The stand-in is not Rivet, and one server runs at a time.
 - An open journal was there in 36 of 107 stories of an earlier version, but the result is the same without it: SQLite had not yet written to the database file. A journal that matters was not produced.
 - `notx`, a control, gives a slightly different count each time, because saved calls have random numbers and continue in the order of these numbers. With fixed numbers and no turns by the clock, two runs agree in all 1,284 stories.
-- The process wall is there to test moves. It is not proven to be locked down.
+- The process wall is there to test moves. [docs/process-wall.md](../../docs/process-wall.md) says what it was tested against. No outside review.
