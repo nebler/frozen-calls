@@ -175,18 +175,6 @@ static void rest(struct call *k) {
     rests(k, 1);
     wait_until(k, k->due, 0);
 }
-// Its place at the wait was committed together with the write before it: the copy that got there is the call now. The
-// wait counts from the commit, as if the program had asked for it only then. The time in the row is for another server.
-static void joined(struct call *k) {
-    wall_drop(&k->c);
-    k->c = k->ahead;
-    memset(&k->ahead, 0, sizeof k->ahead);
-    k->ends = 0;
-    k->pend.n = 0;
-    u due = wallclock() + k->rest_ns;
-    if (k->due < due)
-        k->due = due;
-}
 // The actor has to leave this server. Its calls go on wherever it starts next, from their rows.
 static void hand_on(struct call *k) {
     count.handed_on++;
@@ -754,7 +742,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         return;
     case DO_SLEEP:
         if (rested)
-            joined(k);
+            ahead_joined(k);
         rest(k);
         return;
     case DO_CONTINUE:
@@ -1085,7 +1073,8 @@ static void handle(const rk_completion *c, struct actor *a) {
         if (e == RK_REGISTRY_READY)
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
         if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to
-            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts\n", count.handed_on, count.starts);
+            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts, %llu copies left\n", count.handed_on, count.starts,
+                    count.copies);
             _exit(0);
         }
         return;

@@ -29,6 +29,10 @@ pub shareable service Careless {
     /// the commit. `how`: "ends" (the call fails with that), "goes on" (it adds the parent, tries again and goes on), "first" (the child is the
     /// first thing it does, and the call fails).
     fn adopt(input: Job) -> Done fails { rivet.Error };
+    /// Three rounds of a write and a wait. `how` says what else happens. Between the two: "clock" (it asks for the time), "cries"
+    /// (an event), "naps" (a wait of 60 ms and one of `after` ms), "plans" (a call for much later). After the wait: "tells" (an
+    /// event). "steady": nothing. A write that fails counts 1000 and the round goes on.
+    fn pace(input: Job) -> Done fails { rivet.Error };
 }
 
 pub fn config() -> rivet.Config {
@@ -105,6 +109,21 @@ pub layer CarelessLive: Careless needs { rivet.Sql, rivet.Events, rivet.Schedule
                 }
             }
             if i == 0 { std.sys.Clock.sleep(std.time.millis(input.wait_ms)) }
+        }
+        Done { text: input.text.clone(), total }
+    }
+
+    fn pace(input: Job) -> Done fails { rivet.Error } {
+        let total: u64 = 0
+        for i in 0u64..3u64 {
+            let row: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, ${i}) RETURNING step AS n".one() catch { e => Row { n: 1000 } }
+            total += row.n + 1
+            if input.how == "clock" && std.sys.Clock.now() == 0 { total += 1 }
+            if input.how == "cries" { rivet.Events.broadcast(Cried { text: input.text.clone(), n: i })? }
+            if input.how == "plans" { let _ = Careless.after(600_000).work(Job { text: "${input.text} later ${i}", wait_ms: 1, after: 3, how: "fine" })? }
+            if input.how == "naps" { std.sys.Clock.sleep(std.time.millis(60)); std.sys.Clock.sleep(std.time.millis(input.after.to_i64())) }
+            std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+            if input.how == "tells" { rivet.Events.broadcast(Cried { text: input.text.clone(), n: i })? }
         }
         Done { text: input.text.clone(), total }
     }

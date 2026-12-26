@@ -84,7 +84,7 @@ What the setting does not touch (the same call without saving, and with Rivet's 
 
 ## A wait saved with the write before it (off by default)
 
-A saved call that writes and then waits for more than 100 ms makes two commits. With `FROZEN_JOIN_WAIT=1` it makes one: the write's commit also holds the place at the wait. Only waits of at most 100 ms together may stand between the two. If the call does anything else there, such as reading the clock, it is saved as before. So is a call with a number.
+A saved call that writes and then waits for more than 100 ms makes two commits. With `FROZEN_JOIN_WAIT=1` it makes one: the write's commit also holds the place at the wait. Only waits of at most 100 ms together may stand between the two. If the call does anything else there, such as reading the clock, it is saved as before. Calls with a number do the same ([docs/join-wait-numbered.md](docs/join-wait-numbered.md)); the measurement below is of a call without one.
 
 **What it saves:** one commit for each such wait. Measured on 2026-12-26 (commit e203ad6, the shorter end on, one processor for caller, server and engine 3.1.5 on a Linux ARM server that also had other work, process wall) with a call of three rounds of "write, wait 150 ms", in one series:
 

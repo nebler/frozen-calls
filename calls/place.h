@@ -14,6 +14,8 @@ void place_save(struct call *, int64_t step, int64_t due, int answered, struct b
 int place_unknown(const struct buf *place); // a form that this server does not know: the letters are right and the format is another
 const char *place_check(struct actor *, const struct buf *build, const struct buf *place, int64_t step, int64_t due, int *stays);
 void place_resume(struct call *, const struct buf *place, int64_t step, int64_t due, struct buf *in); // `in`: what the call gets first
-// Runs a copy of the call one turn on with the answer in `pend`; the call itself stays as it is.
-// 0: it has not ended then. 1: it has, and `out` is its answer. 2: it failed, and `out` holds the three texts.
-int place_ahead(struct call *, struct buf *out);
+// Runs a copy of the call on with the answer in `pend`, for one turn; the call itself stays as it is (runner/ahead.h).
+// ENDS, FAILS: that is its end, and `end` holds the answer, or the three texts. RESTS, only with FROZEN_JOIN_WAIT=1: it comes to a wait that
+// has to be saved, until `due`. The copy is kept: place_save_ahead is its place there. 0: anything else.
+int place_ahead(struct call *);
+void place_save_ahead(struct call *, int64_t step, struct buf *out);

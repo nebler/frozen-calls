@@ -21,7 +21,7 @@ FAULTS = {
     "a call asks although its program is not there": ("deploys", [(D, "    else if (!r->runnable) return; // the image", "    else if (!r->runnable && r->state != ASKING) return; // the image")]),
     "the image of a call that asks is back and nobody is told": ("alone", [(C, "r->state != WAITING && r->state != ASKING)) continue;", "r->state != WAITING)) continue;")]),
     "after a deploy a call that asked waits for its old server": ("deploys", [("calls/place.c", "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
-    "a call that asks is saved as if it were memory": ("frames", [("calls/place.c", "k->c.image, k->c.frame, k->c.nframe}", "k->c.image}")]),
+    "a call that asks is saved as if it were memory": ("frames", [("calls/place.c", "c->image, c->frame, c->nframe}", "c->image}")]),
     "a frame loses the answer of the other actor": ("frames", [("calls/place.c", "if (r.answered) raw(in, r.answer, r.len);\n    else num(in, 0);", "num(in, 0);")]),
     # the ID instead of the name, once it is known
     "whoever knows the ID asks by the name": ("recreated", [(C, "    const char *id = whom_of(s->e, x.child.ptr);", "    const char *id = 0;")]),
