@@ -723,6 +723,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     calls = strdup(calls);
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
     must(!sqlite3_open(getenv("DB"), &db) && !sqlite3_open(getenv("DB"), &other), "no DB");
+    must(!sql("PRAGMA foreign_keys = ON"), "no foreign keys"); // Rivet's library is built with them switched on
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
     sqlite3_exec(db,
                  "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"

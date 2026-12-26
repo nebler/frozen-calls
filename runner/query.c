@@ -1,4 +1,5 @@
 #include "query.h"
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 // SQLite's own knowledge of a statement (its authorizer) is not in reach: Rivet's C interface does not offer it. So the
@@ -17,6 +18,8 @@ static struct word next(const char **at, const char *end) {
     for (;;) { // blanks and comments
         if (p < end && (*p == ' ' || *p >= 9 && *p <= 13 && *p != 11))
             p++;
+        else if (end - p >= 3 && !memcmp(p, "\xef\xbb\xbf", 3)) // the mark at the start of some files
+            p += 3;
         else if (end - p >= 2 && p[0] == '-' && p[1] == '-')
             while (p < end && *p != '\n')
                 p++;
@@ -82,4 +85,77 @@ const char *query_asks_back(rk_str sql) {
             return found;
     }
     return 0;
+}
+static struct word past_explain(const char **at,
+                                const char *end) { // SQLite carries out some PRAGMAs also behind EXPLAIN
+    struct word w = next(at, end);
+    if (is(w, "explain")) {
+        w = next(at, end);
+        if (is(w, "query"))
+            next(at, end), w = next(at, end);
+    }
+    return w;
+}
+int query_sets(rk_str sql, char name[40]) {
+    const char *at = sql.ptr, *end = at + sql.len;
+    if (!is(past_explain(&at, end), "pragma"))
+        return 0;
+    struct word w = next(&at, end), then = next(&at, end);
+    if (then.kind == '.') // main.
+        w = next(&at, end), then = next(&at, end);
+    if (then.kind != '=' && then.kind != '(')
+        return 0;
+    snprintf(name, 40, "%.*s", (int)(w.n > 39 ? 39 : w.n), w.p);
+    return 1;
+}
+int query_is_transaction(rk_str sql) {
+    static const char *const words[] = {"begin", "commit", "end", "rollback", "savepoint", "release"};
+    const char *at = sql.ptr;
+    struct word w = past_explain(&at, at + sql.len);
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++)
+        if (is(w, words[i]))
+            return 1;
+    return 0;
+}
+int query_refused(rk_str sql, const char **code, char why[400]) {
+    // With these the value is a question, is kept in the database, or changes only how fast it goes.
+    static const char *const fine[] = {
+        "foreign_key_check", "foreign_key_list", "index_info",   "index_list",  "index_xinfo", "integrity_check",
+        "quick_check",       "table_info",       "table_list",   "table_xinfo", "optimize",    "user_version",
+        "application_id",    "analysis_limit",   "busy_timeout", "cache_size",  "mmap_size",   "threads"};
+    char name[40];
+    const char *back = query_asks_back(sql);
+    if (back) {
+        *code = "use_returning";
+        snprintf(
+            why, 400,
+            "%s() does not work in a saved call: it would tell about the server's own write. Take the value from the "
+            "statement itself, with RETURNING",
+            back);
+        return 1;
+    }
+    if (query_is_transaction(sql)) {
+        *code = "no_transactions";
+        snprintf(
+            why, 400,
+            "a saved call cannot begin or end transactions: each of its statements is saved in one of its own. Put "
+            "what belongs together into one statement");
+        return 1;
+    }
+    if (!query_sets(sql, name))
+        return 0;
+    for (size_t i = 0; i < sizeof fine / sizeof *fine; i++)
+        if (!strcasecmp(name, fine[i]))
+            return 0;
+    *code = "no_such_setting";
+    snprintf(why, 400, "PRAGMA %s cannot be set in a saved call: %s", name,
+             !strcasecmp(name, "foreign_keys")
+                 ? "SQLite ignores it inside a transaction, and each statement of a saved call has one. PRAGMA "
+                   "foreign_keys without a value says whether they are enforced"
+             : !strcasecmp(name, "defer_foreign_keys")
+                 ? "it would end with this statement. Write the row that is pointed to first"
+             : !strcasecmp(name, "query_only")
+                 ? "the server could not save the call any more"
+                 : "it belongs to the database connection, which does not outlive a stop");
+    return 1;
 }

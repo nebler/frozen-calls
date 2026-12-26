@@ -538,14 +538,34 @@ def returning_says_what_a_statement_did(a):
 
 @test
 def what_else_belongs_to_the_connection(a):
+    # Not disturbed by what the server writes in between, and foreign keys are enforced.
     wrong = []
     for how, env in SAVING:
-        a.clean(); code = a.run("connection:1", image="probe", **env); keys = int(how == "not saved") # SQLite ignores the first of these inside of a transaction, and forgets the second with its commit
-        if code or told(a) != ["auto 4 auto4", "temp 5", "pragma 77", f"keys {keys}", f"defer {keys}"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
-        if how == "not saved": continue
-        # COMMIT and ROLLBACK end the server's transaction. Nothing but the place was in it, so every write is there once.
-        a.clean(); code = a.run("ends:1", image="probe", **env); a.run(image="probe", **env); error = "told sqlite.remote_execution_failed"
-        if code or told(a) != ["W0", "W1", "W2", error, "W3", "W4", error, "after"]: wrong.append(f"{how}, transactions: exit {code}, heard {a.heard}, {told(a)}")
+        a.clean(); code = a.run("connection:1", image="probe", **env)
+        if code or told(a) != ["auto 4 auto4", "temp 5", "pragma 77 78", "keys 1", "told sqlite.remote_execution_failed"] or a.rows("SELECT a FROM child") != [(1,)]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def a_setting_that_a_saved_call_cannot_have(a):
+    # None is ignored in silence. query_only: the server could save nothing any more, and the whole actor would stop.
+    wrong = []
+    for v, why in enumerate(("PRAGMA foreign_keys cannot be set in a saved call: SQLite ignores it", "PRAGMA defer_foreign_keys cannot be set in a saved call: it would end", "PRAGMA query_only cannot be set in a saved call: the server could not", "PRAGMA recursive_triggers cannot be set in a saved call: it belongs to")):
+        for how, env in SAVING:
+            a.clean(); code = a.run(f"settings:{v},hand:5", image="probe", **env); got = [l for l in told(a) if not l.startswith("H")]
+            if how == "not saved":
+                if v != 2 and got != ["before", "after"]: wrong.append(f"{v}, {how}: {got}")
+            elif code or len(a.heard) != 2 or any(not h.startswith("ok") for h in a.heard) or len(got) != 4 or got[:2] != ["before", "told wall.no_such_setting"] or not got[2].startswith(why) or got[3] != "after": wrong.append(f"{v}, {how}: exit {code}, heard {a.heard}, {got}")
+    return wrong
+
+
+@test
+def a_saved_call_cannot_end_the_transaction_of_the_server(a):
+    # A ROLLBACK that undoes nothing would look like one that worked.
+    wrong = []
+    for how, env in SAVING[1:]:
+        a.clean(); code = a.run("ends:1", image="probe", **env)
+        if code or not a.heard[0].startswith("ok") or told(a) != [x for i in range(5) for x in (f"W{i}", "told wall.no_transactions")] + ["after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
     return wrong
 
 

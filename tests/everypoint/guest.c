@@ -510,14 +510,30 @@ u cell_call(const char *in, u n, char *out, u cap) {
             "INSERT INTO mine VALUES (5)",
             "INSERT INTO log (what) SELECT 'temp ' || a FROM mine",
             "PRAGMA cache_size = 77",
-            "INSERT INTO log (what) SELECT 'pragma ' || cache_size FROM pragma_cache_size",
-            "PRAGMA foreign_keys = ON",
+            "PRAGMA user_version = 78",
+            "INSERT INTO log (what) SELECT 'pragma ' || cache_size || ' ' || user_version FROM pragma_cache_size, "
+            "pragma_user_version",
+            "CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id))",
             "INSERT INTO log (what) SELECT 'keys ' || foreign_keys FROM pragma_foreign_keys",
-            "PRAGMA defer_foreign_keys = ON",
-            "INSERT INTO log (what) SELECT 'defer ' || defer_foreign_keys FROM pragma_defer_foreign_keys"};
-        for (int i = 0; i < 14; i++)
+            "INSERT INTO child VALUES (1000)",
+            "INSERT INTO child VALUES (1)"};
+        for (int i = 0; i < 15; i++)
             if (sql(texts[i]))
                 note_error();
+        v = 8;
+    } else if (is(act, alen,
+                  "settings")) { // v chooses one that a saved call may not have. Then its reason, up to a point
+        static const char *const texts[] = {"PRAGMA foreign_keys = OFF", "PRAGMA main.defer_foreign_keys(1)",
+                                            "PRAGMA query_only = ON", "PRAGMA recursive_triggers = ON"};
+        note("before", 0);
+        if (sql(texts[v % 4])) {
+            static char line[200];
+            u g = gotnum(1), c, m;
+            memcpy(&c, got + 16 + g, 8), memcpy(&m, got + 24 + g + c, 8);
+            memcpy(line, got + 32 + g + c, m < 199 ? m : 199), line[m < 199 ? m : 199] = 0;
+            note_error(), note(line, 0);
+        }
+        note("after", 0);
         v = 8;
     } else if (is(act, alen, "ends")) { // it ends or undoes the server's transaction, or opens one
         static const char *const texts[] = {"COMMIT", "ROLLBACK", "BEGIN", "SAVEPOINT a", "RELEASE a"};
