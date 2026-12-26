@@ -67,5 +67,8 @@ The case is not narrow: every program that polls, paces itself or tries again af
 | 60 and 60 ms before the wait: not joined; 60 and 40: joined, and the times add up | The short waits are not added |
 | A row that is too large: the program hears the error, and the wait after it is still made | The mark stays |
 | Servers with the setting, without it and an older one in turn | |
+| The row of a call that waits holds no answer | The joined wait is saved with the write's answer |
 | Storage that carries out nothing for a second, from each moment: the write and its wait are tried again together | |
 | Commits of 60 ms: no wait is shorter than asked, counted from the reply, and the answer comes at the same time as without the setting | The wait counts from before its commit |
+
+With the setting on, two older test modes do not count as green, though no call goes wrong in them. `busy` never meets a separate save of a wait, because there is none any more. One story of `wall` wants nine failures of the wall and gets six, because the call's computer runs fewer times.

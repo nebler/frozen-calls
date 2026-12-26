@@ -230,7 +230,7 @@ FAULTS = {
     "the row of a joined wait does not say until when": ("joined", [(C, "n->n[C_DUE] = k->due, place_save_ahead", "place_save_ahead")]),
     "the call before the wait goes on after it": ("joined", [("runner/ahead.c", "    wall_drop(&k->c);\n    k->c = k->ahead;\n", "    wall_drop(&k->ahead);\n")]),
     "a joined wait counts from before its commit": ("joined", [("runner/ahead.c", "    if (k->due < due)\n        k->due = due;\n", "")]),
-    "a copy runs on over the clock": ("joined", [("runner/ahead.c", "        u ns = rn(&r);\n", "        u ns = rn(&r);\n")]),
+    "a copy runs on over the clock": ("joined", [("runner/ahead.c", "        if (c.state != W_DOOR || first != 27 ||", "        if (c.state == W_DOOR && (first == 22 || first == 23)) { static char zero[16]; in = zero, n = sizeof zero; continue; }\n        if (c.state != W_DOOR || first != 27 ||")]),
     "short waits before a joined one are not added up": ("joined", [("runner/ahead.c", "(wait += ns) > SHORT_WAIT", "(wait += ns) > 2 * SHORT_WAIT")]),
     "a short wait before a joined one does not count": ("joined", [("runner/ahead.c", "k->rest_ns = wait + ns;", "k->rest_ns = ns;")]),
     "a wait whose row was refused counts as saved": ("joined", [(C, "    e->rests = how == RESTS, e->early = how && how != RESTS;", "    e->rests |= how == RESTS, e->early = how && how != RESTS;")]),

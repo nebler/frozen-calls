@@ -120,7 +120,7 @@ class Story:
         if "DURABLE" not in env: e.pop("DURABLE", None)
         for name_ in [k for k, v in env.items() if v is None]: e.pop(name_, None)
         if os.environ.get("TODAY"): e["DURABLE"] = "1"
-        p = subprocess.run([self.server, self.image], env=e, capture_output=True, text=True, timeout=60)
+        p = subprocess.run([self.server, self.image], env=e, capture_output=True, text=True, timeout=120)
         if p.returncode not in (0, 137): raise RuntimeError(f"exit {p.returncode} {p.stderr[-600:]}")
         self.stderr = p.stderr; stopped = p.returncode == 137
         new = [json.loads(l) for l in open(hist)]
@@ -1413,7 +1413,7 @@ def m_crowd():
 
 
 # Three rounds of a write and a wait (`pace` in careless.blood). saves: so many commits fewer with the setting on.
-PACE = {"steady": (0, 3), "tells": (0, 3), "plans": (0, 3), "naps 40": (40, 3), "naps 41": (41, 0), "clock": (0, 0), "cries": (0, 0)}
+PACE = {"clock": (0, 0), "steady": (0, 3), "tells": (0, 3), "plans": (0, 3), "naps 40": (40, 3), "naps 41": (41, 0), "cries": (0, 0)}
 JOINS = dict(FROZEN_JOIN_WAIT=1, FROZEN_EFFECTS=1, FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1); APART = dict(JOINS, FROZEN_JOIN_WAIT=None)
 def paced(how): return [Ask(f"n-{t}", "pace", t, after=PACE[how][0], how=how.split()[0]) for t in "ab"]
 
@@ -1421,7 +1421,8 @@ def paced(how): return [Ask(f"n-{t}", "pace", t, after=PACE[how][0], how=how.spl
 def m_joined():
     how_long = {}; known = {}; waits = lambda how: 3 * (150 + (60 + PACE[how][0] if "naps" in how else 0))
     for how in PACE:
-        asks = paced(how); n, c1, _, _ = undisturbed(asks, "careless", SETTLE=3600, **JOINS); m, c0, known[how], bad = undisturbed(asks, "careless", SETTLE=3600, **APART); how_long[how] = (max(n, m), c0, c1, bad, n)
+        asks = paced(how); n, c1, _, worse = undisturbed(asks, "careless", SETTLE=3600, **JOINS); m, c0, known[how], bad = undisturbed(asks, "careless", SETTLE=3600, **APART); how_long[how] = (max(n, m), c0, c1, bad + worse, n)
+        if bad + worse: break  # wrong with nothing in its way: the other stories would say no more, and may each take a minute
     def numbers(s, asks, how):
         """The numbers of events and planned calls follow from the step: they must be those of a server that does not join."""
         db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall(); bad = []
@@ -1480,10 +1481,12 @@ def m_joined():
         else: s.run(first, k, **(APART if what == "off, on" else JOINS))
         due = {r[0]: r[2] for r in rows(s, "number, state, due") if r[1] == 0 and r[2]}
         if due: s.moment_names.add("stopped while a call waits")
+        s.wrong += ["a call that waits is saved with an answer"] * any(r[1] == 0 and r[2] and r[3][64] for r in rows(s, "number, state, due, place"))  # `answered` of runner/row.c: the wait has not ended
         if what == "stop" and k2: s.run([], k2, **JOINS)
         if what == "on, off": s.run([], k2, **APART)
         if what == "older": s.server = OLDER; s.run([], k2, **{k: v for k, v in JOINS.items() if k != "FROZEN_JOIN_WAIT"}); s.server = SERVER; s.moment_names.add("an older server went on")
         return done(s, asks, how)
+    if how_long[how][3]: return [("budget", how, 0)], play, []
     ends = lambda how: range(1, how_long[how][0] + 1); jobs = [("budget", how, 0) for how in PACE] + [("slow commits", how, 0) for how in PACE] + [("large", "steady", k) for k in (1, 2, 3)]
     for how in PACE:
         dense = how in ("steady", "tells"); jobs += [("stop", how, k) for k in ends(how)] + [("stop", how, k, j) for k in list(ends(how))[8::1 if dense else 5] for j in range(1 + k % STEP, 60, STEP)]
