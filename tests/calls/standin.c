@@ -7,7 +7,7 @@
 //   HIST=file     lines of the driver and the server for the history (history/FORMAT.md); run.py adds what is missing
 //   SERVER=name   this process in the history        CLOCK=ns  where the clock starts
 //   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
-//                 lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//                 wrong (it happened, and the error is that of a refusal) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
@@ -182,6 +182,7 @@ static const char *triggers[] = {
     "_calls", "CREATE TEMP TRIGGER sim_accept AFTER INSERT ON _calls WHEN NEW.state = 0 BEGIN "
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns, elapsed_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now(), NULL); END",
     "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
+    "INSERT INTO _sim_data (value_hash) SELECT sim_hash('refused') WHERE NEW.state = 0 AND NEW.due = 0 AND OLD.state IN (0, 4) AND NOT " ASKS("OLD") " AND NOT " ASKS("NEW") " AND NOT " CRIES("NEW") " AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); " // a statement that failed: its error is the step
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) SELECT 'accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now() WHERE OLD.state = 4 AND NOT " NEVER "; " // a planned call counts from the moment it runs, or is cancelled. A damaged row never does
     "INSERT INTO _sim_journal (event, call, step, life, build, fault, wall_ns) SELECT 'ended', NEW.number, 1, NEW.life, NEW.build, 'call.cancelled: ', sim_now() WHERE OLD.state = 4 AND NEW.state = 3; " // the row keeps only that the number is used up
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, 2, NEW.life, NEW.build, sim_now() WHERE OLD.state = 4 AND NEW.state = 3; "
@@ -1026,10 +1027,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         memset(&out, 0, sizeof out);
         if (!open_tx && !slept) known(); // what an actor says while it ends may come late
         point();
-        int bad = 0, fail = dead, commit = is_commit(o), wrong = 0;
+        int refused = 0, bad = 0, fail = dead, commit = is_commit(o), wrong = 0;
         if (commit && !fail && ++commits == lose) {
             fail = 1;
-            if (!strncmp(how_lost, "lost", 4)) fail = 2; // it happens, and nobody hears it
+            if (!strncmp(how_lost, "lost", 4) || !strcmp(how_lost, "wrong")) fail = 2; // it happens, and nobody hears it
             if (strstr(how_lost, "dead")) dead = 1;
         }
         static int turned;
@@ -1057,10 +1058,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad |= sql(bad ? "ROLLBACK" : "COMMIT");
             if (!bad) loaded();
         } else if (o->what >= JOB) bad = job(o);
-        else bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK"), open_tx = 0;
+        else {
+            bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK"), open_tx = 0;
+            if (bad && o->what == COMMIT) bad = sql("ROLLBACK"), refused = 1, fprintf(lg, "refused\n"), fflush(lg); // as Rivet's library does
+        }
         must(!bad, o->sql);
         point();
-        if (commit && !fail) lines(0);
+        if (commit && !fail && !refused) lines(0);
         if (fail == 2) lines("save_unknown");
         if (commit) told_all();
         if (o->what == ROLLBACK) nnew = 0; // after a commit in doubt the table is told all the same: the row may be there or not
@@ -1076,6 +1080,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             *n = 0;
             return 0;
         }
+        if (refused && !fail || fail == 2 && !refused && !strcmp(how_lost, "wrong")) set_err("core", "internal_error", "An internal error occurred"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }

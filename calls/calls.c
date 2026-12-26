@@ -76,6 +76,7 @@ struct kept { // a call in memory
     struct buf to;         // and whom it asks
     const char *stays; // its row cannot be judged here: of a kind that this server does not know, or under another key (calls/README.md). And why
     int early;         // its end was committed together with its last write
+    int refused;       // the database refused the commit of its last write, and the row that says so is on its way
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
     struct buf request;      // what its computer asks of another actor, or the event that it makes, until that is saved
@@ -1202,7 +1203,7 @@ static void committed(struct actor *a) {
     struct table *t = a->table;
     struct kept *e = t->flying;
     struct line l = e->row;
-    e->row = e->next, e->next = l, e->broken = 0, t->flying = 0, t->doubts = 0;
+    e->row = e->next, e->next = l, e->refused = 0, e->broken = 0, t->flying = 0, t->doubts = 0;
     if (l.n[C_STATE] == ROW_PLANNED) t->begun++;
     if (e->k && !e->row.n[C_DUE]) put(&e->in, e->k->pend.p, e->k->pend.n);
     else if (e->k) e->in.n = 0, num(&e->in, 0);
@@ -1221,11 +1222,19 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     }
     if (what == O_COMMIT && r && k) planned_now(k); // if nobody knows whether it happened, the table is read again anyway
     leave_tx(k, what == O_SAVE);
+    // The database refused this commit, for example for a deferred foreign key, and Rivet has rolled it back. It would be refused each time, so this
+    // is no doubt: the program hears it. The row that says so is written only from the step before the write, so it also proves that nothing of it is there.
+    if (!r && what == O_COMMIT && store_event(c, AT_STATEMENT) == EV_WRONG) {
+        deny(S("wall"), S("not_committed"), S("the database refused to commit this write, for example for a deferred foreign key; nothing of it is there"));
+        e->refused = 1, save(k);
+        return;
+    }
     if (!r) {
         if (what != O_SAVE || store_event(c, AT_SAVE) != EV_WRONG) { failed(a); return; }
         e->early = 0, read_answer(c), save(k); // the transaction is too large: the program hears it like any wrong statement
         return;
     }
+    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; } // it happened after all, or a newer life has written: the rows say which
     if (what != O_COMMIT && !rows) { t->flying = 0, on_fenced(t->d, t->ticket), pump(a); return; }
     int fresh = rows && q->column_count == C_ALL; // an accept gives the row back, every other write only its step
     if (fresh && !(q->cells[C_LIFE].integer == t->life && q->cells[C_STATE].integer == ROW_OPEN && !q->cells[C_STEP].integer)) {

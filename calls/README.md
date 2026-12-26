@@ -81,6 +81,7 @@ T: an action of `model/table`. H: an action of `model/handover`.
 | The same number again | nothing, or the same statement, which returns the row that is there | T: Arrive, Fetch |
 | A write | the write, the new place, step + 1 | T: Step |
 | The last write | the write **and the outcome**, step + 2 | T: Step, twice in one commit |
+| The database refuses the commit of a write | the error `wall.not_committed` as the step's answer, step + 1 ([docs/refused-commit.md](../docs/refused-commit.md)) | T: Step |
 | The end without a write before it | the outcome, step + 1 | T: Step, or Trap for a failure |
 | A wait | the place and `due`, step + 1 | T: Step |
 | A question to another actor | the request, the place and the deadline, step + 1; only then it is sent | between |

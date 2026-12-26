@@ -42,6 +42,9 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
            is sent again with the same number and the same bytes, or not at all. Without the setting it has no number
   cancel   somebody ends a call by its number, at every moment: before it comes, while it computes, waits, or commits, and when it is over. With
            a stop at every moment, and every commit in doubt, everybody hears one outcome, and a call that was cancelled does nothing more
+  refused  a write that the database refuses at its commit (a child without a parent, DEFERRABLE INITIALLY DEFERRED): the program hears it at
+           once, and once. If it ends the call, that is the outcome under its number; other calls go on, and the actor does not stop. Stopped
+           at every moment and once more in the restart, every commit in doubt, cancelled at every moment
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
@@ -182,6 +185,7 @@ class Story:
             if a.action == "cry" and "done" in has:
                 n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 if n != [0, 1] and (n != [0] or "refused" not in str(ran_why.get(a.number))): out.append("a call that makes events did not write twice, or wrote again")
+            if a.action == "adopt": n = [0]  # m_refused looks itself
             if a.number in ran and not n: out.append("a caller heard an outcome of a call that is not in the data")
         inputs = {(l["call"], l["attempt"]): l.get("input_hash") for l in self.lines if l["event"] == "sent"}; first = {}
         for l in self.lines:
@@ -1200,6 +1204,40 @@ def _open_at(k):
         s = Story(f); s.run(again(s, ORDERS), k); return any(r[1] == 0 and r[2] > 0 for r in rows(s))
 
 
+REFUSED = "wall.not_committed: the database refused to commit this write, for example for a deferred foreign key; nothing of it is there"
+def m_refused():
+    kinds = [("ends", 0), ("ends", 1), ("ends", 2), ("goes on", 0), ("goes on", 2), ("first", 9)]; size = {}; known = {}
+    def asks(kind): return [Ask("n-a", "adopt", "a", after=kind[1], how=kind[0]), Ask("n-b", "work", "b", after=3, how="fine")]
+    for x in kinds: n, c, known[x], _ = undisturbed(asks(x), "careless"); size[x] = (n, c)
+    def play(s, what, kind, k, k2=0):
+        s.actor = "careless"; s.used = (); mine = asks(kind); how, after = kind; first = again(s, mine); env = dict(LOSE=f"{k}:{what}") if what in ("lost", "refused", "wrong", "lostdead", "refuseddead") else dict(LEAVE=k) if what == "leave" else {}
+        if what == "cancel": first.append(s.send(mine[0], k, "cancel"))
+        s.run(first, k if what == "stop" else 0, **env); hit = "refused\n" in open(s.f + "/log").read()
+        def ask(q): db = sqlite3.connect(s.f + "/db"); r = db.execute(q).fetchall(); db.close(); return r
+        bad = []
+        if what == "live":
+            if ask("SELECT life FROM _life") != [(1,)]: bad.append("the actor's calls began a new life")
+            if any(l.get("fault") == "unknown" for l in s.heard()) or len(s.heard()) != 2: bad.append("a caller got no answer")
+        if k2: s.run([], k2)
+        s.run([], SETTLE=1); bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] == 0])
+        late = Ask("n-c", "work", "c", after=3, how="fine"); s.run(again(s, mine) + [s.send(late)], SETTLE=1); s.run(again(s, mine) + [s.send(mine[0], 0, "attach")], SETTLE=1)
+        said = {l.get("fault") for l in s.heard("n-a") if l.get("fault") not in history.TURNED_AWAY}; gone = what == "cancel" and any((f or "").startswith("call.cancelled") for f in said)
+        if not gone and said != {None if how == "goes on" else REFUSED}: bad.append(f"the caller heard {sorted(map(str, said))}")
+        for a in (mine[1], late):
+            if {l.get("fault") for l in s.heard(a.number) if l.get("fault") not in history.TURNED_AWAY} != {None}: bad.append("the call beside it got no answer")
+        wrote = [x for x, in ask("SELECT step FROM done WHERE name = 'a' ORDER BY id")]; want = [] if how == "first" else list(range(after + 1)) if how == "ends" else [0, 1, 2]; children = ask("SELECT parent FROM children")
+        if wrote != want and not (gone and wrote == want[:len(wrote)]): bad.append(f"it wrote {wrote}")
+        if children != ([(7,)] if how == "goes on" else []) and not (gone and not children): bad.append(f"{len(children)} children")
+        judged = s.judge(mine[1:] + [late] if gone else mine + [late], plain={} if gone else known[kind]); s.moment_names = set(getattr(s, "moment_names", ())) | ({"a commit was refused"} if hit else set())
+        return bad + judged
+    jobs = []
+    for x in kinds:
+        n, c = size[x]; few = 1 if x in (("ends", 1), ("goes on", 0)) else 3
+        jobs += [("live", x, 0)] + [("stop", x, k) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(8, n + 1, few) for j in range(1 + k % STEP, 50, STEP)]
+        jobs += [(h, x, k) for h in ("lost", "refused", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)]
+    return jobs, play, ["a commit was refused", "a stop between commit and reply"]
+
+
 def m_deploys():
     n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.image = other; s.run([s.send(new)], SETTLE=1); theirs = int(sqlite3.connect(f + "/db").execute("SELECT build FROM _calls").fetchone()[0], 16)
@@ -1275,7 +1313,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):

@@ -173,6 +173,14 @@ FAULTS = {
     "a cut row under a key that is not here stays": ("hidden", [(C, "else if (line_cut(l)) e->stays = 0, whole = 0;", "else if (0) ;")]),
     "a longer seal counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
     "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
+    # a commit that the database refuses (docs/refused-commit.md)
+    "a refused commit counts as a doubt": ("refused", [(C, "if (!r && what == O_COMMIT && store_event(c, AT_STATEMENT) == EV_WRONG) {", "if (0) {")]),
+    "a doubt counts as a refused commit": ("refused", [(C, "if (!r && what == O_COMMIT && store_event(c, AT_STATEMENT) == EV_WRONG) {", "if (!r && what == O_COMMIT) {"), (C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
+    "an error that says refused is believed although the commit happened": ("refused", [(C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
+    "a commit that happened under such an error makes the actor give up": ("refused", [(C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "")]),
+    "a refused commit counts as done": ("refused", [(C, "        e->refused = 1, save(k);\n        return;\n", "        e->refused = 1, committed(a);\n        return;\n")]),
+    "the program is not told that its commit was refused": ("refused", [(C, "        e->refused = 1, save(k);\n", "        ans.n = 0, num(&ans, 0), num(&ans, 0), num(&ans, 0), e->refused = 1, save(k);\n")]),
+    "a refused commit ends the call without a word to its program": ("refused", [(C, "        e->refused = 1, save(k);\n        return;\n", "        k->failed = 1, k->pend.n = 0, raw(&k->pend, ans.p + 8, ans.n - 8), t->flying = 0, on_unknown(t->d, t->ticket), calls_over(k);\n        return;\n")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 # The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.
