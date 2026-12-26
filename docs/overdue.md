@@ -38,6 +38,7 @@ In `tests/calls/run.py later`, against the stand-in:
 - `forgotten`: the first answer with rows that are due comes back empty, and everything the server knows about plans is wiped (`FORGET=1` in the stand-in). Both planned calls must start, once, within one period of the job. Red without the change, 16 of 16 stories.
 - `forgotten, one open`: the same beside a call that waits for 200 s.
 - Planted: the answer is not passed on; the job does not ask beside an open call.
+- The planted mistake "a later plan pushes back the one that is due" no longer shows alone: the job asks after every plan and brings the earlier time back (4,479 stories, 0 wrong). The test now takes out both, and a due call waits while others are planned.
 
 Missing, with guard 2: a read of the due rows that is carried out before the first commit of a call and answered after its end. The call must run once, and the server must keep the actor. Planted: the guard taken out.
 

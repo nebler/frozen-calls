@@ -124,7 +124,7 @@ FAULTS = {
     "a planned row and its step are two transactions": ("later", [(C, "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n", "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n    if (k->plan && e == EV_DONE) { rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0); }\n")]),
     "a refused plan counts as planned": ("later", [(C, "k->at = AT_STATEMENT, k->plan = 0;", "k->at = AT_STATEMENT;")]),
     "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
-    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
+    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first"), ("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")]), # alone it does no harm: the job asks after every plan, and brings the earlier time back
     "the job gets its usual period whatever waits": ("later", [("runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms")]),
     "the job does not start a row whose time was forgotten": ("later", [("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")]),
     "beside an open call the job does not look at the table": ("later", [(R, "(a->plans || set.plans) && a->wake_up", "a->plans && a->wake_up")]),
