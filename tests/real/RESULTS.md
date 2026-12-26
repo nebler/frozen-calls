@@ -1433,6 +1433,17 @@ Each call writes, waits 1 s and writes. "Far": every message 25 ms later in each
 - **All callers were answered, except in two cases.** With 1,000 near, 65 heard `service_unavailable`, an HTTP 503 of the engine; with 100 and a silence of 3 s, 84 did. Their calls never started. Both happened in the same second, with five cases side by side. **Each run again alone: all answered** (1,000 in 25.7 s, 100 in 2.1 s; 1,000 with a number in 33.2 s). That fits an overloaded engine; it is not proved.
 - Compared with before: 129 far stopped the actor and none was answered; of 200 near 128 were answered, of 1,000 near 129.
 
+**Nine of these cases on the code that is in `main`** (d56521e), one run each, three side by side: no actor stopped, no call ran twice, and **every caller was answered, the 1,000 as well**. Seconds until the last answer:
+
+| Calls at the same moment | near | near, with a number | far | far, with a number |
+|---|---:|---:|---:|---:|
+| 129 | 5.3 | 6.4 | | |
+| 200 | 10.7 | 11.7 | 50.0 | 50.0 |
+| 200, silent for 3 s | | 6.7 | | |
+| 1,000 | 39.2 | 37.9 | | |
+
+The load of the machine was 19 to 27, from other work. So a difference in seconds from the table above says nothing about the code.
+
 ### What the limit of 64 costs
 
 `burst-*`: all callers at once, once per round, the servers in turns on one engine. Middle of 5 rounds near and 3 far, seconds until the last answer. Before is efcf504, the others are f7be178 with another constant:
@@ -1527,6 +1538,25 @@ Read in the library: 15 s after "stop" it aborts the task that would have sent t
 
 **Not run:** the other five questions (order of requests, 64 slow commits, a full queue of completions, the job deleted and set again, how the pauses between starts grow); the same through our server.
 
+## 41. The stop between two machines, with compiler 0.0.19 and 0.0.23
+
+26 December, engine 3.1.4, `demo/one-line`, the setup of [the timings page](../../demo/TIMINGS.md): A on a Mac under Apple's hypervisor, B with the engine and the driver on Linux behind the process wall (a test wall). One server is killed in the middle of a call of 3,072 saved points, the other goes on. Programs from both compilers in turns, with the same places for the kill. The same native server for both; **it is older than the two fixes of section 37.**
+
+The pause runs from the kill to the first point that the next server saved. Seconds, median (all values):
+
+| Killed, goes on | 0.0.19, with the keeper's notice | 0.0.23, with the notice | 0.0.23, without |
+|---|---|---|---|
+| Mac, Linux | 4.9 (1.8, 3.4, 4.6, 5.3, 7.5, 14.2) | 5.3 (2.7, 3.1, 4.9, 5.8, 7.5, 13.4) | 13.6, 14.4 |
+| Linux, Mac | 6.4 (4.2, 6.2, 6.4, 6.4, 6.9, 7.7) | 5.8 (4.2, 5.6, 5.7, 5.8, 6.8, 8.1) | 14.8, 18.7 |
+
+- **28 of 28 matched:** all 3,072 points, in order, each once; the call was loaded once by the next server. The checker names only the known rule that the outcome of a finished call is not kept.
+- **No difference between the compilers was seen.** The medians differ by 0.4 s one way and by 0.6 s the other way round, the values of one compiler by several seconds.
+- Compared with the earlier runs with 0.0.19 on the timings page (3.6 and 5.3 s with the notice, 15.0 and 17.4 s without): the medians with the notice are higher now, with the old compiler too, so it is not the new one. The ranges overlap. Why was not looked at; both machines had other work.
+- **The notice did not help in 1 of 12 runs of each compiler** (14.2 and 13.4 s), both with the same place for the kill. The earlier runs had 2 of 20.
+- One notice per kill, 68 to 240 ms after the end on Linux and 318 to 382 ms on the Mac; none in the four runs without.
+
+One more run was cut off by a broken connection of the script that started it, and was run again from the start. Without the notice there are two runs each way and none with 0.0.19. These are times of busy machines and no benchmark.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 40 also on one Linux server, 27 to 32 and 34 to 40 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 40 also on one Linux server, 27 to 32 and 34 to 40 only there; 41 between the two). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
