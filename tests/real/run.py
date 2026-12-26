@@ -1348,10 +1348,11 @@ TIMED = f"{ROOT}/build/lab/servers/timed"    # lab/planned.sh
 WAITS = {"steps": {"1": planned.hashed(["before"]), "3": planned.hashed(["after"])}}    # what a planned call saves: it writes, waits, writes
 
 
-def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, at=None, **more):
+def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, at=None, open_ms=0, **more):
     """Each of `n` actors plans `times` calls for `ms` from now, and nobody asks for the actors again. Judged by history/check.py (lab/planned.py) and by how late each call began.
     `hold`: the first server dies there and a second one goes on. `stop`: it dies so many seconds after the first call's time (or before, if negative). `sleep`: only when all actors sleep.
-    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `nothing`: it dies before its first save, so no call may be there; "maybe": while that save is on its way, so there is the whole call or nothing. `at`: the folder with the servers. `late`: the most seconds after its time if a server died, else `awake`."""
+    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `nothing`: it dies before its first save, so no call may be there; "maybe": while that save is on its way, so there is the whole call or nothing. `at`: the folder with the servers. `late`: the most seconds after its time if a server died, else `awake`.
+    `open_ms`: every actor also has another call that waits so long."""
     TIMED = at or globals()["TIMED"]
     async def go(l):
         l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[] if other or nothing or action != "soon" or "planted" in binary else ["a scheduled call that began in another life" if sleep or stop is not None and stop < 0 else "a scheduled call that ran"])
@@ -1360,8 +1361,14 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
         a = await s("A", **({"LAB_HOLD": hold} if hold else {}))
         q = lambda k: urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
         for k in keys: await asyncio.gather(*[l.sql(k, "SELECT 1", actor="probe")])
-        async def record(k):
-            for r in planned.RECORD: await l.sql(k, r, actor="probe")
+        TRIGGERS = "SELECT name FROM sqlite_master WHERE name LIKE '_lab_%' ORDER BY name"
+        async def record(k):    # the first write of a new actor can be refused when the machine is busy: it is noted and sent again
+            for r in planned.RECORD:
+                for again in range(5):
+                    said = await l.sql(k, r, actor="probe")
+                    if not isinstance(said, dict): break
+                    l.h.write("setup_refused", key=k, attempt=again + 1, what=r[:60], said=str(said)[:300]); await asyncio.sleep(0.5)
+            if len(there := await l.sql(k, TRIGGERS, actor="probe")) != 4: bad.append(f"C {k}: the lab's triggers after the setup: {there}")
         await asyncio.gather(*(record(k) for k in keys))
         async def ask(k, i):
             number = f"n-{k}-{i}"
@@ -1371,6 +1378,10 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
                 try: said = (await http(l.engine.port, "POST", f"/gateway/probe/action/{action}?{q(k)}", {"args": args}, 20))[1]
                 except (asyncio.TimeoutError, OSError) as e: said = None
                 l.h.write("asked", key=k, call=number, attempt=again + 1, value=said)
+        others = []
+        if open_ms:
+            for k in keys: others.append(asyncio.create_task(http(l.engine.port, "POST", f"/gateway/probe/action/wait?{q(k)}", {"args": [f"{open_ms}#w-{k}#"]}, open_ms / 1000 + 60)))
+            while sum(x["event"] == "waiting" for x in l.h.lines()) < n: await asyncio.sleep(0.2)
         start = time.time()
         callers = [asyncio.create_task(ask(k, i)) for i in range(times) for k in keys] if action != "soon" else []    # these answer only when their wait is over
         if not callers:
@@ -1390,18 +1401,19 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
             b = await s("B", other[0] if other else binary, **(other[1] if other else {}))
             if back: await asyncio.sleep(back); b.fault("stop"); died = time.time(); await s("C")
         await asyncio.sleep(max(0, max(start + ms / 1000, died if back else 0) + over - time.time()))
-        await asyncio.gather(*callers)
+        await asyncio.gather(*callers); await asyncio.gather(*others, return_exceptions=True)    # a server that dies takes the answer of the open call with it; its writes count
         l.h.write("watch_over", keys=keys, visited=None)
-        began = []
+        began, wrote_ = [], times + bool(open_ms)
         for k in keys:
+            if len(there := await l.sql(k, TRIGGERS, actor="probe")) != 4 and not any(w.startswith(f"C {k}: the lab's") for w in bad): bad.append(f"A3 {k}: confirmed triggers are gone: {there}")
             t = planned.tables(await l.sql(k, planned.READ, actor="probe"))
             l.h.write("planned_tables", key=k, tables=t)
             due = {j[3]: j[8] for j in t["journal"] if j[1] == "effect"}    # the row's own time is gone once the call has begun
             began += [round((j[9] - due[j[3]]) / 1e9, 2) for j in t["journal"] if j[1] == "row accepted" and j[3] in due]
             wrote = [w for _, w in t["log"]]
-            if (wrote.count("before"), wrote.count("after")) != ((0, 0) if nothing and not t["calls"] else (times, times)) or nothing is True and (t["calls"] or wrote): bad.append(f"A3 {k}: the planned calls wrote {[w for w in wrote if w in ('before', 'after')]}")    # the program's own words, not the lab's journal
+            if (wrote.count("before"), wrote.count("after")) != ((0, 0) if nothing and not t["calls"] else (wrote_, wrote_)) or nothing is True and (t["calls"] or wrote): bad.append(f"A3 {k}: the planned calls wrote {[w for w in wrote if w in ('before', 'after')]}")    # the program's own words, not the lab's journal
             bad += [f"A8 {k}: {r[0][:12]} ended as {r[6]}" for r in t["calls"] if r[1] == 2]
-        if "LAB_LOSE" in more:    # each actor's plan was in such a commit, the server asked for the row, and with a joined end there is none
+        if "LAB_LOSE" in more and not hold:    # each actor's plan was in such a commit, the server asked for the row, and with a joined end there is none
             lost, back_ = [[x for x in l.h.lines() if x["event"] == e] for e in ("reply_lost", "read_back")]
             if len(lost) != n or {x["joined"] for x in lost} != {more["FROZEN_JOIN_END"] == "1"} or len(back_) < n: bad.append(f"C {len(lost)} replies were lost and {len(back_)} rows read back, of {n}: {lost[:1]}")
         most = late if hold or sleep or stop is not None else awake
@@ -1500,6 +1512,101 @@ def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=Non
             if (s.name in held) != bool(refused[s.name]): bad.append(f"C server {s.name} {'names no call that stands still' if s.name in held else 'refused calls: ' + str(refused[s.name])}")
         l.h.write("own_checks", bad=bad)
     go.limit = len(steps) * (secs + 40) + tail + 120
+    return go
+
+
+def foreign(saved, off=False):
+    """A call inserts a row that breaks a foreign key. It has to fail, and nothing of it may stay. `off`: the check is switched off on the actor's connection, as a control."""
+    async def go(l):
+        O = f"{ROOT}/build/lab/servers/overdue"; bad, facts = [], {}
+        await Server(l, "A", image=f"{O}/probe.elf", binary=f"{O}/server", DURABLE="1" if saved else None).ready()
+        for k in ("plain", "numbered") if saved else ("plain",):
+            q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
+            await l.sql(k, "SELECT 1", actor="probe")
+            for x in ("CREATE TABLE allowed (name TEXT PRIMARY KEY)", "DROP TABLE log",    # a line `read` refers to a name that is not there, every other line to none
+                      "CREATE TABLE log (id INTEGER PRIMARY KEY, what TEXT NOT NULL, name TEXT GENERATED ALWAYS AS (CASE what WHEN 'read' THEN 'missing' END) STORED REFERENCES allowed(name))"): await l.sql(k, x, actor="probe")
+            if off: await l.sql(k, "PRAGMA foreign_keys = OFF", actor="probe")
+            on = await l.sql(k, "SELECT foreign_keys FROM pragma_foreign_keys", actor="probe")
+            told = await http(l.engine.port, "POST", f"/gateway/probe/action/read?{q}", {"args": [f"1#f-{k}#"] + ([{"frozen_call": f"f-{k}", "frozen_reply": "value"}] if k == "numbered" else [])}, 20)
+            wrote = [w for w, in await l.sql(k, "SELECT what FROM log ORDER BY id", actor="probe")]
+            facts[k] = dict(on=on, wrote=wrote, answer=str(told)[:150])
+            if wrote[:1] != ["before"] or len(wrote) != 2: bad.append(f"C {k}: the call wrote {wrote}")
+            if "read" in wrote: bad.append(f"A8 {k}: a row that breaks a foreign key is in the table")
+        l.h.write("facts", saved=saved, calls=facts); l.h.write("numbered", accepted=len(facts), bad=bad)
+    return go
+
+
+def first_writes(n=12):
+    """`n` new actors at once, on a busy machine: each reads, then makes the lab's four triggers as its first writes. Is every write that was confirmed there afterwards, in the same life and on the next server?"""
+    async def go(l):
+        T = f"{ROOT}/build/lab/servers/timed"; bad, told, refused = [], {}, []
+        a = await Server(l, "A", image=f"{T}/probe.elf", binary=f"{T}/server", FROZEN_PLANS="1").ready()
+        look = "SELECT name FROM sqlite_master WHERE name LIKE '_lab_%'"; names = [re.search("_lab_\\w+", r)[0] for r in planned.RECORD]
+        async def one(k):
+            await l.sql(k, "SELECT 1", actor="probe"); told[k] = set()
+            for name, r in zip(names, planned.RECORD):
+                said = await l.sql(k, r, actor="probe")
+                if isinstance(said, dict): refused.append([k, name, str(said)[:300]])
+                else: told[k].add(name)
+        async def check(when):
+            for k in told:
+                there = await l.sql(k, look, actor="probe")
+                if isinstance(there, dict): bad.append(f"C {k}: {str(there)[:100]}"); continue
+                if gone := told[k] - {x for x, in there}: bad.append(f"A3 {k}, {when}: confirmed, and not there: {sorted(gone)}")
+        await asyncio.gather(*(one(f"k{i}") for i in range(n)))
+        await check("in the same life"); a.fault("stop"); await Server(l, "B", image=f"{T}/probe.elf", binary=f"{T}/server", FROZEN_PLANS="1").ready(); await check("on the next server")
+        l.h.write("facts", actors=len(told), confirmed=sum(map(len, told.values())), refused=refused)
+        l.h.write("numbered", accepted=len(told), bad=bad)
+    return go
+
+
+def answered_late(how, binary="server", n=4):
+    """The answer to the read of planned rows that are due comes late (LAB_LATE). `plan`: while it is on its way another call is planned, for 0.8 s later. `end`: a call that it shows as waiting has ended meanwhile.
+    If the server starts that one again, its first save is refused and the table of calls is closed until the next beat of the job. The other call, which was due, then waits too."""
+    O = f"{ROOT}/build/lab/servers/overdue"
+    async def go(l):
+        l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[])
+        keys, bad = [f"k{i}" for i in range(n)], []
+        await Server(l, "A", image=f"{O}/probe.elf", binary=f"{O}/{binary}", FROZEN_PLANS="1", LAB_LATE=how).ready()
+        for k in keys:
+            await l.sql(k, "SELECT 1", actor="probe")
+            for r in planned.RECORD: await l.sql(k, r, actor="probe")
+        q = lambda k: urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
+        async def ask(k, number, action, ms, limit):
+            l.h.write("asks", key=k, call=number, attempt=1, input=[f"{ms}#{number}#"])
+            try: said = (await http(l.engine.port, "POST", f"/gateway/probe/action/{action}?{q(k)}", {"args": [f"{ms}#{number}#"]}, limit))[1]
+            except (asyncio.TimeoutError, OSError): said = None
+            l.h.write("asked", key=k, call=number, attempt=1, value=said)
+        async def one(k):
+            other = asyncio.create_task(ask(k, f"w-{k}", "wait", 45000, 90))    # it stays open, so that no end of a call makes the server look again
+            await asyncio.sleep(1)
+            await ask(k, f"p-{k}", "soon", 3000, 20)
+            sign, end = {"plan": "due_held", "end": "begin_held"}[how], time.time() + 15
+            while not any(x["event"] == sign and x["key"].strip('[]"').endswith("-" + k) for x in l.h.lines()):
+                if time.time() > end: bad.append(f"C {k}: no {sign}"); break
+                await asyncio.sleep(0.02)
+            await ask(k, f"q-{k}", "soon", 800 if how == "plan" else 0, 20)
+            await other
+        await asyncio.gather(*(one(k) for k in keys)); await asyncio.sleep(5)
+        l.h.write("watch_over", keys=keys, visited=None)
+        x = l.h.lines(); began, after = {"first": [], "second": []}, []
+        count = lambda e, k: sum(y["event"] == e and y["key"].strip('[]"').endswith("-" + k) for y in x)
+        for k in keys:
+            t = planned.tables(await l.sql(k, planned.READ, actor="probe")); l.h.write("planned_tables", key=k, tables=t)
+            due = {j[3]: j[8] for j in t["journal"] if j[1] == "effect"}; wall = {j[3]: j[9] for j in t["journal"] if j[1] == "row accepted"}
+            for name, c in zip(began, sorted(due, key=due.get)):
+                if c in wall: began[name].append(round((wall[c] - due[c]) / 1e9, 2))
+            told = [y["wall_ns"] for y in x if y["event"] == "due_told_late" and y["key"].strip('[]"').endswith("-" + k)]
+            if told and len(wall) == 2: after.append(round((max(wall.values()) - told[0]) / 1e9, 2))
+            wrote = [w for _, w in t["log"]]
+            if (len(due), wrote.count("before"), wrote.count("after")) != (2, 3, 3): bad.append(f"A3 {k}: {len(due)} plans, and the calls wrote {[w for w in wrote if w in ('before', 'after')]}")
+            if (count("due_held", k), count("due_told_late", k)) != (1, 1): bad.append(f"C {k}: held {count('due_held', k)}, told late {count('due_told_late', k)}")
+            if count("starting", k) != 1 or count("actor_ended", k): bad.append(f"A8 {k}: the server gave the actor up; {count('starting', k)} starts")
+        l.h.write("facts", planned=2 * n, began={w: sorted(v) for w, v in began.items()}, second_after_the_late_answer_s=sorted(after))
+        if how == "end" and after and max(after) > 1: bad.append(f"T the other call that was due began {max(after)} s after the late answer")
+        if how == "plan" and began["second"] and max(began["second"]) > 0.5: bad.append(f"T a call that was planned during the read began {max(began['second'])} s after its time")
+        l.h.write("own_checks", bad=bad)
+    go.limit = 200
     return go
 
 
@@ -2878,7 +2985,16 @@ READS = {**{f"reads-{w}-{e}{'-taken' * t}": (FAST, reads(w, e, t), "pass") for t
 _L = dict(ms=5000, over=25, action="lastplan", at=f"{ROOT}/build/lab/servers/ending")
 LAST = {**{f"last-plan-{j}-{w}-{i}": (FAST, timed(**_L, **x, FROZEN_JOIN_END=str(j)), "pass") for j in (0, 1) for i in range(3) for w, x in (("quiet", {}), ("lost", dict(LAB_LOSE="2")), ("before", dict(hold="before_commit:2:kill", n=1)), ("after", dict(hold="after_commit:2:kill", n=1)))},
     "last-plan-planted": (FAST, timed(**_L | dict(over=90), binary="planted-plan", LAB_LOSE="2", FROZEN_JOIN_END="1"), "A22+A3")}
-ALL = READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+_O = dict(ms=5000, action="lastplan", at=f"{ROOT}/build/lab/servers/overdue", LAB_LOSE="2", FROZEN_JOIN_END="1")
+_Q, _W = dict(over=40, awake=16.5), dict(over=50, awake=16.5, open_ms=50000)    # alone, or beside a call that waits. Only the repeating job looks, every 15 s
+OVERDUE = {**{f"overdue-{w}-{i}": (FAST, timed(**_O | x, binary="forgets"), "pass") for i in range(3) for w, x in (("alone", _Q), ("beside", _W))},    # docs/overdue.md
+    **{f"overdue-fine-{w}": (FAST, timed(**_O | x), "pass") for w, x in (("alone", _Q), ("beside", _W))},
+    **{f"overdue-kill-{w}-{p.replace('_', '-')}{i}": (FAST, timed(**_O | x | dict(over=45, late=40), binary="forgets", hold=f"{p}:{i}:kill"), "pass") for w, x in (("alone", _Q), ("beside", _W)) for p in ("job", "asks_next", "told_next", "asks_due", "told_due") for i in range(1, 5 if "due" in p else 6)},
+    "overdue-planted-alone": (FAST, timed(**_O | _Q, binary="forgets-both"), "A22+A3"), "overdue-planted-beside": (FAST, timed(**_O | _W, binary="forgets-both"), "A22+A3"), "overdue-planted-deaf": (FAST, timed(**_O | _W, binary="deaf"), "A22+A3"),
+    **{f"overdue-late-{how}-{i}": (FAST, answered_late(how), "pass") for how in ("plan", "end") for i in range(3)}, "overdue-planted-late": (FAST, answered_late("plan", "late"), "T"), "overdue-planted-twice": (FAST, answered_late("end", "twice"), "T")}
+FOREIGN = {"foreign-saved": (FAST, foreign(True), "pass"), "foreign-unsaved": (FAST, foreign(False), "pass"), "foreign-planted-saved": (FAST, foreign(True, True), "A8"), "foreign-planted-unsaved": (FAST, foreign(False, True), "A8")}
+FIRST = {f"first-writes-{i}": (FAST, first_writes(), "pass") for i in range(30)}
+ALL = FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):

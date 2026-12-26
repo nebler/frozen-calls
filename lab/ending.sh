@@ -18,7 +18,10 @@ Q
 }
 plant planted-early runner/ahead.c 'if (c.state != W_DOOR || first != 27)' 'if (c.state == W_DOOR && first == 26) k->end.n = 0, k->end_wait = wait, ends = 1; if (c.state != W_DOOR || first != 27)'
 plant planted-kept runner/store.c 's = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);' 's = save(k, 1);'
+# since docs/overdue.md the repeating job brings such a plan back (lab/overdue.sh looks at that), so that way is taken out too
+cp runner/plan.c plan.good; python3 -c 'f = "runner/plan.c"; s = open(f).read(); a = "planned_saved(k->a, k->due);"; assert s.count(a) < 2; open(f, "w").write(s.replace(a, ";"))'
 plant planted-plan runner/dispatch.c ' || k->at == AT_READ_BACK && x.act == DO_END)' ')'
+mv plan.good runner/plan.c
 later_
 probe
 cd "$D"; rm -rf "$X"
