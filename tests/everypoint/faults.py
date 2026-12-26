@@ -505,6 +505,18 @@ def the_actor_sees_its_own_mistakes_only(a):
 
 
 @test
+def what_sqlite_says_about_the_last_statement(a):
+    # last_insert_rowid() and changes() belong to the connection, and saving a call writes on it too.
+    wrong = []
+    for before in (0, 1):
+        want = ["before"] * before + ["x!", "y!", "z", f"row {before + 3}, changed 3", f"row {before + 4}, changed 2"]
+        for name, env in (("not saved", dict(DURABLE=None)), ("saved", {}), ("with a number", dict(NUMBERED=1))):
+            a.clean(); code = a.run(f"ids:{before}", image="probe", **env)
+            if code or told(a) != want: wrong.append(f"{name}, {before} writes before: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
 def many_impossible_statements(a):
     return [f"durable {d}: exit {c}, heard {a.heard}" for d in (1, None) if (c := a.run("flood:20000", image="probe", DURABLE=d)) or a.heard != ["ok 20000"]]
 

@@ -464,6 +464,15 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(1), str("shop"), str("sold_out"), str("nothing left");
         return at;
+    } else if (is(act, alen,
+                  "ids")) { // v writes, one of three rows, and then what SQLite says about the last statement
+        for (u i = 0; i < v; i++)
+            note("before", 0);
+        sql("INSERT INTO log (what) VALUES ('x'), ('y'), ('z')");
+        sql("INSERT INTO log (what) SELECT 'row ' || last_insert_rowid() || ', changed ' || changes()");
+        sql("UPDATE log SET what = what || '!' WHERE what IN ('x', 'y')");
+        sql("INSERT INTO log (what) SELECT 'row ' || last_insert_rowid() || ', changed ' || changes()");
+        v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;
