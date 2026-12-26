@@ -15,6 +15,7 @@ open(f, "w").write(s.replace(a, a + 'mkdir -p "$T/tests/everypoint"; cp tests/ev
 Q
 }
 make_() {    # name
+    if grep -qs RESTS runner/ahead.h && [[ "${LAB_FLAGS:-}" != *LAB_JOIN_WAIT* ]]; then LAB_FLAGS="${LAB_FLAGS:-} -DLAB_JOIN_WAIT"; export LAB_FLAGS; fi
     if [ -n "$LINUX" ]; then LAB=1 CC="clang ${LAB_FLAGS:-}" OUT=$S/$1 tools/server/build.sh; else LAB_BIN=$S/$1 lab/build.sh; fi
 }
 later_() {    # what a planned call of the test program does: write, wait 3 s, write

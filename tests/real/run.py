@@ -1348,11 +1348,11 @@ TIMED = f"{ROOT}/build/lab/servers/timed"    # lab/planned.sh
 WAITS = {"steps": {"1": planned.hashed(["before"]), "3": planned.hashed(["after"])}}    # what a planned call saves: it writes, waits, writes
 
 
-def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, at=None, open_ms=0, **more):
+def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, at=None, open_ms=0, open_after=False, **more):
     """Each of `n` actors plans `times` calls for `ms` from now, and nobody asks for the actors again. Judged by history/check.py (lab/planned.py) and by how late each call began.
     `hold`: the first server dies there and a second one goes on. `stop`: it dies so many seconds after the first call's time (or before, if negative). `sleep`: only when all actors sleep.
     `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `nothing`: it dies before its first save, so no call may be there; "maybe": while that save is on its way, so there is the whole call or nothing. `at`: the folder with the servers. `late`: the most seconds after its time if a server died, else `awake`.
-    `open_ms`: every actor also has another call that waits so long."""
+    `open_ms`: every actor also has another call that waits so long; it comes first, or with `open_after` when the others are planned."""
     TIMED = at or globals()["TIMED"]
     async def go(l):
         l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[] if other or nothing or action != "soon" or "planted" in binary else ["a scheduled call that began in another life" if sleep or stop is not None and stop < 0 else "a scheduled call that ran"])
@@ -1379,13 +1379,15 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
                 except (asyncio.TimeoutError, OSError) as e: said = None
                 l.h.write("asked", key=k, call=number, attempt=again + 1, value=said)
         others = []
-        if open_ms:
+        async def open_one():
             for k in keys: others.append(asyncio.create_task(http(l.engine.port, "POST", f"/gateway/probe/action/wait?{q(k)}", {"args": [f"{open_ms}#w-{k}#"]}, open_ms / 1000 + 60)))
             while sum(x["event"] == "waiting" for x in l.h.lines()) < n: await asyncio.sleep(0.2)
+        if open_ms and not open_after: await open_one()
         start = time.time()
         callers = [asyncio.create_task(ask(k, i)) for i in range(times) for k in keys] if action != "soon" else []    # these answer only when their wait is over
         if not callers:
             for i in range(times): await asyncio.gather(*(ask(k, i) for k in keys))
+        if open_ms and open_after: await open_one()
         if sleep:
             asleep = lambda: {x["key"] for x in l.h.lines() if x["event"] == "actor_ended" and x.get("reason") == "sleep"}
             while len(asleep()) < n and time.time() < start + ms / 1000 - 12: await asyncio.sleep(0.5)
@@ -1522,6 +1524,136 @@ _NO = {**dict.fromkeys(("rowid", "changes", "total"), "wall.use_returning: "), *
        **dict.fromkeys(("keys", "defer", "query", "triggers"), "wall.no_such_setting: ")}
 REFUSED = {k: "error " + v for k, v in _NO.items()} | {"version": "77", "read": "1"}
 ALLOWED = dict(rowid="103", changes="3", total="2", undo="4", keep="6", point="4", keys="0", triggers="1", defer="done", version="77", read="1")    # without saving. There were 4 rows, two more are written
+
+
+# ---- the commit of a write also holds the call's place at the wait after it (docs/join-wait.md). Servers: lab/joinwait.sh
+JOINED = f"{ROOT}/build/lab/servers/joinwait"
+
+
+def waited(l, keys, wait_ms, joins, late_ms=1500):
+    """How long did each call wait? `begins` is the first thing a call does after its wait. While the server that has heard the commit goes on, not less than asked, from that reply on.
+    Else not before the time in the row, and at once when it is over. For the second kind: by how much it was shorter than asked, counted from the reply, if there was one."""
+    bad, live, after, short = [], [], [], []
+    lines = sorted((x for x in l.h.lines() if x["writer"] == "server" and x["key"]), key=lambda x: x["mono_ns"])
+    first = next((x for x in l.h.lines() if x["event"] == "fault"), {}); fault = first.get("mono_ns", 0)
+    finals = {x["key"]: x["tables"]["journal"] for x in l.h.lines() if x["event"] == "final"}
+    for k in keys:
+        mine = [x for x in lines if json.loads(x["key"])[0] == f"{l.name}-{k}"]
+        rows = [j for j in finals[k] if j[1] == "waiting"]
+        if not rows:
+            if any(j[1] == "accepted" for j in finals[k]): bad.append(f"A11 {k}: no wait is in the journal")
+            continue    # its first write never happened
+        due, w = rows[0][8], next((x for x in mine if x["event"] == "waiting"), None)
+        if w and fault and w["mono_ns"] > fault and w["server"] == first["server"] and first["fault"] != "drain": w = None    # an old owner that hears of its commit after its pause
+        if w and bool(w.get("joined")) != bool(joins): bad.append(f"C {k}: the wait was {'' if w.get('joined') else 'not '}in the commit of the write")
+        reply = [x for x in mine if x["mono_ns"] <= (w["mono_ns"] if w else fault) and (x["event"] == "saved" or x["event"] == "loaded" and w and x["life"] == w["life"])]    # loaded: this server never had the reply, and the call asks for its wait after that
+        b = next((x for x in mine if x["event"] == "begins" and x["call"] != "visit" and x["mono_ns"] > (w["mono_ns"] if w else fault)), None)
+        if not b: bad.append(f"A11 {k}: nothing came after the wait"); continue
+        gap = (b["wall_ns"] - reply[-1]["wall_ns"]) / 1e6 if reply else None
+        lost = any(x["event"] == "reply_lost" for x in mine)
+        if w and b["life"] == w["life"] and not lost:
+            live.append(round(gap, 2))
+            if gap < wait_ms: bad.append(f"A11 {k}: it waited {gap:.2f} ms after the reply, and {wait_ms} were asked for")
+            continue
+        read = [x for x in mine if x["event"] in ("loaded", "read_back") and x["mono_ns"] < b["mono_ns"]][-1]
+        late = (b["wall_ns"] - max(due, read["wall_ns"])) / 1e6
+        after.append([round((read["wall_ns"] - due) / 1e6), round(late, 1)])
+        if b["wall_ns"] < due: bad.append(f"A11 {k}: it went on {(due - b['wall_ns']) / 1e6:.1f} ms before the time in its row")
+        if late > late_ms: bad.append(f"T {k}: it went on {late:.0f} ms after its row was read and its time was over")
+        if gap is not None and w and gap < wait_ms: short.append(round(wait_ms - gap, 1))
+    l.h.write("facts", joins=joins, wait_ms=wait_ms, live_ms=sorted(live), read_after_due_ms_and_late_ms=sorted(after), shorter_than_asked_from_the_reply_ms=sorted(short))
+    return bad
+
+
+def joinwait(hold, joins, ends=0, binary="server", frame="0", wait=4000, stopped=0, n=4, delay=0, **also):
+    """A call in each of `n` actors: a write, a wait, writes. The server is killed at `hold`, or while all of them wait (None), or never ("live"), or told to leave ("drain"). After `stopped` s another one goes on.
+    `delay`: so many seconds more between server and engine, each way."""
+    async def go(l):
+        killed = hold and hold not in ("drain", "live")
+        l.plan(end_s=20, expect=["a planned move"] if hold == "drain" else [] if hold else ["a call continued by another life"], guard_gone=False, reads=True)
+        more = dict(FROZEN_FRAMES=frame, FROZEN_WAKE_MS="5000", LAB_BEGINS="1", FROZEN_JOIN_WAIT=str(joins), FROZEN_JOIN_END=str(ends), binary=f"{JOINED}/{binary}", image=f"{ROOT}/build/lab/{VARIANTS}/a.elf") | also
+        keys = [f"k{i}" for i in range(n)]
+        if delay: w = await Wire().start(l, l.engine.port); w.delay = delay; more["port"] = w.port
+        a = await Server(l, "A", **more, **({"LAB_HOLD": hold} if killed else {})).ready()
+        if hold == "drain": await Server(l, "B", **more).ready()
+        jobs = [asyncio.create_task(l.order(k, f"o-{k}", wait, limit=wait / 1000 + 40)) for k in keys]
+        if killed: await asyncio.to_thread(a.p.wait, 30)
+        else:
+            for k in keys:
+                if not await l.h.until("saved" if "LAB_LOSE" in also else "waiting", 25, call=f"o-{k}"): raise RuntimeError(f"{k} never waited")
+            if not hold: await asyncio.sleep(0.5)
+            if hold != "live": a.fault(hold or "stop")
+        if hold not in ("drain", "live"):
+            await asyncio.sleep(stopped)
+            await Server(l, "B", **more).ready()
+        over = time.time() + wait / 1000 + 35    # nobody asks for the actors: the repeating job has to
+        while time.time() < over and len({x["key"] for x in l.h.lines() if x["event"] == "ended" and x["writer"] == "server"}) < n: await asyncio.sleep(0.5)
+        await asyncio.sleep(6)    # a job's beat longer, for whatever might run twice
+        l.h.write("watch_over", keys=keys, visited=None)
+        await asyncio.gather(*(l.visit(k) for k in keys)); await asyncio.sleep(2)
+        await asyncio.gather(*jobs)
+        await l.collect(keys)
+        l.h.write("own_checks", bad=waited(l, keys, wait, joins, 1500 + 15000 * delay))
+    go.limit = wait / 1000 * 2 + stopped + 170
+    return go
+
+
+def comes_back(hold, joins, ends=0, wait=20000, cut=False, frame="0"):
+    """A holds still at `hold` (or is cut off from the engine while its call waits). B takes the actor over, waits for the time in the row and finishes. Then A goes on, and must not get anything done."""
+    async def go(l):
+        l.plan(end_s=10, expect=["split" if cut else "pause", "a call continued by another life"], reads=True)
+        more = dict(FROZEN_FRAMES=frame, LAB_BEGINS="1", FROZEN_JOIN_WAIT=str(joins), FROZEN_JOIN_END=str(ends), binary=f"{JOINED}/server", image=f"{ROOT}/build/lab/{VARIANTS}/a.elf")
+        w = await Wire().start(l, l.engine.port) if cut else None
+        a = await Server(l, "A", LAB_PROBE="1", **more, **({"port": w.port} if cut else {"LAB_HOLD": hold})).ready()
+        job = asyncio.create_task(l.order("k", "o-1", wait, limit=wait / 1000 + 60))
+        if not await l.h.until("waiting" if cut else "fault", 15, server="A"): raise RuntimeError("A never reached the point")
+        if cut: w.cut()
+        await Server(l, "B", **more).ready()
+        await l.visit("k", 90)
+        if not await l.h.until("ended", wait / 1000 + 20, server="B"): raise RuntimeError("B did not finish the call")
+        await asyncio.sleep(1)
+        t = time.monotonic_ns()
+        w.heal() if cut else a.fault("heal")
+        await asyncio.sleep(14)
+        await job
+        await l.collect(["k"])
+        lines = l.h.lines(); back = max(x["mono_ns"] for x in lines if x["event"] == "fault")
+        old = collections.Counter(x["event"] for x in lines if x["writer"] == "server" and x["server"] == "A" and x["mono_ns"] > back and x["event"] in ("begins", "saving", "saved", "ended", "save_unknown", "refused", "put_to_sleep", "actor_ended"))
+        l.h.write("facts", old_owner_afterwards=dict(old))
+        l.h.write("own_checks", bad=waited(l, ["k"], wait, joins) + ([f"L1 the old owner got something saved: {dict(old)}"] if old["saved"] > (hold or "").startswith("after_commit") or old["ended"] else []))    # after_commit: it hears now what was committed before its pause
+    go.limit = wait / 1000 * 2 + 200
+    return go
+
+
+COUNTING = asyncio.Lock()
+
+
+def counted(joins, ends=0, numbered=False, calls=20):
+    """How many commits does a call of three rounds "write, wait 150 ms" take? Counted at the border to Rivet's library, and beside it what the engine wrote. Run it alone: the engine's counters are for everybody."""
+    async def go(l):
+        import commits
+        async with COUNTING:
+            l.plan(end_s=20, guard_gone=False)
+            await Server(l, "A", image=f"{JOINED}/probe.elf", binary=f"{JOINED}/server", FROZEN_JOIN_WAIT=str(joins), FROZEN_JOIN_END=str(ends), LAB_BEGINS="1").ready()
+            q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-k", "rvt-pool": l.name})
+            async def one(i):
+                args = [f"150#n-{i}#"] + ([{"frozen_call": f"n-{i}", "frozen_reply": "value"}] if numbered else [])
+                code, b = await http(l.engine.port, "POST", f"/gateway/probe/action/rounds?{q}", {"args": args}, 30)
+                if code != 200: raise RuntimeError(f"{code} {b}")
+            await one("first"); await asyncio.sleep(2)
+            c0, since = commits.counters(l.engine.port), time.monotonic()
+            before = len(l.h.lines())
+            for i in range(calls): await one(i)
+            took = time.monotonic() - since; c1 = commits.counters(l.engine.port)
+            mine = collections.Counter(("joined " if x.get("joined") else "") + x["event"] for x in l.h.lines()[before:] if x["writer"] == "server")
+            await asyncio.sleep(took); c2 = commits.counters(l.engine.port)    # what the engine writes in the same time when nobody asks
+            made = lambda a, b: round(sum(v - a.get(k, 0) for k, v in b.items() if k.startswith("depot_log_shard_disk_frames_total")), 1)
+            wrote = [w for w, in await l.sql("k", "SELECT what FROM log ORDER BY rowid", actor="probe")]
+            l.h.write("facts", joins=joins, ends=ends, numbered=numbered, calls=calls, events=dict(mine), commits_a_call=(mine["saved"] + mine["waiting"] + mine["ended"]) / calls, frames_a_call=made(c0, c1) / calls, idle_frames=made(c1, c2), rounds=len(wrote))
+            l.h.write("numbered", accepted=1, bad=[] if len(wrote) == 3 * (calls + 1) else [f"A8 {len(wrote)} rounds were written"])
+            print(l.name, {k: v for k, v in l.h.lines()[-2].items() if k in ("events", "commits_a_call", "frames_a_call", "idle_frames", "rounds")}, flush=True)
+    go.limit = 400
+    return go
 
 
 def _asker(l, saved, numbered):
@@ -3070,7 +3202,22 @@ FOREIGN = {"foreign-saved": (FAST, foreign(True), "pass"), "foreign-unsaved": (F
 FIRST = {f"first-writes-{i}": (FAST, first_writes(), "pass") for i in range(30)}
 RETURN = {**{f"connection-{m}": (FAST, connection(m), "pass") for m in MODES}, **{f"returning-{m}": (FAST, returning(m), "pass") for m in MODES}, **{f"returning-killed-{m}": (FAST, returning(m, True), "pass") for m in ("saved", "numbered")},
     **{f"connection-planted-{m}": (FAST, connection(m, "planted-changes", ("changes",)), "A8") for m in ("saved", "numbered")}}
-ALL = RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+_JW = [(j, e) for j in (0, 1) for e in (0, 1)]    # the wait in the commit of the write, the end in that of the last write
+_JP = (("before_commit", 12), ("after_commit", 12), ("waiting", 4), ("wait_over", 4), ("before_reply", 4))
+_WP = dict(ms=40000, over=60, open_ms=70000, at=JOINED)
+JOINWAIT = {**{f"joinwait-{j}{e}-{p.replace('_', '-')}{i}": (FAST, joinwait(f"{p}:{i}:kill", j, e), "either" if p == "before_commit" and i < 5 else "pass") for j, e in _JW for p, most in _JP for i in range(1, most + 1)},
+    **{f"joinwait-{j}{e}-{w}": (FAST, joinwait(h, j, e, **x), "pass") for j, e in _JW for w, h, x in (("during", None, {}), ("during-long", None, dict(wait=40000)), ("live", "live", {}), ("live-slow", "live", dict(delay=0.1)), ("during-slow", None, dict(delay=0.1, wait=40000)),
+        ("move", "drain", dict(wait=20000)), ("passed", None, dict(stopped=12)), ("passed-slow", None, dict(stopped=12, delay=0.1)), ("lost", "live", dict(LAB_LOSE="1")))},
+    **{f"joinwait-1{e}-frame-{w}": (FAST, joinwait(h, 1, e, frame="1", **x), "pass") for e in (0, 1) for w, h, x in (("during-long", None, dict(wait=40000)), ("move", "drain", dict(wait=20000)), ("passed", None, dict(stopped=12)), *((f"{p.replace('_', '-')}{i}", f"{p}:{i}:kill", {}) for p in ("after_commit", "waiting", "wait_over") for i in (1, 4)))},
+    **{f"joinwait-{j}{e}-back-{w}": (FAST, comes_back(h, j, e, cut=c), "pass") for j, e in _JW for w, h, c in (("waiting", "waiting:1:stop", False), ("committed", "after_commit:1:stop", False), ("split", None, True))},
+    **{f"joinwait-{j}{e}-beside-{w}-{o}": (FAST, timed(**_WP, **x, open_after=o == "after", FROZEN_JOIN_WAIT=str(j), FROZEN_JOIN_END=str(e)), "pass") for j, e in _JW for o in ("first", "after") for w, x in (("alive", {}), ("killed", dict(stop=-30, late=2)))},
+    **{f"joinwait-{j}0-early-{p[:5]}-{i}": (FAST, joinwait(f"{p}:1:kill", j), "pass") for j in (0, 1) for p in ("after_commit", "waiting") for i in range(8)},
+    **{f"joinwait-{j}0-stored-{p[:5]}-{i}": (FAST, joinwait(f"{p}:1:kill", j, 0, "stored", FROZEN_ALARM_STORED="1"), "pass") for j in (0, 1) for p in ("after_commit", "waiting") for i in range(8)},
+    **{f"joinwait-planted-skip-{j}": (FAST, joinwait(None, j, 0, "planted-skip", wait=40000), "A11") for j in (0, 1)},
+    "joinwait-planted-early": (FAST, joinwait("live", 1, 0, "planted-early"), "A11"), "joinwait-planted-early-slow": (FAST, joinwait("live", 1, 0, "planted-early", delay=0.1), "A11"),
+    **{f"joinwait-planted-job-{j}": (FAST, timed(**_WP, stop=-30, late=2, open_after=True, FROZEN_JOIN_WAIT=str(j), LAB_OWN_WAKE="waits"), "A1+A22+A3+T+never") for j in (0, 1)}}
+JOINCOUNT = {f"joincount-{j}{e}{'-number' * n}": (FAST, counted(j, e, bool(n)), "pass") for j, e in _JW for n in (0, 1)}
+ALL = JOINWAIT | JOINCOUNT | RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
@@ -3099,7 +3246,7 @@ async def main():
             os.makedirs(f"{folder}/engine{i}")
             engines.append(Engine(f"{folder}/engine{i}", PORT + 10 * i, **s))
     print("history in", folder, flush=True)
-    room = asyncio.Semaphore(30)    # scenarios at the same time
+    room = asyncio.Semaphore(int(os.environ.get("LAB_ROOM", 30)))    # scenarios at the same time
     async def one(n):
         l = Lab(folder, n, next(e for e in engines if e.pegboard == ALL[n][0]))
         try:

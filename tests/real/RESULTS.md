@@ -1088,6 +1088,73 @@ Servers from `lab/planned.sh dae8eec 8354942`, `run.py 'timed-*' 'pushed-*'`: **
 
 **`rivet.transaction() { ... }`,** the kit's own way, does not work inside the wall in any call, also without saving: `wall.no_such_door`, "this server does not offer that yet". It is loud, but it is another error than for a written `BEGIN`, and it does not say what to do instead.
 
+## 32. The wait in the commit of the write before it
+
+**With `FROZEN_JOIN_WAIT=1` every call ended once, every write was there once, and no call skipped its wait. While the server lives, no wait was shorter than asked, counted from the reply to the commit. After a restart, a move or a lost reply it can be shorter, by about the time that the commit took: 6 to 432 ms here, up to 804 ms on a slow connection.** This is what [docs/join-wait.md](../../docs/join-wait.md) says, but not the condition "never shorter, counted from the reply" word for word. A call with three rounds of write and wait takes 4 commits instead of 7.
+
+**Ran:** server e203ad6 (a branch, not in `main`), engine 3.1.4 with `node_lost_threshold` 7 s, Linux, ARM64, the process wall (a test wall), 26 December. `lab/joinwait.sh e203ad6`, then `run.py 'joinwait-*'` and, alone, `'joincount-*'`. The kill points and the runs with an old owner count from lists with 8 scenarios at a time (`LAB_ROOM=8`), the rest from lists with up to 30. Calls without a number. "Each setting" means the joined wait off and on, each with the shorter ending off and on. Unless noted, a run has 4 actors, and a call is a write, a wait of 4 s and two more writes. The rows are memory; 18 more runs with the joined wait use frames, and pass.
+
+| Where the server is killed | Runs for each setting | |
+|---|---|---|
+| before a commit, the 1st to the 12th | 12 | in 7 of the 48 the kill came before any call was saved, so nothing is there to judge |
+| after a commit, before the server hears of it: between commit and start of the wait | 12 | |
+| at the start of the wait | 4 | |
+| during the wait, for 4 s, for 40 s, and for 40 s on a slow connection (100 ms more each way) | 3 | |
+| as the wait ends, before the next write | 4 | |
+| after the end is stored, before the answer | 4 | |
+
+- **All of them pass, in these runs.** The first list, with 30 scenarios at a time, had stranded calls, see below.
+- **While the server lives** (all kill points and the runs without a kill, joined): the next write began 4,000.1 to 4,005 ms after the reply in the lists with 8 at a time, up to 4,050 ms under more load, never earlier. On the slow connection too.
+- **When the row is read before its time** (kill, move, lost reply): the call went on 0.2 to 47 ms after the time in the row, never before.
+- **By how much that is shorter than asked,** counted from the reply that the first server had: killed 16 to 432 ms, on the slow connection 254 to 804 ms, moved 26 to 305 ms, cut off 6 to 79 ms, reply lost 37 to 295 ms. With two commits: never. The size is that of a commit on a busy machine, not a benchmark.
+
+### The other cases
+
+| Case | Result, joined wait on |
+|---|---|
+| The server is told to leave during a wait of 20 s | the other one kept the time in the row; what stayed was finished by the first. Nothing twice |
+| The old owner stands still (SIGSTOP) as the wait begins, or between commit and wait, or is cut off from the engine. Another server waits out the 20 s and finishes. Then the old one comes back | 6 of 6, and 6 of 6 with two commits: the old owner got nothing saved. With the joined wait it did not even try: Rivet had ended its actor by then. With two commits it tried in four runs and was refused |
+| The time is over when the row is read (12 s stop, and most kills above) | the call went on 10 to 77 ms after the read and did not wait again; on the slow connection 2.0 to 2.4 s, the same as with two commits |
+| A call planned for 40 s later beside a call that waits 70 s, planned before it or after it | 48 of 48 planned calls began within 0.04 s of their time, 24 of them after a kill 30 s before. Nobody asked for the actors, so the repeating job was there. The same with two commits (48 of 48, 0.05 s). Killed only 8 s before the time, they began 5 to 8 s late with either setting: the next server had the actor 13 to 16 s after the kill |
+
+### Commits
+
+20 calls of three rounds "write, wait 150 ms":
+
+| | Commits a call, counted at the border to Rivet | Records in the engine's log a call |
+|---|---:|---:|
+| as it is | 7 | 7.4 |
+| joined wait | **4** | 4.4 |
+| with a number, joined wait off or on | 8 | 8.2 to 8.4 |
+
+The shorter ending changes nothing for this call, because it ends after a wait and not after a write. The engine writes a few records of its own, so its number is not whole.
+
+### Planted, and found
+
+| Mistake | What was seen |
+|---|---|
+| the time in the row is forgotten after a restart | with a wait of 40 s the call went on 20 to 22 s too early; found with and without the joined wait |
+| the wait counts from the write and not from the reply | 51 to 306 ms too short, 377 to 810 ms on the slow connection; three runs each, every call |
+| the repeating job is removed while a call waits, then a kill | all planned and waiting calls stranded until somebody asked for the actor, 61 to 68 s later |
+
+### Stranded calls when the server dies soon after an actor's first save
+
+**This is not the joined wait's doing, but it was seen here without help.** With 32 scenarios at a time on this machine, a kill at an actor's first commit or first wait left calls that nobody started again until somebody asked for the actor. It is the known gap of `lab/wake-up.md`: Rivet confirms the job before the engine has the alarm.
+
+| 32 runs | Calls stranded, two commits | Joined wait |
+|---|---|---|
+| 10 scenarios at a time | 0 of 45 | 0 of 29 |
+| 32 at a time | 13 of 41 | 4 of 24 |
+| 32 at a time, `FROZEN_ALARM_STORED=1` and Rivet's library with `lab/patches/rivet-alarm-stored.patch` | 0 of 64 | 0 of 64 |
+
+The stranded calls' job had been confirmed 2.0 to 3.2 s before the kill, so under load this gap is seconds long and not milliseconds. That the missing alarm is the cause is concluded from the last row; the message itself was not watched. The numbers do not show that one setting strands fewer: the kills do not fall at the same moment.
+
+### What cannot be hit from outside
+
+- **"Between the commit and the start of the wait"** is one moment with the joined wait: the server hears of the commit and the call waits, with nothing in between that Rivet's library sees. The kill is after the engine's reply and before the server hears it.
+- **"As the wait ends"** is the first request after the wait, not the timer itself. A wait with no write after it ends in the call's end; that is the kill before a commit or before the answer.
+- Not run: Apple's hypervisor, numbered calls that join (not built), and the kit's own programs with this setting.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 31 also on one Linux server, 27 to 31 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 32 also on one Linux server, 27 to 32 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
