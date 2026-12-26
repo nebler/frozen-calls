@@ -15,8 +15,8 @@ mkdir -p "${WORK:=build}"; T=$(mktemp -d "$(realpath "$WORK")/lockdown.XXXXXX");
 FREE="--target=aarch64-none-elf -O2 -ffreestanding -fno-stack-protector -mgeneral-regs-only -Wall -Wextra"
 clang $FREE -c $L/guest.c -o "$T/guest.o"
 ld.lld --build-id=none -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=0x4000 "$T/guest.o" -o "$T/guest.elf"
-HOLES="filter limits both memory code turn"
-for h in wall core $HOLES; do cp $W/process.c "$T/$h.c"; done
+HOLES="filter limits both memory code turn"; SEEN="core files unfiltered mapped" # holes that are seen from outside, without any attempt
+for h in wall $SEEN $HOLES; do cp $W/process.c "$T/$h.c"; done
 swap() { # COPY OLD NEW: replaces a text that must be there exactly once
     python3 - "$T/$1.c" "$2" "$3" <<'P'
 import sys
@@ -43,12 +43,16 @@ swap code "$CHECK" ""
 # Not an attempt but a look from outside: rights are given up before the limit for core dumps is set.
 swap core "    struct rlimit one = {1, 1}" "    layers(); struct rlimit one = {1, 1}"; swap core "    layers();
     if (prctl" "    if (prctl"
+# More that is seen from outside: all files but the first stay open; there is no filter; the host's memory stays, and the wall looks.
+swap files "SYS_close_range, 0, ~0u, 0" "SYS_close_range, 0, 0, 0"
+swap unfiltered "mov x8,#277; svc #0; cbnz x0,1f" "mov x8,#277; mov x0,#0; cbnz x0,1f"
+swap mapped '"mov x0,x20; sub x1,x21,x20; mov x8,#215; svc #0; cbnz x0,1f\n"' '""'
 # 6. A turn does not end.
 swap turn "(turn && ns" "(0 && turn && ns"
-for h in wall core $HOLES; do
+for h in wall $SEEN $HOLES; do
     clang -std=gnu11 -static -O2 -Wall -Wno-unused-function -I$W -I$L -DWALL="\"$T/$h.c\"" $L/escape.c $W/image.c -pthread -o "$T/escape-$h"
 done
-echo "built the test and seven copies with a hole"
+echo "built the test and ten copies with a hole"
 [ "${1:-}" != build ] || exit 0
 [ "$(id -u)" = 0 ] || { echo "NOT RUN: only root can make the surroundings"; exit 77; }
 # The root the test sees: a folder of ours. Every place where systemd mounts something is made in here first.
@@ -67,8 +71,23 @@ inside() { # COPY [look]
 }
 echo "== the wall as it is, seen from a host that is root (no attempt is made)"; (ulimit -c 0; "$T/escape-wall" "$T/guest.elf" look)
 echo "== the wall as it is, seen from a host without rights"; inside wall look
-if (ulimit -c 0; "$T/escape-core" "$T/guest.elf" look) >"$T/log"; then echo "BAD  core: the look saw nothing"; exit 1; else echo "ok   a copy that gives up its rights before the limit for core dumps: $(grep FAIL "$T/log" | xargs)"; fi
 bad=0
+seen() { # WHAT WHY COMMAND...: the look has to fail, for this reason
+    local what=$1 why=$2; shift 2
+    if (ulimit -c 0; "$@") >"$T/log" 2>&1 || ! grep -q "FAIL.*$why" "$T/log"; then echo "BAD  $what: not noticed"; cat "$T/log"; bad=1; else echo "ok   $what: $(grep FAIL "$T/log" | xargs)"; fi
+}
+seen "a copy that gives up its rights before the limit for core dumps" "core dumps" "$T/escape-core" "$T/guest.elf" look
+seen "a copy that closes only one file" "a file is open" "$T/escape-files" "$T/guest.elf" look
+seen "a copy that leaves the host's memory: the wall itself refuses to open" "does not open" "$T/escape-mapped" "$T/guest.elf" look
+seen "a copy without a filter: refuses" "does not open" "$T/escape-unfiltered" "$T/guest.elf" look
+seen "the same for a host that has filters of its own: refuses" "does not open" inside unfiltered look
+echo "== the host is killed"
+(ulimit -c 0; exec "$T/escape-wall" "$T/guest.elf" hold) >"$T/log" & host=$!
+for k in $(seq 50); do grep -q CHILD "$T/log" && break; sleep 0.1; done
+child=$(sed -n 's/^CHILD //p' "$T/log"); [ -n "$child" ] && [ -d "/proc/$child" ] || { echo "BAD  no child"; bad=1; child=none; }
+kill -9 $host; wait $host 2>/dev/null || true
+for k in $(seq 50); do [ -d "/proc/$child" ] || break; sleep 0.1; done
+if [ -d "/proc/$child" ]; then echo "BAD  the child lives on"; bad=1; kill -9 "$child"; else echo "ok   its child is gone"; fi
 try() { # COPY EXIT "FIRST SECOND OUT"
     local rc=0 got
     inside $1 >"$T/log" || rc=$?
@@ -77,11 +96,11 @@ try() { # COPY EXIT "FIRST SECOND OUT"
     [ "$rc" != 77 ] || exit 77
     if [ "$rc $got" = "$2 $3" ]; then echo "ok   $1: exit $rc, $got"; else echo "BAD  $1: exit $rc, $got; expected $2, $3"; bad=1; fi
 }
-echo "== the wall as it is"; try wall 0 "15 0 0"
-echo "== without the filter: the second layer alone"; try filter 1 "5 10 0"
-echo "== without the filter and the limits"; try limits 1 "5 8 2"
-echo "== without the filter and the second layer"; try both 1 "5 1 9"
-echo "== the host's memory left in the child"; try memory 1 "14 0 1"
-echo "== code that can be written, data that can be run"; try code 1 "13 0 2"
-echo "== a turn that does not end"; try turn 1 "14 0 1"
+echo "== the wall as it is"; try wall 0 "18 0 0"
+echo "== without the filter: the second layer alone"; try filter 1 "5 10 3"
+echo "== without the filter and the limits"; try limits 1 "5 8 5"
+echo "== without the filter and the second layer"; try both 1 "5 1 12"
+echo "== the host's memory left in the child"; try memory 1 "17 0 1"
+echo "== code that can be written, data that can be run"; try code 1 "16 0 2"
+echo "== a turn that does not end"; try turn 1 "17 0 1"
 [ $bad = 0 ] && echo "LOCKDOWN passed" || { echo "LOCKDOWN failed"; exit 1; }

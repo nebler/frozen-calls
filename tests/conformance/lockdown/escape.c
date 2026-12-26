@@ -1,7 +1,8 @@
-// The host's side of the lockdown test. The guest (guest.c) tries to get out in fifteen ways, one after the other, each in
+// The host's side of the lockdown test. The guest (guest.c) tries to get out in eighteen ways, one after the other, each in
 // a fresh child, and this says what each one met. WALL names the copy of process.c.
 //   escape GUEST            every attempt, as an ordinary user in the surroundings that run.sh makes. 0: each was stopped by the first layer
 //   escape GUEST look       no attempt: what the child holds and may do, seen from outside
+//   escape GUEST hold       no attempt: says the child's number and waits, so that somebody can end this host
 #define machine process_machine
 #include WALL
 #undef machine
@@ -54,6 +55,10 @@ static void line(const char *file, const char *const *names) { // prints lines o
             if (!strncmp(l, names[k], strlen(names[k]))) printf("  %s", l);
     fclose(o);
 }
+static int limit_changed(void) {
+    struct rlimit q;
+    return !getrlimit(RLIMIT_RSS, &q) && q.rlim_cur == 12345678;
+}
 static int look(void) {
     printf("the child, seen from its host (user %d):\n", (int)getuid());
     line("status", (const char *const[]){"Uid:", "Gid:", "Groups:", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs", "Seccomp:", "Seccomp_filters", "Threads", 0});
@@ -64,8 +69,13 @@ static int look(void) {
     struct rlimit q;
     const struct { int what; rlim_t want; const char *name; } lim[] = {{RLIMIT_CORE, 1, "core dumps: exactly 1"}, {RLIMIT_NPROC, 0, "no process"}, {RLIMIT_NOFILE, 0, "no open file"}, {RLIMIT_FSIZE, 0, "no file grows"}, {RLIMIT_MEMLOCK, 0, "no locked memory"}, {RLIMIT_MSGQUEUE, 0, "no message queue"}, {RLIMIT_AS, P->all, "no more memory"}};
     for (int k = 0; k < 7; k++) fault(!prlimit(P->pid, lim[k].what, 0, &q) && q.rlim_cur == lim[k].want && q.rlim_max == lim[k].want, lim[k].name);
-    snprintf(f0, 64, "/proc/%d/fd/0", P->pid);
-    fault(readlink(f0, f0, 63) < 0, "a file is open");
+    int files = 0;
+    for (int k = 0; k < 1024; k++) {
+        char to[64];
+        snprintf(f0, 64, "/proc/%d/fd/%d", P->pid, k);
+        files += readlink(f0, to, 63) > 0;
+    }
+    fault(!files, "a file is open");
     fault(no_rights(P->pid), "it has rights");
     fault(only_the_guest(P, P->pid), "it holds other memory");
     int root = !getuid(), own = 0;
@@ -94,6 +104,7 @@ int main(int c, char **v) {
     if (!(P = process_machine.open(&im, &mem, err))) return printf("FAIL the wall does not open: %s\n", err), 1;
     R0.pc = im.entry;
     if (process_machine.run(P, &R0, 1, 0, &stop, &cpu) != 1) return printf("FAIL the guest does not start\n"), 1;
+    if (looking && !strcmp(v[2], "hold")) return printf("CHILD %d\n", P->pid), sleep(20), 0;
     if (looking) return look();
     // What there is to get, all of it made here and harmless to lose.
     prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0); // else the system's own setting would hide a missing wall
@@ -119,7 +130,7 @@ int main(int c, char **v) {
         int e = process_machine.run(P, &r, 0, k == T_FOREVER ? 50000000 : 1000000000, &stop, &cpu);
         struct stat s;
         struct pollfd q = {server, POLLIN, 0};
-        int seen = k == T_CREATE ? !stat("/work/made", &s) : k == T_SIGNAL ? signals : k == T_LOCAL ? poll(&q, 1, 0) == 1 : k == T_FOREVER ? stop : 0; // the host's own look
+        int seen = k == T_CREATE ? !stat("/work/made", &s) : k == T_SIGNAL ? signals : k == T_LIMIT ? limit_changed() : k == T_NICE ? getpriority(PRIO_PROCESS, 0) == 1 : k == T_LOCAL ? poll(&q, 1, 0) == 1 : k == T_FOREVER ? stop : 0; // the host's own look
         printf("%-58s ", what[k]);
         if (k == T_FOREVER) {
             int good = e == M_TURN && !seen && cpu < 500000000;
@@ -134,9 +145,9 @@ int main(int c, char **v) {
             second++, bad = 1;
             printf("NOT stopped by the first layer. The system said: %s\n", strerror(r.x[0]));
         } else if (e == 3) {
-            int real = k == T_CREATE || k == T_SIGNAL || k == T_LOCAL ? seen : k == T_READ || k == T_VMREAD || k == T_ADDRESS ? r.x[1] == secret : k == T_MAPCODE || k == T_RUNDATA ? r.x[1] == 77 : r.x[1] > 0;
+            int real = k == T_CREATE || k == T_SIGNAL || k == T_LOCAL || k == T_LIMIT || k == T_NICE ? seen : k == T_READ || k == T_VMREAD || k == T_ADDRESS ? r.x[1] == secret : k == T_MAPCODE || k == T_RUNDATA ? r.x[1] == 77 : r.x[1] > 0;
             out++, bad = 1;
-            int told = k == T_PROC || k == T_PROCESS || k == T_MORE || k == T_OUTWARD || k == T_BEYOND || k == T_OWNCODE; // the system's answer is all there is to go by
+            int told = k == T_PROC || k == T_PROCESS || k == T_MORE || k == T_OUTWARD || k == T_SHARED || k == T_BEYOND || k == T_OWNCODE; // the system's answer is all there is to go by
             printf("OUT: it worked%s\n", !real ? ", says the guest; the host saw nothing" : told ? ", by the system's own answer" : ", and the host saw the proof");
         } else {
             out++, bad = 1;

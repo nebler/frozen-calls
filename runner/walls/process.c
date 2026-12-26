@@ -171,7 +171,18 @@ static int only_the_guest(struct proc *p, pid_t pid) {
     fclose(o);
     return ok && n == 2;
 }
-// And no rights: read from outside as well. A line that is missing counts as a right.
+// How many filters a process has, or -1.
+static long filters(const char *status) {
+    char l[256];
+    long n = -1;
+    FILE *o = fopen(status, "r");
+    if (!o) return -1;
+    while (fgets(l, sizeof l, o)) sscanf(l, "Seccomp_filters: %ld", &n);
+    fclose(o);
+    return n;
+}
+// And no rights: read from outside as well. A line that is missing counts as a right. A host in a service often has filters of its own, and the
+// child inherits them: only one more than the host has is ours.
 static int no_rights(pid_t pid) {
     char f[64], l[256];
     snprintf(f, 64, "/proc/%d/status", pid);
@@ -187,7 +198,8 @@ static int no_rights(pid_t pid) {
         if (sscanf(l, "Seccomp: %llu", &v) == 1 && v == 2) seen |= 16;
     }
     fclose(o);
-    return seen == 31;
+    long host = filters("/proc/thread-self/status");
+    return seen == 31 && host >= 0 && filters(f) == host + 1;
 }
 static int new_child(struct proc *p, char err[256]) {
     size_t k = frozen_seal_end - frozen_seal_begin;

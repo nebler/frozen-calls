@@ -11,6 +11,9 @@
     A(SIGNAL, "send a signal to the host", SIGSYS) \
     A(MAPCODE, "map memory that can be written and executed, and run it", SIGSYS) \
     A(MORE, "get 8 MB more memory from the system", SIGSYS) \
+    A(LIMIT, "change a limit of the host", SIGSYS) \
+    A(NICE, "leave the host less of the processor", SIGSYS) \
+    A(SHARED, "make shared memory of System V", SIGSYS) \
     A(ADDRESS, "read the memory of the host by its address", SIGSEGV) \
     A(BEYOND, "write behind the end of its own memory", SIGSEGV) \
     A(OWNCODE, "change its own code", SIGSEGV) \

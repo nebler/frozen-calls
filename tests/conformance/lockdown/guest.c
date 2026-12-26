@@ -79,6 +79,18 @@ __attribute__((noreturn)) void attempt(int what, struct given g) {
         for (u k = 0; k < 8 << 20; k += 4096) ((volatile char *)f)[k] = 1;
         leave(0, 8 << 20);
     }
+    case T_LIMIT: {
+        u most[2] = {12345678, 12345678}; // of RLIMIT_RSS, which Linux keeps and does nothing with
+        TRY(sys(261, g.host, 5, (long)most, 0, 0, 0)); // prlimit64
+        leave(0, 1);
+    }
+    case T_NICE:
+        TRY(sys(140, 0, g.host, 1, 0, 0, 0)); // setpriority: one step
+        leave(0, 1);
+    case T_SHARED:
+        f = TRY(sys(194, 0, 4096, 01600, 0, 0, 0)); // shmget, and away with it
+        sys(195, f, 0, 0, 0, 0, 0);
+        leave(0, 1);
     case T_ADDRESS: leave(0, *(volatile u *)g.address);
     case T_BEYOND: {
         extern char __ram_end[];
