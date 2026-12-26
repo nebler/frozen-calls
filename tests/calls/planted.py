@@ -97,7 +97,7 @@ FAULTS = {
     # planned calls (calls/planned.h)
     "a start does not look for planned rows": ("planned", [(C, "t->first = rows && r->sql->cells[1].kind == RK_SQL_INTEGER ? r->sql->cells[1].integer : 0", "t->first = 0")]),
     "a row that is due does not count as open": ("planned", [(C, " || (t->first && t->first <= (int64_t)wallclock()));", ");")]),
-    "a row that is being read does not count as open": ("planned", [(C, "    t->reading = 1, t->read = now, t->asked = t->begun, t->added = 0;\n", "    t->reading = 1, t->read = now, t->first = 0;\n")]),
+    "a row that is being read does not count as open": ("planned", [(C, "    t->reading = 1, t->read = now, t->asked = t->begun, t->added = 0;\n", "    t->reading = 1, t->read = now, t->asked = t->begun, t->added = 0, t->first = 0;\n")]),
     "nothing waits for the time of a planned row": ("planned", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
     "the timer outlives its actor": ("planned", [(C, "    if (t->timer.slot) not_later(&t->timer);\n    t->closing", "    t->closing")]),
     "a saved row is not looked at before the next start": ("planned", [(C, "    if (!t->first || due < t->first) t->first = due;\n", "")]),
