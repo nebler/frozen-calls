@@ -59,6 +59,7 @@ def c_decisions():
 
 
 def parts(full):
+    import build_check
     import run
     sim, planted = os.path.join(ROOT, "sim"), os.path.join(ROOT, "planted", "gate.py")
     day = datetime.date.today().toordinal()
@@ -103,6 +104,9 @@ def parts(full):
     out.append(Part("job-to-runner", 60, r"^([1-9]\d* questions about the repeating job, 0 answered otherwise|left out: .*)$", PY, sim + "/plan_check.py", os.path.join(ROOT, "build", "check", "plan"), needs=compiler))
     out.append(Part("runner-step-decisions", 60, r"^[1-9]\d* steps, 0 wrong", "sh", "-c",
                     "cc -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/check/steptest && build/check/steptest", needs=compiler))
+    for name in build_check.MADE:  # these two need Rivet's C header
+        out.append(Part("build-" + name, 300, r"^%d files built in this run; without one declaration the build fails$" % len(build_check.MADE[name]),
+                        PY, sim + "/build_check.py", name, needs=lambda name=name: build_check.missing(name)))
     decide = os.path.join(ROOT, "build", "check", "decide")
     out.append(Part("pipe-to-calls-c", 1800 if full else 600, r"every scenario passes", PY, sim + "/pipe_check.py", decide, "--seeds", "40" if full else "3", *([] if full else ["--one-mode"]), needs=c_decisions))
     return out
@@ -266,7 +270,7 @@ def main():
         sys.exit("no such part: " + ", ".join(unknown))
     todo = [p for p in todo if not a.names or any(p.name.startswith(n) for n in a.names)]
     if a.list:
-        return print("\n".join("%-34s at most %d s" % (p.name, p.seconds) for p in todo))
+        return print("\n".join("%-34s at most %d s%s" % (p.name, p.seconds, "; SKIPPED here: " + p.needs() if p.needs and p.needs() else "") for p in todo))
     if wrong_setting():
         print("NOT RUN: " + wrong_setting())
         sys.exit(2)

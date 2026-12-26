@@ -1,6 +1,6 @@
 # What the real engine did
 
-**The version of Rivet's engine.** Sections 0 to 26 ran on **engine 3.1.4**, each of them, on both machines; every history names the version in its first line, and no other version is in them. **Section 27 is the only one on 3.1.5.** The library in our servers is commit `cfa0e60` throughout, whose source calls itself 3.1.4.
+**The version of Rivet's engine.** Sections 0 to 26 ran on **engine 3.1.4**, each of them, on both machines; every history names the version in its first line, and no other version is in them. **Sections 27 and 28 are the only ones on 3.1.5.** The library in our servers is commit `cfa0e60` throughout, whose source calls itself 3.1.4.
 
 **Two servers were tested.** Sections 1 to 6 are about the first one (`main` f373981 and before), called "today's runner" there. The next section is about its successor, split into files (`integration` 90ba153), with the same scenarios.
 
@@ -868,6 +868,17 @@ In each actor two calls wait, one with a number and one without. One of them is 
 - **A gap between the text and the code:** `docs/contract.md` says that a damaged call ends as a recorded failure. A sealed row without a number that is cut short does not. What then stands at its end names no key that the server has, so `runner/row.c` takes it for a row of another key. Nothing wrong runs, but nobody ends that call either.
 - **Planted:** a server that believes every sum and seal runs damaged calls on, with and without a key.
 
+**A column cut to nothing** (26 December, `main` **95a2359**, the rest as above; `lab/promises.sh 95a2359 5f941e7`, then `run.py 'damaged-*'`, two rounds of six runs). In the open line of a call with a number, `owner` or `build` is emptied. The other damage of the table was done again in the same runs, with the same outcome.
+
+| | 95a2359, without a key | 95a2359, with a key | 5f941e7, before the fix, without a key | 5f941e7, with a key |
+|---|---|---|---|---|
+| `owner` emptied | recorded failure, 6 of 6 | the same, 6 of 6 | recorded, but its caller heard "refused" | **the server ended with signal 11** |
+| `build` emptied | recorded failure, 6 of 6 | the same, 6 of 6 | never ended: SQLite refused the record (`NOT NULL constraint failed: _calls.build`), again and again | the same error, until the server was dead |
+
+- With the fix the server stayed up in all 12 runs, the callers heard "failed", and the good calls beside them ended once.
+- **The scenario would have caught both faults:** `damaged-before-key` and `damaged-before-nokey` run against 5f941e7 and must be found. Each verdict comes from one run. In an earlier run with a key the scenario waited for an answer of the dead server until its time was up, and gave no verdict; now it watches for the end of the server.
+- That it is `owner` which kills the server is what the calls team found on the stand-in; here both columns were emptied in the same run.
+
 ### Elapsed time (P11)
 
 Two calls, with and without a number, read their own clock and the time of day around eight waits of 1.5 s. Their server is killed, and later the next one too.
@@ -905,8 +916,26 @@ Two calls, with and without a number, read their own clock and the time of day a
 - **An old owner on 3.1.5 can neither read nor write.** All 201 reads and 201 writes that the lab tried after a move failed, and so did all 72 times that the server itself asked for its row again.
 - **It is told the same, scenario by scenario:** the same errors, the same number of times, on both versions.
 - A commit of the old owner that arrives late is refused with `depot.head_fence_mismatch` (3 of 3). The control `refused-not`, the same commit without a move, is accepted (3 of 3).
-- Nothing else was run on 3.1.5. The keeper speaks only to the version it knows, so on 3.1.5 it would say nothing and the engine's own threshold applies (read, not run).
+- The keeper on 3.1.5 is section 28. Nothing else was run on that version.
+
+## 28. The keeper on engine 3.1.5
+
+**Read:** the message has not changed. From 3.1.4 to 3.1.5 the folder `engine/sdks/rust/envoy-protocol` is the same, file for file, with 14 as the newest protocol, and so is the code in `pegboard-envoy/src/connection.rs` that takes "this server is stopping" and that marks a server as drained. Around it, 3.1.5 counts connections and locks its lists of servers more finely.
+
+**Ran:** server of `main` 90acb65, engine 3.1.5 with the settings of section 12, Linux, ARM64, the process wall (a test wall), 26 December. One call waits, `kill -9`, a caller asks for stored state all the time:
+
+| `run.py` | Kills | Engine told, after the server's end | The caller has stored state | Call ended once |
+|---|---|---|---|---|
+| `kept-[0-4]` | 5 | 84 to 347 ms | **0.4 to 1.6 s** | 5 of 5 |
+| `kept-among-[0-4]`, two more servers in the pool | 5 | 211 to 800 ms | **0.7 to 2.5 s** | 5 of 5 |
+| `kept-both-0`, the keeper is killed too | 1 | nothing told | 46.4 s | 1 of 1 |
+| the keeper before this change, which knew only 3.1.4 | 2 | nothing told, and it says so | **45.3 and 45.4 s** | 2 of 2 |
+
+- **A wrong notice is as harmless as before:** 20 of 20 `wrongly-told-*` runs pass (while a call waits, before and after commits, and while an event is sent), and so do `told-often` (2), `replayed` (1) and `told-quiet` (2). Every accepted call ended once.
+- `kept-leaves`: a server that leaves in good order is not reported.
+- Twelve of these runs went side by side on one and a half processors, so the times show the size only.
+- The keeper now speaks to 3.1.4 and 3.1.5. The last row is what a user gets on any other version, with a line in the keeper's log.
 
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 27 also on one Linux server, 27 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 28 also on one Linux server, 27 and 28 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
