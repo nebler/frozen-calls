@@ -634,6 +634,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (phase == START) {
         phase = MIGRATE;
+        holds[life].over |= life && untold[life]; // the new life says so
         c->actor = LIFE + ++life, gone = 0, holds[life].handle = holds[life].ours = 1;
         must(life < 50, "the actor never stays up");
         c->kind = RK_EV_ACTOR_STARTING, ev_start.name = as_str(actor), c->payload = &ev_start;

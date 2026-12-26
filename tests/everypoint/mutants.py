@@ -169,6 +169,10 @@ MUTANTS = [
     ("its bytes are looked at before the late answer", "runner/life.c", "    if (a->calls)\n        return;\n    count.uneven += a->bytes != 0;", "    count.uneven += a->bytes != 0;\n    if (a->calls)\n        return;", [F, "waits for no answer"]),
     ("the log does not count what was never answered", "runner/life.c", "    count.unanswered += (a->calls != 0) - a->owed;\n", "", [F, "waits for no answer"]),
     ("a late answer still counts as never answered", "runner/life.c", "(a->calls != 0) - a->owed;", "a->calls && !a->owed;", [F, "waits for no answer"]),
+    # an actor that starts again, and nobody has said that its last life is over
+    ("a new start says nothing about the last life", "runner/dispatch.c", "        if ((a = *life_of(s->actor_id)))\n", "        if (0)\n", ["tests/everypoint/rivet_errors.py", "end of the actor", "busy one"]),
+    ("the callers of the last life are not told", "runner/dispatch.c", "        if (k->reply && !k->dead)\n", "        if (0)\n", ["tests/everypoint/rivet_errors.py", "end of the actor", "busy one"]),
+    ("a life that has ended is still found by its ID", "runner/life.c", "        *p = a->twin;\n", "", [F, "waits for no answer"]),
     # what a saved call may not ask of the connection (runner/query.c)
     ("last_insert_rowid() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"last_insert_rowid()\") == why)) {", [F, "statement before"]),
     ("changes() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"changes()\") == why)) {", [F, "statement before"]),
@@ -297,7 +301,7 @@ MUTANTS = [
     ("a refused table ends the start", "runner/dispatch.c", "if ((not_tried(c) || not_taken(c)) && ++k->failures", "if (0 && ++k->failures", [F, "table that is refused"]),
     ("a table is asked for again whatever failed", "runner/dispatch.c", "if ((not_tried(c) || not_taken(c)) && ++k->failures", "if (++k->failures", [F, "table that is refused"]),
     ("a table that waits is forgotten", "runner/dispatch.c", "if (k->mig != ~0ull) { // a table that was not even tried", "if (0) { // a table that was not even tried", [F, "table that is refused"]),
-    ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
+    ("calls run on after their actor ended", "runner/dispatch.c", "        n = k->sister;\n        drop(k);", "            n = k->sister;", [F, "ends here"]),
 ]
 
 

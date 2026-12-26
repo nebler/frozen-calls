@@ -1084,6 +1084,7 @@ def an_actor_that_has_ended_waits_for_no_answer(a):
             if woken or again: open(a.folder + "/db", "wb").write(saved)
             code = a.run("" if woken else "_attach:0x8163313030" if again else "wait:100", image="probe", FAIL=f"{kind}:{how}", END=end, HOURS=2, may_miss=True, **env)
             late = "late" in how; met = "late answer to an earlier life" in a.log if late else "lost" in a.log and "over" in a.log[a.log.index("lost"):]
+            if code not in (0, 3): wrong.append(f"{way}, {kind} {how}, end at {end}: exit {code}, {a.err[-300:]}"); continue  # 3: the answer is missing in an actor that lives on
             if not met: continue
             hit += 1; kept = [l for l in a.log if l.startswith("kept")]; said = [l.split(": ")[2] for l in a.err.splitlines() if "never answered" in l]
             if code or kept != [f"kept 0 actors 0 regions 0 transactions, lost {int(not late)}"] or told(a) not in ([], ["before", "after"]) or said != ["1"] * (not late): wrong.append(f"{way}, {kind} {how}, end at {end}: exit {code}, {kept}, {said}, wrote {told(a)}, {a.err[-200:]}")

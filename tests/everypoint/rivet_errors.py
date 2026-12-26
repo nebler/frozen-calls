@@ -249,25 +249,30 @@ def a_server_that_leaves_while_an_answer_is_missing(a, **env):
 def a_server_that_leaves_while_an_answer_is_missing_with_a_number(a): return a_server_that_leaves_while_an_answer_is_missing(a, **NUMBERED)
 
 
-@story("wrong")
+def nothing_is_left(a):
+    """The new life says that the old one is over: whoever waited there is told, and what it held is given back."""
+    return a.err.count("the actor has started again") == 2 and any(l.startswith("kept 0 actors 0 regions 0 transactions") for l in a.log)
+
+
+@story("right")
 def the_end_of_the_actor_is_not_reported(a, **env):
-    """Its calls go on here in a life that is over, beside the new one."""
+    """Its calls must not go on here in a life that is over, beside the new one."""
     until(a, "unanswered 101000", "wait:100000,wait:101000", range(56, 80), at="END", NOEND=1, **env)
     tries = sum(l.startswith("after_end") and "reply" not in l for l in a.log)
     if sorted(written(a)) != sorted(ONCE * 2): return written(a)
-    return "wrong" if tries else "right"
+    return "wrong" if tries else "right" if env or nothing_is_left(a) else (a.log, a.err[-300:])
 
 
-@story("wrong")
+@story("right")
 def the_end_of_the_actor_is_not_reported_with_a_number(a): return the_end_of_the_actor_is_not_reported(a, **NUMBERED)
 
 
-@story("wrong")
+@story("right")
 def a_new_life_starts_beside_a_busy_one(a):
     """No fault: the actor is told to stop, one of its calls may finish for longer than Rivet waits, and the end is never told."""
     until(a, "the end is not reported", "wait:40000,wait:100000", range(36, 60), at="STOP", FROZEN_FINISH_MS=60000); assert "cut" in a.log
     if sorted(written(a)) != sorted(ONCE * 2): return written(a)
-    return "wrong" if sum(l.startswith("after_end") and "reply" not in l for l in a.log) > 2 else "right"  # one request may tell the old life that it is over
+    return "wrong" if sum(l.startswith("after_end") and "reply" not in l for l in a.log) else "right" if nothing_is_left(a) else (a.log, a.err[-300:])
 
 
 @story("right")

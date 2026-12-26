@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 #include "ahead.h"
 #include "life.h"
 #include "queue.h"
@@ -10,6 +11,16 @@ struct actor **find(u h) {
     struct actor **a = &tab[(h * 11400714819323198485ull) >> 48];
     while (*a && (*a)->h != h)
         a = &(*a)->next;
+    return a;
+}
+static struct actor *ids[1 << 16];
+struct actor **life_of(rk_str id) {
+    u h = 0;
+    for (size_t i = 0; i < id.len; i++)
+        h = (h ^ (uint8_t)id.ptr[i]) * 11400714819323198485ull;
+    struct actor **a = &ids[h >> 48];
+    while (*a && ((*a)->id.n != id.len || memcmp((*a)->id.p, id.ptr, id.len)))
+        a = &(*a)->twin;
     return a;
 }
 static long holds(const struct comp *c) {
@@ -43,6 +54,10 @@ void actor_gone(struct actor *a) {
     if (a->h) {
         struct actor **p = find(a->h);
         *p = a->next;
+        p = life_of((rk_str){(char *)a->id.p, a->id.n});
+        *p = a->twin;
+        free(a->id.p);
+        a->id = (struct buf){0};
         rk_actor_ctx_release(rt, a->h, 0);
         a->h = 0;
         free(a->info.p);

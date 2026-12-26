@@ -17,6 +17,7 @@ struct actor {
     u h;
     struct type *t;
     struct owner owner;
+    struct buf id;     // what Rivet calls it. Two lives of it have the same
     struct buf info;   // what Context.info answers, as the program reads it
     uint8_t named[16]; // who it is for those who know only its name and key (calls/letter.h)
     int calls, ended, stopping;
@@ -46,7 +47,7 @@ struct actor {
     int asking; // how many of its calls wait for an answer of the database outside a transaction
     struct call *line_first, *line_last; // those that may not ask yet, linked by `behind`
     struct actor *after;                 // the actor whose turn is after this one
-    struct actor *next;
+    struct actor *next, *twin;           // in the tables of handles and of IDs
 };
 // One event being worked on: an action in its computer, or the migrations of an actor that starts.
 struct call {

@@ -135,7 +135,7 @@ Checking once a second is enough. The clock must be the one that nobody sets. Af
 
 **The old life must be told apart by its handle, never by the actor's name or id**: for a while both lives exist in this process, with the same id. Requests of the old one must not count against the 64 places of the new one, and its late answers must not reach it.
 
-**This needs no fault.** A call that may run for longer than Rivet's 15 s after a stop is enough: one without `DURABLE` that runs on, or a saved one with `FROZEN_FINISH_MS` above 15,000. Today the old life then stays in the server's memory for good, and a call in it goes on until its next request is refused. Nothing is written twice (ran in the stand-in; Rivet closes the old database, read). So the rule "a new start counts as the end" is worth building before any limit.
+**This needs no fault.** A call that may run for longer than Rivet's 15 s after a stop is enough: one without `DURABLE` that runs on, or a saved one with `FROZEN_FINISH_MS` above 15,000. Before the rule of point 4 the old life then stayed in the server's memory for good, and a call in it went on until its next request was refused. Nothing was written twice (ran in the stand-in; Rivet closes the old database, read). **So this rule is built, before any limit.** It helps where the actor starts again on the same server; elsewhere the 60 s of point 5 are still needed.
 
 If this happens at several actors within minutes, Rivet's library is the likely cause and only a new process helps. The server should then say so in one clear line. Whether it should leave by itself is a decision for later, with a real case at hand.
 
@@ -189,14 +189,14 @@ A life whose end was not reported can still ask; it hears `sqlite.closed`, as Ri
 | the job is deleted five minutes late | the next call waits for 300 s | right | still waits: the patch does not reach it |
 | 64 answers that never come | **the actor is blocked for good** for every call without a number | right | right |
 | a server leaves while an answer is missing; also with a number | it stays until Rivet cuts it off after 15 s | still wrong: the patch has no rule for leaving | still wrong |
-| the end of the actor is not reported; also with a number | see below | still wrong | still wrong |
-| **a new life starts beside a busy one** (no fault, `FROZEN_FINISH_MS=60000`) | as with an end that is not reported | still wrong | still wrong |
+| the end of the actor is not reported; also with a number | was wrong, see below; **right now** | still wrong | still wrong |
+| **a new life starts beside a busy one** (no fault, `FROZEN_FINISH_MS=60000`) | the same: **right now** | still wrong | still wrong |
 | a late answer to a life beside the new one; also with a number | **right today** | right | right |
 | a late answer to a life that is over; also with a number | **right today** | right | right |
 
 A story that is repaired says "right"; then its note in the file has to change. Both "with a number" stories of the first two rows stay "wrong" with the rough patch, because it leaves `calls/` alone.
 
-**New: an end that is not reported.** The new life starts and does all the work, but the calls of the old one live on in the server. Each wakes at its time and sends its requests into a life that is over. Rivet refuses them, so nothing is written twice; after seven tries the old life asks to be stopped. Events that it sends before its next save were not looked at. **A cheap repair without any clock:** when an actor starts here that this server still has, the old one has ended. The start says so as surely as the missing report (the engine starts the new life here while the old one still has an action, [below](#what-the-engine-showed); both have the same `actor_id`).
+**An end that is not reported (repaired).** The new life started and did all the work, but the calls of the old one lived on in the server. Each woke at its time and sent its requests into a life that was over. Rivet refused them, so nothing was written twice; after seven tries the old life asked to be stopped. **The repair needs no clock:** when an actor starts here that this server still has, the old one has ended. The start says so as surely as the missing report (the engine starts the new life here while the old one still has an action, [below](#what-the-engine-showed); both have the same `actor_id`). The server finds the old life by that ID, tells its callers "unknown", gives back what it held and prints one line. An end that is reported after all finds nothing to do.
 
 Not written yet, each a test that the repair needs: other calls that go on all the time while one answer is missing (the clock that any answer sets back); 64 `BEGIN`s each just below the limit (the clock from the sending); 100 lost answers and then 64 calls at once with `QUEUE=64`, where "queue full" in the log shows a place that was given back twice. All three can be written with the switches above, but only against a real limit.
 
