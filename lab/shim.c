@@ -34,6 +34,7 @@
 //       period of 1 s instead, which Rivet refuses
 //   LAB_PLANNED=1       makes the two tables that tests/everypoint/planned.c expects, for a server that is built with it
 //   LAB_FIRE=lose       a scheduled job that Rivet hands over is written down and then neither done nor answered
+//   LAB_LOSE=n          every call's commit of its n-th step happens, and the server is told that the storage failed: the reply is lost. Calls without a number of their caller only
 //   LAB_ALL=1           LAB_HOLD also stops at calls without a number
 //   LAB_ONLY=name       this server registers only the actors with this name, so it can serve no others
 //   LAB_LEAVE=whole     hide RK_REGISTRY_SHUTDOWN_DONE from the server, so that it leaves only when serving has ended
@@ -754,6 +755,7 @@ static int seen(RT *rt, rk_completion *c) {
             if (k->joined) joined_end(k->a, k, "ended", why(0, 0));
             if (k->joined && mistake("early")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
             arm(rt, k->a, 0);
+            if (getenv("LAB_LOSE") && *k->number && k->step == atoi(getenv("LAB_LOSE"))) say("reply_lost", k->a, k, "\"joined\":%s", k->joined ? "true" : "false"), c->status = RK_STATUS_ERROR;    // without an error object: the server knows only that it failed
             if (mistake("late") && !k->a->job) k->a->job = 1, job_set(rt, k->a, S("_frozen"), atoll(getenv("FROZEN_WAKE_MS")), S("_frozen"), (rk_bytes){0}, true, 0, 0, 0);
         } else if (op == O_ROW || op == O_PROOF) {
             if (op == O_PROOF) say("watcher_ready", k->a, 0, "%s", why(c->status, c->error));
