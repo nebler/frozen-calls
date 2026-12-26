@@ -73,7 +73,7 @@ A frame needs its own checks as well. The actor's code hands the frame out, and 
 
 The column `seal` holds the 40 bytes in place of a SHA-256. The text is what `seal()` in `calls/calls.c` hashes today: every other column, texts and blobs with their length before them. The verdicts are as for a row: with `other_key` the line stays and its caller hears "unknown". A row inside the column `place` keeps its own seal.
 
-The length is the mark: a server with the rule of [calls/README.md](../calls/README.md), "Rows of a kind that this server does not know", leaves a line with a length it does not know as it is. One from before that rule ends an open call with such a line as damaged, for good. Whoever changes what the seal covers takes another length, and a longer one.
+The length is the mark: a server with the rule of [calls/README.md](../calls/README.md), "Rows of a kind that this server does not know", leaves a line with a seal longer than it knows as it is. One from before that rule ends an open call with such a line as damaged, for good. Whoever changes what the seal covers takes a longer seal.
 
 **Reserved: no kind of seal, now or later, has fewer than 40 bytes, except the plain sum of 32.** So a server may end an open call whose seal is shorter as damaged: something cut it. A length above 40 that a server does not know stays, as a kind that it cannot judge. A keyed seal cut to exactly 32 bytes looks like a plain sum: with a key the line stays as `no_seal`, without one it is damaged.
 
