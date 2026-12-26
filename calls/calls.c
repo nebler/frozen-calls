@@ -336,15 +336,15 @@ static rk_status insert(struct table *t, struct actor *a, struct kept *e, struct
                                                                   "AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT (number) DO NOTHING"), x, 7}, {q, v, C_ALL + 1}}, 2, me, 0);
 }
 static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
-    static const int I[] = {C_STATE, C_BUILD, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_SEAL};
-    rk_sql_value v[16];
-    for (int i = 0; i < 13; i++) v[i] = cell(&e->next, I[i]);
-    v[13] = cell(&e->row, C_NUMBER), v[14] = cell(&e->row, C_STEP), v[15] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = t->life};
+    static const int I[] = {C_STATE, C_BUILD, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_OWNER, C_SEAL};
+    rk_sql_value v[17];
+    for (int i = 0; i < 14; i++) v[i] = cell(&e->next, I[i]);
+    v[14] = cell(&e->row, C_NUMBER), v[15] = cell(&e->row, C_STEP), v[16] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = t->life};
     // Only from the place this call started from, only while it is open, only in the newest life.
-    rk_str q = S("UPDATE _calls SET state = ?, build = ?, step = ?, due = ?, place = ?, answer = ?, fault_group = ?, fault_code = ?, fault_message = ?, life = ?, saved = ?, ended = ?, "
+    rk_str q = S("UPDATE _calls SET state = ?, build = ?, step = ?, due = ?, place = ?, answer = ?, fault_group = ?, fault_code = ?, fault_message = ?, life = ?, saved = ?, ended = ?, owner = ?, "
                  "seal = ? WHERE number = ? AND step = ? AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step");
     count.saves++, count.saved_bytes += e->next.text[C_PLACE].n;
-    return tx ? rk_sql_tx_execute(rt, tx, q, v, 16, me, 0) : rk_sql_execute(rt, a->h, q, v, 16, me, 0);
+    return tx ? rk_sql_tx_execute(rt, tx, q, v, 17, me, 0) : rk_sql_execute(rt, a->h, q, v, 17, me, 0);
 }
 // The row after the next commit: a step further, nothing waits. The caller fills in the rest and seals it.
 static struct line *after(struct table *t, struct kept *e, int steps) {
@@ -695,7 +695,12 @@ static void commit(struct actor *a, struct todo *x) {
         }
         if (!strcmp(c->fault ? c->fault : "", DAMAGED_FAULT)) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "damaged", 7), put(&e->out[3], "the saved call was damaged; its earlier writes stay", 51);
         if (!strcmp(c->fault ? c->fault : "", CANCELLED_FAULT)) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "cancelled", 9), put(&e->out[3], "somebody cancelled this call; its earlier writes stay", 53);
-        after(t, e, 1), end_line(e), finish_line(e);
+        struct line *n = after(t, e, 1);
+        if (!strcmp(c->fault ? c->fault : "", DAMAGED_FAULT)) { // any column can be the damaged one, also cut to nothing. Whose it is and who ends it is known here
+            put(&n->text[C_OWNER], &a->owner, 32);
+            if (n->text[C_BUILD].n != 16) put(&n->text[C_BUILD], place_build(), 16);
+        }
+        end_line(e), finish_line(e);
     } else if (c->kind == WAIT) {
         struct line *n = after(t, e, 1);
         n->n[C_DUE] = e->k->due;
