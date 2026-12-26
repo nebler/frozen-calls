@@ -611,7 +611,10 @@ static void ask_wake_up(struct call *k) {
 }
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
-    if (k->at == AT_SAVE && e != EV_DONE && k->ends) { // not in a commit that may have happened
+    if (k->ends && (k->at == AT_SAVE && e != EV_DONE || k->at == AT_COMMIT && e == EV_WRONG)) {
+        // not in a commit that may have happened
+        if (k->ends == RESTS) // it does not wait: a server that finds its next row is not to come only then
+            k->due = wallclock();
         k->ends = 0;
         ahead_drop(k);
     }
@@ -619,7 +622,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     int rested = k->ends == RESTS;
     struct next x = next_step(k->at, e, k->failures, rested && k->at != AT_COMMIT || !k->ends ? k->saved : k->ends);
     struct actor *a = k->a;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
+    if (e == EV_DONE &&
+        (k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
     // After a commit in doubt it is planned, or will be again. With the end in that commit there is no row to read.
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) || k->at == AT_READ_BACK && x.act == DO_END)
@@ -759,6 +763,13 @@ static void completed_one(struct call *k, const rk_completion *c) {
     if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_SAVE && e == EV_WRONG) {
         if (read_answer(c) && e == EV_DONE)
             e = EV_WRONG; // it does not fit
+        k->pend.n = 0;
+        raw(&k->pend, ans.p, ans.n);
+    }
+    if (k->at == AT_COMMIT && e == EV_WRONG) {
+        deny(S("wall"), S("not_committed"),
+             S("the database refused to commit this statement, because of a deferred foreign key: nothing of it was "
+               "written"));
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
     }

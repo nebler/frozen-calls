@@ -120,6 +120,16 @@ MUTANTS = [
     ("a joined wait counts from before its commit", "runner/dispatch.c", "    if (k->due < due)\n        k->due = due;\n", "", [F, "counts from its commit"]),
     ("a joined wait may be too long", "runner/ahead.c", " && ns <= set.max_wait_ns", "", [F, "joined wait that is too long"]),
     ("a joined wait loses the time in its row", "runner/ahead.c", "            k->due = wallclock() + k->rest_ns;\n", "", [F, "joined wait keeps"]),
+    # a commit that the database refuses every time (docs/refused-commit.md)
+    ("a refused commit counts as a doubt", "runner/store.c", "constraint failed\\\"}\"", "constraint broken\\\"}\"", [F, "always refused"]),
+    ("an old owner's failed commit counts as refused", "runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, END, n)", "1", [F, "names nothing"]),
+    ("the reason of a failed commit is searched in the whole text", "runner/store.c", "!memcmp(why.ptr + why.len - n, END, n)", "memmem(why.ptr, why.len, END, n)", [F, "names nothing"]),
+    ("the program hears of a refused commit before that is saved", "runner/step.c", "return go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "return go_to(DO_ANSWER, AT_COMPUTE, 0);", [F, "leaves only when"]),
+    ("failures before a refusal count", "runner/step.c", "go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "go_to(DO_SEND, AT_SAVE_REFUSED, failures);", [F, "decisions"]),
+    ("a refused commit is told as done", "runner/dispatch.c", "    if (k->at == AT_COMMIT && e == EV_WRONG) {", "    if (0) {", [F, "always refused"]),
+    ("a refusal is saved without its answer", "runner/store.c", "p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1", "p == AT_SAVE_SEND ? 2 : 0", [F, "refused commit is stopped"]),
+    ("after a refused commit the call goes on with the end it did not have", "runner/dispatch.c", " || k->at == AT_COMMIT && e == EV_WRONG))", "))", [F, "always refused"]),
+    ("a refusal as the first save does not count as saved", "runner/dispatch.c", "(k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || ", "(k->at == AT_COMMIT || ", [F, "always refused"]),
     # what a saved call may not ask of the connection (runner/query.c)
     ("last_insert_rowid() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"last_insert_rowid()\") == why)) {", [F, "statement before"]),
     ("changes() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"changes()\") == why)) {", [F, "statement before"]),

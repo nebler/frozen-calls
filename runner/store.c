@@ -130,8 +130,8 @@ enum event store_send(struct call *k, enum place p) {
             s = save(k, &k->ahead, 0);
         } else
             s = save(k, &k->c, 1);
-    } else if (p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
-        s = save(k, &k->c, p == AT_SAVE_SEND ? 2 : 0);
+    } else if (p == AT_SAVE_WAIT || p == AT_SAVE_SEND || p == AT_SAVE_REFUSED)
+        s = save(k, &k->c, p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1);
     else if (p == AT_COMMIT) {
         if (k->plan)
             k->a->planned++;
@@ -169,6 +169,8 @@ enum event store_event(const rk_completion *c, enum place at) {
         return EV_BROKEN;
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
 #define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
+    if (at == AT_COMMIT)
+        return commit_refused(c) ? EV_WRONG : EV_BROKEN;
     int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");
     if (at == AT_STATEMENT)
         return IS(g, "actor") || IS(g, "sqlite") && !too_large && !IS(d, "remote_execution_failed") &&

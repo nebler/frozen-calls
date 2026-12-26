@@ -12,6 +12,8 @@
 //                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
 //                  large: not done, because its transaction has got too large, so trying again is no use
+//                  nothing, odd: not done, and done, with the error of an old owner, which has no name of its own
+//   KEY=text       the actor's key, as it stands in the text of such an error
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
@@ -98,13 +100,19 @@ static char *dup_(const void *p, size_t n) {
     return d;
 }
 struct rk_error {
-    char g[32], c[48], m[256], why[300]; // why: its metadata
+    char g[32], c[48], m[256], why[400]; // why: its metadata
 };
 static rk_error err;
 static void set_err(const char *g, const char *c, const char *m) {
     snprintf(err.g, sizeof err.g, "%s", g), snprintf(err.c, sizeof err.c, "%s", c);
-    snprintf(err.m, sizeof err.m, "%s", m);
-    *err.why = 0;
+    snprintf(err.m, sizeof err.m, "%s", m), *err.why = 0;
+}
+// An error that has no name of its own in Rivet's library. The reason is at the end of a text that holds the actor's
+// key.
+static void unnamed(const char *why) {
+    set_err("core", "internal_error", "An internal error occurred");
+    snprintf(err.why, sizeof err.why, "{\"error\":\"actor a1, key %s: failed to step sqlite execute statement: %s\"}",
+             getenv("KEY") ?: "k", why);
 }
 // Requests to the database, worked off one at a time. An open transaction keeps the others waiting.
 enum { RUN, BEGIN, COMMIT, ROLLBACK, BATCH };
@@ -116,7 +124,8 @@ struct op {
     rk_sql_value *v;
     long life;
     rk_sql_result *early;   // with EARLY: the answer as it was when the question came
-    int fail;               // 0, or 'b' (not done), 'l' (not done, for good) or 'a' (done, reported as failed)
+    int fail;               // 0, or 'b' (not done), 'l' (not done, for good) or 'a' (done, reported as failed). With an
+                            // error that names nothing: 'n' (not done), 'o' (done)
     struct op *more, *next; // more: the other statements of a batch
 };
 static struct op *ops;
@@ -523,13 +532,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         int bad = 0;
         long wrote = sqlite3_total_changes(db);
         requests++;
-        if (closed || o->tx && o->tx != open_tx || o->fail == 'b' || o->fail == 'l') {
+        if (closed || o->tx && o->tx != open_tx || o->fail == 'b' || o->fail == 'l' || o->fail == 'n') {
             bad = 1;
-            set_err("sqlite",
-                    !closed && o->fail == 'l' ? "transaction_too_large"
-                    : closed || o->fail       ? "remote_unavailable"
-                                              : "transaction_terminal",
-                    "not done");
+            if (o->fail == 'n' && !closed)
+                unnamed("disk I/O error");
+            else
+                set_err("sqlite",
+                        !closed && o->fail == 'l' ? "transaction_too_large"
+                        : closed || o->fail       ? "remote_unavailable"
+                                                  : "transaction_terminal",
+                        "not done");
             if (o->fail && o->what == COMMIT) // it is over either way
                 sql("ROLLBACK"), open_tx = 0;
         } else if (o->what == RUN) {
@@ -550,6 +562,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 sql("ROLLBACK");
         } else {
             bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK");
+            if (bad && o->what == COMMIT) { // refused by SQLite: Rivet's library rolls back and passes that error on
+                fprintf(lg, "refused a commit\n"), fflush(lg);
+                unnamed(sqlite3_errmsg(db));
+                sql("ROLLBACK");
+            }
             open_tx = 0;
         }
         if (!bad &&
@@ -557,6 +574,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             commits++, clock_ns += o->what == COMMIT ? atol(getenv("COMMIT_MS") ?: "0") * 1000000 : 0;
         if (o->fail == 'a')
             bad = 1, set_err("sqlite", "remote_indeterminate_result", "it may have happened");
+        if (o->fail == 'o')
+            bad = 1, unnamed("disk I/O error");
         if (o->fail && getenv("CLOSED")) {
             closed = 1;
             if (open_tx)

@@ -593,6 +593,40 @@ u cell_call(const char *in, u n, char *out, u cap) {
         }
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "orphan") || is(act, alen, "orphans")) {
+        // A child without its parent, which SQLite notices only at the commit. Then a wait of v ms, the parent, and the
+        // child again. orphans: the child is the last thing it does, and the answer says whether it was refused
+        note("before", 0);
+        sql("CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)");
+        u bad = sql("INSERT INTO child VALUES (1000)");
+        if (alen > 6) {
+            if (v)
+                wait_(v * 1000000);
+            o = out, at = 0;
+            if (bad)
+                num(1), str("shop"), str("no_parent"), str("the child was refused");
+            else
+                num(0), num(8), memset(o + at, 'y', 8), at += 8;
+            return at;
+        }
+        if (bad)
+            note_error();
+        wait_(v * 1000000);
+        if (!sql("INSERT INTO log (id, what) VALUES (1000, 'parent')") && sql("INSERT INTO child VALUES (1000)"))
+            note_error();
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "foundling")) { // the child is its first request
+        note_number("refused ", sql("INSERT INTO child VALUES (2000)"));
+        v = 8;
+    } else if (is(act, alen, "stubborn")) { // it does not listen, and sends the same v times
+        note("before", 0);
+        sql("CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)");
+        u bad = 0;
+        for (u i = 0; i < v; i++)
+            bad += sql("INSERT INTO child VALUES (3000)");
+        note_number("refused ", bad);
+        v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

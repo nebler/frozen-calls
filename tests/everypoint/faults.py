@@ -534,6 +534,93 @@ def a_joined_wait_is_stopped_at_every_moment(a):
     return wrong + [f"{kinds[k][0]}: never saved at its wait" for k in range(len(kinds)) if not seen[k, "waiting"]]
 
 
+ORPHAN = ["before", "told wall.not_committed", "parent", "after"]
+
+
+def orphaned(a, where, code, lines=ORPHAN, end=(), killed=False, **env):
+    """A commit that is refused every time: a beginning of the story, and after a restart all of it. The child is there only with its parent, and the actor does not stop."""
+    if code not in ((0, 137) if killed else (0,)): return [f"{where}: the server ended with {code}: {a.err[-200:]}"]
+    try: got, open_ = told(a), len(a.rows("SELECT 1 FROM _frozen"))
+    except sqlite3.OperationalError: got, open_ = [], 0
+    wrong = [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if got != lines[:len(got)] or got and got != lines and not open_: wrong.append(f"{where}: it wrote {got}, {open_} saved calls")
+    if not killed and "the actor stops" in a.err: wrong.append(f"{where}: the actor stopped")
+    if a.run(image="probe", program="everypoint", **env): return wrong + [f"{where}: the restart ended with an error {a.err[-200:]}"]
+    if "the actor stops" in a.err: wrong.append(f"{where}: the actor stopped after the restart")
+    if told(a) != (lines if got else []) or a.rows("SELECT 1 FROM _frozen") or a.recorded() != list(end) * bool(got): wrong.append(f"{where}: then it wrote {told(a)}, recorded {a.recorded()}")
+    if got and a.rows("SELECT a FROM child") != [(1000,)] * ("parent" in lines): wrong.append(f"{where}: children {a.rows('SELECT a FROM child')}")
+    return wrong
+
+
+ORPHANS = [(call, lines, end, env) for call, lines, end in (("orphan:150", ORPHAN, []), ("orphan:0", ORPHAN, []), ("orphans:0", ["before"], ["shop.no_parent"]), ("orphans:150", ["before"], ["shop.no_parent"])) for env in ({}, JOINED)]
+
+
+@test
+def a_commit_that_is_always_refused_is_told(a):
+    # A deferred foreign key. The program hears it, goes on, and nobody else in the actor notices. Also as the first request.
+    wrong = []
+    for call, lines, end, env in ORPHANS:
+        a.clean(); code = a.run(f"{call},rounds:5", image="probe", **env); where = f"{call} {env}"
+        heard = [f"error {call.split(':')[1]} shop.no_parent"] if end else [f"ok {call.split(':')[1]}"]
+        if code or sorted(a.heard) != sorted(heard + ["ok 5"]) or a.log.count("refused a commit") != 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, refused {a.log.count('refused a commit')} times, {a.err[-200:]}")
+        if sorted(told(a)) != sorted(lines + ROUNDS) or a.recorded() != end or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: wrote {told(a)}, recorded {a.recorded()}")
+        if a.rows("SELECT a FROM child") != [(1000,)] * (not end): wrong.append(f"{where}: children {a.rows('SELECT a FROM child')}")
+        code = a.run("foundling:7", image="probe", **env)  # as the first request too: the program hears it
+        if code or a.heard != ["ok 7"] or told(a)[-1:] != ["refused 1"] or a.log.count("refused a commit") != 1 or a.recorded() != end: wrong.append(f"{where}, first request: exit {code}, heard {a.heard}, {a.log.count('refused a commit')} refused")
+    a.clean(); code = a.run("stubborn:20", image="probe")  # each one is told, and none counts for the next
+    if code or told(a) != ["before", "refused 20"] or a.log.count("refused a commit") != 20: wrong.append(f"twenty: exit {code}, {told(a)}, {a.log.count('refused a commit')} refused")
+    return wrong
+
+
+@test
+def a_refused_commit_is_stopped_at_every_moment(a):
+    # Killed at every moment, and once more at moments of the restart: before the refusal, before it is saved, and before the program has heard it.
+    wrong, jobs = [], []
+    for kind, (call, _, _, env) in enumerate(ORPHANS):
+        a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and a.log.count("refused a commit") == 1, a.log
+        jobs += [(kind, k, j) for k in range(1, n + 1) for j in range(k % 5, n, 5)]
+    def work(a, job):
+        kind, kill, again = job; call, lines, end, env = ORPHANS[kind]; code = a.run(call, image="probe", KILL=kill, program="everypoint", **env)
+        if again: code = a.run(image="probe", KILL=again, program="everypoint", **env) or code
+        return orphaned(a, f"{call} {env}, killed at {kill} and {again}", code, lines, end, True, **env)
+    print("     ", len(jobs), "stories"); return wrong + in_parts(work, jobs)
+
+
+@test
+def a_refused_commit_and_a_failing_storage(a):
+    # Every request fails once or five times beside the refusals: failures before a refusal do not count, so the actor never stops.
+    def work(a, job):
+        kind, n, how, times = job; call, lines, end, env = ORPHANS[kind]
+        code = a.run(call, image="probe", FAIL=f"any:{n}:{how}:{times}", may_miss=True, program="everypoint", **env)
+        return orphaned(a, f"{call} {env}, request {n} {how} {times}", code, lines, end, **env)
+    return in_parts(work, [(kind, n, how, times) for kind in range(len(ORPHANS)) for n in range(1, 40) for how in ("refuse", "before", "after") for times in (1, 5)])
+
+
+@test
+def a_failed_commit_that_names_nothing(a):
+    # An old owner's commit has the group and code of a refusal. Only the end of the text tells them apart, and the key of the actor, which callers choose, stands before it.
+    wrong = []
+    for env in ({}, JOINED, dict(KEY='x: FOREIGN KEY constraint failed"}')):
+        for n in (1, 2, 3):
+            for how, times in (("nothing", 1), ("nothing", 3), ("odd", 1), ("odd", 3)):
+                a.clean(); code = a.run("swallow:7", image="probe", FAIL=f"commit:{n}:{how}:{times}", **env); there = n > 1 or how == "odd"
+                if code or a.heard != ["ok 7" if there else "error 7 wall.not_saved"] or told(a) != ["one", "two", "three"] * there or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"commit {n} {how} {times} {env}: exit {code}, heard {a.heard}, wrote {told(a)}")
+    return wrong
+
+
+@test
+def a_refusal_leaves_only_when_it_is_saved(a):
+    # An old owner's database refuses too, without asking anybody. Its next save fails, for good: nobody may hear of the refusal, and the next server decides.
+    wrong = []
+    for call, lines, end, env in ORPHANS:
+        a.clean(); code = a.run(call, image="probe", FAIL="wait:1:nothing:0", **env); v = call.split(":")[1]
+        if not a.log.count("refused a commit") or a.heard != [f"error {v} wall.unknown"] or told(a) != ["before"] or a.recorded() or len(a.rows("SELECT 1 FROM _frozen")) != 1: wrong.append(f"{call} {env}: exit {code}, heard {a.heard}, wrote {told(a)}, recorded {a.recorded()}")
+        a.rows("INSERT INTO log (id, what) VALUES (1000, 'found')"); a.run(image="probe", **env)  # the parent is there by now
+        want = ["before", "found", "after"]
+        if a.recorded() or a.rows("SELECT 1 FROM _frozen") or (told(a) != want[:2] if end else "told wall.not_committed" in told(a) or told(a)[-1] != "after") or not a.rows("SELECT a FROM child"): wrong.append(f"{call} {env}, the next server: wrote {told(a)}, recorded {a.recorded()}")
+    return wrong
+
+
 @test
 def a_joined_wait_and_a_failing_storage(a):
     # Every request fails once, or six times, in each way. The row says whether a commit in doubt happened, also the first one.

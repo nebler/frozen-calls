@@ -9,6 +9,7 @@ enum place {
     AT_UNDO,      // the statement was wrong: ends the transaction, then the actor is told
     AT_SAVE,      // the call's new place in the code, in the same transaction
     AT_COMMIT,
+    AT_SAVE_REFUSED,  // the database refused that commit: the call's place with the error as its answer
     AT_SAVE_WAIT,     // the call's place, before a wait
     AT_SAVE_SEND,     // the call's place and a request that leaves the actor, before that is sent
     AT_SLEEP,         // until its time
@@ -25,7 +26,7 @@ enum place {
 };
 enum event {
     EV_DONE,
-    EV_WRONG,   // the statement itself is wrong; that is the actor's business
+    EV_WRONG,   // the statement itself is wrong; that is the actor's business. A commit: the database refused it
     EV_BROKEN,  // the storage failed, and may or may not have done it
     EV_NO_ROW,  // read back: nothing is saved about this call. Asked for the earliest: none waits
     EV_BAD_ROW, // read back: what is saved cannot be continued
