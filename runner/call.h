@@ -70,9 +70,12 @@ struct call {
     size_t mig, slot;  // slot: its place in the heap, counted from 1
     long counted;      // bytes in frozen_bytes
     struct call *next, *sister, **me;
-    int ends; // the commit on its way, or the last one, holds its end too: `end` is what its caller hears
+    int ends; // ENDS: the commit on its way, or the last one, holds its end too: `end` is what its caller hears
+              // RESTS: the commit on its way holds the wait after it too: `ahead` is the call at that wait
     struct buf end;
-    u end_wait;      // the waits that are left until then
+    u end_wait; // the waits that are left until then
+    struct comp ahead;
+    u rest_ns;       // how long it waits
     struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
 };
 struct counters {

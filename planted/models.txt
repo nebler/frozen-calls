@@ -171,3 +171,10 @@ ending TellsBeforeTheWait
 ending NoRowIsDone
 ending OldOwnerReads
 ending RecordedEndIsToldAtOnce
+savings DoubtIsDone
+savings WaitForgotten
+savings WriteTakenForARead
+savings TellsBeforeTheCommit
+savings EventFromAnUnsavedRead
+savings OldOwnerAnswersARead
+savings JoinedWaitIsShorterAfterAStop

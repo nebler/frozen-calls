@@ -51,5 +51,8 @@ struct next {
 };
 enum { MAX_FAILURES = 7 }; // about 3 seconds
 // `saved`: whether something about this call has been committed before.
-enum { ENDS = 2 }; // it has, and the commit in doubt deletes that, because the call ends with it
+enum {
+    ENDS = 2,  // it has, and the commit in doubt deletes that, because the call ends with it
+    RESTS = 3, // only for a commit that is done: its row says that the call waits
+};
 struct next next_step(enum place, enum event, int failures, int saved);

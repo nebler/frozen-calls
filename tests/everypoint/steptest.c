@@ -10,9 +10,10 @@ int main(void) {
     for (int p = AT_BEGIN; p <= AT_NO_WAKE_UP; p++)
         for (int e = EV_DONE; e <= EV_BAD_ROW; e++)
             for (int f = 0; f <= MAX_FAILURES; f++)
-                for (int saved = 0; saved <= ENDS; saved++) {
-                    if (p == AT_SLEEP || e >= EV_NO_ROW && p != AT_READ_BACK &&
-                                             !(p == AT_EARLIEST && e == EV_NO_ROW)) // nothing is on its way there
+                for (int saved = 0; saved <= RESTS; saved++) {
+                    if (saved == RESTS && p != AT_COMMIT || p == AT_SLEEP ||
+                        e >= EV_NO_ROW && p != AT_READ_BACK &&
+                            !(p == AT_EARLIEST && e == EV_NO_ROW)) // nothing is on its way there
                         continue;
                     struct next n = next_step(p, e, f, saved);
                     int send = n.act == DO_SEND;
@@ -33,6 +34,9 @@ int main(void) {
                     MUST(saved != ENDS || p != AT_COMMIT || n.act != DO_ANSWER, "a call that is over goes on");
                     MUST(saved != ENDS || n.act != TELL_LOST || e == EV_BAD_ROW,
                          "an end that happened is told as a loss");
+                    MUST((n.act == DO_SLEEP) ==
+                             (e == EV_DONE && (p == AT_SAVE_WAIT || p == AT_COMMIT && saved == RESTS)),
+                         "it rests, and its row does not say so");
                     MUST(n.act != DO_START || p == AT_LOAD && e == EV_DONE, "ready without the saved calls");
                     MUST(n.act != TELL_NOTHING_SAVED || p == AT_READ_BACK && e == EV_NO_ROW && !saved,
                          "told that nothing is saved");

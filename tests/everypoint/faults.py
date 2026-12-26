@@ -391,6 +391,7 @@ def recording_a_failure_can_fail_too(a):
 
 
 ROUNDS = ["round 1", "round 2", "round 3"]
+LEARNT = ["w", "got 1", "w", "got 3", "w", "got 5"]
 
 
 def cost(a, call, **env):
@@ -401,12 +402,17 @@ def cost(a, call, **env):
     one, four = total(1), total(4); return tuple(round((y - x) / 3, 1) for x, y in zip(one, four))
 
 
+JOINED = dict(FROZEN_JOIN_WAIT=1)
+
+
 @test
 def the_budget_of_a_call(a):
     # Counted, not timed. Three rounds of "write, wait 1 ms" (docs/ending.md): whoever makes it dearer has to change this line.
     wrong = []
     for name, call, most, env in (("not saved", "rounds:1", (3, 3), dict(DURABLE=None)), ("saved", "rounds:1", (3, 12), {}), ("saved, the end alone", "rounds:1", (4, 13), dict(FROZEN_JOIN_END=0)), ("saved, as it is without a setting", "rounds:1", (4, 13), dict(FROZEN_JOIN_END=None)),
                                   *[("saved, on a machine that interrupts it all the time", "rounds:1", (3, 12), dict(SLICE=1))] * 5, ("it asks for the time after its last write", "timed:1", (4, 13), {}), ("it waits for long after it", "rounds:90", (3, 12), {}), ("longer than a short wait", "rounds:101", (7, 16), {}),
+                                  ("its waits joined", "rounds:101", (4, 13), JOINED), ("two waits after each write", "naps:101", (4, 13), JOINED), ("the same, not joined", "naps:101", (7, 16), {}), ("its waits joined, the end alone", "rounds:90", (4, 13), dict(FROZEN_JOIN_WAIT=1, FROZEN_JOIN_END=0)),
+                                  ("only waits joined, and the end is one of them", "rounds:101", (4, 13), dict(FROZEN_JOIN_WAIT=1, FROZEN_JOIN_END=0)), ("it asks for the time between the write and the wait", "clocked:101", (7, 16), JOINED), *[("joined, on a machine that interrupts it all the time", "rounds:101", (4, 13), dict(JOINED, SLICE=1))] * 3,
                                   ("it ends with an error", "refuses:1", (4, 13), {}), ("it ends with an event", "event:1", (4, 13), {})):
         got = cost(a, call, **env)
         if got != most: wrong.append(f"{name}: {got[0]} commits and {got[1]} requests, the budget is {most[0]} and {most[1]}")
@@ -496,6 +502,128 @@ def a_server_leaves_during_a_joined_end(a):
             out += after_the_end(a, f"told to stop at {k}", code)
         return out
     return in_parts(work, range(1, n + 1))
+
+
+def rests(a):
+    """The saved calls that wait, and how many lines there are: (lines, end of the wait in ms)."""
+    try: return [(len(told(a)), due / 1e6 - 1.8e12) for due, row in a.rows("SELECT due, computer FROM _frozen") if row[64] == 0]
+    except sqlite3.OperationalError: return []
+
+
+@test
+def a_joined_wait_is_stopped_at_every_moment(a):
+    # docs/join-wait.md. As for a joined end; and right after the commit of a write the row already waits.
+    kinds = [(call, lines, dict(JOINED, FROZEN_FRAMES=frames, FROZEN_KEY=k)) for call, lines, frames in (("rounds:150", ROUNDS, 0), ("learns:150", LEARNT, 0), ("hand:0", ["H0 0", "H3 173"], 1)) for k in (None, key(OLD))[:1 + (lines != LEARNT)]]
+    wrong, seen, jobs = [], collections.Counter(), []
+    for kind, (call, lines, env) in enumerate(kinds):
+        a.clean(); code = a.run(call, image="probe", program="everypoint", **env)
+        # A place that is saved outside the transaction of the write waits for that transaction, which waits for it: "a call never finished".
+        if code or a.heard != [f"ok {call.split(':')[1]}"] or told(a) != lines: return [f"{call} {env}, never stopped: exit {code}, heard {a.heard}, {(a.err.splitlines() or [''])[-1]}"]
+        n = a.moments(); assert n > 25
+        jobs += [(kind, k, j) for k in range(1, n + 1) for j in range(k % 4, n, 4 + 5 * bool(env["FROZEN_KEY"]))]
+    def work(a, job):
+        kind, k, again = job; call, lines, env = kinds[kind]; code = a.run(call, image="probe", KILL=k, program="everypoint", **env); where = f"{call} {env}, stopped at {k}, then at {again}"
+        try: got, saved = len(told(a)), a.rows("SELECT computer FROM _frozen")
+        except sqlite3.OperationalError: got, saved = 0, []
+        for row, in saved:
+            seen[kind, "waiting" if row[64] == 0 else "computing"] += 1
+            if call == "rounds:150" and row[64]: wrong.append(f"{where}: {got} lines, and its row does not wait")
+        if again: a.run(image="probe", KILL=again, program="everypoint", **env); a.heard = []
+        return after_the_end(a, where, code, True, lines, **env)
+    wrong += in_parts(work, jobs)
+    return wrong + [f"{kinds[k][0]}: never saved at its wait" for k in range(len(kinds)) if not seen[k, "waiting"]]
+
+
+@test
+def a_joined_wait_and_a_failing_storage(a):
+    # Every request fails once, or six times, in each way. The row says whether a commit in doubt happened, also the first one.
+    def work(a, job):
+        n, how, closed, times = job; code = a.run("rounds:150", image="probe", FAIL=f"any:{n}:{how}:{times}", CLOSED=closed, may_miss=True, program="everypoint", **JOINED)
+        return after_the_end(a, f"request {n} {how} {times}, closed {closed}", code, **JOINED)
+    wrong = in_parts(work, [(n, how, closed, times) for n in range(1, 24) for how, closed in (("refuse", None), ("before", None), ("after", None), ("before", 1), ("after", 1)) for times in (1, 6)])
+    for n in (1, 2, 3):
+        for how in ("before", "after"):
+            a.clean(); a.run("rounds:150", image="probe", FAIL=f"commit:{n}:{how}", **JOINED); there = n > 1 or how == "after"
+            if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"commit {n} {how}: heard {a.heard}, wrote {told(a)}")
+    for how in ("refuse", "before", "after"):  # its row fails: the copy at the wait must not become the call
+        for n in (1, 2, 3):
+            a.clean(); a.run("rounds:150", image="probe", FAIL=f"save:{n}:{how}", **JOINED); there = n > 1
+            if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"]: wrong.append(f"row {n} {how}: heard {a.heard}, wrote {told(a)}")
+    return wrong
+
+
+@test
+def a_joined_wait_whose_row_is_too_large(a):
+    # The write is undone for good and the program hears it. Then it waits: the copy that waits after a write that worked must be gone.
+    wrong = []
+    for n, want in ((1, ["refused 0", "w", "got 2", "w", "got 4"]), (3, ["w", "got 1", "refused 0", "w", "got 4"]), (5, ["w", "got 1", "w", "got 3", "refused 0"])):
+        a.clean(); code = a.run("learns:150", image="probe", FAIL=f"save:{n}:large", **JOINED)
+        if code or a.heard != ["ok 150"] or told(a) != want: wrong.append(f"row {n}: exit {code}, heard {a.heard}, wrote {told(a)}")
+    return wrong
+
+
+@test
+def a_joined_wait_keeps_its_time(a):
+    # All waits count, the short ones before a long one too; for the caller, for the program, and in the row.
+    wrong = []
+    for call, least in (("rounds:150", 450), ("naps:150", 570)):
+        for env in ({}, JOINED):
+            for fail in (None, "commit:2:after", "commit:2:before"):
+                a.clean(); a.run(call, image="probe", FAIL=fail, **env); at = next(int(l.split()[1]) for l in a.log if l.startswith("heard_at"))
+                if not least <= at < least + (100 if fail else 10): wrong.append(f"{call} {env} {fail}: {least} ms of waits, and the answer comes after {at}")
+    for env in ({}, JOINED):
+        a.clean(); a.run("timed:150", image="probe", **env)
+        if os.path.getsize(a.folder + "/log.0"): wrong.append(f"{env}: the program saw a wait of 150 ms end early")
+    a.clean(); a.run("naps:150", image="probe", **JOINED); ends = {}
+    for k in range(1, a.moments() + 1):
+        a.clean(); a.run("naps:150", image="probe", program="everypoint", KILL=k, **JOINED)
+        for lines, due in rests(a): ends.setdefault(lines, set()).add(round(due))
+    if sorted(ends) != [1, 2, 3] or any(len(v) != 1 or not 190 * n <= min(v) <= 190 * n + 5 for n, v in ends.items()): wrong.append(f"the ends of the waits in the rows: {ends}")
+    return wrong
+
+
+@test
+def a_server_leaves_during_a_joined_wait(a):
+    a.run("rounds:150", image="probe", **JOINED); n = a.moments()
+    def work(a, k):
+        out = []
+        for finish in (0, None):
+            a.clean(); code = a.run("rounds:150", image="probe", LEAVE=k, FROZEN_FINISH_MS=finish, program="everypoint", **JOINED); ms, bad = left(a)
+            if ms is None or ms > (300 if finish == 0 else 700) or bad: out.append(f"told to stop at {k}: left after {ms} ms, {bad}")
+            out += after_the_end(a, f"told to stop at {k}", code, **JOINED)
+        return out
+    return in_parts(work, range(1, n + 1))
+
+
+@test
+def a_joined_wait_that_is_too_long(a):
+    # The server refuses it after the write, as without the setting; and one of an hour is whole.
+    wrong = []
+    for ms, ok in ((3600000, True), (3600001, False)):
+        a.clean(); a.run(f"wait:{ms}", image="probe", HOURS=30, **JOINED); log = told(a)
+        if a.heard != [f"ok {ms}" if ok else f"error {ms} wall.wait_too_long"] or ("after" in log) != ok: wrong.append(f"{ms} ms: heard {a.heard}, table {log}")
+    return wrong
+
+
+@test
+def a_wait_counts_from_its_commit(a):
+    # A commit takes 60 ms here. While the server lives nobody sees the next write earlier than without the setting.
+    at = []
+    for env in ({}, JOINED):
+        a.clean(); a.run("rounds:150", image="probe", COMMIT_MS=60, FROZEN_JOIN_END=0, **env); at.append(next(int(l.split()[1]) for l in a.log if l.startswith("heard_at")))
+    return [f"three waits of 150 ms and commits of 60: as they were {at[0]} ms, joined {at[1]}"] if any(not 630 <= t < 640 for t in at) else []
+
+
+@test
+def a_plan_and_a_joined_wait(a):
+    # The write before the wait plans a call. The job is set for it, also when nobody knows whether the commit happened.
+    wrong = []; env = dict(JOINED, image="probe", FROZEN_PLANS=1)
+    for fail in (None, "commit:2:refuse", "commit:2:before", "commit:2:after"):
+        a.clean(); code = a.run("planwait:9000", FAIL=fail, **env); job = jobs(a); commits = next(int(l.split()[1]) for l in a.log if l.startswith("committed"))
+        if code or a.heard != ["ok 9000"] or len(planned(a)) != 1 or told(a) != ["P0", "P1"] or len(job) != 1 or not 5000 <= job[0][1] <= 9000: wrong.append(f"{fail}: exit {code}, heard {a.heard}, {len(planned(a))} planned, wrote {told(a)}, {jobs(a)}")
+        if not fail: fewest = commits
+    a.clean(); a.run("planwait:9000", image="probe", FROZEN_PLANS=1); before = next(int(l.split()[1]) for l in a.log if l.startswith("committed"))
+    return wrong + [f"{before} commits without the setting, {fewest} with it"] * (before - fewest != 1)
 
 
 @test

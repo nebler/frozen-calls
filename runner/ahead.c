@@ -10,7 +10,11 @@ static void *copy(const void *p, size_t n) {
         memcpy(to, p, n);
     return to;
 }
-int ends_ahead(struct call *k) {
+void ahead_drop(struct call *k) {
+    wall_drop(&k->ahead);
+    memset(&k->ahead, 0, sizeof k->ahead);
+}
+int look_ahead(struct call *k, int ends, int rests) {
     static const char done[8]; // the answer to a wait
     struct comp c = k->c;
     c.c = copy(k->c.c, c.n * sizeof(struct chg));
@@ -22,7 +26,7 @@ int ends_ahead(struct call *k) {
     const char *in = k->pend.p;
     size_t n = k->pend.n;
     u wait = 0, t = now();
-    int ends = 0;
+    int found = 0;
     for (int asked = 0, turns = 0; asked < 8; asked++) {
         do { // a busy machine may interrupt it long before it has computed for one turn
             wall_step(&c, in, n);
@@ -32,21 +36,28 @@ int ends_ahead(struct call *k) {
         if (c.cpu > set.cpu_ns || c.len < 8)
             break;
         u first = rn(&r);
-        if (c.state == W_DONE && !first) { // an answer, and no error
+        if (c.state == W_DONE && !first && ends) { // an answer, and no error
             rk_str s = rt_(&r);
             k->end.n = 0;
             raw(&k->end, s.ptr, s.len);
             k->end_wait = wait;
-            ends = 1;
+            found = ENDS;
         }
         if (c.state != W_DOOR || first != 27)
             break;
         u ns = rn(&r);
+        if (ns > SHORT_WAIT && ns <= set.max_wait_ns && rests) {
+            k->ahead = c;
+            k->rest_ns = wait + ns;
+            k->due = wallclock() + k->rest_ns;
+            count.busy_ns += now() - t;
+            return RESTS;
+        }
         if (ns > SHORT_WAIT || (wait += ns) > SHORT_WAIT)
             break;
         in = done, n = sizeof done;
     }
     count.busy_ns += now() - t;
     wall_drop(&c);
-    return ends;
+    return found;
 }
