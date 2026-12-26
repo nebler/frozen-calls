@@ -258,6 +258,7 @@ void on_rest(struct decide *d, int64_t now) {
     }
     if (first) d->alarm = ASKED, d->resting = true, ACT(A_ALARM_AT, first);
 }
+bool decide_waits(struct decide *d, str conn, str call) { return !d->over && has(d->waiting, call, conn); }
 void on_left(struct decide *d, str conn, str call) { // nobody waits there any more. The call goes on
     if (d->over) return;
     for (struct pair **l = &d->waiting, *p; (p = *l); l = &p->next)

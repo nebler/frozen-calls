@@ -62,14 +62,14 @@ def four_times_as_many_new_numbers_cost_far_more_than_four_times(a):
 FULL = {"FROZEN_ACTOR_CALLS": 20, "HOURS": 2}
 
 
-@story("wrong")
+@story("right")
 def those_who_wait_for_one_answer_fill_the_actor(a):
-    """Each costs its sender one small request, and nothing at all after that. Nobody else is let in for as long as the call lasts."""
-    run(a, "wait:3000000,quiet:," + ",".join(["_attach:3000000"] * 30) + ",quiet:,wait:200", **FULL, **NUMBERED)
+    """Each costs its sender one small request, and nothing at all after that. They are let go when an action's time is over (300 s), and somebody else gets in."""
+    run(a, "wait:3000000,quiet:," + ",".join(["_attach:3000000"] * 30) + ",quiet:,pass:335000,wait:200", **FULL, **NUMBERED)
     return "wrong" if a.told["200"] == "wall.too_many_calls" else "right" if a.told["200"] == "answered" else a.told
 
 
-@story("wrong")
+@story("right")
 def a_full_actor_does_not_take_a_cancel(a):
     """So nobody can end the call that they all wait for."""
     run(a, "wait:3000000,quiet:," + ",".join(["_attach:3000000"] * 30) + ",quiet:,_cancel:3000000", **FULL, **NUMBERED)
@@ -114,9 +114,9 @@ def every_cancel_of_an_unknown_number_leaves_a_row_for_ever(a):
 
 @story("right")
 def many_who_fetch_an_answer_disturb_nobody(a):
-    """More than Rivet lets wait. Their requests are sent again, and the others' too."""
+    """More than Rivet lets wait. Only 32 of them ask at a time, so its queue never gets full."""
     run(a, "wait:#100,quiet:,pass:20000," + ",".join(["_peek:#100"] * 400) + ",wait:300,wait:#301", NUMBERED="some")
-    ok = set(a.told.values()) == {"answered"} and not a.stops and "queue full" in a.log
+    ok = set(a.told.values()) == {"answered"} and not a.stops and "queue full" not in a.log
     return "right" if ok and max(heard_at(a, "300"), heard_at(a, "#301")) < 21000 else (a.told, a.stops)
 
 

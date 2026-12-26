@@ -94,6 +94,7 @@ struct want { // somebody who waits for a reply
     char *from, *call; // SEND between actors: the asker's ID and its call. NEEDED: the ID of who asks, and the request it asks about
     struct actor *a; // counts as one of its calls
     u reply, inv, cancel;
+    u until; // Rivet has told it by then that its time is over, so nobody is there any more. 0: never
     struct buf start;
     struct want *next;
 };
@@ -119,6 +120,9 @@ struct table {
     int reading;
     struct call timer;        // for `first`. No call of the actor: it holds nothing back, neither its sleep nor the end of the repeating job
     struct want *ends;          // who wants a call to end, until nothing of it is on its way
+    struct want *looks;         // who fetches from the database, and waits for its turn
+    int looking, lining, cancels; // so many of them ask it now. lining: the line moves on already. cancels: so many are here
+    struct call patience;       // when somebody who waits is let go. Like `timer` no call of the actor
     struct want *late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
 };
 // ---- the saved form of a call that has not ended: its place, and while it asks another actor the request in front of it (other.h)
@@ -200,6 +204,7 @@ static void reply_word(struct want *w, const char *code, const char *message) { 
 static void want_done(struct want *w) {
     if (w->inv) rk_actor_ctx_release(rt, w->inv, 0);
     if (w->cancel) rk_cancel_token_release(rt, w->cancel, 0);
+    if (w->kind == CANCEL && w->a->table) w->a->table->cancels--;
     w->a->calls--, actor_gone(w->a);
     free(w->start.p), free(w->number), free(w->from), free(w->call), free(w);
 }
@@ -224,6 +229,47 @@ static struct want *want_take(struct want **l, const char *conn) { // the one wi
     return w;
 }
 static void want_add(struct want **l, struct want *w) { while (*l) l = &(*l)->next; w->next = 0, *l = w; }
+
+// ---- who waits (docs/callers-judged.md)
+// Somebody who waits takes one of the actor's places, and one small request is enough for that. So nobody keeps it for longer than
+// Rivet lets an action take: then Rivet has answered already. At one call no more than MOST_WAIT wait, whoever they are. And no more than
+// MOST_LOOK ask the database at the same time for the answer of a call that is over: the others stand in a line, or they would fill Rivet's queue.
+enum { MOST_WAIT = 100, MOST_LOOK = 32, MOST_CANCEL = 16 };
+static struct kept patience; // tells calls_due whose time it is
+static void be_patient(struct actor *a, struct want *w) { // w has begun to wait
+    struct table *t = a->table;
+    if (!w->until || (t->patience.slot && t->patience.wake <= w->until)) return;
+    if (t->patience.slot) not_later(&t->patience);
+    t->patience.a = a, t->patience.kept = &patience, t->patience.wake = w->until, later(&t->patience);
+}
+static int crowded(struct table *t, const char *number) {
+    int n = 0;
+    for (struct want *w = t->wants; w && n < MOST_WAIT; w = w->next) n += !strcmp(w->number, number);
+    return n == MOST_WAIT;
+}
+static void too_many(struct want *w) { // without a mark: it says nothing about this number, and asking again is right
+    rk_reply_error(rt, w->reply, S("wall"), S("too_many_calls"), S("too many wait for this call already; ask again with this number"), (rk_str){0}, 0), want_done(w);
+}
+static void let_wait_no_longer(struct actor *a) {
+    struct table *t = a->table;
+    u now = wallclock(), next = 0;
+    a->calls++;
+    for (struct want **l = &t->wants, *w; (w = *l);) {
+        // Not yet accepted: the row is on its way, and it needs this request. That does not take long.
+        if (w->until && w->until <= now && decide_waits(t->d, w->conn, w->number)) { *l = w->next, on_left(t->d, w->conn, w->number), unknown(w); continue; }
+        if (w->until && (!next || w->until < next)) next = w->until;
+        l = &w->next;
+    }
+    for (struct want **l = &t->looks, *w; (w = *l);) {
+        if (w->until && w->until <= now) { *l = w->next, unknown(w); continue; }
+        if (w->until && (!next || w->until < next)) next = w->until;
+        l = &w->next;
+    }
+    // At most ten rounds in the time of an action, however many come one after the other.
+    u pause = a->t->action_ms * 100000;
+    if (next) t->patience.a = a, t->patience.kept = &patience, t->patience.wake = next > now + pause ? next : now + pause, later(&t->patience);
+    a->calls--, actor_gone(a);
+}
 
 // ---- calls in memory
 static struct kept *kept_find(struct table *t, const char *number) {
@@ -429,11 +475,13 @@ static void shut(struct actor *a) { // forgets everything in memory; who waits h
     forget_asking(t), t->seen = (struct watched){.ok = true};
     t->reading = 0, t->first = 0;
     if (t->timer.slot) not_later(&t->timer);
+    if (t->patience.slot) not_later(&t->patience);
     t->closing = 0, t->epoch++, t->phase = CLOSED, t->flying = 0, t->wants_job = 0;
     while (t->kept) kept_drop(t, t->kept);
     for (struct want *w; (w = want_take(&t->wants, 0));) unknown(w);
     for (struct want *w; (w = want_take(&t->early, 0));) unknown(w);
     for (struct want *w; (w = want_take(&t->ends, 0));) unknown(w);
+    for (struct want *w; (w = want_take(&t->looks, 0));) unknown(w);
     if (t->d) decide_free(t->d);
     t->d = 0;
 }
@@ -937,10 +985,26 @@ void calls_job(struct actor *a, int ok) {
 }
 
 // ---- requests
+static int may_look(struct actor *a, struct want *w) { // now, or it stands in the line
+    struct table *t = a->table;
+    if (t->looking < MOST_LOOK) { t->looking++; return 1; }
+    want_add(&t->looks, w), be_patient(a, w);
+    return 0;
+}
+static void begin(struct actor *, struct want *);
+static void looked_one(struct actor *a) { // one place is free
+    struct table *t = a->table;
+    t->looking--;
+    if (t->lining) return;
+    t->lining = 1;
+    while (t->looks && t->looking < MOST_LOOK && t->phase == READY) begin(a, want_take(&t->looks, 0)); // it may be open by now
+    t->lining = 0;
+}
 // This call is not open here. Looking and writing are one statement: a row that is there comes back as it is. A number that nobody has
 // used gets a row that has ended, or a request that is still on its way would run later.
 static void end_unknown(struct actor *a, struct want *w) {
     struct table *t = a->table;
+    if (!may_look(a, w)) return;
     struct kept e = {.number = w->number, .failed = 1};
     struct line *n = &e.next;
     put(&n->text[C_NUMBER], w->number, strlen(w->number)), put(&n->text[C_OWNER], &a->owner, 32), put(&n->text[C_BUILD], place_build(), 16);
@@ -968,12 +1032,14 @@ static void begin(struct actor *a, struct want *w) {
     struct entry *r = w->kind == NEEDED ? 0 : decide_find(t->d, w->number);
     if (w->kind == SEND || (r && !over(r))) {
         if (w->kind == PEEK) { reply_word(w, "running", "this call has not ended yet"), want_done(w); return; }
-        want_add(&t->wants, w);
+        if (crowded(t, w->number)) { too_many(w); return; }
+        want_add(&t->wants, w), be_patient(a, w);
         sweep(a);
         on_ask(t->d, w->conn, w->number, w->kind == SEND ? w->input : r->input, from_actor(w->number) ? w->number : 0);
         pump(a);
         return;
     }
+    if (!may_look(a, w)) return;
     rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)w->number, strlen(w->number)}};
     u me = op_new(a, O_LOOK, w);
     if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE number = ?"), &v, 1, me, 0)) op_refused(me);
@@ -1110,13 +1176,16 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
         let_go(c);
         return 1;
     }
-    if (a->calls > set.actor_calls || a->bytes > (long)set.actor_bytes) { // without a mark: it says nothing about this number, and asking again is right
+    int cancels = kind == CANCEL && a->table && a->table->cancels < MOST_CANCEL; // a few always get in: they make room
+    if (!cancels && (a->calls > set.actor_calls || a->bytes > (long)set.actor_bytes)) { // without a mark: it says nothing about this number, and asking again is right
         rk_reply_error(rt, c->reply, S("wall"), S("too_many_calls"), S("this actor has as many calls as this server allows; ask again with this number"), (rk_str){0}, 0);
         let_go(c);
         return 1;
     }
     struct want *w = calloc(1, sizeof *w);
     w->a = a, a->calls++;
+    if (a->t->action_ms) w->until = wallclock() + a->t->action_ms * 1000000;
+    if (kind == CANCEL && a->table) a->table->cancels++;
     w->kind = kind, w->value = value, w->number = strndup(number.ptr, number.len), w->reply = c->reply, w->inv = c->invocation, w->cancel = c->cancel, w->sealed = sealed, w->letter = letter;
     if (from.len) w->from = strndup(from.ptr, from.len), w->call = strndup(call.ptr, call.len);
     if (kind == SEND) {
@@ -1158,6 +1227,7 @@ const char *calls_step(struct call *k, u *step) { return *step = k->kept->row.n[
 static void once_more(struct full *);
 void calls_due(struct call *k) {
     if (k->kept == &full) { once_more((struct full *)k); return; }
+    if (k->kept == &patience) { let_wait_no_longer(k->a); return; }
     if (k == &k->a->table->timer) { planned_look(k->a); return; }
     if (k->at == AT_COMPUTE) { // once more from its saved place, as the same run
         struct buf in = k->kept->in;
@@ -1317,7 +1387,7 @@ static void once_more(struct full *f) {
     struct op_ o = f->o;
     struct actor *a = o.a;
     free(f);
-    if (o.what == O_LOOK) enter(a, o.w); // it may be open by now, or the rows are being read again, or the actor has ended
+    if (o.what == O_LOOK) a->table->looking--, enter(a, o.w), a->table->looking++, looked_one(a); // it may be open by now, or the rows are being read again, or the actor has ended
     else if (o.epoch != a->table->epoch) ; // that life of the table is over, and this commit did not happen
     else if (o.what == O_LIFE) opening(a, 1);
     else if (o.what == O_ROWS) read_rows(a);
@@ -1340,7 +1410,7 @@ void calls_done(const rk_completion *c) {
     const rk_op_result *r = c->status ? 0 : c->payload;
     const rk_sql_result *q = !r ? 0 : r->kind == RK_OP_SQL_RESULTS && r->sql_count ? r->sql + r->sql_count - 1 : r->kind == RK_OP_SQL_RESULT ? r->sql : 0;
     int rows = q ? q->row_count : 0;
-    if (o.what == O_LOOK) looked(a, o.w, c);
+    if (o.what == O_LOOK) looked(a, o.w, c), looked_one(a);
     else if (o.what == O_THANKS) reply_null(o.w->reply, seal_of(o.w), a), want_done(o.w);
     else if (o.epoch != t->epoch) {
         if (o.what == O_BEGIN && r) {

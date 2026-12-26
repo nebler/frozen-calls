@@ -30,7 +30,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_CPU_MS` | 1000 | `user.actor_crashed`. Counts over all servers the call runs on |
 | `FROZEN_TURN_US` | 5000 | others get their turn first |
 | `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
-| `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls` |
+| `FROZEN_ACTOR_CALLS` | 10000 | `wall.too_many_calls`. Whoever waits for a numbered call counts too ([calls/README.md](../calls/README.md), "Who waits") |
 | `FROZEN_ACTOR_BYTES` | 268435456 | `wall.too_much_memory`: a new call is refused while the actor's frozen calls hold more |
 | `FROZEN_ALARM_STORED` | 0 | 1: no new call starts before the engine has said that it has the alarm of the repeating job. Without it a server that dies right after an actor's first save can leave the call stranded (`lab/wake-up.md`, "The gap that is left"). Needs Rivet's library with `lab/patches/rivet-alarm-stored.patch` |
 | `FROZEN_WAKE_MS` | 15000 | how often Rivet wakes an actor with saved calls, if its server died and nobody visits it. At least 5000 |

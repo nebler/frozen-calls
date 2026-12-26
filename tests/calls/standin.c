@@ -445,6 +445,7 @@ static rk_status hear(uint64_t reply, const char *value, const char *fault) {
     const char *mine = 0;
     if (fault && !strncmp(fault, "call.", 5) && strncmp(fault, "call.damaged", 12) && strncmp(fault, "call.cancelled", 14)) // the words of the table of calls itself
         mine = !strncmp(fault, "call.conflict", 13) ? "conflict" : !strncmp(fault, "call.gone", 9) ? "gone" : !strncmp(fault, "call.unknown", 12) || !strncmp(fault, "call.running", 12) ? "" : "refused";
+    if (fault && !strncmp(fault, "wall.too_many_calls", 19)) mine = "busy";
     const char *w = mine ? mine : fault;
     if (!w || *w) {
         say("server", "replied", ",\"call\":\"%s\",\"attempt\":%d,\"life\":%lld,\"%s\":\"%s\"", esc(r->call), r->attempt, newest_life(), w ? "fault" : "value_hash", w ? esc(w) : value);
@@ -504,7 +505,7 @@ rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_s
         int own = g.len == 4 && !memcmp(g.ptr, "call", 4) && !same_text(c, "damaged") && !same_text(c, "cancelled");
         snprintf(want, sizeof want, "{\"frozen_call\":\"%.*s\"}", own ? (int)c.len : 6, own ? c.ptr : "failed");
         must(!open_req[reply - 100]->value || same_text(g, "wall"), "an outcome that was asked for as a value comes as an error");
-        must(x.len == strlen(want) && !memcmp(x.ptr, want, x.len), "an error without its mark");
+        must((same_text(g, "wall") && same_text(c, "too_many_calls")) ? !x.len : x.len == strlen(want) && !memcmp(x.ptr, want, x.len), "an error without its mark"); // this one says nothing about the number
     }
     static char b[600];
     snprintf(b, sizeof b, "%.*s.%.*s: %.*s", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);

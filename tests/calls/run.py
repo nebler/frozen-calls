@@ -47,6 +47,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
            at every moment and once more in the restart, every commit in doubt, cancelled at every moment
   numbers  a call number that is no text in UTF-8, at every moment: refused, and nobody else notices
   full     Rivet's queue is full for a second, from every moment on: running, stopped, leaving, cancelled; nobody may notice
+  crowd    many wait for one long call or fetch answers at once: others get in, a cancel too, nobody waits longer than an action may take
   busy     the same with a storage that asks for a pause, also inside a transaction; and a look at the due planned calls that fails
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
@@ -111,7 +112,7 @@ class Story:
         self.servers += 1; name = f"s{self.servers}"; hist = f"{self.f}/{name}.hist"; script = f"{self.f}/{name}.script"
         with open(script, "w", errors="surrogateescape") as o: o.write("".join(r + "\n" for r in requests))
         for p in (hist, self.f + "/log"): open(p, "w").close()
-        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, MALLOC_PERTURB_="165", **{k: str(v) for k, v in dict(dict(FROZEN_KEY=KEY), **env).items() if v is not None})
+        e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, MALLOC_PERTURB_="1", **{k: str(v) for k, v in dict(dict(FROZEN_KEY=KEY), **env).items() if v is not None})
         # Every server is another machine: its clock that only goes forward has started later than the one before.
         if "DURABLE" not in env: e.pop("DURABLE", None)
         if os.environ.get("TODAY"): e["DURABLE"] = "1"
@@ -1351,6 +1352,59 @@ def m_full(slow=""):
     return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed", "told to leave while the storage refuses"]) * bool(slow)
 
 
+def m_crowd():
+    # What one caller can do to the others (docs/callers-judged.md): many wait for one long call, or fetch answers all at once.
+    long = Ask("n-a", "order", "a", wait_ms=400_000); new = Ask("n-new", "order", "new"); few = dict(FROZEN_ACTOR_CALLS=20)
+    def crowd(s, n): return [s.send(long)] + [s.send(long, "+1000", "attach") for _ in range(n)]
+    def play(s, what, k=0):
+        bad = []; found = set(); said = lambda w: open(s.f + "/log").read().count(w)
+        def answered(a, n=None):
+            got = [l for l in s.heard(a.number) if l.get("fault") != "busy"]
+            if not got or n not in (None, len(got)) or any(l.get("fault") for l in got): bad.append(f"{a.number} was not answered")
+        if what in ("later", "stop", "leave", "gone"):  # whoever waits for longer than an action may take (300 s here) is let go, and somebody else gets in
+            s.run(crowd(s, 30) + [s.send(new, "+335000")], k if what == "stop" else 0, **few, **(dict(LEAVE=k, GRACE=(15000, 300)[k % 2]) if what == "leave" else dict(GONE=k) if what == "gone" else dict(SETTLE=900)))
+            if said("told wall.too_many_calls"): found.add("the actor was full")
+            if said("told call.unknown") > 5: found.add("somebody was let go")
+            if what == "gone" and said("after_end"): bad.append("it asks something of an actor that has ended")
+            if what == "later":
+                answered(new, 1)
+                if s.heard(long.number) and any(not l.get("fault") for l in s.heard(long.number)): bad.append("somebody was not let go")
+        elif what == "cancel":  # a full actor takes a cancel, and has room again
+            none = Ask("n-none", "order", "none"); s.run(crowd(s, 30) + [s.send(none, f"+{1500 + 20 * i}", "cancel") for i in range(20)] + [s.send(long, "+2500", "cancel"), s.send(new, "+3000")], SETTLE=900, **few); answered(new, 1); found.add("a full actor was asked to cancel")
+            if not any((l.get("fault") or "").startswith("call.cancelled") for l in s.heard(long.number)): bad.append("the cancel did not get in")
+            if any(l.get("fault") == "busy" for l in s.heard("n-none")): bad.append("a cancel was turned away although none was on its way")
+            bad += s.judge([new]); s.moment_names = found; return bad
+        elif what == "cancels":  # but not any number of them
+            s.run(crowd(s, 30) + [s.send(long, "+2000", "cancel") for _ in range(60)], SETTLE=900, **few); n = said("told wall.too_many_calls"); found.add("many cancels")
+            if not 40 <= n <= 60: bad.append(f"{n} were turned away")
+            s.moment_names = found; return bad + s.wrong
+        elif what == "many":  # at one call no more than 100 wait, also when the actor has room
+            s.run(crowd(s, 130) + [s.send(new, "+2000")], SETTLE=900); answered(new, 1); n = said("told wall.too_many_calls"); found.add("too many at one call")
+            if n != 31: bad.append(f"{n} of 131 were turned away")
+        elif what == "early":  # they come before the rows are read
+            s.run([s.send(long)], 60); s.run([s.send(long, 0, "attach") for _ in range(130)] + [s.send(new)], SETTLE=900); answered(new, 1)
+            if said("told wall.too_many_calls") not in (0, 30): bad.append("the early ones were not counted")
+        elif what == "looks":  # many fetch at once: they do not fill Rivet's queue, and all are answered
+            s.run(again(s, ORDERS), SETTLE=900); before = len(s.heard()); s.run([s.send(a, 0, h) for _ in range(k) for a in ORDERS for h in ("attach", "peek")] + [s.send(new), s.send(ORDERS[0], 0, "cancel")], SETTLE=900); answered(new, 1); found.add("many fetched at once")
+            if said("queue full"): bad.append("those who fetch filled Rivet's queue")
+            if len(s.heard()) != before + 6 * k + 2: bad.append("somebody who fetches got no answer")
+            bad += s.judge(ORDERS + [new]); s.moment_names = found; return bad
+        elif what == "closes":  # a commit in doubt closes the table while they stand in line: all of them hear something
+            s.run(again(s, ORDERS), SETTLE=1); s.run([s.send(new)] + [s.send(a, 0, h) for _ in range(40) for a in ORDERS for h in ("attach", "peek")], LOSE=f"{k}:lost", SETTLE=1)
+            if said("told call.unknown") > 40: found.add("the table closed while many stood in line")
+            s.run([s.send(new)], SETTLE=1); bad += s.judge(ORDERS + [new]); s.moment_names = found; return bad
+        elif what == "held":  # the time is over before the call is accepted: it needs this request, so it stays
+            s.held_ns = 311 * 10**9; s.run([s.send(new)] + [s.send(new, "+1") for _ in range(5)], FULL=f"{k}:310000", SETTLE=900)
+            if said("full INSERT INTO _calls"):
+                found.add("the time was over before the row was written")
+                if len(s.heard(new.number)) != 6 or said("told call.unknown"): bad.append("a request that the accept needs was let go")
+        s.run([s.send(long), s.send(new)], SETTLE=900); s.run([s.send(long, 0, "attach"), s.send(new, 0, "attach")], SETTLE=900); answered(long); answered(new)
+        bad += s.judge([long, new]); s.moment_names = set(s.moment_names) | found; return bad
+    with tempfile.TemporaryDirectory() as f: s = Story(f); s.run(crowd(s, 30) + [s.send(new, "+335000")], SETTLE=900, **few); n = s.moments()
+    return ([("later",), ("cancel",), ("cancels",), ("many",), ("early",), ("looks", 8), ("looks", 40)] + [("closes", k) for k in range(1, 6)] + [("held", k) for k in range(8, 40)] + [(w, k) for i, w in enumerate(("stop", "leave", "gone")) for k in range(1 + i, n + 1, 3)], play,
+            ["the actor was full", "somebody was let go", "a full actor was asked to cancel", "many cancels", "too many at one call", "many fetched at once", "the time was over before the row was written", "the table closed while many stood in line"])
+
+
 def m_deploys():
     n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.image = other; s.run([s.send(new)], SETTLE=1); theirs = int(sqlite3.connect(f + "/db").execute("SELECT build FROM _calls").fetchone()[0], 16)
@@ -1426,7 +1480,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, crowd=m_crowd, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):

@@ -42,6 +42,19 @@ Without `frozen_reply`, the answer comes as the action returned it, and an error
 
 A call without a number works as before and has none of these promises.
 
+**A number is a secret.** Whoever knows it may fetch the answer or cancel the call, and whoever uses it first owns it: if a stranger sends `_cancel ["order-17"]` before order 17 comes, that order is told that it was cancelled and never runs; if they send another input under it, the order hears `call.conflict`. So take a number that nobody can guess, for example 16 random bytes as hex, and save it with the order before the first request. If the numbers can be guessed, something in front of the actor has to decide who gets through. The server does not know one caller from another.
+
+## Who waits
+
+Waiting costs a caller one small request, but it takes one of the actor's places (`FROZEN_ACTOR_CALLS`). So that one caller cannot shut out the others:
+
+- **Nobody waits here for longer than an action of the actor may take** (`action_timeout_ms`). By then Rivet has told the caller that its time is over. The server lets go of it, with `call.unknown`; the call itself goes on, and `_attach` or `_peek` fetches the answer. A request whose call is not accepted yet stays until it is.
+- **At most 100 wait for the same call.** The next ones hear `wall.too_many_calls` and may ask again; `_peek` always works while the actor has room.
+- **A full actor still takes a cancel**, up to 16 at a time, because a cancel makes room.
+- **At most 32 ask the database at the same time for the answer of a call that is over.** The others stand in a line.
+
+Somebody who starts many different calls can still fill an actor.
+
 ## The table
 
 `_life(one, life, who)` has one row. `life` rises with every start of the actor. `who` is a random name of that start, by which a server recognises its own start when the reply to it was lost.
