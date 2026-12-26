@@ -1,0 +1,363 @@
+/// A group of statements in one commit with the place of the call, judged before it is built (docs/transactions-judged.md).
+///
+/// One call, two servers, another call of the same actor. The actor can move at any moment, also while the old owner goes on; a server can
+/// stop, or be told to leave; any reply of a commit can be lost, and any commit can fail to happen without its server knowing.
+/// The call:  0 begin   1 read how many are left; none: 9   2 write the order   3 (what does not belong here)   4 write how many are left
+///            5 write a line about it   6 commit   7 send an event with the result   8 end with the result   9 roll back, then 7
+/// The other call adds one.
+///
+/// `numbered` a call has a number: its row stays, and all commits of such calls go one at a time (`ticket`). `fresh` it has no row before.
+/// `sees`     an old owner can still read its own old copy.       `swallows` the program goes on after a failed statement, up to 6.
+/// `refuses`  the database refuses this commit every time: a deferred foreign key.   `joins` no event, and the end is in the last commit.
+namespace group.tests
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None, SavesInside, WaitSavesInside, EventInside, GoesOnAfterAnUndo, UndoIsNotSaved, DoubtIsDone, NeighbourTakesTheTurn, FailureWaitsForItsOwnGroup,
+    FailureInTheGroup, LeavesTheGroupOpen, BeginAsText, ReadOutside, RefusedCommitAgainAndAgain, CountGoesOn,
+}
+@derive(Copy)
+priv struct Way { priv numbered: bool, priv fresh: bool, priv sees: bool, priv swallows: bool, priv refuses: bool, priv joins: bool, priv bug: Bug, priv moves: u8, priv losses: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv enum At { Off, Runs, Sent, Doubt, Idle }
+/// A place: the step that comes next, what was read, and the result: 0 none yet, 1 ordered, 2 not ordered.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Place { priv step: u8, priv v: u8, priv r: u8 }
+/// `open`: its transaction. `undone`: the group is over, and every statement up to its end is refused. `x`, `y`, `z`: written and not yet committed.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Server { priv at: At, priv life: u8, priv row: bool, priv p: Place, priv open: bool, priv undone: bool, priv x: bool, priv y: bool, priv z: bool, priv tries: u8 }
+/// `row`: 0 none, 1 open, 2 ended. `x`, `z`: how often the order and the line are there. `y`: how often `left` was written by the call.
+/// `added`: what the other call has done. `asks`: it waits. `ticket`: 0 nobody, 1 the call, 2 the other call.
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv row: u8, priv place: Place, priv x: u8, priv y: u8, priv z: u8, priv left: u8, priv added: u8, priv end: u8, priv ended: u8,
+    priv event: u8, priv two_events: bool, priv heard: u8, priv unknown: bool, priv dirty: bool, priv stale: bool, priv stopped: bool,
+    priv asks: bool, priv ticket: u8, priv failed: bool, priv life: u8, priv owner: u8, priv a: Server, priv b: Server, priv moves: u8, priv losses: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act {
+    Start { i: u8 }, Step { i: u8 }, Fails { i: u8 }, UsesUpItsTime { i: u8 }, Lands { i: u8 }, ReplyLost { i: u8 }, NotSent { i: u8 }, ReadBack { i: u8 },
+    Stop { i: u8 }, Leave { i: u8 }, Move, OtherAsks, OtherGoes, Nothing,
+}
+
+priv fn get(s: State, i: u8) -> Server { if i == 0 { s.a } else { s.b } }
+priv fn put(s: State, i: u8, x: Server) -> State { let n = s; if i == 0 { n.a = x } else { n.b = x }; n }
+priv fn owns(s: State, x: Server) -> bool { x.life != 0 && x.life == s.owner }
+/// The caller is connected to server 0 and hears one thing.
+priv fn tell(s: State, i: u8, v: u8) -> State { let n = s; if i == 0 && s.heard == 0 && !s.unknown { n.heard = v }; n }
+priv fn leaves(s: State, i: u8) -> State { let n = s; if i == 0 && s.heard == 0 { n.unknown = true }; n }
+priv fn start() -> Place { Place { step: 0, v: 0, r: 0 } }
+priv fn idle(x: Server) -> Server { Server { at: .Idle, life: x.life, row: false, p: start(), open: false, undone: false, x: false, y: false, z: false, tries: 0 } }
+priv fn clean(x: Server) -> Server { let n = x; n.open = false; n.x = false; n.y = false; n.z = false; n }
+priv fn free(s: State, x: Server) -> State { let n = s; if owns(s, x) && s.ticket == 1 { n.ticket = 0 }; n }
+/// The call is over here: another server goes on with it, or nobody.
+priv fn gives_up(s: State, i: u8) -> State { let x = get(s, i); put(leaves(free(s, x), i), i, idle(x)) }
+priv fn ends_group(x: Server) -> bool { x.p.step == 6 || x.p.step == 9 }
+priv fn is_end(c: Way, x: Server) -> bool { x.p.step == 8 || (ends_group(x) && c.joins && x.row) }
+priv fn result(x: Server) -> u8 { if x.p.step == 8 { x.p.r } else if x.p.step == 6 && !x.undone { 1 } else { 2 } }
+priv fn behind(c: Way, x: Server) -> Place { Place { step: if c.joins { 8 } else { 7 }, v: x.p.v, r: result(x) } }
+
+/// The database takes what this server has sent: the group if it is open, and the place or the end of the call.
+priv fn writes(s: State, x: Server) -> State {
+    let n = s
+    if x.x { n.x += 1 }
+    if x.y { n.y += 1; n.left = x.p.v - 1 }
+    if x.z { n.z += 1 }
+    n
+}
+priv fn carried_out(c: Way, s: State, x: Server) -> State {
+    if is_end(c, x) && x.row && s.row != 1 { return s }
+    let n = writes(s, x)
+    if is_end(c, x) {
+        n.end = result(x)
+        n.ended += 1
+        n.row = if c.numbered { 2 } else { 0 }
+        n.place = Place { step: 10, v: 0, r: 0 }
+        return n
+    }
+    n.row = 1
+    n.place = behind(c, x)
+    n
+}
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    if s.stopped { return .None }
+    match act {
+        .Start { i } => {
+            let x = get(s, i)
+            if s.owner != 0 || !(x.at is .Off || x.at is .Idle) { return .None }
+            n.life += 1
+            n.owner = n.life
+            n.ticket = 0
+            x = idle(x)
+            x.life = n.life
+            if s.row == 1 || (c.fresh && i == 0 && s.life == 0) { x.at = .Runs; x.row = s.row == 1; x.p = s.place }
+            .Some(put(n, i, x))
+        },
+        .Step { i } => step(c, s, i),
+        // A statement of the group fails. Some failures take the whole transaction with them, so the server ends it either way.
+        .Fails { i } => {
+            let x = get(s, i)
+            if !(x.at is .Runs) || x.p.step != 4 || !x.open || s.failed { return .None }
+            n.failed = true
+            x = clean(x)
+            x.undone = !(c.bug is .GoesOnAfterAnUndo)
+            x.p.step = if c.swallows { 5 } else { 9 }
+            .Some(put(n, i, x))
+        },
+        // Too much computing, a crash, too much memory: the call ends, and the reason is recorded.
+        .UsesUpItsTime { i } => {
+            let x = get(s, i)
+            if !(x.at is .Runs) || !x.open || s.failed { return .None }
+            n.failed = true
+            if !(c.bug is .FailureWaitsForItsOwnGroup || c.bug is .FailureInTheGroup) { x = clean(x) }
+            x.p.step = 8
+            x.p.r = 2
+            .Some(put(n, i, x))
+        },
+        .Lands { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) { return .None }
+            if !owns(s, x) { return .Some(gives_up(s, i)) } // refused: another server has the actor
+            if c.refuses && x.p.step == 6 && !x.undone { x = clean(x); x.at = .Doubt; return .Some(put(n, i, x)) }
+            n = free(carried_out(c, s, x), x)
+            if is_end(c, x) { return .Some(put(tell(n, i, result(x)), i, idle(x))) }
+            x.p = behind(c, x)
+            x = clean(x)
+            x.at = .Runs
+            x.row = true
+            x.undone = false
+            x.tries = 0
+            .Some(put(n, i, x))
+        },
+        .ReplyLost { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) || s.losses == 0 || !owns(s, x) || (c.refuses && x.p.step == 6 && !x.undone) { return .None }
+            n = carried_out(c, s, x)
+            n.losses -= 1
+            x = clean(x)
+            x.at = .Doubt
+            .Some(put(n, i, x))
+        },
+        .NotSent { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) || s.losses == 0 { return .None }
+            n.losses -= 1
+            x = clean(x)
+            x.at = .Doubt
+            .Some(put(n, i, x))
+        },
+        .ReadBack { i } => {
+            let x = get(s, i)
+            if !(x.at is .Doubt) { return .None }
+            if c.bug is .DoubtIsDone && !is_end(c, x) { x.p = behind(c, x); x.at = .Runs; x.undone = false; return .Some(put(free(n, x), i, x)) }
+            if !owns(s, x) { return .Some(gives_up(s, i)) }
+            if s.row == 2 { return .Some(put(tell(free(n, x), i, s.end), i, idle(x))) }
+            // No row: with the end in that commit it happened. Without, nothing was ever saved, and the caller hears that.
+            if s.row == 0 { return .Some(if is_end(c, x) && x.row { put(tell(free(n, x), i, result(x)), i, idle(x)) } else { gives_up(s, i) }) }
+            x.at = .Runs
+            x.row = true
+            if s.place.step >= 7 || x.p.step == 8 { x.p = s.place; x.undone = false; return .Some(put(free(n, x), i, x)) }
+            // It did not happen. Once more from the place before the group; the next time the program hears that its commit was refused,
+            // and the count of failures begins again: it was not the storage.
+            x.tries += 1
+            if x.tries >= 2 && x.p.step == 6 && !x.undone && !(c.bug is .RefusedCommitAgainAndAgain) { x.undone = true; x.tries = if c.bug is .CountGoesOn { x.tries } else { 0 }; return .Some(put(n, i, x)) }
+            if x.tries >= 4 { n.stopped = true; return .Some(n) }
+            x.p = s.place
+            x.undone = false
+            .Some(put(free(n, x), i, x))
+        },
+        .Stop { i } => {
+            let x = get(s, i)
+            if x.at is .Off || s.moves == 0 { return .None }
+            n = leaves(free(n, x), i)
+            n.moves -= 1
+            if owns(s, x) { n.owner = 0 }
+            let off = idle(x)
+            off.at = .Off
+            off.life = 0
+            .Some(put(n, i, off))
+        },
+        // The actor has to leave this server, and the time for that is over. A group is undone; only a commit on its way is waited for.
+        .Leave { i } => {
+            let x = get(s, i)
+            if !(x.at is .Runs) || s.moves == 0 || !owns(s, x) { return .None }
+            n.moves -= 1
+            if c.bug is .LeavesTheGroupOpen && x.open { let gone = idle(x); gone.open = true; return .Some(put(leaves(n, i), i, gone)) }
+            n = gives_up(n, i)
+            n.owner = 0
+            .Some(n)
+        },
+        .Move => { if s.owner == 0 || s.moves == 0 { return .None }; n.moves -= 1; n.owner = 0; .Some(n) },
+        .OtherAsks => {
+            if s.asks || s.added == 2 { return .None }
+            if c.numbered { if s.ticket != 0 { return .None }; n.ticket = 2 }
+            n.asks = true
+            .Some(n)
+        },
+        // Rivet holds it back while a transaction is open, unless that was begun behind its back.
+        .OtherGoes => {
+            if !s.asks || s.owner == 0 { return .None }
+            let x = if owns(s, s.a) { s.a } else { s.b }
+            if x.open {
+                if !(c.bug is .BeginAsText) { return .None }
+                if x.x { n.dirty = true }
+            }
+            n.asks = false
+            n.added += 1
+            n.left += 1
+            if s.ticket == 2 { n.ticket = 0 }
+            .Some(n)
+        },
+        .Nothing => .Some(s),
+    }
+}
+priv fn step(c: Way, s: State, i: u8) -> Option<State> {
+    let n = s
+    let x = get(s, i)
+    if !(x.at is .Runs) { return .None }
+    let own = owns(s, x)
+    match x.p.step {
+        0 => {
+            if !own && !c.sees { return .Some(gives_up(s, i)) }
+            if c.numbered && own && !(c.bug is .NeighbourTakesTheTurn) { if s.ticket != 0 { return .None }; n.ticket = 1 }
+            x.open = true
+            x.p.step = 1
+        },
+        1 => {
+            if !own && !c.sees { return .Some(gives_up(s, i)) }
+            if c.bug is .ReadOutside { return .None } // it waits for the transaction, and that for it
+            x.p.v = if own { s.left } else { 0 }
+            x.p.step = if x.p.v == 0 { 9 } else { 2 }
+        },
+        2 => { x.x = true; x.p.step = 3 },
+        3 => {
+            x.p.step = 4
+            if c.bug is .EventInside { n = send(n, 1) }
+            if (c.bug is .SavesInside || c.bug is .WaitSavesInside) && own { // the commit takes the first half along
+                n = writes(n, x)
+                n.row = 1
+                n.place = x.p
+                x = clean(x)
+                x.row = true
+                x.open = true
+            }
+        },
+        4 => { x.y = true; x.p.step = 5 },
+        5 => {
+            x.p.step = 6
+            if x.undone { return .Some(put(n, i, x)) } // refused, as everything up to the end of the group
+            if x.open { x.z = true } else if own { n.z += 1 } else { return .Some(gives_up(s, i)) }
+        },
+        7 => { n = send(n, x.p.r); x.p.step = 8 },
+        _ => { // 6, 8, 9: a commit
+            if c.numbered && own && s.ticket == 2 { return .None }
+            if x.p.step == 9 {
+                x = clean(x)
+                x.undone = true
+                if c.bug is .UndoIsNotSaved { x.p = behind(c, x); x.undone = false; return .Some(put(free(n, x), i, x)) }
+            }
+            if x.p.step == 6 && !x.open { x.undone = true }
+            if x.p.step == 8 {
+                if x.open && c.bug is .FailureWaitsForItsOwnGroup { return .None }
+                if !x.row { // nothing was ever saved: its caller hears the end without a commit
+                    if !own && !s.failed && s.left > 0 { n.stale = true }
+                    if n.end == 0 { n.end = x.p.r; n.ended += 1 }
+                    return .Some(put(tell(free(n, x), i, x.p.r), i, idle(x)))
+                }
+            }
+            if c.numbered && own { n.ticket = 1 }
+            x.at = .Sent
+        },
+    }
+    .Some(put(n, i, x))
+}
+priv fn send(s: State, v: u8) -> State { let n = s; if s.event != 0 && s.event != v { n.two_events = true }; n.event = v; n }
+
+priv const ALL: [Act; 21] = [
+    Act.Start { i: 0 }, .Start { i: 1 }, .Step { i: 0 }, .Step { i: 1 }, .Fails { i: 0 }, .Fails { i: 1 }, .UsesUpItsTime { i: 0 }, .UsesUpItsTime { i: 1 }, .Lands { i: 0 }, .Lands { i: 1 },
+    .ReplyLost { i: 0 }, .ReplyLost { i: 1 }, .NotSent { i: 0 }, .NotSent { i: 1 }, .ReadBack { i: 0 }, .ReadBack { i: 1 }, .Leave { i: 0 }, .Leave { i: 1 }, .Move, .OtherAsks, .OtherGoes,
+]
+priv const HALF: str = "half of the group is in the database"
+priv const PLACE: str = "the saved place and the group do not belong together"
+priv const LOST: str = "a change of another call was overwritten"
+priv const DIRTY: str = "another call saw a group that was not committed"
+priv const TWO_EVENTS: str = "an event was sent for a group that did not happen, or with two contents"
+priv const UNTRUE: str = "the caller heard a result that is not the recorded one, or is not true"
+priv const STALE: str = "a server that had lost the actor answered from old data"
+priv const STOPPED: str = "a mistake of the program stopped the whole actor"
+priv const STUCK: str = "the call, or another one of the actor, waits for ever"
+priv fn acts(c: Way, s: State, mut out: Vec<Act>) {
+    for a in ALL { if next(c, s, a) is .Some(_) { out.push(a) } }
+    for a in [Act.Stop { i: 0 }, .Stop { i: 1 }] { if next(c, s, a) is .Some(_) { out.push(a) } }
+    if out.len() == 0 { out.push(.Nothing) }
+}
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("group", verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        let off = Server { at: .Off, life: 0, row: false, p: start(), open: false, undone: false, x: false, y: false, z: false, tries: 0 }
+        out.push(State {
+            row: if c.fresh { 0 } else { 1 }, place: start(), x: 0, y: 0, z: 0, left: 0, added: 0, end: 0, ended: 0, event: 0, two_events: false, heard: 0, unknown: false,
+            dirty: false, stale: false, stopped: false, asks: false, ticket: 0, failed: false, life: 0, owner: 0, a: off, b: off, moves: c.moves, losses: c.losses,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) { acts(c, s, mut out) }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.x != s.y || s.y != s.z || s.x > 1 { broken.push(bad(HALF)) }
+        if s.row == 1 && (s.place.step >= 7 && s.place.r == 1) != (s.x == 1) { broken.push(bad(PLACE)) }
+        if s.left + s.y != s.added { broken.push(bad(LOST)) }
+        if s.dirty { broken.push(bad(DIRTY)) }
+        if s.two_events || (s.end == 2 && s.event == 1) { broken.push(bad(TWO_EVENTS)) }
+        if (s.heard != 0 && s.heard != s.end) || (s.end != 0 && (s.end == 1) != (s.x == 1)) || s.ended > 1 { broken.push(bad(UNTRUE)) }
+        if s.stale { broken.push(bad(STALE)) }
+        if s.stopped { broken.push(bad(STOPPED)) }
+        // Every story is finite, so whoever waits for ever stands in a last state.
+        if (s.row == 1 || s.asks) && !s.stopped {
+            let out: Vec<Act> = []
+            acts(c, s, mut out)
+            if out.len() == 1 { if out[0] is .Nothing { broken.push(bad(STUCK)) } }
+        }
+    }
+}
+/// With a row, on an engine that lets no old owner read.
+priv fn way(numbered: bool) -> Way { Way { numbered, fresh: false, sees: false, swallows: false, refuses: false, joins: false, bug: .None, moves: 2, losses: 2 } }
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    v.assert_proved()
+}
+test "proof: a call without a number" { holds(way(false), "without a number") }
+test "proof: a call with a number, one commit at a time" { holds(way(true), "with a number") }
+test "proof: the group is the first thing that a call does, also if an old owner may read" { let c = way(false); c.fresh = true; c.sees = true; holds(c, "first group") }
+test "proof: an old owner may read, with a number" { let c = way(true); c.sees = true; holds(c, "old owner reads") }
+test "proof: the program goes on after a failed statement" { let c = way(false); c.swallows = true; holds(c, "swallowed error") }
+test "proof: the database refuses the commit every time" { let c = way(true); c.refuses = true; holds(c, "refused commit") }
+test "proof: the call ends in the commit of its group" { let c = way(false); c.joins = true; c.sees = true; holds(c, "end in the group") }
+test "proof: the same with a number" { let c = way(true); c.joins = true; holds(c, "end in the group, with a number") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("group".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn with(b: Bug, numbered: bool) -> Way { let c = way(numbered); c.bug = b; c }
+test "planted: SavesInside" { caught(with(.SavesInside, false), "SavesInside", HALF) }
+test "planted: WaitSavesInside" { caught(with(.WaitSavesInside, true), "WaitSavesInside", HALF) }
+test "planted: EventInside" { caught(with(.EventInside, false), "EventInside", TWO_EVENTS) }
+test "planted: GoesOnAfterAnUndo" { let c = with(.GoesOnAfterAnUndo, false); c.swallows = true; caught(c, "GoesOnAfterAnUndo", HALF) }
+test "planted: UndoIsNotSaved" { caught(with(.UndoIsNotSaved, false), "UndoIsNotSaved", TWO_EVENTS) }
+test "planted: OldOwnerSaysNoneLeft" { let c = with(.UndoIsNotSaved, false); c.fresh = true; c.sees = true; caught(c, "OldOwnerSaysNoneLeft", STALE) }
+test "planted: DoubtIsDone" { caught(with(.DoubtIsDone, false), "DoubtIsDone", UNTRUE) }
+test "planted: NeighbourTakesTheTurn" { caught(with(.NeighbourTakesTheTurn, true), "NeighbourTakesTheTurn", STUCK) }
+test "planted: FailureWaitsForItsOwnGroup" { caught(with(.FailureWaitsForItsOwnGroup, false), "FailureWaitsForItsOwnGroup", STUCK) }
+test "planted: FailureInTheGroup" { caught(with(.FailureInTheGroup, false), "FailureInTheGroup", HALF) }
+test "planted: LeavesTheGroupOpen" { caught(with(.LeavesTheGroupOpen, false), "LeavesTheGroupOpen", STUCK) }
+test "planted: BeginAsText" { caught(with(.BeginAsText, false), "BeginAsText", DIRTY) }
+test "planted: ReadOutside" { caught(with(.ReadOutside, false), "ReadOutside", STUCK) }
+test "planted: RefusedCommitAgainAndAgain" { let c = with(.RefusedCommitAgainAndAgain, false); c.refuses = true; caught(c, "RefusedCommitAgainAndAgain", STOPPED) }
+test "planted: CountGoesOn" { let c = with(.CountGoesOn, false); c.refuses = true; caught(c, "CountGoesOn", STOPPED) }
