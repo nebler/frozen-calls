@@ -2,7 +2,7 @@
 
 26 December 2026, before anything is built. The wish: no request of ours waits for ever for an answer of Rivet's library ([story 6](rivet-errors.md)). After a limit the server acts, although the request may have been carried out, may still be carried out, and may still be answered. Question: what may it do then, so that P1 to P14 and A1 to A22 of the [contract](contract.md) hold?
 
-Labels: **proved** in [model/limit](../model/limit/limit_tests.blood), a small setting: one call with two writes, up to two limits and one lost answer. **Read** in our source at d56521e and in Rivet's library at `cfa0e60`. **Ran** where a source is named. **Inferred**: everything else that is marked so. Nothing here was built or run as a limit.
+Labels: **proved** in [model/limit](../model/limit/limit_tests.blood), a small setting: one call with two writes, up to two limits and one lost answer. **Read** in our source at d56521e and in Rivet's library at `cfa0e60`. **Ran** where a source is named. **Inferred**: everything else that is marked so. No limit has been built; a rough patch was tried in a copy, see [the test bed](#for-the-teams-that-build-it).
 
 ## Answer
 
@@ -128,7 +128,7 @@ Checking once a second is enough. The clock must be the one that nobody sets. Af
 1. Tell all who wait at this actor "unknown". Take no new requests.
 2. `rk_actor_ctx_stop_with_error`. **Look at what it says**: with `actor.starting`, ask again after a second (story 11).
 3. Rivet reports the end of the actor. That is a completion too. If one was lost because the queue was full, this one can be lost as well, although a tenth of the queue is kept for such messages (read).
-4. If no end is reported within **60 s** (15 + 5 s and a reserve), let go of the actor here: no request of it is served, its records stay, a new life may begin beside it. Print it. Do not end the process: other actors are well. Inferred, and the weakest point of this page, see question 1.
+4. A new start of the same actor counts as the end of the old one. If neither comes within **60 s** (15 + 5 s and a reserve), let go of the actor here: no request of it is served, its records stay, a new life may begin beside it. Print it. Do not end the process: other actors are well. Inferred, and the weakest point of this page, see question 1.
 
 If this happens at several actors within minutes, Rivet's library is the likely cause and only a new process helps. The server should then say so in one clear line. Whether it should leave by itself is a decision for later, with a real case at hand.
 
@@ -159,20 +159,34 @@ If this happens at several actors within minutes, Rivet's library is the likely 
 
 **The log line:** the actor, the kind, the age, how many requests stand before it, how many have been given up since the server started.
 
-**Tests, each with the fault that has to turn it red:**
+**The test bed is there** (`tests/everypoint`, Linux for ARM64). The stand-in has four new switches, explained at the top of `rivet.c`:
 
-| Test in the stand-in | Must turn red |
+| Switch | What it does |
 |---|---|
-| `FAIL=kind:n:never` for each kind of the table, with and without a number: the call ends, the data is there once | no limit |
-| the same with other calls going on all the time | the clock that any answer sets back |
-| 64 `BEGIN`s, each just below the limit: nobody is stopped | the clock from the sending |
-| an answer that comes after the limit; after the stop; after the next start | a late answer that counts |
-| the same 100 times, then 64 calls at once: 64 ask, not 65 and not 63 | a place given back twice or never |
-| the `DELETE` of the job late, a new call meanwhile | going on without the stop |
-| the end of the actor is not reported | no limit for the stop |
-| a server that leaves while an answer is missing | leaving that waits for it |
+| `FAIL=kind:n:late`, `LATE_MS` | the request is carried out now, its answer comes later (300 s), also after the end of the actor |
+| `FAIL=kind:n:held`, `HELD_MS` | the request is carried out only later, and what was sent after it goes first. If the actor ends before that: never |
+| `NOEND=n` | the first n ends of the actor are not reported. The next life starts beside the old one |
+| a lost or late `BEGIN` | holds up all others for 60 s, then they hear `transaction_expired`, as the engine does (§35.4) |
 
-The stand-in has `never` (carried out, no answer). It lacks **late** (`FAIL=kind:n:late:ms`), **not carried out until later**, and an actor whose end is not reported. I can add these three, they are in `tests/everypoint/rivet.c`.
+`rivet_errors.py` has 14 stories with them. "Today" is what the server of d56521e does. "Stops" is a rough patch that stops the actor after 120 s, tried in a copy and only for calls without a number. "Asks again" is the same patch, but wrong on purpose.
+
+| Story | Today | Stops | Asks again |
+|---|---|---|---|
+| a commit whose answer is five minutes late; also with a number | the caller waits for 300 s | right | caught by the address checker: the late answer finds a call that is gone |
+| a commit that is carried out five minutes late; also with a number | the same | right | caught in the same way |
+| a first statement whose answer is late | the same | right | caught: the write is there twice |
+| a begin whose answer is late | one call waits for 300 s, its neighbour for 60 s | right | caught in the same way |
+| the job is deleted five minutes late | the next call waits for 300 s | right | still waits: the patch does not reach it |
+| 64 answers that never come | **the actor is blocked for good** for every call without a number | right | right |
+| a server leaves while an answer is missing; also with a number | it stays until Rivet cuts it off after 15 s | still wrong: the patch has no rule for leaving | still wrong |
+| the end of the actor is not reported; also with a number | see below | still wrong | still wrong |
+| a late answer to a life that is over; also with a number | **right today** | right | right |
+
+A story that is repaired says "right"; then its note in the file has to change. Both "with a number" stories of the first two rows stay "wrong" with the rough patch, because it leaves `calls/` alone.
+
+**New: an end that is not reported.** The new life starts and does all the work, but the calls of the old one live on in the server. Each wakes at its time and sends its requests into a life that is over. Rivet refuses them, so nothing is written twice; after seven tries the old life asks to be stopped. Events that it sends before its next save were not looked at. **A cheap repair without any clock:** when an actor starts here that this server still has, the old one has ended. The start says so as surely as the missing report (inferred; both have the same `actor_id`).
+
+Not in the stand-in yet, each a test that the repair needs: other calls that go on all the time while one answer is missing (the clock that any answer sets back); 64 `BEGIN`s each just below the limit (the clock from the sending); 100 lost answers and then 64 calls at once with `QUEUE=64`, where "queue full" in the log shows a place that was given back twice. All three can be written with the switches above, but only against a real limit.
 
 **Order of work:** first items 1 and 2 of [the late answer](#the-late-answer), which are right without any limit; then the clock with only the log line; then the stop. The second step shows on real engines whether the clock gives false alarms, before it can hurt anybody.
 

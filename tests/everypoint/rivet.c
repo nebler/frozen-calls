@@ -3,6 +3,8 @@
 //   DB=file        the actor's database            KILL=n   die at the n-th moment (0: never)
 //   CALLS=a,b      actions to send, in order: action:text, action:text*n for a text of n bytes, action:n for risky
 //                  pass:N       N ms go by, and the repeating job fires when its time comes
+//                  action:0xHEX the bytes of its arguments, exactly these. ~n~ between two digits: n spaces. In LOG its
+//                  name is "arg" and its place in CALLS
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, how many requests and commits there were, and the number of moments; LOG.n
@@ -17,6 +19,11 @@
 //                  expired: not done, it took too long
 //                  These are for any request (docs/rivet-errors.md): slow: not done, the storage has too much to do and
 //                  names a pause. never: done, but the answer is lost, as when Rivet's queue of answers is full
+//                  These two are for a limit on answers (docs/answer-limit-judged.md). late: done now, and the answer
+//                  comes LATE_MS (300000) later, also after the end of the actor. held: carried out only HELD_MS
+//                  (300000) later, and what was sent after it goes first; never, if the actor ends before that
+//   A begin that is late or never answered holds up the others until Rivet ends it after 60 s; they hear "expired"
+//   NOEND=n        the server does not hear of the first n ends of the actor, which starts again as always
 //   REJECTED=1     the engine refuses this server when it registers
 //   NOSTOP=n       the first n times Rivet does not let the actor stop itself: it says that the start is not over
 //   QUEUE=n        how many requests outside a transaction may wait (128, as in Rivet)
@@ -153,10 +160,22 @@ struct op {
     long life;
     rk_sql_result *early; // with EARLY: the answer as it was when the question came
     long since; // when it was asked for
+    long due; // held: when it is carried out
     int fail; // 0, or the first letter of how: 'a' and 'd' are done and reported as failed, the others are not done
     struct op *more, *next; // more: the other statements of a batch
 };
-static struct op *ops;
+static struct op *ops, *put_off;
+// An answer that is ready and comes later.
+static struct answer {
+    long due, life;
+    uint64_t user, tx; // tx: of a begin
+    int bad;
+    rk_op_result out;
+    rk_sql_result res;
+    rk_error err;
+    struct answer *next;
+} *late;
+static int lost_begin; // the open transaction is one that the server has not heard of
 static sqlite3 *other; // sees only what is committed
 static int execute(struct op *o);
 static uint64_t open_tx, last_tx, released;
@@ -185,6 +204,33 @@ static int is_kind(const struct op *o, const char *w) {
 }
 static rk_sql_result res;
 static rk_op_result out;
+static long next_due(void) { // of what comes later, or 0
+    long t = lost_begin ? expires : 0;
+    for (struct answer *a = late; a; a = a->next)
+        t = !t || a->due < t ? a->due : t;
+    for (struct op *o = put_off; o; o = o->next)
+        t = !t || o->due < t ? o->due : t;
+    return t;
+}
+static int open_calls(void) {
+    static const char *q[] = {"SELECT count(*) FROM _frozen", "SELECT count(*) FROM _calls WHERE state NOT IN (1, 2, 3)"};
+    int n = 0;
+    for (int i = 0; i < 2; i++) { // a table may be missing
+        sqlite3_stmt *s;
+        if (!sqlite3_prepare_v2(db, q[i], -1, &s, 0) && sqlite3_step(s) == SQLITE_ROW)
+            n += sqlite3_column_int64(s, 0);
+        sqlite3_finalize(s);
+    }
+    return n;
+}
+static void answer_later(const struct op *o, int bad) {
+    struct answer *a = calloc(1, sizeof *a), **e = &late;
+    *a = (struct answer){.due = clock_ns + atol(getenv("LATE_MS") ?: "300000") * 1000000, .life = o->life, .user = o->user,
+                         .bad = bad, .out = out, .res = res, .err = err, .tx = o->what == BEGIN && !bad ? out.handle : 0};
+    while (*e)
+        e = &(*e)->next;
+    *e = a;
+}
 static void start_planned(void) {
     sqlite3_stmt *s;
     must(!sqlite3_prepare_v2(db, "UPDATE _planned SET begun = 1 WHERE due <= ?", -1, &s, 0), "no planned calls");
@@ -416,7 +462,7 @@ enum { READY, START, MIGRATE, WAKE, SEND, REST };
 enum { SLEEP_REPLY = 2 };
 static int phase = -1, answered = 1, asked, open_replies, regions, sleeping, hears_sleep;
 static char *calls;
-static char names[2000][64], waits[2000];
+static char names[20000][64], waits[20000];
 static uint8_t args[200000]; // the longest text a test may ask for
 static const char *actor;
 static rk_str as_str(const char *s) {
@@ -444,8 +490,35 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     memset(c, 0, sizeof *c);
     *n = 1;
     c->actor = LIFE + life;
-    if (open_tx && open_tx == released && clock_ns >= expires)
+    if (open_tx && open_tx == released && clock_ns >= expires) {
         sql("ROLLBACK"), open_tx = 0;
+        for (struct op *o = ops; o && lost_begin; o = o->next)
+            o->fail = o->fail ?: 'e';
+        lost_begin = 0;
+    }
+    for (struct answer **p = &late; *p; p = &(*p)->next) {
+        static struct answer a;
+        if ((*p)->due > clock_ns)
+            continue;
+        a = **p, free(*p), *p = a.next;
+        fprintf(lg, "late answer%s\n", a.life != life ? " to an earlier life" : gone ? " after the end" : ""), fflush(lg);
+        if (a.tx && a.tx == open_tx)
+            released = lost_begin = 0;
+        if (a.out.kind == RK_OP_SQL_RESULT)
+            a.out.sql = &a.res;
+        c->actor = LIFE + a.life, c->kind = RK_EV_OP_COMPLETE, c->user_data = a.user, c->payload = &a.out;
+        if (a.bad)
+            c->status = RK_STATUS_ERROR, c->error = &a.err;
+        return 0;
+    }
+    for (struct op **p = &put_off, *o; (o = *p);) {
+        if (!ending && !must_end && o->due > clock_ns) {
+            p = &o->next;
+            continue;
+        }
+        *p = o->next, o->next = ops, ops = o, o->fail = 0; // if the actor ends, it hears so with the others
+        fprintf(lg, "held until now\n"), fflush(lg);
+    }
     if (tell_done) { // comes at once, long before the actors are gone
         tell_done = 0;
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SHUTDOWN_DONE, c->payload = &ev_reg;
@@ -496,6 +569,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 fprintf(lg, "unanswered %s\n", names[i]), waits[i] = 0;
         fflush(lg);
         open_tx = ending = closed = open_replies = regions = sleeping = 0, answered = 1, phase = START, gone = 1;
+        lost_begin = 0;
+        static int unheard;
+        if (unheard < atol(getenv("NOEND") ?: "0")) {
+            unheard++, *n = 0;
+            fprintf(lg, "the end is not reported\n"), fflush(lg);
+            return 0;
+        }
         c->kind = RK_EV_ACTOR_ENDED;
         return 0;
     }
@@ -566,6 +646,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             at = sqlite3_column_int64(q, 0);
         sqlite3_finalize(q);
         long long to = at && at <= until ? at : until;
+        if (next_due() && next_due() < clock_ns + (to - now) * 1000000) {
+            clock_ns = next_due(), *n = 0;
+            return 0;
+        }
         clock_ns += to > now ? (to - now) * 1000000 : 0;
         if (at && at <= until) {
             fprintf(lg, "beat %lld\n", to - 1800000000000), fflush(lg);
@@ -586,8 +670,25 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             *text++ = 0;
             size_t k = 0;
             args[k++] = 0x81, args[k++] = 0xa2;
-            strcpy(names[asked], text);
-            if (!strcmp(actor, "probe")) {
+            int exact = !strncmp(text, "0x", 2);
+            k = exact ? 0 : k;
+            if (exact)
+                snprintf(names[asked], sizeof names[0], "arg%d", asked);
+            else
+                snprintf(names[asked], sizeof names[0], "%s", text);
+            if (exact) {
+                for (char *x = text + 2; *x;) {
+                    unsigned b;
+                    if (*x == '~') {
+                        size_t many = strtoul(x + 1, &x, 10);
+                        must(*x++ == '~' && many < sizeof args - k, "bad spaces in CALLS");
+                        memset(args + k, ' ', many), k += many;
+                        continue;
+                    }
+                    must(k < sizeof args && x[1] && sscanf(x, "%2x", &b) == 1, "bad bytes in CALLS");
+                    args[k++] = b, x += 2;
+                }
+            } else if (!strcmp(actor, "probe")) {
                 char *star = strchr(text, '*');
                 k = star ? atol(star + 1) : strlen(text);
                 memset(args, 'z', k), memcpy(args, text, star ? 0 : k);
@@ -651,12 +752,17 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 }
             }
         *p = o->next;
+        if (o->fail == 'h') {
+            o->due = clock_ns + atol(getenv("HELD_MS") ?: "300000") * 1000000, o->next = put_off, put_off = o;
+            *n = 0;
+            return 0;
+        }
         memset(&out, 0, sizeof out);
         point();
         int bad = 0;
         long wrote = sqlite3_total_changes(db);
         requests++;
-        if (closed || o->tx && o->tx != open_tx || o->fail && !strchr("adn", o->fail)) {
+        if (closed || o->tx && o->tx != open_tx || o->fail && !strchr("adnL", o->fail)) {
             bad = 1;
             set_err("sqlite",
                     !closed && o->fail == 'l' ? "transaction_too_large"
@@ -692,9 +798,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad = 1, set_err("sqlite", "manual_transaction_open", "Waited 60000 ms for a manual SQLite transaction");
         } else if (o->what == BEGIN) {
             bad = sql("BEGIN IMMEDIATE"), pages_before = pages();
-            if (!bad && !o->fail) // when only the answer is lost, the transaction ends by itself
+            if (!bad && (!o->fail || o->fail == 'n' || o->fail == 'L')) {
                 out.kind = RK_OP_HANDLE, out.handle = open_tx = TX(life) + ++last_tx;
-            else if (!bad)
+                if (o->fail) // nobody has its handle, and it ends by itself
+                    lost_begin = 1, released = open_tx, expires = clock_ns + 60000000000;
+            } else if (!bad)
                 sql("ROLLBACK");
         } else {
             bad = finish(o->what == COMMIT);
@@ -705,7 +813,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             commits++, clock_ns += o->what == COMMIT ? atol(getenv("COMMIT_MS") ?: "0") * 1000000 : 0;
         if (o->fail == 'a')
             bad = 1, set_doubt();
-        if (o->fail == 'n') {
+        if (o->fail == 'L')
+            answer_later(o, bad);
+        if (o->fail == 'n' || o->fail == 'L') {
             point(), *n = 0;
             return 0;
         }
@@ -721,17 +831,20 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         point();
         if (!bad)
             story("known", 0, 0, 0, 0);
+        if (is_kind(o, "unjob") && o->due && open_calls())
+            fprintf(lg, "a job is deleted under an open call\n"), fflush(lg);
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out;
         return 0;
     }
-    if (phase == REST && !open_replies && !regions && !sleeping) {
+    if (phase == REST && !open_replies && !regions && !sleeping && !late && !put_off) {
         fprintf(lg, "sent %ld\ncommitted %ld\nmoments %ld\n", requests, commits, moment);
         fflush(lg);
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
     }
-    must(ms, "the server waits for ever"); // that is what 0 means to Rivet
-    clock_ns += ms * 1000000;
+    long due = next_due();
+    must(ms || due, "the server waits for ever"); // that is what 0 means to Rivet
+    clock_ns = due && (!ms || due < clock_ns + ms * 1000000) ? due : clock_ns + ms * 1000000;
     must(clock_ns < atol(getenv("HOURS") ?: "1") * 3600000000000, "a call never finished");
     *n = 0;
     return 0;
@@ -865,6 +978,11 @@ rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) {
 } // only the watcher of calls/ asks for it, and it is not here
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
     static int asked;
+    if (a != LIFE + life || gone) { // it would hit the life after it
+        fprintf(lg, "after_end stop\n"), fflush(lg);
+        set_err("actor", "stopping", "Actor is stopping.");
+        return RK_STATUS_ERROR;
+    }
     if (asked++ < atol(getenv("NOSTOP") ?: "0")) {
         fprintf(lg, "stop refused\n"), fflush(lg);
         set_err("actor", "starting", "Actor is starting.");
@@ -891,7 +1009,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     fail_times = 1;
     if (getenv("FAIL"))
         sscanf(getenv("FAIL"), "%19[^:]:%ld:%19[^:]:%ld", fail_what, &fail_n, how, &fail_times);
-    fail_how = *how;
+    fail_how = strcmp(how, "late") ? *how : 'L';
     actor = getenv("ACTOR") ?: "waiter";
     pad = atol(getenv("PAD") ?: "0");
     calls = getenv("CALLS") ?: "";

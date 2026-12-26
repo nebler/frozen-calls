@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""What the server does today with errors of Rivet that it misunderstands: the stories of docs/rivet-errors.md.
+"""What the server does today with errors of Rivet that it misunderstands: the stories of docs/rivet-errors.md,
+and what a limit on answers has to put right (docs/answer-limit-judged.md).
 
 usage: rivet_errors.py [WORD]...      runs the stories whose name contains one of the words, all without arguments
 Each story is judged twice: is this what happens today, as the page says, or what should happen? A story that has become
@@ -23,7 +24,7 @@ def run(a, calls, **env):
     a.code = a.run(calls, image="probe", program=os.environ.get("PROGRAM", "everypoint-checked"), may_miss=True, **env)
     a.loops, a.hangs = "the actor never stays up" in a.err, "a call never finished" in a.err
     if a.code == 3 and not (a.loops or a.hangs): raise AssertionError(a.err[-300:])
-    a.told = {l.split()[1]: " ".join(l.split()[2:]) or "answered" for l in a.heard}  # the last word that each caller heard
+    a.told = {l.split()[1]: " ".join(l.split()[2:]) or ("unanswered" if l.startswith("un") else "answered") for l in a.heard}  # the last word that each caller heard
     a.stops = a.log.count("stopped")
     return a
 
@@ -143,6 +144,114 @@ def one_refused_table_ends_the_start(a):
     return "wrong" if "a migration failed" in a.err else "right"
 
 
+# An answer that comes late or never, and a limit on it (docs/answer-limit-judged.md): what holds with a limit of about 120 s.
+LIMIT = 150_000  # ms by which every caller has to be told something
+ONCE = ["before", "after"]
+
+
+def told_in_time(a, number, data=ONCE):
+    at = {l.split()[1]: int(m.split()[1]) for l, m in zip(a.log, a.log[1:]) if m.startswith("heard_at")}
+    late = [n for n in a.told if at.get(n, 0) > LIMIT]
+    untold = set(a.told.values()) <= {"wall.unknown", "call.unknown", "unanswered"}
+    if sorted(written(a)) != sorted(data) and (written(a) or not untold): return written(a)  # a write that is there twice, or not at all although a caller heard "answered"
+    if a.stops > 1 or a.loops or a.code not in (0, 3): return (a.code, a.stops)
+    return "wrong" if late or a.hangs else "right" if len(a.told) == number and "answered" in a.told.values() or untold else a.told
+
+
+def until(a, sign, calls, moments, **env):
+    """Runs with the event `env` names ("END" or "LEAVE") at one moment after the other, until the log shows the sign."""
+    what = env.pop("at")
+    for n in moments:
+        a.clean(); run(a, calls, **{what: n}, **env)
+        if any(sign in l for l in a.log): return a
+    raise AssertionError(f"never seen: {sign}")
+
+
+@story("wrong")
+def a_commit_whose_answer_is_five_minutes_late(a, **env):
+    run(a, "wait:100", FAIL="commit:1:late", **env); assert any(l.startswith("late answer") for l in a.log)
+    return told_in_time(a, 1)
+
+
+@story("wrong")
+def a_commit_whose_answer_is_late_with_a_number(a): return a_commit_whose_answer_is_five_minutes_late(a, **NUMBERED)
+
+
+@story("wrong")
+def a_commit_that_is_carried_out_five_minutes_late(a, **env):
+    run(a, "wait:100", FAIL="commit:1:held", **env)
+    return told_in_time(a, 1)
+
+
+@story("wrong")
+def a_commit_that_is_carried_out_late_with_a_number(a): return a_commit_that_is_carried_out_five_minutes_late(a, **NUMBERED)
+
+
+@story("wrong")
+def a_first_statement_whose_answer_is_late(a):
+    """A call that has saved nothing: its write is there, and nobody may do it again."""
+    at_the_write(a, "wait:100", 1, "late", DURABLE=None)
+    return told_in_time(a, 1, ONCE if a.told.get("100") == "answered" else ONCE[:1])
+
+
+@story("wrong")
+def a_begin_whose_answer_is_late(a):
+    run(a, "wait:100,wait:200", FAIL="begin:1:late")
+    n = written(a)
+    if n.count("before") > 2 or n.count("after") > 2: return n
+    return told_in_time(a, 2, n)
+
+
+@story("wrong")
+def the_job_is_deleted_five_minutes_late(a):
+    """The next call may start only when it is sure of a job, also if the DELETE still comes."""
+    run(a, "wait:7000,pass:30000,wait:400000,pass:200000,wait:400001", FAIL="unjob:1:held")
+    if "a job is deleted under an open call" in a.log: return "a call without a job"
+    at = {l.split()[1]: int(m.split()[1]) for l, m in zip(a.log, a.log[1:]) if m.startswith("heard_at")}
+    if a.told.get("400000") == "answered" and at["400000"] > 430000 + LIMIT: return "wrong"
+    return "right" if a.told.get("400001") == "answered" and written(a).count("after") == written(a).count("before") else a.told
+
+
+@story("right")
+def a_late_answer_to_a_life_that_is_over(a, **env):
+    until(a, "to an earlier life", "wait:100", range(36, 60), at="END", FAIL="commit:1:late", **env)
+    return "right" if a.code == 0 and written(a) == ONCE else (a.code, written(a), a.err[-300:])
+
+
+@story("right")
+def a_late_answer_to_a_life_that_is_over_with_a_number(a): return a_late_answer_to_a_life_that_is_over(a, **NUMBERED)
+
+
+@story("wrong")
+def sixty_four_answers_that_never_come(a):
+    """They take all places of the actor, and a call that has nothing to do with them waits for ever."""
+    run(a, ",".join(f"waits:{3000 + i}" for i in range(64)) + ",pass:200000,wait:200", FAIL="wait:1:never:64")
+    return "wrong" if a.hangs and "200" not in a.told else "right" if a.told.get("200") == "answered" else a.told.get("200")
+
+
+@story("wrong")
+def a_server_that_leaves_while_an_answer_is_missing(a, **env):
+    until(a, "fault commit", "wait:100", range(36, 60), at="LEAVE", FAIL="commit:1:never", **env)
+    return "wrong" if "cut" in a.log else "right" if a.code == 0 and any(l.startswith("left") for l in a.log) else (a.code, a.log)
+
+
+@story("wrong")
+def a_server_that_leaves_while_an_answer_is_missing_with_a_number(a): return a_server_that_leaves_while_an_answer_is_missing(a, **NUMBERED)
+
+
+@story("wrong")
+def the_end_of_the_actor_is_not_reported(a, **env):
+    """Its calls go on here in a life that is over, beside the new one."""
+    until(a, "unanswered 101000", "wait:100000,wait:101000", range(56, 80), at="END", NOEND=1, **env)
+    tries = sum(l.startswith("after_end") and "reply" not in l for l in a.log)
+    if sorted(written(a)) != sorted(ONCE * 2): return written(a)
+    return "wrong" if tries else "right"
+
+
+@story("wrong")
+def the_end_of_the_actor_is_not_reported_with_a_number(a): return the_end_of_the_actor_is_not_reported(a, **NUMBERED)
+
+
 @story("right")
 def what_the_stand_in_takes_for_a_text(a):
     """Its rule has to be the one of Rust, where Rivet's library checks."""
@@ -163,8 +272,11 @@ def one(s):
     return seen == today
 
 
-if __name__ == "__main__":
-    chosen = [s for s in STORIES if not sys.argv[1:] or any(w in s[0] for w in sys.argv[1:])]
+def main(stories):
+    chosen = [s for s in stories if not sys.argv[1:] or any(w in s[0] for w in sys.argv[1:])]
     if not chosen: sys.exit("no such story")
     with ThreadPoolExecutor(int(os.environ.get("WORKERS", 4))) as pool: done = list(pool.map(one, chosen))
     print(f"{sum(done)} of {len(done)} as noted"); sys.exit(not all(done))
+
+
+if __name__ == "__main__": main(STORIES)
