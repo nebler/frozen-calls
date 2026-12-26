@@ -4,7 +4,9 @@
   queue-*    N saved calls of one actor at the same time, on an engine that is far away (every message DELAY ms later) or silent for a moment (CUT s).
              Rivet lets 128 requests of an actor wait and refuses the next one
   orphan-old* the owner sleeps during the call's wait and tries the refused commit after the actor has moved. Nobody may hear of it
+  orphan-held* the same, but stopped between the statement and its commit: then the old owner does hear the refusal. Needs LAB_HELD, the server with lab/shim.c
   speed-N    calls for each second with N callers at once, two servers in turns (LAB_SPEED=name=server,name=server); run it alone, LAB_ROOM=1
+  info-*     Context.info() of the kit for hard keys, before and after a wait, and at another server after a kill. LAB_INFO: the server; LAB_OLDER: one from before it (info-older); LAB_IMAGE: lab/info.blood
   doors-*    an actor in Blood reaches for everything of Rivet's kit that the server does not offer; `wrong` names each answer that is not wall.not_offered, no_plans or no_transactions.
              doors-planted must find some. lab/doors.sh builds the server and the images; LAB_DOORS is their folder
 
@@ -34,8 +36,9 @@ class Case:
             await asyncio.sleep(0.1)
         raise RuntimeError("the server did not come")
 
-    async def ask(self, action, arg=None, number=None, limit=60):
-        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": self.name, "rvt-pool": self.pool}); t = time.time()
+    async def ask(self, action, arg=None, number=None, limit=60, key=None):    # `key`: its parts
+        key = [self.name] if key is None else key
+        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-pool": self.pool} | ({"rvt-key": ",".join(p.replace("\\", "\\\\").replace(",", "\\,") or "\\0" for p in key)} if key else {})); t = time.time()
         try: code, b = await lab.http(self.engine.port, "POST", f"/gateway/{self.actor}/action/{action}?{q}", {"args": ([arg] if arg is not None else []) + ([{"frozen_call": number, "frozen_reply": "value"}] if number else [])}, limit)
         except (OSError, asyncio.TimeoutError) as e: code, b = 0, type(e).__name__
         said = b["output"] if isinstance(b, dict) and "output" in b else b.get("code") if isinstance(b, dict) else b
@@ -68,6 +71,30 @@ async def orphan(c, action, saved="1", numbered=False, watch=35, **env):
         await asyncio.sleep(1)
     await asyncio.sleep(12); s = c.stops(); await asyncio.sleep(8)
     return r | dict(after_the_parent_came=await c.totals(), stops_since=c.stops() - s)
+
+
+async def held(c, numbered=False):
+    """The owner is stopped with the refused statement in its open transaction, just before the commit. The actor moves, and the missing parent comes. Then the old one sends its commit: its SQLite
+    refuses it, from old data, and that refusal must not get out. LAB_HELD: the same server with lab/shim.c."""
+    lines = f"{c.folder}/{c.name}.lab"; more = lambda name: dict(LAB_LOG=lines, LAB_SERVER=name, LAB_RUN=c.name, LAB_GO=c.folder + "/go", LAB_ALL="1")
+    c.server = os.path.abspath(os.environ["LAB_HELD"]); await c.up(**more("A"), LAB_HOLD="row_sent:3:stop" if numbered else "before_commit:2:stop"); a, alog = c.p, c.log
+    asked = asyncio.create_task(c.ask("orphan", dict(text="x", wait_ms=0), "x" if numbered else None, 90))
+    for _ in range(100):
+        if '"stop"' in open(lines).read(): break
+        await asyncio.sleep(0.1)
+    else: raise RuntimeError("the server did not reach its second commit")
+    b = Case(c.folder, c.engine, c.name); b.log_name, b.server = c.name + "-new", c.server; t = time.time()
+    try:
+        await b.up(nodes=2, **more("B"))
+        while time.time() - t < 70 and not (isinstance(x := await b.ask("adopt", limit=8), dict) and "text" in x): await asyncio.sleep(0.3)
+        moved = round(time.time() - t); await asyncio.sleep(10); before = await b.totals()
+    finally: a.send_signal(signal.SIGCONT)
+    await asyncio.sleep(10); log = open(alog, errors="replace").read()
+    try: said = await asyncio.wait_for(asked, 30)
+    except asyncio.TimeoutError: said = "no answer yet"
+    r = dict(moved_after_s=moved, caller=said, the_old_one_heard_the_refusal=log.count("FOREIGN KEY constraint failed"), said_not_committed="not_committed" in open(f"{c.folder}/{c.name}.jsonl").read(), totals_before_it_woke=before, totals=await b.totals(), stops_old=log.count(STOP), stops_new=b.stops())
+    if numbered: r["asked_again"] = await b.ask("orphan", dict(text="x", wait_ms=0), "x", 30)
+    b.down(); return r
 
 
 async def old(c, saved="1", numbered=False):
@@ -137,13 +164,50 @@ async def doors(c, image="nosy", numbered=False, saved="1", **more):
     return dict(call=said, stops=c.stops(), wrong=[f"{n}: {lines.get(n)}" for n, code in NOT.items() if not lines.get(n, "").startswith(f"wall.{code} ")] + [x for x in [f"cancelled: {lines.get('cancelled')}"] if x != "cancelled: false"] + [f"{len(lines)} lines"] * (len(lines) != 14), transaction=lines.get("transaction"))
 
 
+
+KEYS = {"plain": ["plain"], "parts": ["a", "b", "c"], "quotes": ["say \"hi\"", "it's", "`x`"], "slashes": ["back\\slash\\", "a/b", "c,d", "\\0x"], "empty part": ["", "x", ""], "brackets": ["]", "[1,2]", "{\"a\":1}"],
+    "control": ["line\nbreak", "tab\tand\rreturn", "bell\x07 one\x01 del\x7f back\x08 feed\x0c"], "letters": ["Z\u00fcrich", "\u65e5\u672c\u8a9e", "\U0001f600 and \U0001f1e9\U0001f1ea", "e\u0301", "\u2028\ufeff"], "looks like code": ["\\u0041", "\\n", "null", "true", "42", "4.0"],
+    "long": ["x" * 1015], "long and wide": ["\U0001f600" * 250], "many parts": [str(i) for i in range(200)], "spaces": [" ", "  a  "], "no key": []}
+
+async def info(c, saved="1", numbered=False, move=False, server=None):
+    """A program asks who it is, before and after a wait of 12 s, for each of KEYS. With `move` its server is killed in between and another one goes on."""
+    c.server = os.path.abspath(server or os.environ.get("LAB_INFO", c.server)); await c.up(DURABLE=saved, RIVET_REGION="here"); a = c.p; wait = 12000 if move else 300
+    key = lambda k: [c.name] + KEYS[k] if k not in ("long", "long and wide", "no key") else KEYS[k]    # the cases share an engine; those three have their own actors in the first case that asks
+    use = [k for k in KEYS if c.name in ("info-saved", "info-number-moved") or k not in ("long", "long and wide", "no key")]; use = [k for k in use if not (c.name == "info-number-moved" and k in ("long", "long and wide", "no key"))]
+    say = {k: dict(text=f"call {i}", wait_ms=wait) for i, k in enumerate(use)}
+    asked = [asyncio.create_task(c.ask("who", say[k], f"n-{i}" if numbered else None, 100, key(k))) for i, k in enumerate(use)]; on = c
+    if move:
+        await asyncio.sleep(5); a.kill(); a.wait(); on = Case(c.folder, c.engine, c.name); on.log_name, on.server = c.name + "-new", c.server; await on.up(DURABLE=saved, RIVET_REGION="there")
+    else: await asyncio.gather(*asked)
+    wrong, right, errors = [], 0, collections.Counter()
+    try:
+        ids = {}
+        for k in use:
+            for _ in range(60):
+                got = await on.ask("seen", limit=10, key=key(k)); rows = got.get("rows", []) if isinstance(got, dict) else []; turns = [[x["text"] for x in rows if x["turn"] == t and x["n"] >= 0] for t in (1, 2)]
+                if any(x["turn"] == 2 for x in rows) and rows[-1]["n"] in (-1, len(key(k)) + 2): break
+                await asyncio.sleep(1)
+            errors.update(x["text"].split(" ")[0] for x in rows if x["n"] < 0)
+            _, b = await lab.http(c.engine.port, "GET", "/actors?" + urllib.parse.urlencode(dict(namespace="default", name="waiter", key="/".join(p.replace("\\", "\\\\").replace("/", "\\/") or "\\0" for p in key(k)) or "/")))
+            ids[k] = [x["actor_id"] for x in b.get("actors", [])] if isinstance(b, dict) else [str(b)[:80]]
+            should = [ids[k][0] if ids[k] else "?", "waiter", ""] + key(k); again = len([x for x in rows if x["n"] in (0, -1)])
+            if turns == [should, should] and again == 2: right += 1
+            else: wrong.append(f"{k}: {again} answers, {str(turns)[:260]} and not {str(should)[:130]}")
+    finally:
+        for t in asked: t.cancel()
+        if on is not c: on.down()
+    return dict(keys=len(use), right=right, wrong=wrong[:4], wrong_in_all=len(wrong), errors=dict(errors), moved=move)
+
+
 CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"), first=dict(action="first"), **{"first-number": dict(action="first", numbered=True)}, number=dict(action="orphan", numbered=True), unsaved=dict(action="orphan", saved=None), strict=dict(action="strict")).items()},
     "orphan-row-backtrace": (orphan, dict(action="orphan", RUST_BACKTRACE="1")), "orphan-number-backtrace": (orphan, dict(action="orphan", numbered=True, RUST_BACKTRACE="1")),    # then Rivet's text about the refusal ends with a backtrace
-    "orphan-old": (old, {}), "orphan-old-number": (old, dict(numbered=True)), "orphan-old-unsaved": (old, dict(saved=None)),
+    "orphan-held": (held, {}), "orphan-held-number": (held, dict(numbered=True)), "orphan-old": (old, {}), "orphan-old-number": (old, dict(numbered=True)), "orphan-old-unsaved": (old, dict(saved=None)),
     **{f"queue-{n}": (queue, a) for n, a in {"100": dict(n=100), "200": dict(n=200), "1000": dict(n=1000), "100-cut3": dict(n=100, cut=3), "200-cut1": dict(n=200, cut=1), "200-cut3": dict(n=200, cut=3), "100-far": dict(n=100, delay=25), "129-far": dict(n=129, delay=25), "200-far": dict(n=200, delay=25),
         "200-far-number": dict(n=200, delay=25, numbered=True), "200-cut3-number": dict(n=200, cut=3, numbered=True), "200-far-unsaved": dict(n=200, delay=25, saved=None), "129": dict(n=129), "1000-far": dict(n=1000, delay=25, watch=280),
         "129-number": dict(n=129, numbered=True), "200-number": dict(n=200, numbered=True), "1000-number": dict(n=1000, numbered=True), "129-far-number": dict(n=129, delay=25, numbered=True), "1000-far-number": dict(n=1000, delay=25, numbered=True, watch=280)}.items()},
     **{f"speed-{n}{w}": (speed, dict(n=n) | a) for w, a in {"": {}, "-number": dict(numbered=True), "-unsaved": dict(saved=None)}.items() for n in (1, 16, 64)},
+    "info-saved": (info, {}), "info-unsaved": (info, dict(saved=None)), "info-number": (info, dict(numbered=True)), "info-saved-moved": (info, dict(move=True)), "info-number-moved": (info, dict(move=True, numbered=True)),
+    "info-older": (info, dict(server=os.environ.get("LAB_OLDER", "?"))),    # a server from before Context.info: every answer has to be wall.not_offered, and none is right
     **{f"doors-{n}": (doors, a) for n, a in dict(saved={}, unsaved=dict(saved=None), number=dict(numbered=True), planted=dict(image="nosy-planted")).items()}}
 
 

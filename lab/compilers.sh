@@ -5,7 +5,7 @@
 #   The first two can run side by side; `variants` comes after both.
 #   OLD: a commit from before the move to 0.0.23, built with ~/.blood. NEW: one after it, built with its own tools/blood.sh, which installs 0.0.23 under build/blood23 and nowhere else
 #   build/kit.tar: `git archive cfa0e60 rivetkit-blood` of Rivet's repository, the kit without its Rust library
-#   build/lab/compilers/19 and /23: server; waiter.elf; reads.elf (an order that also reads after its wait); returning.elf (lab/returning.blood); kit.elf (lab/kit.blood, for kitjoin-*); doubt.elf (lab/doubt.blood, for lab/stops.py; LAB_GUESTS="kit doubt" builds only these); probe.elf (C, so only its kernel differs)
+#   build/lab/compilers/19 and /23: server; waiter.elf; reads.elf (an order that also reads after its wait); returning.elf (lab/returning.blood); kit.elf (lab/kit.blood, for kitjoin-*); doubt.elf (lab/doubt.blood, for lab/stops.py; info.elf from lab/info.blood with LAB_GUESTS=info; LAB_GUESTS="kit doubt" builds only these); probe.elf (C, so only its kernel differs)
 #   build/lab/variants-23/{a,b,c}.elf: a and c with 0.0.19, b with 0.0.23, each with its name in its answers; variants-32: the other way round
 #   build/lab/variants-only23: a, b and c all with 0.0.23; build/lab/plain{19,23}/a.elf: reads.elf, in the place of the program with frames (LAB_FRAMES)
 set -euo pipefail
@@ -31,7 +31,7 @@ one() {    # commit, version, command that runs blood
         python3 - "$name" "$K/rivetkit-blood/wall/waiter/waiter.blood" "$D/lab" <<'Q'
 import sys
 name, to, lab = sys.argv[1:]; s = open("waiter.first").read()
-if name in ("returning", "kit", "doubt"): s = open(f"{lab}/{name}.blood").read()
+if name in ("returning", "kit", "doubt", "info"): s = open(f"{lab}/{name}.blood").read()
 if name == "reads":    # lab/export.py, "reads": the third commit of an order is the number of its row, read after the wait
     a = "        let done: Row = rivet.sql\"INSERT INTO finished (name, first) VALUES (${input.text}, ${begun.n}) RETURNING id AS n\".one()?\n"; assert s.count(a) == 1
     s = s.replace(a, "        let seen: Row = rivet.sql\"SELECT id AS n FROM started WHERE id = ${begun.n}\".one()?\n" + a.replace("begun.n", "seen.n"))
