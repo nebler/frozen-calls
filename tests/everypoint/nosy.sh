@@ -12,9 +12,12 @@ patch -s -d "$W" -p1 <patches/inside-kit.patch
 rsync -a --delete packages/inside tests/everypoint/actor/nosy tests/everypoint/actor/nosy-inside "$W/wall/"
 PLANTED=${1:-}
 if [ "$PLANTED" ]; then # without our answers for the rest of Actors: the kit's own do nothing, in silence
-    sed -i.bak -e '/^    fn \(create\|resolve\|url\|connect\|subscribe\|fetch\|open_response\|open_socket\)(actor/d' "$W/wall/inside/raw.blood"; rm "$W/wall/inside/raw.blood.bak"
+    RAW=$W/wall/inside/raw.blood; had=$(wc -l <"$RAW")
+    sed -E '/^    fn (create|resolve|url|connect|subscribe|fetch|open_response|open_socket)\(actor/d' packages/inside/raw.blood >"$RAW"
+    gone=$((had - $(wc -l <"$RAW"))); [ $gone = 8 ] || { echo "nothing is planted: $gone of 8 answers were taken out of raw.blood"; exit 1; }
 fi
 NAME=nosy${PLANTED:+-planted}
 (cd "$W" && blood build nosy-inside --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$NAME.a")
 tools/server/image.sh "build/obj/$NAME.a" "build/images/$NAME.elf"
+[ -z "$PLANTED" ] || [ ! -e build/images/nosy.elf ] || ! cmp -s build/images/nosy.elf build/images/$NAME.elf || { echo "nothing is planted: $NAME.elf is the same as nosy.elf"; exit 1; }
 echo "built build/images/$NAME.elf"
