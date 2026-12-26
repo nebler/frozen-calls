@@ -2,8 +2,8 @@
 
 What a request of ours can hear, what it means, what `runner/` and `calls/` make of it today, and where the two do not fit.
 
-- **Versions.** Rivet's library read at `cfa0e60`. Our server: main e862a48 with the two fixes for a refused commit and a full queue (93d83ff). Line numbers are of that state.
-- **Ran** means against the stand-in for Rivet (`tests/everypoint/rivet.c`), on Linux for ARM64: it shows what **our** server does when it hears this, not that Rivet ever says it. Nothing on this page was run on the real engine. **Read** means found in the source, ours or Rivet's. How often any of these errors occurs is not known.
+- **Versions.** Rivet's library read at `cfa0e60`. Our server: d56521e, main e862a48 with the fixes for a refused commit and a full queue. Line numbers are of that state.
+- **Ran** means against the stand-in for Rivet (`tests/everypoint/rivet.c`), on Linux for ARM64: it shows what **our** server does when it hears this, not that Rivet ever says it. **On the engine** means seen on Rivet's engine 3.1.4, by the engine team, one run each; that is so for stories 1 to 4 where it says so, and for nothing else here. **Read** means found in the source, ours or Rivet's. How often any of these errors occurs is not known.
 - **Again:** `tests/everypoint/rivet_errors.py` runs the stories marked *ran*, after `tools/server/everypoint.sh`. Each is noted there as "wrong" today. A story that has been repaired reports "right", and then its note and this page have to change. `PROGRAM=name` takes another build.
 - **Short paths:** `core` = `rivetkit-rust/packages/rivetkit-core/src`, `ffi` = `rivetkit-rust/packages/rivetkit-ffi/src`.
 
@@ -13,10 +13,10 @@ Left out, because they are known and described elsewhere: the foreign key at com
 
 | # | What happens | What goes wrong today | How we know |
 |---|---|---|---|
-| 1 | **A program fails with a text that is not UTF-8**, after a write | Rivet refuses the text at once (`INVALID_ARG`), so the failure can never be saved. We take that for a storage that does not answer: seven tries, the actor stops, starts, computes the same failure, and stops again, **without end**. All its other calls stop with it. The caller hears "unknown" | Ran, with and without a number: the actor had stopped more than 40 times when the stand-in gave up |
-| 2 | The same without a number and before any write | We do not look at what `rk_reply_error` returns, so **the caller is never told**. On Rivet it waits until the action's own time is over | Ran; the last sentence is read |
-| 3 | **Somebody sends a call number that is not UTF-8** | The number passes `good_number`. Its insert is refused, we call that "in doubt", and every caller who waits at this actor hears "unknown". Seven such requests with nothing saved in between stop the actor. So one caller can disturb all others. Such bytes reach us only by the encoding `bare`, which Rivet hands on unchecked | Ran; the way in is read (`core/registry/http.rs`) |
-| 4 | **A page cannot be read or written while a statement runs** (the engine answers with an error, SQLite says "disk I/O error") | Rivet has no code for it: it comes as `core.internal_error`, like a mistake in the statement. **The program is told that its statement was wrong**, goes on, and the call can end well without its write. With a number the false error is even saved as a step | Ran |
+| 1 | **A program fails with a text that is not UTF-8**, after a write, or with a number also before any | Rivet refuses the text at once (`INVALID_ARG`), so the failure can never be saved. We take that for a storage that does not answer: seven tries, the actor stops, starts, computes the same failure, and stops again, **without end**. All its other calls stop with it. The caller hears "unknown" | **Happens on the engine**, in all variants. With a number, also before any write: 12 to 13 stops of the actor in 25 s, and nobody could use it. Ran, with and without a number: more than 40 stops when the stand-in gave up |
+| 2 | The same without a number and before any write | We do not look at what `rk_reply_error` returns, so **the caller is never told**. On Rivet it waits until the action's own time is over | **Happens on the engine** (one of the variants of story 1). Ran; the last sentence is read |
+| 3 | **Somebody sends a call number that is not UTF-8** | The number passes `good_number`. Its insert is refused, we call that "in doubt", and every caller who waits at this actor hears "unknown". Seven such requests with nothing saved in between stop the actor. So one caller can disturb all others. Such bytes reach us by the encoding `bare`, which Rivet hands on unchecked; with `cbor` Rivet refuses the request itself | **Happens on the engine**, through `bare`: one request disturbed a neighbour, seven stopped the actor. Ran; the way in was read first (`core/registry/http.rs`) |
+| 4 | **A page cannot be read or written while a statement runs** (the engine answers with an error, SQLite says "disk I/O error") | Rivet has no code for it: it comes as `core.internal_error`, like a mistake in the statement. **The program is told that its statement was wrong**, goes on, and the call can end well without its write. With a number the false error is even saved as a step | **Happens on the engine, but in every run only when that life of the actor was over.** So a call that ends well without its write was seen only in the stand-in. Ran |
 | 5 | **A numbered call ends while another call holds a `BEGIN` that it sent as an ordinary statement** (only without `DURABLE`) | The number's row lands in the other call's transaction. The caller hears its answer, then the other call rolls back, and **the row of an answered call is gone**: the same number would run again | Ran. That others write into such a transaction on the real engine: §29 of [RESULTS.md](../tests/real/RESULTS.md) |
 | 6 | **An answer of the library is lost** | A call waits for ever at its begin or its commit. If it was the answer about the repeating job, every new saved call of the actor waits. We have no limit on how long an answer may take | Ran. The only cause found is a full completion queue (4,096), whose refusal the library throws away (`ffi/registry.rs:927`): read |
 | 7 | **The storage asks for a pause** (`storage_overloaded`: refused before it ran, "retry after N ms") while numbered calls are under way | `calls/` tries again **without any pause**. Seven refusals are used up within the same millisecond and the actor stops, just when the engine has too much to do. One refusal is enough for all who wait to hear "unknown", though nothing happened. Without a number we pause, 1.6 s in all | Ran |
@@ -32,7 +32,7 @@ Left out, because they are known and described elsewhere: the foreign key at com
 
 ## What a request can hear
 
-"Not done" means definitely not. The **seven** are the tries of `after_failure` (`runner/step.c:6`): pauses of 25 ms, doubled each time, then the actor stops. The **doubts** are those of `failed` (`calls/calls.c:1156`): everything is read again without a pause, and at the seventh in a row the actor stops.
+"Not done" means definitely not. The **seven** are the tries of `after_failure` (`runner/step.c:6`): pauses of 25 ms, doubled each time, then the actor stops. The **doubts** are those of `failed` (`calls/calls.c:1163`): everything is read again without a pause, and at the seventh in a row the actor stops.
 
 ### The status of a function, before anything is asked
 
@@ -83,7 +83,7 @@ If a rollback fails, Rivet closes the database and ends the actor. We do not wai
 |---|---|---|
 | `rk_actor_ctx_broadcast` | Only `INVALID_ARG`: the name is no UTF-8. It never tells whether anybody got the event | The program hears it (`runner/dispatch.c:277`). Right |
 | A request to another actor (HTTP, `calls/post.c`) | No connection, a time limit, any status | 200 with an answer counts. 404 at the watcher: it is not there. Everything else is silence: the same request again with growing pauses, until the call's deadline. Right, because the other actor knows the number |
-| `rk_reply_bytes`, `rk_reply_unit`, `rk_reply_error` | `INVALID_ARG`: a text is no UTF-8. **The request is then still open** | Not looked at (`runner/dispatch.c:23`, `calls/calls.c:174`): **story 2** |
+| `rk_reply_bytes`, `rk_reply_unit`, `rk_reply_error` | `INVALID_ARG`: a text is no UTF-8. **The request is then still open** | Not looked at (`runner/dispatch.c:23`, `calls/calls.c:173`): **story 2** |
 | A caller | `actor.overloaded`, `actor.stopping`, `actor.dropped_reply`, `actor.action_timed_out` and others that Rivet gives without us | Not ours to change. The client treats an error without our answer as unknown |
 
 ### Start and stop of an actor and of the server
