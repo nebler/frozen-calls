@@ -15,6 +15,7 @@
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
 | `queue.c` | who runs next. Knows no clock |
+| `query.c` | finds `last_insert_rowid()`, `changes()` and `total_changes()` in a statement. A saved call may not use them ("The connection", below) |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |
 | `../calls/` | calls with a number of their caller: one recorded answer for as many requests as you like |
@@ -60,6 +61,28 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 | `wall.unknown` | the storage or the computers keep failing, or this server is stopping. The call may still finish, here or elsewhere |
 | `wall.lost` | what was saved about the call is gone or damaged |
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
+| `wall.use_returning` | the program did not handle this error of its own statement: it uses `last_insert_rowid()`, `changes()` or `total_changes()` ("The connection", below) |
+
+## The connection
+
+All statements of an actor share one database connection, and so do the server's own: after every statement of a saved call it writes the call's place. After a stop or a move the connection is new. So what SQLite keeps for the connection and not in the database cannot be relied on. Tried against the stand-in with saving off, on, and with a number (`what else belongs to the connection`, `a saved call may not ask about the statement before`):
+
+| What | While the server lives | After a stop |
+|---|---|---|
+| `last_insert_rowid()` | wrong after a call's first save, or when another call is accepted | 0 |
+| `changes()` | always 1 | 0 |
+| `total_changes()` | counts the server's writes too | begins again |
+| `sqlite_sequence`, numbers of `AUTOINCREMENT` | not affected: no table of the server uses it | not affected: it is in the database |
+| Temporary tables | not affected | gone (inferred) |
+| `PRAGMA` settings of the connection, such as `cache_size` | not affected: the server sets none | the usual ones again (inferred) |
+| `PRAGMA foreign_keys` | no effect, SQLite ignores it inside a transaction | |
+| `PRAGMA defer_foreign_keys` | until the end of that one statement | |
+| `PRAGMA query_only = ON` | **the server can save nothing and the actor stops** (ran once, no test) | the call may do it again |
+| `COMMIT`, `ROLLBACK` written by the author | ends the server's transaction, in which nothing but the place was to come. Every write is there once. With a number the caller hears "unknown" | |
+| `BEGIN` | an error for the author | |
+| A statement left unfinished | cannot happen: Rivet runs each to its end and closes it (read, `execute_single_statement`) | |
+
+The first three are refused with `wall.use_returning`. `query.c` looks for the name with empty brackets behind it. That is no text, column or table, so there are no false hits: against SQLite's own authorizer, which names the functions a statement calls, 372 statements gave no difference (`querytest.c`). Rivet's C interface does not offer the authorizer, so the server cannot ask it. A trigger may use them, because there they speak of the trigger's own statements. A view or a column's default that uses them is not seen when it is read later.
 
 ## Programs of older builds
 

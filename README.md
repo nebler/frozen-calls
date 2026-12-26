@@ -2,7 +2,7 @@
 
 An experiment: every call of a [Rivet](https://github.com/rivet-dev/rivet) actor written in [Blood](https://github.com/anomalyco/blood) runs in a tiny computer of its own. The computer has no operating system. When the call waits, it is frozen: only the memory it changed is kept, about 4.4 KB for a small call. That frozen call can be saved in the actor's own database as a row of about 5 to 7 KB, so it survives the server being killed and continues at the line where it stopped.
 
-The actor code is ordinary Blood code for Rivet's kit. It isn't split into steps, and it doesn't know that it was frozen.
+The actor code is ordinary Blood code for Rivet's kit. It isn't split into steps, and it doesn't know that it was frozen, with one exception: three functions of SQLite are refused ([Limits](#limits)).
 
 This isn't an official Rivet or Blood project. It is a prototype for Apple Silicon Macs and has not been security-tested. Run only your own code in it, and read [Known problems](#known-problems) first.
 
@@ -134,6 +134,8 @@ This order ran on Rivet's engine as it is written, with servers killed and with 
 - A frozen call only continues on the same build of the program. A new build leaves it saved and prints a message.
 - A frozen call keeps its actor awake. After a crash, a repeating job wakes the actor. The action name `_frozen` is taken for that.
 - The server offers database requests, events, the time and waiting. With a setting for each, a call can also plan single calls for later (`FROZEN_PLANS`), and a call with a number can ask another actor (`FROZEN_ASKS`). Repeating schedules, transactions written by the user, connections, HTTP and WebSockets are missing.
+- A saved call cannot use `last_insert_rowid()`, `changes()` or `total_changes()`: the statement fails with `wall.use_returning`. All three speak of the statement before on the same database connection, and saving a call writes there in between. `changes()` was therefore always 1, also when nothing had changed. Use `RETURNING`, which works for inserts, updates and deletes. Without saving (`DURABLE` unset) the three work, so a program that uses them behaves differently once saving is switched on. The server finds the names in the text of the statement; it does not see them inside a view or a column's default, where they are still wrong.
+- What a program sets on the database connection does not outlive a stop: `PRAGMA` settings and temporary tables. In a saved call `PRAGMA foreign_keys` has no effect, because SQLite ignores it inside a transaction, and `defer_foreign_keys` lasts for one statement. `PRAGMA query_only = ON` stops the actor, because the server can then save nothing.
 - A call has 128 KB of working memory and 64 KB per request. One computer runs at a time per process.
 
 [docs/plan.md](docs/plan.md) says how these could be fixed, and in which order.

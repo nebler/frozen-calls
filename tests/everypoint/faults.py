@@ -504,15 +504,48 @@ def the_actor_sees_its_own_mistakes_only(a):
     return [] if a.heard == ["ok 1"] and log == ["before", "told sqlite.remote_execution_failed", "after"] else [f"heard {a.heard}, table {log}"]
 
 
+SAVING = (("not saved", dict(DURABLE=None)), ("saved", {}), ("with a number", dict(NUMBERED=1)))
+
+
 @test
-def what_sqlite_says_about_the_last_statement(a):
-    # last_insert_rowid() and changes() belong to the connection, and saving a call writes on it too.
+def a_saved_call_may_not_ask_about_the_statement_before(a):
+    # last_insert_rowid() and its like belong to the connection, and saving a call writes on it too: changes() was always 1.
+    # Without saving they are right, and stay as they are. (One of the total is the stand-in's own.)
     wrong = []
-    for before in (0, 1):
-        want = ["before"] * before + ["x!", "y!", "z", f"row {before + 3}, changed 3", f"row {before + 4}, changed 2"]
-        for name, env in (("not saved", dict(DURABLE=None)), ("saved", {}), ("with a number", dict(NUMBERED=1))):
-            a.clean(); code = a.run(f"ids:{before}", image="probe", **env)
-            if code or told(a) != want: wrong.append(f"{name}, {before} writes before: exit {code}, heard {a.heard}, {told(a)}")
+    for action, before in (("back", []), ("backwards", ["before"])):
+        for f, name in enumerate(("last_insert_rowid", "changes", "total_changes")):
+            for how, env in SAVING:
+                a.clean(); code = a.run(f"{action}:{f}", image="probe", **env); rows = before + ["x", "y", "z"]
+                want = rows + ([f"n {3 if name == 'changes' else len(rows) + (name == 'total_changes')}"] if how == "not saved" else ["told wall.use_returning", f"{name}() does not work in a saved call"[:24]]) + ["after"]
+                if code or not a.heard[0].startswith("ok") or told(a) != want: wrong.append(f"{name}, {how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def the_text_of_a_statement_as_sqlite_reads_it(a):
+    p = subprocess.run([ROOT + "/build/bin/querytest"], capture_output=True, text=True); return p.stdout.splitlines()[:9] + p.stderr.splitlines()[:3] if p.returncode else []
+
+
+@test
+def returning_says_what_a_statement_did(a):
+    # What the error tells the author to use: rows times ten, and the last number in them.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("returns:1", image="probe", **env); got = [w for w in told(a) if w.startswith("rows")]
+        if code or got != ["rows 33", "rows 22", "rows 0", "rows 11", "rows 12"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def what_else_belongs_to_the_connection(a):
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("connection:1", image="probe", **env); keys = int(how == "not saved") # SQLite ignores the first of these inside of a transaction, and forgets the second with its commit
+        if code or told(a) != ["auto 4 auto4", "temp 5", "pragma 77", f"keys {keys}", f"defer {keys}"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+        if how == "not saved": continue
+        # COMMIT and ROLLBACK end the server's transaction. Nothing but the place was in it, so every write is there once.
+        a.clean(); code = a.run("ends:1", image="probe", **env); a.run(image="probe", **env); error = "told sqlite.remote_execution_failed"
+        if code or told(a) != ["W0", "W1", "W2", error, "W3", "W4", error, "after"]: wrong.append(f"{how}, transactions: exit {code}, heard {a.heard}, {told(a)}")
     return wrong
 
 
@@ -1501,6 +1534,8 @@ def a_frame_has_a_seal_too(a):
     for name, row, why, lines in (("unchanged", good, None, SPLIT), ("another total", total, "seal", SPLIT[:2]), ("cut", good[:-50], "length", SPLIT[:2]), ("by somebody with the key", resealed(total), None, SPLIT[:2] + ["S5 = 30"])):
         a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", row); code = a.run(image="split", FROZEN_FRAMES=1, **env)
         if code or told(a) != lines or a.recorded() != ["wall.damaged"] * bool(why) or why and f"call: {why} " not in a.err: wrong.append(f"{name}: exit {code}, {told(a)}, {a.recorded()}")
+    a.clean(); open(a.folder + "/db", "wb").write(saved); other = resealed(good, NEW); a.rows("UPDATE _frozen SET computer = ?", other); code = a.run(image="split", FROZEN_FRAMES=1, **env)
+    if code or told(a) != SPLIT[:2] or a.recorded() or a.rows("SELECT computer FROM _frozen") != [(other,)] or "call: other_key " not in a.err: wrong.append(f"under another key: exit {code}, {told(a)}, {a.recorded()}, {a.err[-200:]}")
     return wrong
 
 

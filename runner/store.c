@@ -7,6 +7,7 @@
 #include "images.h"
 #include "life.h"
 #include "plan.h"
+#include "query.h"
 #include "row.h"
 #include "settings.h"
 #include "store.h"
@@ -72,6 +73,18 @@ enum event send_statement(struct call *k) {
     rk_error *e = 0;
     rk_str q = rt_(&r);
     u n = rn(&r);
+    // Saving a call writes on the same connection after each of its statements, and after a stop the connection is new.
+    const char *back = k->id || k->kept ? query_asks_back(q) : 0;
+    if (back) {
+        char why[300];
+        snprintf(
+            why, sizeof why,
+            "%s() does not work in a saved call: it would tell about the server's own write. Take the value from the "
+            "statement itself, with RETURNING",
+            back);
+        deny(S("wall"), S("use_returning"), (rk_str){why, strlen(why)});
+        return EV_WRONG;
+    }
     if (n > 999) {
         deny(S("wall"), S("bad_query"), S("too many values"));
         return EV_WRONG;
