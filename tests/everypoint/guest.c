@@ -73,6 +73,33 @@ static void note_reason(void) {
     memcpy(line, got + 32 + g + c, m < 199 ? m : 199), line[m < 199 ? m : 199] = 0;
     note_error(), note(line, 0);
 }
+// What Context.info answers, as one line: id|name|datacenter|parts of the key|each of them.
+static void note_info(void) {
+    static char line[4000];
+    o = ask, at = 0;
+    num(16);
+    door();
+    if (gotnum(0)) {
+        note_error();
+        return;
+    }
+    u from = 8, to = 0, more = 3;
+    for (int i = 0; more; i++) {
+        u n;
+        memcpy(&n, got + from, 8), from += 8;
+        if (i)
+            line[to++] = '|';
+        if (i == 3) {
+            line[to++] = '0' + n, more = n;
+            continue;
+        }
+        memcpy(line + to, got + from, n), to += n, from += n;
+        if (i != 2)
+            more--;
+    }
+    line[to] = 0;
+    note(line, 0);
+}
 // An event with one argument, and `pad` more bytes in a second one. What it says stands in the first.
 static u tell(u what, u pad) {
     o = ask, at = 0;
@@ -586,8 +613,8 @@ u cell_call(const char *in, u n, char *out, u cap) {
         note("after", 0);
         v = 8;
     } else if (is(act, alen, "doors")) { // every door of the kit that is refused, and one that nobody has
-        static const int doors[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 99};
-        for (int i = 0; i < 15; i++) {
+        static const int doors[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 99};
+        for (int i = 0; i < 14; i++) {
             note_number("D", doors[i]);
             o = ask, at = 0;
             num(doors[i]);
@@ -662,6 +689,11 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (sql("INSERT OR ROLLBACK INTO log (id, what) VALUES (1, 'taken')"))
             note_error();
         note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "whoami")) { // asks who it is, waits, and asks again
+        note_info();
+        wait_(v * 1000000);
+        note_info();
         v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);

@@ -1598,6 +1598,40 @@ def joinwait(hold, joins, ends=0, binary="server", frame="0", wait=4000, stopped
     return go
 
 
+KIT = f"{ROOT}/build/lab/compilers/{os.environ.get('LAB_KIT', '23')}/kit.elf"    # which compiler built it
+
+
+def kit(hold, joins, ends=0, then=None, wait=1500, binary="server"):
+    """lab/kit.blood, an ordinary program with Rivet's kit: seven writes, a wait after each but the last. Four of the waits can be in the commit of the write, two cannot (an event, the time).
+    The server is killed at `hold`; the next one goes on, with the joined wait as in `then` if that is given. The rows carry the time of the machine that wrote them."""
+    async def go(l):
+        more = lambda j: dict(image=KIT, binary=f"{JOINED}/{binary}", FROZEN_WAKE_MS="5000", LAB_BEGINS="1", FROZEN_JOIN_WAIT=str(j), FROZEN_JOIN_END=str(ends))
+        a = await Server(l, "A", **more(joins), **({"LAB_HOLD": hold} if hold else {})).ready()
+        job = asyncio.create_task(l.order("k", "o-k", wait, limit=wait / 1000 * 6 + 60))
+        if hold: await asyncio.to_thread(a.p.wait, 40); await Server(l, "B", **more(joins if then is None else then)).ready()
+        over = time.time() + wait / 1000 * 6 + 50    # nobody asks for the actor
+        ended = lambda: any(x["event"] == "ended" and x["writer"] == "server" for x in l.h.lines())
+        while time.time() < over and not ended() and not (job.done() and hold == "before_commit:1:kill"): await asyncio.sleep(0.3)
+        await asyncio.sleep(6)    # a beat longer, for whatever might run twice
+        bad, text = [], "#o-k#"; await job; heard = [x for x in l.h.lines() if x["event"] == "heard"]
+        rows = await l.sql("k", "SELECT n, name, item, sum, at FROM lines ORDER BY n"); left = await l.sql("k", "SELECT COUNT(*) FROM _frozen")
+        story = " part 0=10, part 1=30, part 2=60, waited,"; total = 61 + len(text)
+        right = [[1, "part 0", 0], [2, "part 1", 10], [3, "part 2", 30], [4, "packed", 60], [5, "weighed", 61], [6, "sent", total], [7, story, total]]
+        none = hold == "before_commit:1:kill" and not rows
+        if not none and [[r[0], r[2], r[3]] for r in rows] != right or any(r[1] != text for r in rows): bad.append(f"A8 the rows: {rows}")
+        if left != [[0]]: bad.append(f"A1 {left} calls are left")
+        gaps = [b[4] - a_[4] for a_, b in zip(rows, rows[1:])]
+        if any(g < wait + 50 * (i == 5) - 1 for i, g in enumerate(gaps)): bad.append(f"A11 from write to write {gaps} ms, and {wait} were asked for")    # both times are cut to whole ms
+        waits = [bool(x.get("joined")) for x in l.h.lines() if x["event"] == "waiting" and x["writer"] == "server" and x["key"]]
+        if not hold and waits != [bool(joins) and i not in (3, 4) for i in range(6)]: bad.append(f"C in the commit of the write: {waits}")
+        if not hold and (not heard or not heard[0]["ok"] or heard[0]["value"]["text"] != story + " 7 lines"): bad.append(f"A4 the caller heard {heard}")
+        c = collections.Counter(x["event"] + (" joined" if x.get("joined") else "") for x in l.h.lines() if x["writer"] == "server" and x["event"] in ("saved", "waiting", "ended"))
+        l.h.write("facts", hold=hold, joins=joins, ends=ends, then=then, gaps_ms=gaps, waits=waits, commits=c["saved"] + c["waiting"] + c["ended"])
+        l.h.write("numbered", accepted=int(not none), bad=bad)
+    go.limit = wait / 1000 * 6 + 200
+    return go
+
+
 def comes_back(hold, joins, ends=0, wait=20000, cut=False, frame="0"):
     """A holds still at `hold` (or is cut off from the engine while its call waits). B takes the actor over, waits for the time in the row and finishes. Then A goes on, and must not get anything done."""
     async def go(l):
@@ -3272,12 +3306,17 @@ JOINWAIT = {**{f"joinwait-{j}{e}-{p.replace('_', '-')}{i}": (FAST, joinwait(f"{p
     "joinwait-planted-early": (FAST, joinwait("live", 1, 0, "planted-early"), "A11"), "joinwait-planted-early-slow": (FAST, joinwait("live", 1, 0, "planted-early", delay=0.1), "A11"),
     **{f"joinwait-planted-job-{j}": (FAST, timed(**_WP, stop=-30, late=2, open_after=True, FROZEN_JOIN_WAIT=str(j), LAB_OWN_WAKE="waits"), "A1+A22+A3+T+never") for j in (0, 1)}}
 JOINCOUNT = {f"joincount-{j}{e}{'-number' * n}": (FAST, counted(j, e, bool(n)), "pass") for j, e in _JW for n in (0, 1)}
+_KP = (("before_commit", 7), ("after_commit", 7), ("waiting", 6), ("wait_over", 6), ("before_reply", 1))    # every write and every wait there is
+KITJOIN = {**{f"kitjoin-{j}{e}-{p.replace('_', '-')}{i}": (FAST, kit(f"{p}:{i}:kill", j, e), "either" if (p, i) == ("before_commit", 1) else "pass") for j, e in _JW for p, most in _KP for i in range(1, most + 1)},
+    **{f"kitjoin-{j}{e}-live": (FAST, kit(None, j, e), "pass") for j, e in _JW},
+    **{f"kitjoin-{j}{1 - j}-changed-{p.replace('_', '-')}{i}": (FAST, kit(f"{p}:{i}:kill", j, 0, 1 - j), "pass") for j in (0, 1) for p, i in (("after_commit", 2), ("waiting", 1), ("waiting", 3), ("wait_over", 2))},    # the next server has the other setting
+    "kitjoin-planted-skip": (FAST, kit("waiting:1:kill", 1, wait=25000, binary="planted-skip"), "A11")}    # 25 s: longer than the next server takes to come
 _S = lambda *v: dict(zip("abc", (f"{CROSS}/{x}/server" for x in v)))
 CROSSED = {**{f"cross-{a}-{b}-{'kept' if k else 'without'}{'-number' * n}-{i}": (FAST, crossed(a, b, k, bool(n)), "pass") for a, b in (("19", "23"), ("23", "19")) for k in (True, False) for n in (0, 1) for i in range(3)},
     **{f"cross-deploy-{f}-{how}": (FAST, deploy(how, images=f"variants-{f}", servers=_S(*v)), "pass") for f, v in (("23", ("19", "23", "19")), ("32", ("23", "19", "23"))) for how in ("drain", "stop")},
     **{f"cross-deploy-{f}-{how}-number": (FAST, numbered_deploy(how, images=f"variants-{f}", servers=_S(*v)), "pass") for f, v in (("23", ("19", "23", "19")), ("32", ("23", "19", "23"))) for how in ("drain", "stop")},
     "cross-alone": (FAST, deploy(store=False, images="variants-23", servers=_S("19", "23", "19")), "A1"), "cross-alone-number": (FAST, numbered_deploy("stop", store=False, images="variants-23", servers=_S("19", "23", "19")), "A1+A4")}
-ALL = CROSSED | JOINWAIT | JOINCOUNT | RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+ALL = CROSSED | KITJOIN | JOINWAIT | JOINCOUNT | RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):

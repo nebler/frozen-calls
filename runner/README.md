@@ -111,7 +111,7 @@ Every part of Rivet's kit that an actor can call, and what it does in here. A re
 | `every`, `cron`: a repeating call | refused: `wall.not_offered`. Without `FROZEN_PLANS=1`: `wall.no_plans` |
 | `Schedule.list`, `cancel`, `repeating`, `stop` | refused: `wall.not_offered` |
 | `Connections`, `Conn`: the actor's own clients | refused: `wall.not_offered` |
-| `Context.info`: the actor's key and id | refused: `wall.not_offered` |
+| `Context.info`: the actor's id, name and key | works, also without saving. **The datacenter is always empty.** Rivet knows only the region that the machine of this server names itself (`RIVET_REGION`). A call can go on at another server, so the answer could change under it, and a program that decided by it would be wrong after a move |
 | `Context.sleep`, `keep_awake`, `destroy` | refused: `wall.not_offered` |
 | `Context.allow_sleep` | **has no effect.** In the kit it cannot fail, and it only gives back what `keep_awake` gave, which is refused |
 | `Context.cancelled` | **always false**, also in a call with a number that somebody has cancelled with `_cancel`. Such a call is ended by the server, whatever the program asks |
@@ -120,7 +120,7 @@ Every part of Rivet's kit that an actor can call, and what it does in here. A re
 | `connection_state`, `connection_error`, `disconnect` of another actor | have no effect: there is never a connection |
 | `Sockets`, the actor's WebSockets | not there: a program that needs it does not compile for in here |
 
-**What to do when you deploy this.** A newer server alone gives the errors for the actor's own doors. The ones about other actors and `Response.stream` are part of the program (`packages/inside`), so rebuild the programs: until then `create_new`, `connect` and `events` still do nothing, in silence. A rebuilt program is a new build. With `FROZEN_IMAGES`, a folder that all servers see, it continues the calls of older ones on their own images. Without it, or when the image is missing, the call stays saved, as the next section says.
+**What to do when you deploy this.** A newer server alone gives the errors for the actor's own doors. It also answers `Context.info`, for programs that are already built. A server before that refuses it, so let all servers be new before a program relies on it. The ones about other actors and `Response.stream` are part of the program (`packages/inside`), so rebuild the programs: until then `create_new`, `connect` and `events` still do nothing, in silence. A rebuilt program is a new build. With `FROZEN_IMAGES`, a folder that all servers see, it continues the calls of older ones on their own images. Without it, or when the image is missing, the call stays saved, as the next section says.
 
 ## Programs of older builds
 

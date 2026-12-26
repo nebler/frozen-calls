@@ -17,6 +17,7 @@ struct actor {
     u h;
     struct type *t;
     struct owner owner;
+    struct buf info;   // what Context.info answers, as the program reads it
     uint8_t named[16]; // who it is for those who know only its name and key (calls/letter.h)
     int calls, ended, stopping;
     int resting; // calls that only wait, and are saved as they are

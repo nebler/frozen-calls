@@ -913,11 +913,11 @@ def the_kits_own_transaction_is_refused_by_name(a):
 def every_refused_door_says_what_it_is(a):
     # What an author reaches for in the kit, by the number of its door: the code, and a word that the text has to have.
     lists = "listed, cancelled or stopped"; sleeps = "the server decides"
-    says = {6: "Events.broadcast", 7: "Events.broadcast", 8: "Events.broadcast", 9: "Events.broadcast", 10: "FROZEN_PLANS=1", 11: lists, 12: lists, 13: lists, 14: lists, 16: "Context.info", 17: sleeps, 18: "Context.destroy", 19: sleeps, 20: sleeps, 99: "does not know"}
+    says = {6: "Events.broadcast", 7: "Events.broadcast", 8: "Events.broadcast", 9: "Events.broadcast", 10: "FROZEN_PLANS=1", 11: lists, 12: lists, 13: lists, 14: lists, 17: sleeps, 18: "Context.destroy", 19: sleeps, 20: sleeps, 99: "does not know"}
     wrong = []
     for how, env in SAVING:
         a.clean(); code = a.run("doors:1", image="probe", **env); got = told(a)
-        if code or not a.heard[0].startswith("ok") or len(got) != 46: wrong.append(f"{how}: exit {code}, heard {a.heard}, {got}"); continue
+        if code or not a.heard[0].startswith("ok") or len(got) != 43: wrong.append(f"{how}: exit {code}, heard {a.heard}, {got}"); continue
         for i, (door, word) in enumerate(says.items()):
             name, told_, text = got[3 * i:3 * i + 3]; want = {10: "no_plans", 99: "no_such_door"}.get(door, "not_offered")
             if name != f"D{door}" or told_ != f"told wall.{want}" or word not in text: wrong.append(f"{how}, door {door}: {name}, {told_}, {text}")
@@ -929,9 +929,43 @@ def every_refused_door_says_what_it_is(a):
 def pry(a, image, **env):
     """What the actor in Blood heard that differs from what it should: everything the kit has and the wall does not."""
     a.clean(); code = a.run("pry:1", image=image, ACTOR="nosy", **env); lines = dict(l.split(": ", 1) for l in told(a))
-    want = {n: "not_offered" for n in ("create_new", "resolve", "gateway_url", "connect", "events", "fetch", "fetch_stream", "socket", "stream", "info", "connections", "plans")}
+    want = {n: "not_offered" for n in ("create_new", "resolve", "gateway_url", "connect", "events", "fetch", "fetch_stream", "socket", "stream", "connections", "plans")}
     wrong = [f"{n}: {lines.get(n)}" for n, c in dict(want, transaction="no_transactions").items() if not lines.get(n, "").startswith(f"wall.{c} ")]
+    if lines.get("info") != "a1 nosy  a1": wrong.append(f"info: {lines.get('info')}")
     if code or lines.get("cancelled") != "false": wrong.append(f"exit {code}, heard {a.heard}, {lines}")
+    return wrong
+
+
+@test
+def an_actor_knows_who_it_is_wherever_it_runs(a):
+    # It asks, waits and asks again. Between the two it is stopped at every moment and goes on at a server in another region.
+    # Both answers are the same: the ID, the name and the key. The region is not told, because it would change under the call.
+    key = '["shop","7"]'; line = "x9|probe||2|shop|7"; wrong = []
+    for how, env in SAVING:
+        env = dict(env, ACTOR_ID="x9", KEY_JSON=key); a.clean(); code = a.run("whoami:50", image="probe", REGION="fra", **env)
+        if code or told(a) != [line] * 2: wrong.append(f"{how}: exit {code}, {told(a)}")
+        if "DURABLE" in env: continue
+        last, moved = a.moments(), 0
+        for kill in range(1, last + 1):
+            a.clean(); a.run("whoami:50", image="probe", REGION="fra", KILL=kill, **env)
+            half = a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and told(a) == [line]
+            code = a.run(image="probe", REGION="ams", **env); got = told(a); moved += bool(half) and got == [line] * 2
+            if code or got not in ([], [line] * 2): wrong.append(f"{how}, stopped at {kill}: exit {code}, {got}")
+        if not moved: wrong.append(f"{how}: it was never stopped between the two answers")
+    return wrong
+
+
+@test
+def every_key_arrives_as_it_is(a):
+    # Rivet hands the key out as JSON. Each part has to be the text that Python reads there.
+    keys = ["[]", '[""]', '["a","","b"]', r'["a\"b\\c"]', r'["\n\t\r\b\f\/"]', r'["\u0001\u00e9\u20ac\uD83D\ude00!"]', '["\u00e9\u20ac\U0001f600",  "]", ",", "["]', '["' + "k" * 1000 + '"]', "[7,\"7\", 0.5]"]
+    wrong = []
+    for key in keys:
+        parts = [str(p) for p in json.loads(key)]; a.clean(); code = a.run("whoami:1", image="probe", KEY_JSON=key)
+        if code or told(a) != ["|".join(["a1", "probe", "", str(len(parts)), *parts])] * 2: wrong.append(f"{key[:60]}: exit {code}, {told(a)}")
+    for key in ("", "[", '["', '["a', '["a\\', '["\\u', '["\\u00', '["\\ud83d', '["\\ud83d\\u'): # Rivet never writes these. Nothing is read behind the end
+        a.clean(); code = a.run("whoami:1", image="probe", KEY_JSON=key)
+        if code: wrong.append(f"cut off, {key}: exit {code}, {a.err[-300:]}")
     return wrong
 
 

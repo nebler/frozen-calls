@@ -38,7 +38,10 @@ pub layer NosyLive: Nosy needs { rivet.Sql, rivet.Actors, rivet.Schedule, rivet.
         heard("socket", try rivet.ClientSocket.open(other, "/"))?
         heard("stream", try rivet.Response.stream(200, []))?
         heard("transaction", try rivet.transaction(|| -> () { rivet.sql"INSERT INTO log (what) VALUES ('inside')".exec()? }))?
-        heard("info", try rivet.Context.info())?
+        let me = rivet.Context.info()?
+        let who = "info: ${me.id} ${me.name} ${me.datacenter}"
+        for part in me.key { who = "$who $part" }
+        rivet.sql"INSERT INTO log (what) VALUES (${who})".exec()?
         heard("connections", try rivet.Connections.list())?
         heard("plans", try rivet.Schedule.list())?
         // These two cannot fail in the kit. They stay harmless.

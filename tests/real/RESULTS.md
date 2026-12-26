@@ -1210,6 +1210,167 @@ The kinds of lines in the servers' logs are the same. The time from a kill to th
 
 `lab/bloodcache.sh`: four checkouts on one Mac build the waiter at the same time with one `FROZEN_BLOOD_CACHE`, three rounds, with an empty cache, an edited source, the old source again, and after two builds were killed on the way. 48 results compared with a build on its own: 48 the same bytes. Not tried: clearing the cache while others build.
 
+## 34. A program with Rivet's kit under `FROZEN_JOIN_WAIT=1`
+
+**The setting holds for a program in Blood as it does for the C guest of section 32: every wait lasted at least as long as asked, also after a kill, and every call ended once.**
+
+**Ran:** 26 December, Linux, ARM64, the process wall (a test wall), engine 3.1.4 (`node_lost_threshold` 7 s), Blood 0.0.23, server of 5f3e6cb. `lab/kit.blood` has seven writes and six waits of 1.5 s; four waits come straight after a write, before one there is an event, before one the program asks for the time. `tests/real/run.py 'kitjoin-*'`: 121 scenarios, one run each, 121 as expected.
+
+- **Where the server was killed:** before and after each of the seven commits, in each of the six waits, after each wait, before the answer. In all four combinations of `FROZEN_JOIN_WAIT` and `FROZEN_JOIN_END`; also with a next server that has the other setting of `FROZEN_JOIN_WAIT`.
+- **Without a kill:** 10 commits instead of 14. The four waits after a write are in its commit, the other two are not. Without the setting none is.
+- **The shortest time from one write to the next was 1,506 ms** of the 1,500 asked. With the server down in between it was that or longer.
+- **Planted:** a next server that skips the wait after a kill. Found (19.8 s from write to write, where 25 were asked).
+
+**Not run:** Apple's hypervisor, engine 3.1.5, two machines, more than one call for each actor.
+
+## 35. Transactions: what Rivet's engine does
+
+Asked by [docs/transactions-judged.md](../../docs/transactions-judged.md), which judges a design that is not built. The letters (a) to (h) are its exceptions.
+
+**Two mistakes of today's server came out, without any group: a commit that the database refuses for good (question 1), and more than 128 calls of one actor at the same moment (question 5). For the design: (a) to (f) and (h) are needed as they stand, (d) most of all; (g) needs a limit on how many wait, not only on time.**
+
+**Ran:** 26 December, Linux, ARM64, engine 3.1.4 (`node_lost_threshold` and `actor_stop_threshold` 7 s), Rivet's library at `cfa0e60`; questions 1, 8 and 9 also on 3.1.5, with the same outcome (there without the rows of the table in 1 for an old owner that breaks a key, for 128 MiB and for the time limit). Questions 1 and 5: `lab/stops.py` on the plain server of 5f3e6cb, a program built with Blood 0.0.23, the process wall (a test wall). Everything else: `lab/groups.py` with a C server that has no runner in it. One run of each case unless it says more. **Not run:** Apple's hypervisor, anything of the design itself.
+
+### 1. A commit that the database refuses: a mistake of today's server
+
+A saved call writes a row and inserts a child without a parent (`DEFERRABLE INITIALLY DEFERRED`, checked at `COMMIT`). Watched for 35 s, then the parent is inserted.
+
+| | The actor stopped | Callers |
+|---|---:|---|
+| no number | 9 times | the bad call: `unknown` after 1.6 s; 8 new calls and one that was waiting: all answered, one 4.3 s late |
+| with a number | 15 times | 11 of 11 `unknown`, among them 9 new calls |
+| the child is the first request, no number | 0 | `not_saved` after 33 ms |
+| not saved; or a key that is checked at once | 0 | the program hears the error |
+
+It does not end by itself. After the parent came, the call went on and ended, nothing twice.
+
+**What the server hears** from `rk_sql_tx_commit`:
+
+| The commit | group.code | `rk_error_metadata_json` | Stored |
+|---|---|---|---|
+| refused by the database | `core.internal_error` | ends with `: FOREIGN KEY constraint failed"}` | no |
+| of an old owner | `core.internal_error` | ends with `: disk I/O error"}` | no |
+| of an old owner, and it breaks a key | `core.internal_error` | **as in the first row** | no |
+| over 128 MiB | `core.internal_error` | `sqlite transaction changes more than 32768 pages` | no |
+| after the time limit | `sqlite.transaction_expired` | `{"timeout_ms":2000}` | no |
+| in doubt: the request was lost, or the answer | `sqlite.remote_indeterminate_result` | `{"operation":"commit"}` | no; yes |
+
+`rk_error_message` says "An internal error occurred" for the first four. So a refusal can be told from a doubt, by the end of that text and by nothing else. The text holds the actor's key as well, which callers choose: compare the end, do not search. After a refusal Rivet has rolled back, and the actor goes on. After a doubt its database is closed. **An old owner hears the same refusal**, because SQLite decides it on the server. So it proves that nothing was stored, not that the server still owns the actor: save it before anyone hears of it (d).
+
+### 5. More than 128 at once: a mistake of today's server
+
+Each call writes, waits 1 s and writes. The engine is near, or every message comes 25 ms later in each direction, or it is silent for a moment.
+
+| Calls at the same moment | Engine | "the actor stops" in the log | Callers |
+|---|---|---:|---|
+| 100 | near; near and silent for 3 s; 25 ms | 0 | all answered |
+| 129 | 25 ms | 1 | none answered (107 `unknown`, 22 `shutdown_timeout`); all 129 ran to their end, once |
+| 200 | near | 72 | 128 answered, 72 `unknown` |
+| 200 | near, silent for 1 s; for 3 s | 72; 37 | 128; 163 answered |
+| 200 | 25 ms | 71 | none answered; 130 calls ran |
+| 1,000 | near | 871 | 129 answered |
+| 200, with a number | near, silent for 3 s; 25 ms | 0 | all answered, the last after 50 s |
+| 200, not saved | 25 ms | 0 | 129 answered, 71 `transaction_queue_full` |
+
+Rivet lets 128 requests of an actor wait and refuses the next one at once, `sqlite.transaction_queue_full`. The server takes that for a failing storage, tries seven times within 1.6 s and stops the actor, also for the others. No call ran twice.
+
+Straight at Rivet, a transaction held open for 1 s: 100 statements behind it all worked; of 200, 72 were refused after 6 ms. Held for 3 s: also 72. **So (g) has to limit how many wait. One second does not help the 129th.**
+
+### 2. A statement that ends the transaction
+
+| Between the first and the last insert | `COMMIT` | In the table |
+|---|---|---|
+| `INSERT` of a key that is there | ok | first and last |
+| `INSERT OR ROLLBACK` of it | refused, `cannot commit - no transaction is active` | **only the last** |
+| a trigger with `RAISE(ROLLBACK)` | the same | **only what came after it** |
+| the trigger, then `rollback` instead of `COMMIT` | (rollback: ok) | **only what came after it** |
+
+Rivet does not refuse the statement after it. **(c) cannot be relaxed** by the error alone: the three failures all come as `core.internal_error`. The statement after a failed one must never be sent.
+
+### 3. Over 128 MiB
+
+140 inserts of 1 MiB, or 9,000 of 16 KB: every statement works, only the commit fails (table in 1), after 0.3 s. Nothing is stored, the actor goes on. 100 MiB is stored, and that commit took 2.0 s. **The server has to count for itself, or take this refusal as definite like the one of a key** (h); a commit near the limit is much longer than the second of (g).
+
+### 4. Rivet's limit on time
+
+`rk_sql_begin_transaction` with 2 s and nothing after it, four ways to go on later.
+
+- It ends after 2.0 s, by itself. The handle then hears `sqlite.transaction_expired` for a statement, commit or rollback. Nothing is stored.
+- **Everyone who was waiting hears the same error**, 7 of 7 requests, though it was not their transaction. Requests that come later work.
+- A commit that was sent before the limit is finished: ten commits over a slow way (0.1 s there and back), sent between 1.40 and 2.00 s. The nine sent up to 1.98 s are stored, also the last ones, which ended after the limit; the one sent at 2.005 s is not. What each heard was true.
+
+So the server's own limit has to come first (g).
+
+### 6. What else waits
+
+| | Seen |
+|---|---|
+| repeating job, every 5 s, beside 30 groups of 1 s | never lost, 8 of 8; about 0.15 s late each time |
+| the same beside two groups of 12 s | comes when the group ends, one instead of the two or three that were due |
+| no groups | every 4.99 to 5.01 s |
+| going to sleep after 2 s, a group of 8 s in a call | waits for the call |
+| the same after the caller has its answer | told to stop after 2 s; the group could still write and commit at 8 s; afterwards a statement hears `sqlite.transaction_closed` |
+
+Rivet's own saving of the actor was not looked at apart.
+
+### 7. Leaving with an open group
+
+| When the server is told to leave | Empty after |
+|---|---:|
+| nothing open | 0.04 s |
+| a group that is rolled back 1.4 s later | 1.4 s |
+| a group that nobody ends | **7.0 s, the engine's limit, not Rivet's own decision** |
+
+Nothing of the open group was there at the next server. **(e) is needed as it stands**: Rivet does not roll back when it is told to leave, it waits. It does undo the group in the end.
+
+### 8. An old owner with an open group
+
+The server sleeps after two of three statements, for 30 s; the actor moves and the new owner writes; the old one goes on.
+
+| Next in the old owner | hears |
+|---|---|
+| write, or read, inside the group | **ok**, from its old data |
+| commit | refused, `disk I/O error`; nothing stored |
+| rollback | ok |
+| **a read after that rollback** | **ok, old data**: it does not see the new owner's row |
+| a read after a refused commit | `disk I/O error` |
+| a read outside, with the group still open | waits 29.5 s for its own group, until Rivet's 60 s are over |
+
+Only a commit finds out. **An undone group followed by an answer is exactly the case where nobody does, so (d) must not be relaxed**, and (b) neither: the last row is a call that waits for itself. The same on 3.1.5.
+
+### 9. The connection breaks during a group
+
+All connections cut after two statements, a new one possible at once or after 3 s. **The group is not gone.** Statements work without the engine, and the commit goes through when the connection is back (0.01 to 0.3 s; 2.35 s after the cut of 3 s). Everything was stored, or after a rollback nothing. A break before the commit needs no rule; a break during it is the doubt of question 1. Not run: a break longer than the 7 s after which the engine moves the actor.
+
+### 10. The first group of a new actor
+
+The first action of a new actor is a group; the server is killed (`SIGKILL`) as soon as the commit is answered: 10 of 10 have the rows at the next server, and the tables were not made again. Killed before the commit: 10 of 10 have none. No gap was seen.
+
+### 11. Speed, as far as it can be seen without the design
+
+15 calls each, in turns, on a machine with other work: the relation counts, not the numbers. "Saved" is an update of a 4 KB row in the same transaction. Median, and what a neighbour's read waits.
+
+| Ten statements | commits | near | 5 ms away in each direction | longest wait of a neighbour, near |
+|---|---:|---:|---:|---:|
+| in one group with one save | 1 | 10 ms | 43 ms | 26 ms |
+| each with its save | 10 | 54 ms | 370 ms | 15 ms |
+| each alone, not saved | 10 | 44 ms | 348 ms | 9 ms |
+
+A group is about five times as fast near the engine and eight times farther away, because it is one commit instead of ten. The neighbour's typical read waits longer (4.9 ms against 0.5 near). Not in it: the program's own turns between the statements, and the real server.
+
+### The exceptions
+
+| | |
+|---|---|
+| a | not touched here |
+| b | keep: a request of the call outside its own group waits until the time limit (8) |
+| c | keep: Rivet carries out the statement after an automatic rollback on its own (2) |
+| d | **keep, the most important one**: an old owner reads, rolls back and hears refusals without noticing (1, 8) |
+| e | keep: Rivet waits for the open group when it is told to leave (7) |
+| f | keep; its own path was not run. What it rests on was seen: whoever waits is held until the group ends (4, 5) |
+| g | **stricter**: one second, and a limit well under 128 on what the server lets wait (5); a group near 128 MiB needs seconds for its commit (3) |
+| h | keep, and today's server needs it without groups (1). It can be **more direct**: this refusal is certain the first time, so "twice in a row" is not needed for it. The size limit (3) and a full queue (5) are certain as well |
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 33 also on one Linux server, 27 to 32 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 35 also on one Linux server, 27 to 32, 34 and 35 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
