@@ -245,14 +245,15 @@ CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"
 
 
 
-async def text(c, action, numbered=False, watch=25):
+async def text(c, action, numbered=False, watch=25, waiting=1):
     """`action` fails with a text whose last letter is cut in two. Another call waits beside it, and new ones come."""
     c.actor = "probe"; await c.up(); await c.ask("wait", "1", limit=30); n = lambda x: x if numbered else None
-    beside = asyncio.create_task(c.ask("wait", "6000", n("beside"), 90)); await asyncio.sleep(0.5); t = time.time()
+    beside = asyncio.create_task(c.ask("wait", "6000", n("beside"), 90)); more = [asyncio.create_task(c.ask("wait", "8000", n(f"beside-{i}"), 90)) for i in range(1, waiting)]; await asyncio.sleep(0.5); t = time.time()
     bad = asyncio.create_task(c.ask(action, "1", n("bad"), 75)); others = []
     while time.time() - t < watch: await asyncio.sleep(3); others.append(await c.ask("wait", "10", n(f"new-{len(others)}"), 15))
     stops = c.stops(); await asyncio.sleep(5)
     said = await bad; r = dict(stops=stops, stops_in_5_more_s=c.stops() - stops, the_bad_call=said, told_after_s=round(time.time() - t, 1), beside=await beside, new_calls=dict(collections.Counter(str(o)[:70] for o in others)))
+    if more: r["more_beside"] = [await m for m in more]
     if numbered: r["asked_again"] = await c.ask(action, "1", "bad", 20)
     log = open(c.log, errors="replace").read(); r["log"] = [l[:160] for l in log.splitlines() if STOP in l][:2]; return r
 
@@ -282,7 +283,7 @@ async def number(c, bads=1, encoding="bare"):
     await asyncio.sleep(4); r["beside_asked_again"] = await c.ask("wait", "5000", "beside", 30); return r
 
 
-CASES |= {"text-after": (text, dict(action="cut")), "text-after-number": (text, dict(action="cut", numbered=True)), "text-before": (text, dict(action="cut0")), "text-before-number": (text, dict(action="cut0", numbered=True)),
+CASES |= {"text-after": (text, dict(action="cut")), "text-after-number": (text, dict(action="cut", numbered=True)), "text-after-number-2": (text, dict(action="cut", numbered=True, waiting=2)), "text-before": (text, dict(action="cut0")), "text-before-number": (text, dict(action="cut0", numbered=True)),
     "text-good": (text, dict(action="fail")), "text-good-number": (text, dict(action="fail", numbered=True)),    # the same with a text that is one: no stop
     "text-number": (number, {}), "text-number-7": (number, dict(bads=7)), "text-number-cbor": (number, dict(encoding="cbor"))}
 
