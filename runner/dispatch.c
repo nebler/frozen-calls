@@ -18,9 +18,11 @@
 #include "../calls/watching.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
+#define BAD_ERROR "the call failed, and Rivet does not accept the text of its error"
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
-    if (k->reply)
-        rk_reply_error(rt, k->reply, g, c, m, (rk_str){0}, 0);
+    // Refused, the request would stay open and nobody would ever answer it.
+    if (k->reply && rk_reply_error(rt, k->reply, g, c, m, (rk_str){0}, 0) == RK_STATUS_INVALID_ARG)
+        rk_reply_error(rt, k->reply, S("wall"), S("bad_error"), S(BAD_ERROR), (rk_str){0}, 0);
     k->reply = 0;
 }
 static void submit(struct call *k, enum place p);
@@ -135,7 +137,7 @@ static void submit(struct call *k, enum place p) {
     if (sets_job(p))
         job_unchanged();
     if (k->beat)
-        beat_step(k, e, 0);
+        beat_step(k, e == EV_NEVER ? EV_BROKEN : e, 0);
     else
         step(k, e, 0);
 }
@@ -753,6 +755,19 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     case TELL_LOST:
         fprintf(stderr, "one: a running call lost what was saved about it (number %llu)\n", k->id);
         tell_error(k, S("wall"), S("lost"), S("what was saved about this call is gone or damaged"));
+        drop(k);
+        return;
+    case DO_RECORD_PLAIN:
+        if (k->failed)
+            keep_error(k, S("wall"), S("bad_error"), S(BAD_ERROR));
+        submit(k, AT_RECORD);
+        return;
+    case LET_GO:
+        fprintf(stderr, "one: Rivet does not accept a request of call %llu; it stops here, and what is saved stays\n",
+                k->id);
+        tell_error(k, S("wall"), S("unknown"), S("this server cannot go on with the call: it may still finish"));
+        if (k->saved) // so the job stays, too: the next start tries again
+            leaves(k->a, k->id, 0);
         drop(k);
         return;
     case GIVE_UP:

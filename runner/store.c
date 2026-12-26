@@ -162,7 +162,7 @@ enum event store_send(struct call *k, enum place p) {
         s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"),
                            page, 2, (u)k, 0);
     }
-    return s ? EV_BROKEN : e;
+    return s == RK_STATUS_INVALID_ARG ? EV_NEVER : s ? EV_BROKEN : e;
 }
 #define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
 int not_taken(const rk_completion *c) {

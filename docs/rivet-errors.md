@@ -3,7 +3,7 @@
 What a request of ours can hear, what it means, what `runner/` and `calls/` make of it today, and where the two do not fit.
 
 - **Versions.** Rivet's library read at `cfa0e60`. Our server: main e862a48 with the two fixes for a refused commit and a full queue (93d83ff). Line numbers are of that state.
-- **Ran** means against the stand-in for Rivet (`tests/everypoint/rivet.c`), on Linux for ARM64: it shows what **our** server does when it hears this, not that Rivet ever says it. Nothing on this page was run on the real engine. **Read** means found in the source, ours or Rivet's. How often any of these errors occurs is not known.
+- **Ran** means against the stand-in for Rivet (`tests/everypoint/rivet.c`), on Linux for ARM64: it shows what **our** server does when it hears this, not that Rivet ever says it. On the real engine three stories were run by others (3.1.4, Linux, one run each, before the repairs): 1, 2 and 3 happen there, in every variant tried; 4 happened only when that life of the actor was already over, and the false error could not be saved. **Read** means found in the source, ours or Rivet's. How often any of these errors occurs is not known.
 - **Again:** `tests/everypoint/rivet_errors.py` runs the stories marked *ran*, after `tools/server/everypoint.sh`. Each is noted there as "wrong" until it is repaired; the repaired ones have tests of their own in `faults.py`. A story that has been repaired reports "right", and then its note and this page have to change. `PROGRAM=name` takes another build.
 - **Short paths:** `core` = `rivetkit-rust/packages/rivetkit-core/src`, `ffi` = `rivetkit-rust/packages/rivetkit-ffi/src`.
 
@@ -39,7 +39,7 @@ Left out, because they are known and described elsewhere: the foreign key at com
 | Status | Means | We do |
 |---|---|---|
 | `OK` | Accepted. The result comes as a completion | |
-| `INVALID_ARG` | Not done, and never will be: a text that is not UTF-8, a handle that is unknown or released, a wrong value | The program's statement: it hears the error (`runner/store.c:108`), right. **Our own saves: one of the seven, or a doubt** (`runner/store.c:161`, `op_refused` in `calls/`). Stories 1 and 3 |
+| `INVALID_ARG` | Not done, and never will be: a text that is not UTF-8, a handle that is unknown or released, a wrong value | The program's statement: it hears the error, right. Our own requests without a number (`EV_NEVER` in `runner/step.c`): a failure whose text is refused is recorded and told as `wall.bad_error`; inside a transaction the step gets another one, up to seven times; everything else ends that one call with "unknown", its row stays for the next start, and the actor goes on. **With a number still a doubt** (`op_refused`) |
 | `INVALID_STATE`, `STALE_REPLY` | This request was answered already, or Rivet has given it up | Ignored, which is right: nobody waits |
 | `POISONED`, `PANIC` | A bug inside the library. Every later call fails too | One of the seven, then a stop, which fails as well. `rk_cq_wait` fails too, and the server ends with exit code 1 (`runner/server.c`) |
 | `CLOSED`, `NOT_FOUND`, `OVERLOADED` | Not given by any function that we use for the database | As any failure |
@@ -83,7 +83,7 @@ If a rollback fails, Rivet closes the database and ends the actor. We do not wai
 |---|---|---|
 | `rk_actor_ctx_broadcast` | Only `INVALID_ARG`: the name is no UTF-8. It never tells whether anybody got the event | The program hears it (`runner/dispatch.c:277`). Right |
 | A request to another actor (HTTP, `calls/post.c`) | No connection, a time limit, any status | 200 with an answer counts. 404 at the watcher: it is not there. Everything else is silence: the same request again with growing pauses, until the call's deadline. Right, because the other actor knows the number |
-| `rk_reply_bytes`, `rk_reply_unit`, `rk_reply_error` | `INVALID_ARG`: a text is no UTF-8. **The request is then still open** | Not looked at (`runner/dispatch.c`, `calls/calls.c`). The texts of a program's error are brought to UTF-8 before (`keep_error`) |
+| `rk_reply_bytes`, `rk_reply_unit`, `rk_reply_error` | `INVALID_ARG`: a text is no UTF-8. **The request is then still open** | The texts of a program's error are brought to UTF-8 before (`keep_error`). If one is refused all the same, the caller hears `wall.bad_error` (`tell_error`). `calls/calls.c` does not look |
 | A caller | `actor.overloaded`, `actor.stopping`, `actor.dropped_reply`, `actor.action_timed_out` and others that Rivet gives without us | Not ours to change. The client treats an error without our answer as unknown |
 
 ### Start and stop of an actor and of the server
@@ -102,7 +102,7 @@ Key-value storage (`kv.value_too_large`, `kv.key_too_large`): our server uses no
 
 ## What would repair them
 
-Proposals. Done in `runner/`: 1, 2, 4 and 10; for 1 with a number `take_outcome` is still missing. The others are open. Those marked ✓ were tried as a rough patch in a copy: the stories then report "right". That is no review of the patch.
+Proposals. Done in `runner/`: 1, 2 with the net under them, 4 and 10. For calls with a number `take_outcome` and the net in `op_refused` are still missing. The others are open. Those marked ✓ were tried as a rough patch in a copy: the stories then report "right". That is no review of the patch.
 
 | Stories | Repair | Where |
 |---|---|---|
@@ -121,4 +121,4 @@ For Rivet: the library should not throw away a completion that its queue refuses
 
 ## The errors that the stand-in can give
 
-`FAIL=kind:n:how[:times]` lets the n-th request of a kind fail; the top of `tests/everypoint/rivet.c` has the list. New for this page: `slow` (`storage_overloaded`), `never` (carried out, but the answer is lost), `REJECTED=x` (the engine refuses the server, for the reason x), `PLAIN=1` (a mistake in a statement comes as `core.internal_error`), `NOSTOP=n` (the actor may not stop itself), texts that are not UTF-8 are refused as Rust does it, and a `BEGIN` sent as a text holds up Rivet's own transactions for up to 60 s. Not built: a queue of completions that is really full, a panic inside the library, and Rivet's database at a distance.
+`FAIL=kind:n:how[:times]` lets the n-th request of a kind fail; the top of `tests/everypoint/rivet.c` has the list. New for this page: `slow` (`storage_overloaded`), `never` (carried out, but the answer is lost), `REJECTED=x` (the engine refuses the server, for the reason x), `invalid` (`INVALID_ARG` at once), `NOREPLY=n` (an error answer is refused), `PLAIN=1` (a mistake in a statement comes as `core.internal_error`), `NOSTOP=n` (the actor may not stop itself), texts that are not UTF-8 are refused as Rust does it, and a `BEGIN` sent as a text holds up Rivet's own transactions for up to 60 s. Not built: a queue of completions that is really full, a panic inside the library, and Rivet's database at a distance.

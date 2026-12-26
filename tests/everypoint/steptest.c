@@ -29,7 +29,7 @@ int main(void) {
                          "the actor hears of a step that is not settled");
                     MUST((send && n.place == AT_SAVE_REFUSED) ==
                              (p == AT_COMMIT && e == EV_WRONG ||
-                              p == AT_SAVE_REFUSED && e != EV_DONE && n.act != GIVE_UP),
+                              p == AT_SAVE_REFUSED && e != EV_DONE && n.act != GIVE_UP && n.act != LET_GO),
                          "a refused commit is not saved");
                     MUST(p != AT_COMMIT || e != EV_WRONG || !n.failures,
                          "a refused commit counts as a failure of the storage");
@@ -60,6 +60,13 @@ int main(void) {
                     MUST(e != EV_BROKEN || n.act == GIVE_UP || send && n.pause_ms > 0 && n.failures == f + 1,
                          "a failure that is not counted");
                     MUST(e != EV_BROKEN || f + 1 < MAX_FAILURES || n.act == GIVE_UP, "it never gives up");
+                    MUST(e != EV_NEVER || n.act != GIVE_UP || p == AT_LOAD || p >= AT_WAKE_UP,
+                         "a request that is not accepted stops the actor");
+                    MUST(n.act != LET_GO && n.act != DO_RECORD_PLAIN || e == EV_NEVER, "a failure ends one call");
+                    MUST(e != EV_NEVER || !send || n.pause_ms > 0 && n.failures == f + 1,
+                         "asked again without a pause");
+                    MUST(e != EV_NEVER || f + 1 < MAX_FAILURES || n.act == LET_GO || n.act == GIVE_UP,
+                         "what is not accepted is asked for ever");
                     MUST(n.failures >= f || n.act == DO_END || p == AT_COMMIT && e == EV_WRONG ||
                              e == EV_DONE &&
                                  (p == AT_COMMIT || p == AT_SAVE_REFUSED || p == AT_SAVE_WAIT || p == AT_SAVE_SEND ||

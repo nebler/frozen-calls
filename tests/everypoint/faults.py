@@ -2100,6 +2100,40 @@ def an_error_text_that_is_no_text(a):
 
 
 @test
+def a_request_that_rivet_never_accepts_ends_one_call(a):
+    # INVALID_ARG for a request of our own: no doubt and no failing storage. That call ends, the actor and its other calls go on.
+    wrong = []; hit = collections.Counter()
+    for kind in ("begin", "save", "wait", "commit", "delete"):
+        inside = kind in ("save", "commit", "delete")  # there it is asked again, so once is not the end of the call
+        for env in ({}, dict(FROZEN_JOIN_END=0)):
+            for times in (1, 7) if inside else (1,):
+                for n in range(1, 40):
+                    a.clean(); code = a.run("wait:300,pass:9000,rounds:5" if times > 1 else "wait:300,rounds:5", image="probe", FAIL=f"{kind}:{n}:invalid:{times}", may_miss=True, **env); where = f"{kind} {n} {times} {env}"
+                    if not any(l.startswith("fault") for l in a.log): break
+                    lost = [h for h in a.heard if h.endswith("wall.unknown")]; none = [h for h in a.heard if h.endswith("wall.not_saved")]; left = len(a.rows("SELECT 1 FROM _frozen")); hit[kind] += 1; hit["seven"] += times > 1 and len(lost)
+                    fine = sum(h.startswith("ok") for h in a.heard)
+                    if code or any("stopped" in l for l in a.log) or fine + len(lost) + len(none) != 2 or len(lost) > 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, {a.err[-300:]}")
+                    # Nothing of a call was saved yet: it hears that, after one failure as after any other.
+                    elif none and not (kind != "delete" and inside and n <= 2): wrong.append(f"{where}: heard {a.heard}")
+                    elif times == 1 and bool(lost) == inside: wrong.append(f"{where}: heard {a.heard}")
+                    elif left > len(lost) or left and not a.rows("SELECT 1 FROM _job"): wrong.append(f"{where}: {left} saved calls, jobs {a.rows('SELECT 1 FROM _job')}")
+    a.clean(); code = a.run("wait:300,pass:20000", image="probe", FAIL="begin:2:invalid")  # the job fires, and stays for the saved call
+    if code or "error 300 wall.unknown" not in a.heard or len(a.rows("SELECT 1 FROM _frozen")) != 1 or not a.rows("SELECT 1 FROM _job"): wrong.append(f"when the job fires: exit {code}, {a.heard}, jobs {a.rows('SELECT 1 FROM _job')}, rows {len(a.rows('SELECT 1 FROM _frozen'))}")
+    want = told(a); code = a.run("", image="probe")
+    if code or told(a)[:len(want)] != want or told(a)[-1:] != ["after"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"the next start: exit {code}, wrote {told(a)}")
+    a.clean(); code = a.run("cut:1,rounds:5", image="probe", FROZEN_JOIN_END=0, FAIL="end:2:invalid")  # the first belongs to the start. A failure that cannot be recorded with its text
+    if code or a.recorded() != ["wall.bad_error"] or "error 1 wall.bad_error" not in a.heard or "ok 5" not in a.heard or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"its own text: exit {code}, {a.recorded()}, {a.heard}")
+    if len(hit) < 6 or hit["seven"] < 4 or min(hit[k] for k in ("begin", "save", "commit")) < 8: wrong.append(f"hit only {hit}")
+    return wrong
+
+
+@test
+def an_answer_that_rivet_refuses_is_another_one(a):
+    code = a.run("fail:1", image="probe", NOREPLY=1)  # else the caller would wait until its own time is over
+    return [] if not code and a.heard == ["error 1 wall.bad_error"] else [f"exit {code}, {a.heard}"]
+
+
+@test
 def a_page_that_cannot_be_read_is_not_the_programs_mistake(a):
     # "disk I/O error" at a statement: the storage's failure, so it is asked again and the program hears nothing of it. Only the end of the reason tells.
     wrong = []; a.run("wait:100", image="probe"); want = told(a); n = hit = 0

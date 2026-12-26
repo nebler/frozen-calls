@@ -15,10 +15,12 @@
 //                  These are for a commit and say what the engine says (tests/real/RESULTS.md). In all of them nobody
 //                  knows for sure: old: not done, another server has the actor. disk: done, with the same words.
 //                  expired: not done, it took too long
+//                  invalid: at once, not done, and never will be
 //                  These are for any request (docs/rivet-errors.md): slow: not done, the storage has too much to do and
 //                  names a pause. never: done, but the answer is lost, as when Rivet's queue of answers is full
 //   PLAIN=1        a mistake in a statement has no name of its own, as with a database beside the server
 //   REJECTED=x     the engine refuses this server when it registers, for the reason x
+//   NOREPLY=n      Rivet does not accept the first n error answers
 //   NOSTOP=n       the first n times Rivet does not let the actor stop itself: it says that the start is not over
 //   QUEUE=n        how many requests outside a transaction may wait (128, as in Rivet)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
@@ -299,6 +301,8 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
         failed_ops++;
         fprintf(lg, "fault %s\n", o->what == RUN ? o->sql : q.ptr);
         fflush(lg);
+        if (fail_how == 'i')
+            return RK_STATUS_INVALID_ARG;
         if (fail_how == 'r')
             return RK_STATUS_OVERLOADED;
         o->fail = fail_how;
@@ -793,6 +797,11 @@ rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
     fprintf(stderr, "error reply: %.*s.%.*s %.*s\n", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
     char why[200];
+    static int refused;
+    if (refused < atoi(getenv("NOREPLY") ?: "0")) {
+        refused++;
+        return no_text();
+    }
     if (!is_text(g.ptr, g.len) || !is_text(c.ptr, c.len) || !is_text(m.ptr, m.len)) // and the caller waits on
         return no_text();
     snprintf(why, sizeof why, "%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
