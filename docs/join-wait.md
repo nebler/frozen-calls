@@ -39,11 +39,11 @@ The transaction is the same: begin, statement, row, commit. Only the content of 
 The row has to say when the wait ends before the commit is made, so it counts from before the commit. Two cases:
 
 - **The server lives.** When the commit is confirmed it counts the wait anew from then, as before, and never less than the row says. So nobody sees the next write earlier than today.
-- **The commit was in doubt, or the server died and another one goes on.** Then the time in the row counts. Such a wait can end earlier than before, by as long as that commit took. It is never shorter than what the program asked for, counted from the moment at which it asked: the copy is the program. So A11 holds, and the program cannot notice it, because a clock between write and wait prevents the joining. But whoever keeps a distance between two writes, say for a rate limit, gets it shorter by the time the commit took. That is a difference to today ([judged by the cluster team](savings-judged.md)).
+- **The commit was in doubt, or the server died and another one goes on.** Then the time in the row counts, also when the actor has moved. Such a wait can end earlier than its time counted from the write's confirmation, by at most what saving the place and the commit took: 6 to 432 ms in the runs on the engine, up to 804 ms on a slow connection ([RESULTS](../tests/real/RESULTS.md) §32). It is never shorter than what the program asked for, counted from the moment at which it asked, which is after the write was answered and before its commit was sent: the copy is the program. So A11 holds, and the program cannot notice it, because a clock between write and wait prevents the joining. An observer outside can: whoever keeps a distance between two writes, say for a rate limit, gets it shorter by the time the commit took. That is a difference to two commits ([judged by the cluster team](savings-judged.md)). **Leave the setting off if a full interval after a confirmed write matters.**
 
 ## What it saves
 
-Counted, not measured. A round is "write, wait 101 ms"; each call has three, and then answers.
+Counted at the stand-in. A round is "write, wait 101 ms"; each call has three, and then answers.
 
 | | Commits | Requests |
 |---|---:|---:|
@@ -51,6 +51,19 @@ Counted, not measured. A round is "write, wait 101 ms"; each call has three, and
 | `FROZEN_JOIN_WAIT=1` | 4 | 13 |
 
 The fourth commit is the end after the last wait, which no write stands before.
+
+**Measured** on 26 December 2026 (e203ad6, engine 3.1.5, Linux ARM64, process wall, one processor for caller, server and engine; the machine also had other work): 192 calls for each cell, waits of 150 ms, one series. CPU is per call.
+
+| | | Commits | Calls per second | Server CPU | Engine CPU |
+|---|---|---:|---:|---:|---:|
+| 64 at a time, shorter ending on | two commits | 7 | 42.87 | 6.77 ms | 14.22 ms |
+| | joined wait | 4 | 64.73 | 4.64 ms | 8.07 ms |
+| 64 at a time, shorter ending off | two commits | 7 | 36.09 | 8.07 ms | 16.56 ms |
+| | joined wait | 4 | 57.34 | 5.62 ms | 8.91 ms |
+
+One call at a time took 475.04 ms with two commits and 471.82 ms with the joined wait (shorter ending on).
+
+Such a series of single calls has a few commits more than the table above says. Six in 192 calls fit the actor's wake-ups every 15 s (`FROZEN_WAKE_MS`): with 5 s instead there were 4 more in 48 calls, with 60 s none. With both settings on there were two more, 776 instead of 774. **Those two are unexplained.** At 64 at a time every count was exact.
 
 It costs a second copy of the call's memory from the row until the commit is confirmed, and the computing after a write that comes to neither an end nor a wait is done twice.
 

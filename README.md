@@ -82,6 +82,21 @@ What the setting does not touch (the same call without saving, and with Rivet's 
 
 [docs/ending.md](docs/ending.md) has the reasons, and [docs/ending-judged.md](docs/ending-judged.md) checks it against what we promise.
 
+## A wait saved with the write before it (off by default)
+
+A saved call that writes and then waits for more than 100 ms makes two commits. With `FROZEN_JOIN_WAIT=1` it makes one: the write's commit also holds the place at the wait. Only waits of at most 100 ms together may stand between the two. If the call does anything else there, such as reading the clock, it is saved as before. So is a call with a number.
+
+**What it saves:** one commit for each such wait. Measured on 2026-12-26 (commit e203ad6, the shorter end on, one processor for caller, server and engine 3.1.5 on a Linux ARM server that also had other work, process wall) with a call of three rounds of "write, wait 150 ms", in one series:
+
+| 64 calls at a time, each to its own actor | Off | On |
+|---|---:|---:|
+| commits for a call | 7 | 4 |
+| calls per second | 42.87 | 64.73 |
+
+One call at a time hardly gets faster: 475.04 ms without it, 471.82 ms with it.
+
+**What changes for waits:** while the server lives, no wait is shorter than asked, counted from the confirmation of the write; after a kill, a move or a lost reply it can end earlier than that, by at most what saving the place and the commit took (6 to 432 ms in our runs on engine 3.1.4, up to 804 ms on a slow connection, `tests/real/RESULTS.md` section 32). **Leave the setting off if a full interval after a confirmed write matters**, for example for a rate limit. [docs/join-wait.md](docs/join-wait.md) has the rule and the reasons.
+
 ## Calls for later, and a key (new, off by default)
 
 **Planning a call.** With `FROZEN_PLANS=1` (and `DURABLE=1` for calls without a number) a call can plan another call of its own actor. The code is Rivet's own; the function needs `rivet.Schedule`:
