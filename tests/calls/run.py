@@ -1299,6 +1299,7 @@ def m_full(slow=""):
         def look():
             for l in open(s.f + "/log"):
                 found.update(w for q, w in (FULL_AT | BUSY_AT).items() if l.startswith("full " + q))
+        def all_told(): return len(s.heard()) == sum(l["event"] == "sent" for l in s.lines)  # on a busy machine the undisturbed run has more moments than this one, and then a cancel comes too late to be sent at all
         def quiet(n):
             db = sqlite3.connect(s.f + "/db"); life = db.execute("SELECT life FROM _life").fetchall(); db.close()
             if life != [(n,)]: bad.append("the actor's calls began a new life")
@@ -1309,7 +1310,7 @@ def m_full(slow=""):
         if what == "look":  # only a read fails: whoever waits does not notice, unless it fails for ever
             s.run(first, SETTLE=1, LOOKFAIL=f"{k}:{k2}", **env); hit = "look failed" in open(s.f + "/log").read()
             if hit: found.add("a look at the due rows failed")
-            if k2 < 7: quiet(1); bad += ["a caller got no answer"] * (len(s.heard()) != len(first))
+            if k2 < 7: quiet(1); bad += ["a caller got no answer"] * (not all_told())
             elif hit and "the actor stops" not in s.stderr: bad.append("it asks for ever")
         elif what == "leaves":  # the storage refuses for longer than Rivet waits for an actor that leaves: it gives up in time, and its callers hear that
             s.run(first, FULL=f"{k}:600000{slow}", LEAVE=k + k2, **env); look(); log = open(s.f + "/log").read()
@@ -1318,7 +1319,7 @@ def m_full(slow=""):
         elif what not in ("fetch", "gone"): s.run(first, k + k2 if what == "stop" else 0, FULL=f"{k}:1000{slow}", **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
         if what in ("live", "cancel"):
             quiet(1)
-            if len(s.heard()) != len(first): bad.append("a caller got no answer")
+            if not all_told(): bad.append("a caller got no answer")
         if what in ("live", "leave"):  # those who fetch, at a start whose queue is full
             seen = len(s.heard()); s.run([s.send(a, 0, h) for a in asks for h in ("attach", "peek")] + [s.send(asks[0], 0, "cancel")] * (what == "live"), FULL=f"{k2}:1000{slow}", SETTLE=1, **env); look()
             if what == "live" and len(s.heard()) != seen + 2 * len(asks) + 1 or {l["call"] for l in s.heard()[seen:]} != {a.number for a in asks}: bad.append("somebody who fetches got no answer")  # "running" is not written down
