@@ -1013,6 +1013,14 @@ def m_later():
             if "page late" in log: s.moment_names = {"a call began while the server asked for the earliest"}
             bad = ["the job went while a call was open"] * ("gone while open" in log) + ["the job got a long period while a call was open"] * ("slow while open" in log); s.run([], SETTLE=3600, **more)
             return s.wrong + bad + ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
+        if how in ("forgotten", "forgotten, one open"):  # the server's memory has lost the time of a due row: its job finds the row in the table, also while another call is open
+            s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b", "n-c") if plain else (); busy = "open" in how
+            s.run([s.send(a, numbered=not plain) for a in asks(ms, plain)] + ([s.send(Ask("n-c", "work", "c", wait_ms=200_000, after=3, how="fine"), 0, numbered=not plain)] if busy else []), FORGET=1, SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {}))
+            if "forgot" in open(s.f + "/log").read(): s.moment_names = {"a due row that the memory has lost"}
+            began = collections.Counter(l["call"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")); at = {l["call"]: l["wall_ns"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")}
+            db = sqlite3.connect(s.f + "/db"); ran = collections.Counter(n for n, in db.execute("SELECT name FROM done")); db.close()
+            if busy and ran["c"] != 3: s.wrong.append("the call beside it did not end")
+            return s.wrong + ["a planned call whose time was forgotten never started"] * (len(at) < 2) + ["a planned call ran twice"] * any(ran[t + " later"] != 3 for t in "ab" if len(at) == 2) + ["it started too late"] * any(t > START + (ms * 2 + 22_000) * 10**6 for t in at.values())
         bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
         def note():
             db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
@@ -1057,6 +1065,7 @@ def m_later():
     jobs += [("due dies", 4_000, plain, k, m) for plain in (0, 1) for k in (-1, 0, 1) for m in range(1, 200, 2)]
     jobs += [("page late", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 200)]
     jobs += [("page late, more", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 260, 2)]
+    jobs += [(h, ms, plain, 0) for h in ("forgotten", "forgotten, one open") for plain in (0, 1) for ms in (400, 5_200, 9_000, 30_000)]
     jobs += [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
     for plain in (0, 1):
         for ms in WAITS:
@@ -1064,7 +1073,7 @@ def m_later():
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain); n1 = s.moments()
             jobs += [("live", ms, plain, 0)] + [("stop", ms, plain, k) for k in range(1, n1 + 1, 3 if ms in (30_000, 900_000) else 1)]
             if ms in (400, 100_000): jobs += [(h, ms, plain, k) for h in ("lost", "refused") for k in range(1, c + 1)] + [(h, ms, plain, k) for h in ("leave", "sleep") for k in range(1, n1 + 1)] + [("sleep", ms, plain, "idle")] + [("twice", ms, plain, k, j) for k in range(1, n1 + 1, 7) for j in range(1 + k % 5, 60, 5)]
-    return jobs, play, ["a call began while the server asked for the earliest", "planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
+    return jobs, play, ["a call began while the server asked for the earliest", "a due row that the memory has lost", "planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
 
 
 COLUMNS = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"

@@ -758,7 +758,8 @@ static void woken(struct actor *a, const rk_completion *c) {
         read_again(a);
     else
         no_wake_up(a, 0, 1);
-    if (a->plans && a->wake_up == THERE)
+    // Also when nothing is known of a plan: beside an open call it is the only look at the table.
+    if ((a->plans || set.plans) && a->wake_up == THERE)
         beat(a, 0);
 }
 void need_job(struct actor *a) {

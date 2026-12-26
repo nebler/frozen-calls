@@ -37,6 +37,7 @@
 //                 its own transaction, through calls/planned.h. While a row waits the repeating job is only made slower, never removed
 //   PROBE=n       at moment n the page of the waiting rows is asked, as somebody does who wants to remove the job
 //   PHANTOM=n:ms  from moment n on the table is told once of a row in so many ms that nobody has written
+//   FORGET=1      the first answer to the question for the rows that are due comes back empty, and the server forgets that anything is planned: its memory has lost the row
 //   EARLY=1       the earliest waiting row is asked for before the table of calls has begun its start. LOG: early NUMBER | early none
 //   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
 //   TURNDOWN=n    the statement that writes the n-th planned row fails: the database says no to it
@@ -1028,6 +1029,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad = execute(o);
             if (bad && strstr(o->sql, "INTO nowhere")) wrong = 1, bad = 0; // the program's own mistake, made on purpose
             if (!strncmp(o->sql, "CREATE", 6)) watch();
+            static int forgot;
+            if (!bad && !forgot && getenv("FORGET") && strstr(o->sql, "WHERE state = 4 AND owner = ? AND due <= max(") && res.row_count && awake_actor()) forgot = 1, res.row_count = 0, awake_actor()->plans = 0, awake_actor()->earliest = 0, fprintf(lg, "forgot\n"), fflush(lg);
             if (!bad && mine(o)) { point(); if (commit) lines(0), told_all(); *n = 0; return 0; }
             if (!bad) loaded();
             if (!bad && o->tx && of_actor(o)) { rk_op_result r1 = out; rk_sql_result r2 = res; plan(o), out = r1, res = r2; }
