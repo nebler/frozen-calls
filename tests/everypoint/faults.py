@@ -1498,7 +1498,7 @@ def a_frame_has_a_seal_too(a):
     env = dict(FROZEN_KEY=key(OLD)); id_, due, good = with_a_frame(a, **env); saved = open(a.folder + "/db", "rb").read(); wrong = []
     if good[:8] != b"FRZN\6\0\1\0" or judged(good, OLD) != "good": wrong.append(f"{good[:8]}, {judged(good, OLD)}")
     total = good[:HEAD + 40] + struct.pack("<Q", 17) + good[HEAD + 48:]
-    for name, row, why, lines in (("unchanged", good, None, SPLIT), ("another total", total, "seal", SPLIT[:2]), ("by somebody with the key", resealed(total), None, SPLIT[:2] + ["S5 = 30"])):
+    for name, row, why, lines in (("unchanged", good, None, SPLIT), ("another total", total, "seal", SPLIT[:2]), ("cut", good[:-50], "length", SPLIT[:2]), ("by somebody with the key", resealed(total), None, SPLIT[:2] + ["S5 = 30"])):
         a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", row); code = a.run(image="split", FROZEN_FRAMES=1, **env)
         if code or told(a) != lines or a.recorded() != ["wall.damaged"] * bool(why) or why and f"call: {why} " not in a.err: wrong.append(f"{name}: exit {code}, {told(a)}, {a.recorded()}")
     return wrong
@@ -1508,10 +1508,10 @@ def a_frame_has_a_seal_too(a):
 def a_changed_row_with_a_seal(a):
     env = dict(FROZEN_KEY=key(OLD)); rows = with_saved_calls(a, **env); victim, good = rows[0]; saved = open(a.folder + "/db", "rb").read(); wrong = []
     plain = sealed(good[:4] + b"\5" + good[5:-40] + bytes(8)); other = rows[1][1]
-    def check(name, row, why, stays, **more):
+    def check(name, row, why, stays, rest=[], **more):
         a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ? WHERE id = ?", row, victim)
         code = a.run(**{**env, **more}); left = a.rows("SELECT id, computer FROM _frozen"); count = a.err.count(f"refused a saved call: {why} ")
-        if code or count != bool(why) or a.recorded() != ["wall.damaged"] * (bool(why) and not stays) or left != [(victim, row)] * stays: wrong.append(f"{name}: exit {code}, {count} times {why}, recorded {a.recorded()}, {len(left)} left, {a.err[-200:]}")
+        if code or count != bool(why) or a.recorded() != ["wall.damaged"] * (bool(why) and not stays) or sorted(left) != sorted([(victim, row)] * stays + rest): wrong.append(f"{name}: exit {code}, {count} times {why}, recorded {a.recorded()}, {len(left)} left, {a.err[-200:]}")
     check("unchanged", good, None, False)
     flip = lambda k: good[:k] + bytes([good[k] ^ 1]) + good[k + 1:]; n = len(good)
     for k in [*range(24, 104, 4), *range(104, n - 40, 97), *range(n - 32, n, 3)]: check(f"byte {k}", flip(k), "seal", False)
@@ -1522,6 +1522,20 @@ def a_changed_row_with_a_seal(a):
     check("another row of this actor", other, "number", False)
     check("of another actor", resealed(good[:24] + bytes(16) + good[40:]), "other_actor", True)
     check("cut", good[:140], "too_short", False)
+    # Cut or made longer, its last 40 bytes are no seal and name no key that is here. It is damaged all the same, whatever keys the server has.
+    cuts = [HEAD + 48, HEAD + 49, n // 3, n // 2, n - 41, n - 40, n - 8, n - 1]; none, others = dict(FROZEN_KEY=None), dict(FROZEN_KEY=key(NEW))
+    for k in cuts: check(f"cut to {k} of {n}", good[:k], "length", False)
+    for more in (none, others): check(f"cut in half, {more}", good[:n // 2], "length", False, rows[1:], **more) # the whole rows beside it stay
+    check("8 bytes more", good + bytes(8), "length", False)
+    check("without a seal and cut", plain[:n // 2], "length", False)
+    # What a later build may write, or what may be another actor's, is not judged by its length.
+    check("another stage and cut", (good[:64] + b"\3" + good[65:])[:n // 2], "other_key", True)
+    check("another namespace and cut", flip(8)[:n // 2], "other_namespace", True)
+    check("another actor and cut", flip(24)[:n // 2], "other_key", True)
+    check("without a seal, another namespace and cut", (plain[:8] + bytes(16) + plain[24:])[:n // 2], "no_seal", True)
+    check("without a seal, another actor and cut", (plain[:24] + bytes(16) + plain[40:])[:n // 2], "no_seal", True)
+    # The count of changes so large that its bytes are more than a number holds.
+    check("a count that wraps round", (good[:96] + struct.pack("<Q", 1 << 62) + good[104:])[:n // 2], "length", False)
     # Whoever has no key can still write a row of the old format, and its sum.
     check("without a seal", plain, "no_seal", True)
     check("without a seal, still accepted", plain, None, False, FROZEN_UNSEALED=1)

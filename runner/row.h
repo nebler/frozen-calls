@@ -33,7 +33,8 @@ u row_sum(const void *, size_t);               // the last 8 bytes of a row: the
 // and fills the rest of `r` when the row can be continued, or the reason why not.
 const char *row_read(const void *p, size_t n, u cpu_limit, struct row *r);
 // Whether a refused row is somebody else's to continue: another actor's, or that of another build or key, or of a form
-// that this build does not know. Nobody runs, changes or ends such a row here. Everything else is damage: a row of a form
-// that is known here, whose check fails. So whatever is new in a row needs a mark that older builds do not know: a number
-// or a bit of the format, a stage, or a kind of request.
+// that this build does not know. Nobody runs, changes or ends such a row here. Everything else is damage: a row of a
+// form that is known here, whose check fails, or that is not as long as it says, whatever keys are here. So whatever is
+// new in a row needs a mark that older builds do not know: a number or a bit of the format, a stage, or a kind of
+// request.
 int row_stays(const char *why);
