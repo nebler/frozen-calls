@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # The servers and the program for the scenarios `cpu-*`, `damaged-*`, `elapsed-*` and `week-*` of tests/real/run.py (promises P8, P14, P11, P6 of docs/contract.md).
-# usage: [settings of lab/from.sh] lab/promises.sh COMMIT
-#   build/lab/servers/promises: server; planted-trust (believes every sum and seal), planted-clock (a call that is taken over starts its own clock again), planted-back (its clock follows the time of day back),
+# usage: [settings of lab/from.sh] lab/promises.sh COMMIT [BEFORE]
+#   build/lab/servers/promises: server; before (BEFORE, the build that a line cut to nothing could end); planted-trust (believes every sum and seal), planted-clock (a call that is taken over starts its own clock again), planted-back (its clock follows the time of day back),
 #   planted-forget (after 7 days the number goes too, not only the answer); probe.elf, whose action `clock` writes down what it reads
 set -euo pipefail
 cd "$(dirname "$0")/.."
 D=$PWD S=$PWD/build/lab/servers/promises X=$PWD/build/lab/src-promises; . lab/from.sh
+[ -z "${2:-}" ] || { take "$2"; make_ before; }
 take "$1"; make_ server
 plant() {    # name, then file, text, other text, and so on
     local name=$1 f; shift; local all=("$@")

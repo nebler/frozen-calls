@@ -4,10 +4,12 @@ It runs one server, starts it again whenever it ends, and tells Rivet's engine w
 
 ```sh
 RIVET_ENDPOINT=... RIVET_TOKEN=... RIVET_POOL=... python3 tools/keeper/keeper.py build/bin/waiter-server ...
-python3 tools/keeper/test.py      # twenty stories with a pretended engine, then eleven mistakes planted in the keeper; about 20 s
+python3 tools/keeper/test.py      # twenty-one stories with a pretended engine, then twelve mistakes planted in the keeper; about 20 s
 ```
 
 It takes the server's own settings and needs Python 3 and nothing else. Set `actor_stop_resend_ms` and the two `gateway_start_poll` times on the engine as in [SETTINGS.md](../../tests/real/SETTINGS.md), or the notice saves less time.
+
+**It speaks to Rivet's engine 3.1.4 and 3.1.5, and to no other version.** On any other engine it still starts your server again, but tells nothing: every death then costs the engine's full wait, 45 s and more with Rivet's defaults. Its log says so each time a server dies: `nothing told: this engine is version ..., and only 3.1.4 and 3.1.5 are known`. Look for that line after every update of the engine.
 
 ## What it does
 
@@ -19,7 +21,7 @@ It takes the server's own settings and needs Python 3 and nothing else. Set `act
 | What happens | What the keeper does |
 |---|---|
 | The server ends with code 0 | Tells nothing: a server that leaves in order has told the engine itself |
-| The engine is not version 3.1.4 | Only starts the server again |
+| The engine is neither 3.1.4 nor 3.1.5 | Only starts the server again, and says so in one line |
 | The engine cannot be reached, or refuses | Says so in one line and goes on. The engine's wait applies |
 | No name fits, or two servers of the pool went at the same moment | Tells nothing |
 | The server dies again and again | Waits longer before each start, up to 10 s |
@@ -28,7 +30,7 @@ It takes the server's own settings and needs Python 3 and nothing else. Set `act
 
 ## What it rests on
 
-- **An internal message of one engine version.** The keeper connects under the dead server's name with protocol 14 and says what a leaving server says. Rivet does not document this for others. The keeper compares the engine's version before each notice, and `notice.py` asks for protocol 14 by number.
+- **An internal message of two engine versions.** The keeper connects under the dead server's name with protocol 14 and says what a leaving server says. Rivet does not document this for others. The keeper compares the engine's version before each notice, and `notice.py` asks for protocol 14 by number. In 3.1.5 the protocol's files and the engine's code for this message are the same, letter for letter, as in 3.1.4 (*read*), and the kills were run on both ([RESULTS.md](../../tests/real/RESULTS.md), sections 12 and 28). To add a version, do the same: compare `engine/sdks/rust/envoy-protocol` and what `pegboard-envoy/src/connection.rs` does with `ToRivetStopping`, run `tests/real/run.py 'kept-*' 'wrongly-told-*'` on it, and only then add it to `KNOWN` in `keeper.py`.
 - **A new name for every process.** Rivet's library makes a random name at every start (read in its source), so an old notice never meets a new server. The name is not handed to the server or its parent, which is why the keeper has to find it by what appears and what goes. A function in Rivet's C library that returns the name would replace that.
 - **The two rules that hold without it.** The engine gives an actor to one server at a time, and it refuses the commits of the one before. A wrong notice costs a move or a reconnection, and does not end a call twice. The runs are in [RESULTS.md](../../tests/real/RESULTS.md).
 
@@ -39,7 +41,7 @@ It stays Python while it is a tool of this repository. It is on no call's path, 
 - `fork`, `exec`, `waitpid` and signals: start, pass on SIGTERM, wait longer after each quick death
 - two HTTP requests with a small JSON reader: the version, and the pool's servers page by page
 - a WebSocket client that sends one binary message, with TLS. libcurl has both only if it is built with `ws` and `wss`; the one that macOS brings (8.7.1) is not
-- the same twenty stories and eleven planted mistakes of `test.py`, run against the C program
+- the same twenty-one stories and twelve planted mistakes of `test.py`, run against the C program
 
 If Rivet's library returned the server's name, the search for the name, its page reader and the case "two went at once" would fall away. That is worth waiting for before writing the C version.
 

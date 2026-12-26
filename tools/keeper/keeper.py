@@ -10,7 +10,7 @@ import asyncio, json, os, signal, ssl, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notice
 
-KNOWN = "3.1.4"      # the engine whose protocol 14 was read and tried
+KNOWN = "3.1.4", "3.1.5"    # the engines whose protocol 14 was read and tried
 LOOK_S = 0.25, 5     # how often the engine is asked which servers it has: in the first SOON_S after a start, and later
 ENGINE_S = 10        # how long a start waits for an engine that does not answer. Without it the server has nothing to do either
 VANISH_S = 3         # how long after the death its name may still be listed
@@ -122,7 +122,7 @@ async def report(engine, watch, code):
     at = time.monotonic()
     try:
         v = await engine.version()
-        if v != KNOWN: return say(f"nothing told: this engine is version {v}, and only {KNOWN} is known")
+        if v not in KNOWN: return say(f"nothing told: this engine is version {v}, and only {' and '.join(KNOWN)} are known")
         name, why = await watch.dead()
         if not name: return say(f"nothing told: {why}")
         await engine.tell(name)

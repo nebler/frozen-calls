@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The keeper with real child processes and an engine that is only pretended. About fifteen seconds, no Rivet needed.
-Afterwards the same with eleven mistakes put into the keeper, each of which a test has to notice."""
+Afterwards the same with twelve mistakes put into the keeper, each of which a test has to notice."""
 import asyncio, os, re, signal, sys, tempfile, time, types
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 sys.path.insert(1, os.path.dirname(HERE)); import atmost; atmost.programs(800)    # a limit that refuses
@@ -116,7 +116,7 @@ async def check(source):
     got = await asyncio.gather(
         run(source, dies), run(source, dies, others={"o1", "o2"}), run(source, dies, dying={"late"}), run(source, dies, known="3.2.0"),
         run(source, dies, down=True), run(source, dies, tell="0"), run(source, "sleep 0.8; exit 0"), run(source, "exec sleep 30"),
-        run(source, dies, breaks=99, lag=0.4, seconds=4))
+        run(source, dies, breaks=99, lag=0.4, seconds=4), run(source, dies, known="3.1.5"))
     quick, slow, slower, alone, late, late_slow = await asyncio.to_thread(lambda: [settles(source, *a) for a in (
         (0.01, 0.005), (0.2, 0.1), (0.8, 0.4), (0.2, 0.1, None, ()), (0.01, 0.09, -0.01), (0.2, 0.5, -0.01))])
     between, both, before, again = await asyncio.to_thread(lambda: [looks(source, **a) for a in (
@@ -126,6 +126,7 @@ async def check(source):
     want("others in the pool do not disturb that", got[1][0][:1] == [f"s{got[1][4][0]}"] and not got[1][1], got[1])
     want("two that go at the same moment: silence", not {f"s{got[2][4][0]}", "late"} & set(got[2][0]) and any("same moment" in w for w in got[2][2]), got[2])
     want("an engine of another version: silence, and a new start", not got[3][0] and len(got[3][4]) >= 2 and any("version 3.2.0" in w for w in got[3][2]), got[3])
+    want("the second version that it knows: told as well", len(got[9][0]) >= 1 and got[9][0][0] == f"s{got[9][4][0]}" and not got[9][1], got[9])
     want("no engine: silence, and a new start", not got[4][0] and len(got[4][4]) >= 2 and got[4][3] == "runs", got[4])
     want("switched off: silence, and a new start", not got[5][0] and len(got[5][4]) >= 2, got[5])
     want("a server that ends in good order is not told", not got[6][0] and len(got[6][4]) >= 2 and any("nothing to tell" in w for w in got[6][2]), got[6])
@@ -158,7 +159,8 @@ MISTAKES = {    # what is there, what takes its place, the story that must go wr
     "waits without a limit": ("min(max(AMONG_S[0], 3 * self.took), AMONG_S[1])", "max(AMONG_S[0], 3 * self.took)", "a very slow engine"),
     "forgets a name at the next look": ("KEEP_S = 1 ", "KEEP_S = 0 ", "a look falls between the death and its handling"),
     "never forgets a name": ("KEEP_S = 1 ", "KEEP_S = 1e9 ", "another new one that went long before"),
-    "does not look at the version": ("if v != KNOWN:", "if False:", "an engine of another version"),
+    "does not look at the version": ("if v not in KNOWN:", "if False:", "an engine of another version"),
+    "knows one version only": ("if v not in KNOWN:", "if v != KNOWN[0]:", "the second version that it knows"),
     "tells after a good end": ("if code == 0:", "if False:", "a server that ends in good order"),
     "keeps a request to end for itself": ("child.send_signal(s)", "pass", "a request to end reaches the server"),
 }
@@ -177,7 +179,7 @@ async def main():
     mistakes = asyncio.gather(*map(seen, MISTAKES))
     bad = await check(SOURCE)
     for b in bad: print("BAD", b)
-    print("the keeper is right in 20 of 20 stories" if not bad else f"{len(bad)} of 20 stories went wrong")
+    print("the keeper is right in 21 of 21 stories" if not bad else f"{len(bad)} of 21 stories went wrong")
     unseen = 0
     for name, out in await mistakes:
         story = MISTAKES[name][2]; ok = any(x.startswith(story) for x in out.splitlines()); unseen += not ok
