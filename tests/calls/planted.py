@@ -191,7 +191,7 @@ FAULTS = {
     "a longer seal counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
     "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
     # a commit that the database refuses (docs/refused-commit.md)
-    "a refused commit counts as a doubt": ("refused", [(C, "commit_refused(c) : 0;", "0 : 0;")]),
+    "a refused commit counts as a doubt": ("refused", [(C, "!r && what == O_COMMIT ? commit_refused(c) : 0;", "0;")]),
     "a doubt counts as a refused commit": ("refused", [(C, "commit_refused(c) : 0;", "commit_refused(c) ?: \"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\" : 0;")]),
     "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "memmem(why.ptr, why.len, end, n - 2)")]),
     "every internal error is a refusal": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "1")]),
