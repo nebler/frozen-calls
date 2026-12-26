@@ -15,5 +15,5 @@ Q
 mkdir -p build; [ ! -d "$D/build/blood-0.0.23" ] || ln -s "$D/build/blood-0.0.23" build/; tools/blood.sh install
 mkdir -p build/kit; cp -R "$KIT" build/kit/; [ -n "${PATCHED:-}" ] || patch -s -d build/kit -p1 <patches/rivet-kit.patch; KIT=$PWD/build/kit/rivetkit-blood    # as setup.sh does
 KIT=$KIT tools/blood.sh tests/everypoint/nosy.sh; KIT=$KIT tools/blood.sh tests/everypoint/nosy.sh planted
-cp build/images/nosy.elf build/images/nosy-planted.elf "$OUT/"; OUT=$OUT/server tools/server/build.sh
+cp build/images/nosy.elf* build/images/nosy-planted.elf* "$OUT/"; OUT=$OUT/server tools/server/build.sh
 cd "$D"; [ -n "${KEEP:-}" ] || rm -rf "$X"; ls -l "$OUT"
