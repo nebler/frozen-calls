@@ -75,7 +75,7 @@ All statements of an actor share one database connection, and so do the server's
 | These three inside a view or a column's default | not found in the text of the statement that reads it | **silent**, see Known problems in the [README](../README.md) |
 | These three inside a trigger | they speak of the trigger's own statements | works |
 | `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | they would end the server's transaction. A `ROLLBACK` would undo nothing, because the writes before it are saved | **loud**: `wall.no_transactions` |
-| `PRAGMA foreign_keys = ...` | SQLite ignores it inside a transaction. Foreign keys **are enforced**: Rivet's library is built with `SQLITE_DEFAULT_FOREIGN_KEYS=1` (read; not yet asked on the engine). A saved call cannot change that, it can only read it | **loud**: `wall.no_such_setting` |
+| `PRAGMA foreign_keys = ...` | SQLite ignores it inside a transaction. Foreign keys **are enforced** by the library's build settings (`SQLITE_DEFAULT_FOREIGN_KEYS=1`); not yet run on the engine. A saved call cannot change that, it can only read it | **loud**: `wall.no_such_setting` |
 | `PRAGMA defer_foreign_keys = ...` | it would end with that one statement. `DEFERRABLE` in the table does not help either: every statement is checked at its own commit | **loud**, the same |
 | `PRAGMA query_only = ...` | the server could save nothing, and the whole actor would stop | **loud**, the same |
 | Every other `PRAGMA` with a value, also an unknown one | it belongs to the connection, so a stop would lose it. SQLite itself says nothing about a name that it does not know | **loud**, the same |
