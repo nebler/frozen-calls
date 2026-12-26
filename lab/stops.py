@@ -291,7 +291,7 @@ async def main():
     hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]; resource.setrlimit(resource.RLIMIT_NOFILE, (hard if 0 < hard < 60000 else 60000, hard))    # 1000 callers, each through a wire
     names = [n for n in CASES if any(fnmatch.fnmatch(n, a) for a in sys.argv[1:] or ["*"])]
     if not names: sys.exit("no such case")
-    folder = f"{lab.ROOT}/build/lab/runs/stops-{time.strftime('%m%dT%H%M%S')}"; os.makedirs(folder)
+    folder = f"{lab.ROOT}/build/lab/runs/stops-{time.strftime('%m%dT%H%M%S')}-{os.getpid()}"; os.makedirs(folder)
     print("notes in", folder, "engine", lab.sha(lab.ENGINE), "server", lab.sha(lab.SERVER), "image", lab.sha(lab.IMAGE), flush=True)
     e = lab.Engine(folder, int(os.environ.get("LAB_PORT", 27420)), node_lost_threshold=7000, actor_stop_threshold=7000); await e.start()
     room = asyncio.Semaphore(int(os.environ.get("LAB_ROOM", 5)))
