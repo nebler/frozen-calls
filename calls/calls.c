@@ -45,7 +45,7 @@ void calls_tables(struct type *t) {
 }
 #define OLD_KNOWN "DELETE FROM _known WHERE call NOT IN (SELECT number FROM _calls WHERE state NOT IN (1, 2, 3)) AND (SELECT life FROM _life) = ?"
 // One row, as it is in the database or will be. Empty texts and blobs are saved as NULL.
-struct line { struct buf text[C_ALL]; int64_t n[C_ALL]; };
+struct line { struct buf text[C_ALL]; int64_t n[C_ALL]; char blob, no_step; }; // as it was read: its number was a blob, its step no number
 static const char IS_TEXT[C_ALL] = {[C_NUMBER] = 1, [C_GROUP] = 1, [C_CODE] = 1, [C_MESSAGE] = 1, [C_BUILD] = 1}, IS_BLOB[C_ALL] = {[C_INPUT] = 1, [C_OWNER] = 1, [C_PLACE] = 1, [C_ANSWER] = 1, [C_SEAL] = 1};
 static void put(struct buf *b, const void *p, size_t n) { b->n = 0, raw(b, p, n); }
 static void line_free(struct line *l) { for (int i = 0; i < C_ALL; i++) free(l->text[i].p); }
@@ -113,6 +113,7 @@ struct table {
     char *id;                 // our name for others
     // planned.h. first: when the next planned row is due, or 0. read: rows due up to here were read to start them. reading: they are on their way
     int64_t first, read;
+    struct buf others;        // the owners of planned rows that are another actor's (planned_look)
     int reading;
     struct call timer;        // for `first`. No call of the actor: it holds nothing back, neither its sleep nor the end of the repeating job
     struct want *ends;          // who wants a call to end, until nothing of it is on its way
@@ -239,6 +240,7 @@ static struct call *computer(struct actor *a, struct kept *e) { // from its save
 
 // ---- rows
 static void line_read(struct line *l, const rk_sql_value *v) {
+    l->blob = v[C_NUMBER].kind == RK_SQL_BLOB, l->no_step = v[C_STEP].kind != RK_SQL_INTEGER;
     for (int i = 0; i < C_ALL; i++)
         if (IS_TEXT[i] || IS_BLOB[i]) put(&l->text[i], v[i].bytes.ptr, v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB ? v[i].bytes.len : 0);
         else l->n[i] = v[i].kind == RK_SQL_INTEGER ? v[i].integer : 0;
@@ -250,6 +252,21 @@ static const char *line_unknown(struct line *l) {
     if (l->n[C_STATE] < ROW_OPEN || l->n[C_STATE] > ROW_PLANNED) return "state";
     if (l->n[C_STATE] != ROW_FORGOTTEN && l->text[C_SEAL].n > SEAL_BYTES) return "kind_of_seal";
     return 0;
+}
+// Columns whose length is fixed have another one: the row is damaged, whatever the seal says and whether its key is here or not. And its
+// number is one that a caller can use.
+static bool line_cut(struct line *l) {
+    struct buf *number = &l->text[C_NUMBER];
+    return l->blob || !number->n || memchr(number->p, 0, number->n) || l->text[C_OWNER].n != 32 || l->text[C_BUILD].n != 16 || (l->text[C_INPUT].n && l->text[C_INPUT].n != 32);
+}
+// What the row is called in memory and in the log. A damaged number may look like that of another row: then it gets a name that no caller can use.
+static char *line_name(const rk_sql_value *v) {
+    const rk_sql_value *n = v + C_NUMBER;
+    size_t len = n->kind == RK_SQL_TEXT || n->kind == RK_SQL_BLOB ? n->bytes.len : 0;
+    if (n->kind == RK_SQL_TEXT && len && !memchr(n->bytes.ptr, 0, len)) return strndup((const char *)n->bytes.ptr, len);
+    char *name = malloc(32 + 2 * len), *at = name + sprintf(name, DUE "damaged %s ", n->kind == RK_SQL_BLOB ? "blob" : "text");
+    for (size_t i = 0; i < len; i++) at += sprintf(at, "%02x", n->bytes.ptr[i]);
+    return name;
 }
 // Whether the seal is right. `stays`: this server cannot judge it, and why. Then nobody may change the row or hear what it says.
 static int line_whole(struct actor *a, struct line *l, const char **stays) {
@@ -266,6 +283,7 @@ static int line_whole(struct actor *a, struct line *l, const char **stays) {
     return seal->n == 32 && (sha256(t.p, t.n, s), !memcmp(seal->p, s, 32));
 }
 static rk_sql_value cell(struct line *l, int i) {
+    if (i == C_NUMBER) return (rk_sql_value){.kind = l->blob ? RK_SQL_BLOB : RK_SQL_TEXT, .bytes = {(const uint8_t *)(l->text[i].p ? l->text[i].p : ""), l->text[i].n}};
     if (!IS_TEXT[i] && !IS_BLOB[i]) return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = l->n[i]};
     if (!l->text[i].n && i != C_INPUT && i != C_ANSWER && i != C_GROUP && i != C_CODE && i != C_MESSAGE) return (rk_sql_value){.kind = RK_SQL_NULL};
     if (!l->text[i].n && i != C_INPUT && l->n[C_STATE] != (i == C_ANSWER ? ROW_ANSWERED : ROW_FAILED)) return (rk_sql_value){.kind = RK_SQL_NULL};
@@ -277,6 +295,7 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     int64_t s = l->n[C_STATE] == ROW_PLANNED ? ROW_OPEN : l->n[C_STATE]; // it is only read when it is due
     int mine = l->text[C_OWNER].n == 32 && !memcmp(l->text[C_OWNER].p, &a->owner, 32), whole = line_whole(a, l, &e->stays);
     if (line_unknown(l)) e->stays = line_unknown(l), whole = 0;
+    else if (line_cut(l)) e->stays = 0, whole = 0;
     int elsewhere = row_keys.n && l->text[C_OWNER].n == 32 && memcmp(l->text[C_OWNER].p, a->owner.space, 16); // the key belongs to a namespace, so this server says nothing about the seal
     int built = s == ROW_OPEN && mine && whole && place_runs(&l->text[C_BUILD]); // here, or its image is in the store
     const char *why = 0;
@@ -303,7 +322,7 @@ static struct entry known(struct actor *a, struct kept *e, char input[65]) {
     else if (!l->text[C_INPUT].n) r.input = 0; // cancelled before it came: whatever comes with this number is this call
     if (s == ROW_FORGOTTEN) r.state = FORGOTTEN;
     else if (elsewhere) r.state = OPEN, e->stays = 0;
-    else if (e->stays) r.state = OPEN, r.due = 0;
+    else if (e->stays) r.state = OPEN, r.due = 0, r.mine |= l->text[C_OWNER].n != 32; // an owner that is cut is nobody's: the row is named and keeps the job here
     else if (!whole || why) r.state = DAMAGED, r.mine = 1; // a damaged row does not say whose it is either
     else if (s == ROW_ANSWERED) r.state = ENDED, r.value = "v";
     else if (s == ROW_FAILED) r.state = ENDED, r.fault = "f";
@@ -337,14 +356,15 @@ static rk_status insert(struct table *t, struct actor *a, struct kept *e, struct
 }
 static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
     static const int I[] = {C_STATE, C_BUILD, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_OWNER, C_SEAL};
-    rk_sql_value v[17];
+    rk_sql_value v[18];
     for (int i = 0; i < 14; i++) v[i] = cell(&e->next, I[i]);
-    v[14] = cell(&e->row, C_NUMBER), v[15] = cell(&e->row, C_STEP), v[16] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = t->life};
-    // Only from the place this call started from, only while it is open, only in the newest life.
+    v[14] = cell(&e->row, C_NUMBER), v[15] = cell(&e->row, C_STEP), v[16] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = e->row.no_step}, v[17] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = t->life};
+    // Only from the place this call started from, only while it is open, only in the newest life. A step that is no number was read as 0: it
+    // equals nothing, so it is asked for by its kind. Otherwise nobody could end such a row, and every life would stop at it.
     rk_str q = S("UPDATE _calls SET state = ?, build = ?, step = ?, due = ?, place = ?, answer = ?, fault_group = ?, fault_code = ?, fault_message = ?, life = ?, saved = ?, ended = ?, owner = ?, "
-                 "seal = ? WHERE number = ? AND step = ? AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step");
+                 "seal = ? WHERE number = ? AND (step = ? OR (? AND typeof(step) <> 'integer')) AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step");
     count.saves++, count.saved_bytes += e->next.text[C_PLACE].n;
-    return tx ? rk_sql_tx_execute(rt, tx, q, v, 17, me, 0) : rk_sql_execute(rt, a->h, q, v, 17, me, 0);
+    return tx ? rk_sql_tx_execute(rt, tx, q, v, 18, me, 0) : rk_sql_execute(rt, a->h, q, v, 18, me, 0);
 }
 // The row after the next commit: a step further, nothing waits. The caller fills in the rest and seals it.
 static struct line *after(struct table *t, struct kept *e, int steps) {
@@ -353,6 +373,7 @@ static struct line *after(struct table *t, struct kept *e, int steps) {
         if (i == C_PLACE || (i >= C_ANSWER && i <= C_MESSAGE)) n->text[i].n = 0;
         else if (IS_TEXT[i] || IS_BLOB[i]) put(&n->text[i], e->row.text[i].p, e->row.text[i].n);
         else n->n[i] = e->row.n[i];
+    n->blob = e->row.blob, n->no_step = 0;
     n->n[C_STATE] = ROW_OPEN, n->n[C_STEP] += steps, n->n[C_DUE] = 0, n->n[C_LIFE] = t->life, n->n[C_SAVED] = wallclock();
     return n;
 }
@@ -401,7 +422,7 @@ static void opening(struct actor *a, int again) {
     rk_sql_value v[4] = {{.kind = RK_SQL_BLOB, .bytes = {t->who, 16}}, {.kind = RK_SQL_INTEGER, .integer = !again || !t->life}, {.kind = RK_SQL_INTEGER, .integer = t->life}, {.kind = RK_SQL_BLOB, .bytes = {t->who, 16}}};
     u me = op_new(a, O_LIFE, 0);
     if (rk_sql_execute(rt, a->h, S("INSERT INTO _life (one, life, who) VALUES (1, 1, ?) ON CONFLICT (one) DO UPDATE SET life = life + 1, who = excluded.who "
-                                   "WHERE ? OR _life.life = ? OR _life.who = ? RETURNING life, (SELECT min(due) FROM _calls WHERE state = 4)"), v, 4, me, 0)) op_refused(me);
+                                   "WHERE ? OR _life.life = ? OR _life.who = ? RETURNING life, max(1, (SELECT min(due) FROM _calls WHERE state = 4))"), v, 4, me, 0)) op_refused(me);
 }
 static void open_now(struct actor *a) { // the start is over
     u start = a->table->start;
@@ -417,7 +438,7 @@ void calls_opening(struct actor *a, u reply) {
     opening(a, 0);
 }
 static void tell_late(struct table *t) { for (struct want *w; (w = want_take(&t->late, 0));) unknown(w); }
-void calls_closing(struct actor *a) { if (a->table) shut(a), tell_late(a->table), free(a->table->id), a->table->id = 0; }
+void calls_closing(struct actor *a) { if (a->table) shut(a), tell_late(a->table), free(a->table->id), a->table->id = 0, free(a->table->others.p), a->table->others = (struct buf){0}; }
 int calls_open(struct actor *a) {
     struct table *t = a->table;
     return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
@@ -425,6 +446,15 @@ int calls_open(struct actor *a) {
 static void pump(struct actor *);
 static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)%s\n", e->number, e->stays, (unsigned long long)++n, row_keys.n || strcmp(e->stays, "other_key") ? "" : ". No FROZEN_KEY is set here"); }
 // ---- planned calls (planned.h)
+// Rows of another actor, in a copy of its database, are not ours to start. But `owner = ?` in a query would also hide a row of ours whose
+// owner is damaged, and nobody would ever hear of it. So the first such row is read and judged, and if it is right its owner is noted:
+// `others`, 32 bytes each. From then on the queries leave out those, and nothing else.
+#define NOT_OTHERS "NOT (length(owner) = 32 AND instr(?, owner) > 0)"
+static rk_sql_value others(struct table *t) { return (rk_sql_value){.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)(t->others.p ? t->others.p : ""), t->others.n}}; }
+static void other_owner(struct table *t, struct line *l) {
+    for (size_t i = 0; i < t->others.n; i += 32) if (!memcmp(t->others.p + i, l->text[C_OWNER].p, 32)) return;
+    raw(&t->others, l->text[C_OWNER].p, 32);
+}
 // Reads the rows that are due, and the next one after them, if the first is due by now. Otherwise the timer waits for it. A row stays
 // as it is until the call saves something, so a stop before that only means that another life reads it.
 static void planned_look(struct actor *a) {
@@ -438,10 +468,9 @@ static void planned_look(struct actor *a) {
         return;
     }
     t->reading = 1, t->read = now;
-    rk_sql_value v[4] = {{.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)&a->owner, 32}}, count_(now), count_(now)};
-    v[3] = v[0];
+    rk_sql_value v[4] = {others(t), count_(now), count_(now), others(t)};
     u me = op_new(a, O_PLANNED, 0);
-    if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE state = 4 AND owner = ? AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND owner = ?), 0)) ORDER BY due, number"), v, 4, me, 0)) op_refused(me);
+    if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE state = 4 AND " NOT_OTHERS " AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND " NOT_OTHERS "), 0)) ORDER BY due, number"), v, 4, me, 0)) op_refused(me);
 }
 static void planned_came(struct actor *a, const rk_sql_result *q) {
     struct table *t = a->table;
@@ -451,12 +480,13 @@ static void planned_came(struct actor *a, const rk_sql_result *q) {
     int64_t epoch = t->epoch;
     for (size_t i = 0; i < q->row_count && epoch == t->epoch; i++) {
         const rk_sql_value *v = q->cells + i * C_ALL;
-        if (v[C_DUE].integer > t->read) { t->first = v[C_DUE].integer; continue; }
-        char *number = strndup((const char *)v[C_NUMBER].bytes.ptr, v[C_NUMBER].bytes.len), input[65];
+        if (v[C_DUE].kind == RK_SQL_INTEGER && v[C_DUE].integer > t->read) { t->first = v[C_DUE].integer; continue; }
+        char *number = line_name(v), input[65];
         if (!kept_find(t, number)) { // or it has started already and has not saved anything yet
             struct kept *e = kept_new(t, number);
             line_read(&e->row, v);
             struct entry r = known(a, e, input);
+            if (!r.mine) { other_owner(t, &e->row), kept_drop(t, e), free(number); continue; } // a copy leaves it alone
             if (e->stays) told_stays(e);
             else if (r.state != DAMAGED) put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1; // it has only its input so far: it starts on this server's own image
             on_planned(t->d, r), pump(a); // one that stays keeps the job, like an open one
@@ -502,8 +532,11 @@ const char *planned_add(struct call *k, const struct planned *p, u user_data) {
     return bad ? "storage" : 0;
 }
 bool planned_page(struct actor *a, int64_t after_due, rk_str after_number, int limit, u user_data) {
-    rk_sql_value v[5] = {{.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)&a->owner, 32}}, count_(after_due), count_(after_due), {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)(after_number.len ? after_number.ptr : ""), after_number.len}}, count_(limit)};
-    return !rk_sql_execute(rt, a->h, S("SELECT number, due FROM _calls WHERE state = 4 AND owner = ? AND (due > ? OR (due = ? AND number > ?)) ORDER BY due, number LIMIT ?"), v, 5, user_data, 0);
+    int ready = a->table && a->table->phase == READY; // before that nobody knows the other owners, and a start looks at our own rows only. The table looks at the rest
+    rk_sql_value mine = {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)&a->owner, 32}}, v[5] = {ready ? others(a->table) : mine, count_(after_due), count_(after_due), {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)(after_number.len ? after_number.ptr : ""), after_number.len}}, count_(limit)};
+    rk_str q = ready ? S("SELECT number, due FROM _calls WHERE state = 4 AND " NOT_OTHERS " AND (due > ? OR (due = ? AND number > ?)) ORDER BY due, number LIMIT ?")
+                     : S("SELECT number, due FROM _calls WHERE state = 4 AND owner = ? AND (due > ? OR (due = ? AND number > ?)) ORDER BY due, number LIMIT ?");
+    return !rk_sql_execute(rt, a->h, q, v, 5, user_data, 0);
 }
 bool planned_cancel(struct call *k, rk_str number, u user_data) { // a row that was read to start it counts as started, though it looks the same until the call saves something
     struct table *t = k->a->table;
@@ -936,13 +969,15 @@ static void opened(struct actor *a, const rk_sql_result *q) {
     images_look_again(); // an actor that sleeps between its jobs has no other moment for it
     for (size_t i = 0; i < q->row_count; i++) {
         const rk_sql_value *v = q->cells + i * (C_ALL + 2), *child = v + C_ALL;
-        char *number = strndup((const char *)v[C_NUMBER].bytes.ptr, v[C_NUMBER].bytes.len), input[65];
+        char *number = line_name(v), input[65];
         struct kept *e = kept_new(t, number);
         free(number);
         line_read(&e->row, v);
         if (child->bytes.len == CHILD) know(e, (rk_str){(const char *)child->bytes.ptr, CHILD}, (rk_str){(const char *)child[1].bytes.ptr, child[1].bytes.len});
         struct entry r = known(a, e, input);
-        if (!r.mine) { kept_drop(t, e); continue; } // a copy stands still for what it inherited
+        int planned = e->row.n[C_STATE] == ROW_PLANNED;
+        if (!r.mine && planned) other_owner(t, &e->row);
+        if (!r.mine || (planned && r.state != DAMAGED)) { kept_drop(t, e); continue; } // a copy stands still for what it inherited, and a planned row waits for its time
         if (e->stays) told_stays(e);
         else if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", e->number, e->row.text[C_BUILD].p, place_build());
         decide_row(t->d, r);
@@ -1184,7 +1219,7 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
         return;
     }
     if (what != O_COMMIT && !rows) { t->flying = 0, on_fenced(t->d, t->ticket), pump(a); return; }
-    int fresh = !e->row.text[C_NUMBER].n; // an accept
+    int fresh = rows && q->column_count == C_ALL; // an accept gives the row back, every other write only its step
     if (fresh && !(q->cells[C_LIFE].integer == t->life && q->cells[C_STATE].integer == ROW_OPEN && !q->cells[C_STEP].integer)) {
         char input[65]; // the number is taken: this is its row
         line_read(&e->row, q->cells), t->flying = 0;
@@ -1197,9 +1232,14 @@ static void again(struct actor *a) { // the start of a life is in doubt. Those w
     if (++a->table->doubts < MANY_DOUBTS && !a->ended && !a->stopping) opening(a, 1);
     else stop(a, "the storage does not answer");
 }
+// The open rows, and of the planned ones the one that is due last: a damaged time may lie years ahead, and nobody would look at the row
+// before. In a copy it also tells who the other owner is, long before the first of its rows is due. One that is right is dropped again
+// and waits for its time (opened).
 static void read_rows(struct actor *a) {
+    a->table->others.n = 0;
     u me = op_new(a, O_ROWS, 0);
-    if (rk_sql_execute(rt, a->h, S("SELECT " COLS ", child, whom FROM _calls LEFT JOIN _known ON call = number WHERE state NOT IN (1, 2, 3) AND state <> 4 ORDER BY saved, number"), 0, 0, me, 0)) op_refused(me);
+    if (rk_sql_execute(rt, a->h, S("SELECT " COLS ", child, whom FROM _calls LEFT JOIN _known ON call = number WHERE _calls.rowid IN (SELECT rowid FROM _calls WHERE state NOT IN (1, 2, 3) AND state <> 4 "
+                                   "UNION ALL SELECT rowid FROM (SELECT rowid FROM _calls WHERE state = 4 ORDER BY due DESC, number DESC LIMIT 1)) ORDER BY saved, number"), 0, 0, me, 0)) op_refused(me);
 }
 struct actor *calls_actor(u user_data) { return ((struct op_ *)(user_data & ~1ull))->a; }
 void calls_done(const rk_completion *c) {
