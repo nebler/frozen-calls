@@ -85,6 +85,7 @@ struct kept { // a call in memory
     struct buf said;         // the other actor's reply, as the computer will get it, until that is saved
     struct sending *sending; // the saved request is under way
     char *whom, whose[CHILD + 1]; // the ID of the actor that has the request `whose`, or 0
+    long counted; // of its actor's `bytes`
     struct kept *after;
 };
 enum { SEND, ATTACH, PEEK, THANKS, NEEDED, CANCEL };
@@ -97,10 +98,12 @@ struct want { // somebody who waits for a reply
     struct actor *a; // counts as one of its calls
     u reply, inv, cancel;
     u until; // Rivet has told it by then that its time is over, so nobody is there any more. 0: never
-    struct buf start;
+    struct buf start; // what its call begins with. Nobody needs it once a call with this number is open here
+    long counted;     // of its actor's `bytes`
     struct want *next;
 };
 struct table {
+    struct actor *a;
     struct decide *d;
     enum { CLOSED, OPENING, READY } phase;
     int64_t life, epoch, ticket;
@@ -203,7 +206,20 @@ static void reply_marked(u reply, struct want *w, int value, rk_str g, rk_str c,
     rk_reply_error(rt, reply, g, c, m, S(x), 0);
 }
 static void reply_word(struct want *w, const char *code, const char *message) { reply_marked(w->reply, w, w->value, S("call"), S(code), S(message), code); }
+// ---- what they hold (FROZEN_ACTOR_BYTES)
+// The memory behind the texts, also what lies unused, or a caller could take more of it than we say. The computer of a call counts itself (frozen).
+static void counts(struct actor *a, long *counted, long now) { a->bytes += now - *counted, *counted = now; }
+static void want_counts(struct want *w) { counts(w->a, &w->counted, sizeof *w + w->start.cap); }
+static void kept_counts(struct table *t, struct kept *e) { // after each change of its row
+    long n = sizeof *e + e->in.cap + e->request.cap + e->said.cap;
+    for (int i = 0; i < C_ALL; i++) n += e->row.text[i].cap + e->next.text[i].cap;
+    for (int i = 0; i < 4; i++) n += e->out[i].cap;
+    counts(t->a, &e->counted, n);
+}
+static void trim(struct buf *b) { if (b->n < b->cap && b->n) b->p = realloc(b->p, b->cap = b->n); } // it stays like this for as long as the call waits
+static void start_done(struct want *w) { free(w->start.p), w->start = (struct buf){0}, want_counts(w); }
 static void want_done(struct want *w) {
+    counts(w->a, &w->counted, 0);
     if (w->inv) rk_actor_ctx_release(rt, w->inv, 0);
     if (w->cancel) rk_cancel_token_release(rt, w->cancel, 0);
     if (w->kind == CANCEL && w->a->table) w->a->table->cancels--;
@@ -291,6 +307,7 @@ static void drop_call(struct kept *e) { // its computer goes away; its row stays
 }
 static void stop_sending(struct kept *);
 static void kept_drop(struct table *t, struct kept *e) {
+    counts(t->a, &e->counted, 0);
     struct kept **p = &t->kept;
     while (*p != e) p = &(*p)->after;
     *p = e->after;
@@ -516,7 +533,7 @@ static void open_now(struct actor *a) { // the start is over
     if (start) rk_reply_unit(rt, start, 0), started(a);
 }
 void calls_opening(struct actor *a, u reply) {
-    if (!a->table) a->table = calloc(1, sizeof *a->table), arc4random_buf(a->table->who, 16);
+    if (!a->table) a->table = calloc(1, sizeof *a->table), a->table->a = a, arc4random_buf(a->table->who, 16);
     a->table->start = reply, a->table->seen.ok = true;
     rk_buffer *id = 0;
     if ((set.watcher || letter_ready()) && !a->table->id && !rk_actor_ctx_actor_id(rt, a->h, &id, 0)) a->table->id = strndup((const char *)rk_buffer_bytes(id).ptr, rk_buffer_bytes(id).len);
@@ -576,6 +593,7 @@ static void planned_came(struct actor *a, const rk_sql_result *q) {
             struct kept *e = kept_new(t, number);
             line_read(&e->row, v);
             struct entry r = known(a, e, input);
+            kept_counts(t, e);
             if (!r.mine) { other_owner(t, &e->row), kept_drop(t, e), free(number); continue; } // a copy leaves it alone
             if (e->stays) told_stays(e);
             else if (r.state != DAMAGED) put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1; // it has only its input so far: it starts on this server's own image
@@ -784,7 +802,7 @@ static void heard(void *me, int ok, const uint8_t *p, size_t n) {
         if (asked_read(&e->row.text[C_PLACE], &x)) {
             char child[CHILD + 1] = "";
             memcpy(child, x.child.ptr, CHILD);
-            free(e->said.p), e->said = b, b = (struct buf){0};
+            free(e->said.p), e->said = b, b = (struct buf){0}, kept_counts(s->a->table, e);
             on_answer(a->table->d, e->number, child, how == 1 ? "v" : 0, how == 2 ? "f" : 0), pump(a);
         }
     } else {
@@ -807,7 +825,7 @@ static void commit(struct actor *a, struct todo *x) {
     t->ticket = x->n;
     if (c->kind == ACCEPTED) {
         struct want *w = t->wants;
-        while (w && !(w->kind == SEND && !strcmp(w->number, c->call) && !strcmp(w->input, c->input))) w = w->next;
+        while (w && !(w->kind == SEND && w->start.n && !strcmp(w->number, c->call) && !strcmp(w->input, c->input))) w = w->next;
         if (!w) { on_unknown(t->d, x->n); return; } // does not happen: an accept is only asked for by a waiting caller
         if (!e) e = kept_new(t, c->call);
         asker = w;
@@ -815,7 +833,7 @@ static void commit(struct actor *a, struct todo *x) {
         uint8_t h[32];
         for (int i = 0; i < 32; i++) sscanf(w->input + 2 * i, "%2hhx", h + i);
         put(&n->text[C_NUMBER], e->number, strlen(e->number)), put(&n->text[C_INPUT], h, 32), put(&n->text[C_OWNER], &a->owner, 32), put(&n->text[C_BUILD], place_build(), 16);
-        put(&n->text[C_PLACE], w->start.p, w->start.n); // the start of a computer, before its first save
+        free(n->text[C_PLACE].p), n->text[C_PLACE] = w->start, w->start = (struct buf){0}, want_counts(w); // the start of a computer, before its first save
         n->n[C_LIFE] = t->life, n->n[C_ACCEPTED] = n->n[C_SAVED] = wallclock();
         finish_line(e);
     } else if (c->kind == END) {
@@ -870,6 +888,7 @@ static void commit(struct actor *a, struct todo *x) {
         event_write(&n->text[C_PLACE], number, &e->request, &place), free(place.p);
         finish_line(e), e->event = 0, e->k->pend.n = 0;
     }
+    kept_counts(t, e);
     t->flying = e, send_commit(a, c->kind == SAVED && !event ? O_BEGIN : O_ONE, asker);
 }
 // The event that the row holds goes out whenever the call is taken up from that row: after the commit, and again after a start. What
@@ -917,7 +936,7 @@ static void pump(struct actor *a) {
             struct call *k = computer(a, e);
             send_event(a, e);
             struct buf in = e->in;
-            e->in = (struct buf){0}, e->run = x->n;
+            e->in = (struct buf){0}, e->run = x->n, kept_counts(t, e);
             if (e->early) on_effect(t->d, e->number, e->run, e->failed ? (struct change){END, .fault = "f"} : (struct change){END, .value = "v"});
             else go(k, in.p, in.n); // may end the call, and `k` with it
             free(in.p);
@@ -1042,6 +1061,7 @@ static void begin(struct actor *a, struct want *w) {
     if (w->kind == SEND || (r && !over(r))) {
         if (w->kind == PEEK) { reply_word(w, "running", "this call has not ended yet"), want_done(w); return; }
         if (crowded(t, w->number)) { too_many(w); return; }
+        if (r && !over(r)) start_done(w);
         want_add(&t->wants, w), be_patient(a, w);
         sweep(a);
         on_ask(t->d, w->conn, w->number, w->kind == SEND ? w->input : r->input, from_actor(w->number) ? w->number : 0);
@@ -1101,6 +1121,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
         line_read(&e->row, v);
         if (child->bytes.len == CHILD) know(e, (rk_str){(const char *)child->bytes.ptr, CHILD}, (rk_str){(const char *)child[1].bytes.ptr, child[1].bytes.len});
         struct entry r = known(a, e, input);
+        kept_counts(t, e);
         int planned = e->row.n[C_STATE] == ROW_PLANNED;
         if (!r.mine && planned) other_owner(t, &e->row);
         if (!r.mine || (planned && r.state != DAMAGED)) { kept_drop(t, e); continue; } // a copy stands still for what it inherited, and a planned row waits for its time
@@ -1142,6 +1163,12 @@ static void let_go(const rk_completion *c) {
 }
 static void not_allowed(const rk_completion *c) { // without a mark: between servers it can mean that one does not have the new key yet
     rk_reply_error(rt, c->reply, S("wall"), S("not_allowed"), S("only a server of this namespace may send this"), (rk_str){0}, 0), let_go(c);
+}
+static int open_here(struct table *t, rk_str number) {
+    char s[201] = {0};
+    memcpy(s, number.ptr, number.len);
+    struct entry *r = t && t->phase == READY ? decide_find(t->d, s) : 0;
+    return r && !over(r);
 }
 int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
     struct letter letter;
@@ -1186,8 +1213,13 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
         return 1;
     }
     int cancels = kind == CANCEL && a->table && a->table->cancels < MOST_CANCEL; // a few always get in: they make room
-    if (!cancels && (a->calls > set.actor_calls || a->bytes > (long)set.actor_bytes)) { // without a mark: it says nothing about this number, and asking again is right
+    if (!cancels && a->calls > set.actor_calls) { // without a mark: it says nothing about this number, and asking again is right
         rk_reply_error(rt, c->reply, S("wall"), S("too_many_calls"), S("this actor has as many calls as this server allows; ask again with this number"), (rk_str){0}, 0);
+        let_go(c);
+        return 1;
+    }
+    if (kind == SEND && a->bytes > (long)set.actor_bytes && !open_here(a->table, number)) { // the same. Who only asks for an outcome brings nothing that stays
+        rk_reply_error(rt, c->reply, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows; ask again with this number"), (rk_str){0}, 0);
         let_go(c);
         return 1;
     }
@@ -1205,11 +1237,13 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
         raw(&one, "\x81", 1), raw(&one, arg[0], len[0]); // the program does not see the number
         bool fits = place_start(a, v->name, (rk_str){one.p, one.n}, v->has_scheduled_fire, &w->start);
         free(one.p);
+        trim(&w->start);
         if (!fits) {
             reply_word(w, "too_large", "a call's input can have at most 65472 bytes with its names; nothing was run"), want_done(w);
             return 1;
         }
     }
+    want_counts(w);
     enter(a, w);
     return 1;
 }
@@ -1297,7 +1331,7 @@ static void save(struct call *k) { // the statement was answered, in `ans`: the 
     if (e->early) end_line(e);
     else if (e->rests) n->n[C_DUE] = k->due, place_save_ahead(k, n->n[C_STEP], &n->text[C_PLACE]);
     else place_save(k, n->n[C_STEP], n->n[C_DUE], 1, &n->text[C_PLACE]);
-    finish_line(e);
+    finish_line(e), kept_counts(t, e);
     u me = op_new(k->a, k->tx ? O_SAVE : O_ONE, 0); // a statement that failed is a step too: the program gets the same error again after a stop
     if (update(t, k->a, e, k->tx, me)) op_refused(me);
 }
@@ -1338,10 +1372,13 @@ static void committed(struct actor *a) {
     struct kept *e = t->flying;
     struct line l = e->row;
     e->row = e->next, e->next = l, e->broken = 0, t->flying = 0, t->doubts = 0;
+    free(e->next.text[C_PLACE].p), e->next.text[C_PLACE] = (struct buf){0}, trim(&e->row.text[C_PLACE]); // the old one may be the whole input, and the places after it are small
+    if (!e->row.n[C_STEP]) for (struct want *w = t->wants; w; w = w->next) if (!strcmp(w->number, e->number)) start_done(w);
     if (l.n[C_STATE] == ROW_PLANNED) t->begun++;
     if (e->rests) ahead_joined(e->k);
     if (e->k && !e->row.n[C_DUE]) put(&e->in, e->k->pend.p, e->k->pend.n);
     else if (e->k) e->in.n = 0, num(&e->in, 0);
+    kept_counts(t, e);
     on_committed(t->d, t->ticket, e->rests ? 0 : e->row.n[C_DUE]), pump(a); // it hears of the wait when it has it saved
 }
 static void written(struct actor *a, int what, const rk_completion *c, const rk_op_result *r, const rk_sql_result *q) { // q: what its last statement returned
@@ -1376,6 +1413,7 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
         char input[65]; // the number is taken: this is its row
         line_read(&e->row, q->cells), t->flying = 0;
         struct entry r = known(a, e, input);
+        kept_counts(t, e);
         if (e->stays) told_stays(e), r.state = DAMAGED; // who asked hears "unknown", and nothing is written
         on_found(t->d, t->ticket, r), pump(a);
     } else committed(a);

@@ -52,10 +52,11 @@ void actor_gone(struct actor *a) {
         a->left = a->was = 0;
         a->waiting = a->room = a->nwas = 0;
     }
-    count.unanswered += a->calls - a->owed;
-    a->owed = a->calls;
+    count.unanswered += (a->calls != 0) - a->owed;
+    a->owed = a->calls != 0;
     if (a->calls)
         return;
+    count.uneven += a->bytes != 0; // only now: a late answer still takes off what its request held
     free(a->table);
     free(a->watching);
     free(a);

@@ -33,7 +33,7 @@ class Actor:
         self.log = open(log, errors="replace").read().splitlines()
         self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
         left = next((l for l in self.err.splitlines() if l.startswith("one: ended;") and l.endswith(" copies left")), "")
-        assert not left or left.endswith(", 0 copies left"), f"a copy of a call at its wait was never freed: {left}"
+        assert not left or left.endswith(", 0 actors counted wrong, 0 copies left"), f"a copy of a call at its wait was never freed, or the bytes of an actor's calls are wrong: {left}"
         if "FAIL" in env and not may_miss: assert any(l.startswith("fault") for l in self.log), f"the fault {env['FAIL']} never happened"
         return p.returncode
 
@@ -1074,20 +1074,21 @@ def a_transaction_that_takes_too_long_is_told_to_the_program(a):
 @test
 def an_actor_that_has_ended_waits_for_no_answer(a):
     # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
-    # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts those for which none came.
+    # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts the actors for which none came.
     def work(a, job):
-        way, env, kind, how = job; wrong = []; hit = 0; woken = way == "woken"
+        way, env, kind, how = job; wrong = []; hit = 0; woken, again = way == "woken", way == "asked again"  # again: for the outcome of a call that has ended, so its row is looked up
         if woken: a.run("wait:100", image="probe", KILL=47); saved = open(a.folder + "/db", "rb").read(); assert told(a) == ["before"] and a.rows("SELECT id FROM _frozen"), "not saved at its wait"
-        for end in range(8, 40) if woken else range(32, 54):
+        if again: assert a.run("wait:100", image="probe", **env) == 0; saved = open(a.folder + "/db", "rb").read()
+        for end in range(8, 40) if woken or again else range(32, 54):
             a.clean()
-            if woken: open(a.folder + "/db", "wb").write(saved)
-            code = a.run("" if woken else "wait:100", image="probe", FAIL=f"{kind}:{how}", END=end, HOURS=2, may_miss=True, **env)
+            if woken or again: open(a.folder + "/db", "wb").write(saved)
+            code = a.run("" if woken else "_attach:0x8163313030" if again else "wait:100", image="probe", FAIL=f"{kind}:{how}", END=end, HOURS=2, may_miss=True, **env)
             late = "late" in how; met = "late answer to an earlier life" in a.log if late else "lost" in a.log and "over" in a.log[a.log.index("lost"):]
             if not met: continue
             hit += 1; kept = [l for l in a.log if l.startswith("kept")]; said = [l.split(": ")[2] for l in a.err.splitlines() if "never answered" in l]
             if code or kept != [f"kept 0 actors 0 regions 0 transactions, lost {int(not late)}"] or told(a) not in ([], ["before", "after"]) or said != ["1"] * (not late): wrong.append(f"{way}, {kind} {how}, end at {end}: exit {code}, {kept}, {said}, wrote {told(a)}, {a.err[-200:]}")
         return wrong + ([] if hit else [f"{way}, {kind} {how}: never met"])
-    ways = [(way, env, kind) for way, env in SAVING[1:] for kind in ("begin:1", "save:1", "commit:1", "commit:2") if (way, kind) != ("with a number", "save:1")] + [("woken", {}, kind) for kind in ("begin:1", "commit:1")]
+    ways = [(way, env, kind) for way, env in SAVING[1:] for kind in ("begin:1", "save:1", "commit:1", "commit:2") if (way, kind) != ("with a number", "save:1")] + [("woken", {}, kind) for kind in ("begin:1", "commit:1")] + [("asked again", dict(NUMBERED=1), "statement:6")]
     return in_parts(work, [(*w, how) for w in ways for how in ("never", "late")])
 
 

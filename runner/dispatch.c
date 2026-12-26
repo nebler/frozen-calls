@@ -1081,9 +1081,11 @@ static void handle(const rk_completion *c, struct actor *a) {
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
         if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to
             if (count.unanswered)
-                fprintf(stderr, "one: requests of ended actors that were never answered: %llu\n", count.unanswered);
-            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts, %llu copies left\n", count.handed_on,
-                    count.starts, count.copies);
+                fprintf(stderr, "one: ended actors with requests that were never answered: %llu\n", count.unanswered);
+            fprintf(
+                stderr,
+                "one: ended; %llu calls handed on, %llu actor starts, %llu actors counted wrong, %llu copies left\n",
+                count.handed_on, count.starts, count.uneven, count.copies);
             _exit(0);
         }
         return;

@@ -83,7 +83,7 @@ Most of that existed (read): `drop` marks a call whose request is under way as `
 
 1. `drop` returned **before** it released the region that keeps the actor awake, the transaction and the computer. With an answer that never came they stayed for ever. *Now they go at once.* Only the transaction of an actor that goes on still waits for the answer, because it is rolled back then; at the limit it has to go too.
 2. `actor_gone` waited until no call was left. With a lost answer the actor's memory and its handle stayed for ever, though it had ended. *Now the handle and nearly all memory go at its end, and the actor is no longer found under its handle.* A small rest stays, and the record points to it: `calls/` compares the epoch there, so its late answers need no rule of their own. This helps only where the end is reported.
-3. The record of an answer that never comes is lost memory, some hundred bytes each. That is right: freeing it would let a late answer write into somebody else's memory. Count them in the log. *Done for actors that have ended:* the server prints the number when it ends, if there are any.
+3. The record of an answer that never comes is lost memory, some hundred bytes each. That is right: freeing it would let a late answer write into somebody else's memory. Count them in the log. *Done for actors that have ended:* when the server ends, it prints how many of them still miss an answer, if there are any.
 
 **After the limit the server must not send a request for this life of the actor any more**, except the stop.
 

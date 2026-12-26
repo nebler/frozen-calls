@@ -34,7 +34,7 @@ def rows(a, where="1"): return a.rows(f"SELECT count(*) FROM _calls WHERE {where
 
 # ---- harm to the whole server
 
-@story("wrong")
+@story("right")
 def big_inputs_of_waiting_calls_are_not_counted(a):
     """60 inputs of 60,000 bytes at once, where all calls of an actor together may hold 1 MB."""
     run(a, ",".join("wait:" + numbered(str(3000 + i), f"n{i}", 60000) for i in range(60)), FROZEN_ACTOR_BYTES=1000000)
