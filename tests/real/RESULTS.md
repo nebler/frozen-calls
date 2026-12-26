@@ -1006,6 +1006,61 @@ The question comes from a plan to leave out the save after a plain `SELECT`, whi
 
 **What did not count:** 39 runs of `moved`, because the lab did not wait long enough or the engine gave the actor to the same server again, and one with only two reads. In the lab's first version `moved` tested nothing new, because its commit had been given up before the move.
 
+## 30. A planned call whose time the server has forgotten
+
+**The repeating job now starts it. With the mistake of section 22 planted, all 48 calls ran, each once, 4.6 to 8.2 s after their time; without the new way none of 16 did.**
+
+The change is in [overdue.md](../../docs/overdue.md): the job's question for the earliest planned row also gives that time back to the table of calls, and two things make an old answer harmless.
+
+**Ran:** server dae8eec (`main` 5853c9d with the change), engine 3.1.4 with `node_lost_threshold` 7 s, Linux, ARM64, the process wall (a test wall), 26 December. `lab/overdue.sh dae8eec`, then `run.py 'overdue-*'`, twice. In the scenarios of the first table each of 4 actors loses the reply to the commit that plans a call and ends the one that plans it.
+
+| Mistake planted in the server | Scenario | Runs | Planned calls that ran once | Began after its time |
+|---|---|---|---|---|
+| the plan is forgotten (fix 4ebd52d taken out) | nothing else to do in the actor | 6 | 24 of 24 | 4.6 to 8.2 s |
+| the same | beside a call that waits 50 s | 6 | 24 of 24 | 4.7 to 7.3 s |
+| the same | the server is killed around the job, 23 points, alone and beside a waiting call | 92 | 368 of 368 | up to 29.3 s |
+| none | alone and beside a waiting call | 4 | 16 of 16 | 0.01 s |
+| the plan is forgotten, **and the job does not pass on what it finds** | alone and beside | 4 | **0 of 16** | never, in 40 to 50 s |
+| the plan is forgotten, **and the job asks only if it knows of a plan** | beside a waiting call | 2 | **0 of 8** | never, in 50 s |
+
+- **How late:** the calls were planned for 5 s ahead, and the job came at its next beat, every `FROZEN_WAKE_MS` (15 s). So up to 15 s is possible; these runs saw 8.2 s, and an earlier try of the same scenario 9.5 s. That the delay can reach `FROZEN_SLOW_WAKE_MS` (10 min) is only read in overdue.md, not run.
+- **The kill points** are the arrival of the job, its question for the earliest row, the answer, the read of the rows that are due, and that answer, each at the first to fifth time in the process (the last two up to the fourth: there is one for each actor). They count only after a reply was lost. A late start after a kill holds the time until the engine gives up the server, and then the wait for the row on the next one.
+
+### An answer that comes late
+
+From outside nobody can hit the moment in which the rows are read. The lab does it from inside: it keeps Rivet's real answer back and hands it over later (`LAB_LATE`). The engine, the rows and the commits are real; only the order is made. Whether Rivet ever produces it by itself was not seen.
+
+| What happens before the answer arrives | Runs | Result | With the mistake planted |
+|---|---|---|---|
+| another call is planned, for 0.8 s later | 6 | 24 of 24 began 0.01 s or less after their time | the time planned meanwhile is not kept: 1.2 to 1.3 s late, at the next beat; found 2 of 2 |
+| a call that the answer shows as waiting starts and ends | 6 | the rows are read again; 48 of 48 calls ran once, the next one within 0.01 s after the answer (measured in 3 of the 6 runs) | guard 2 taken out: found, see below |
+
+- **Without guard 2 nothing ran twice in the database here,** as overdue.md says. The second start was refused at its first save. But then the server closes the actor's table of calls until the job's next beat, and the other call that was due began 3.9 s after the answer instead of at once. The first version of the scenario looked only for an actor that is given up and did not notice this; now it measures the wait, and has found it 1 of 1.
+- **Not run:** a planned call that sends an event, which could go out twice without guard 2.
+
+### The scheduled calls of section 23 and the last writes of section 22, again
+
+Servers from `lab/planned.sh dae8eec 8354942`, `run.py 'timed-*' 'pushed-*'`: **115 of 115 as expected**, as in section 23. Planned calls that ran exactly once, and the latest start after the time:
+
+| | Now | Section 23, Linux |
+|---|---|---|
+| 30 s ahead | 24 of 24, 0.11 s | 24 of 24, 0.04 s |
+| 20 min ahead | 16 of 16, 0.39 s | 16 of 16, 0.26 s |
+| 75 s ahead, asleep, the server killed before the time | 12 of 12, 0.39 s | 12 of 12, 0.17 s |
+| 12 calls for each of 4 actors | 96 of 96, 0.01 s | 96 of 96, 0.18 s |
+| killed at 25 points | 75 of 75, 18.4 s | 75 of 75, 18.5 s |
+| killed as the time comes | 80 of 80, 16.7 s | 80 of 80, 15.7 s |
+
+- **The first run of this list gave 106 of 115, and that was the lab.** In the other nine, every planned call had also run once, but one of the lab's own triggers was missing in some actors, so the journal had a gap. The machine was busy, and Rivet had refused the lab's first write to these new actors. The setup had not looked at the answer. Now it does, and sends a refused write again.
+- **That nothing confirmed was lost** has its own check, `first-writes-*`: 360 new actors on the busy machine, four first writes each. 12 writes were refused with `core.internal_error`, always the first one. All 1,428 that were confirmed were there, in the same life and on the next server after a kill. That the nine runs had the same cause is concluded from the same missing trigger; their answers were not kept.
+- `lab/ending.sh dae8eec`, `run.py 'last-plan-*'`: 24 of 24 pass, and the planted mistake is found.
+- **Two older planted mistakes had to be made larger.** A start that does not look for planned rows, and the forgotten plan of section 22, are now repaired by the job. `lab/planned.sh` and `lab/ending.sh` take the new way out of these two servers as well.
+- The lab read the number of a call from the wrong column, since the table writes the owner too. This made correct runs fail; it hid nothing.
+
+### Foreign keys
+
+**They are enforced on the engine, with saving on and off.** `run.py 'foreign-*'`, same server: a saved call, a saved call with a number and a call without saving each insert a row that refers to a name that is not there. All three hear an error (`core.internal_error`, so not which rule was broken), and the row is not in the table. `PRAGMA foreign_keys` reads 1. **Control:** with the check switched off on the connection, the row goes in all three times, and the scenario fails as it should. One run of each.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 29 also on one Linux server, 27 to 29 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 30 also on one Linux server, 27 to 30 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

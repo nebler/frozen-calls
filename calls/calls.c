@@ -113,6 +113,7 @@ struct table {
     char *id;                 // our name for others
     // planned.h. first: when the next planned row is due, or 0. read: rows due up to here were read to start them. reading: they are on their way
     int64_t first, read;
+    int64_t begun, asked, added; // so many planned calls have saved something, now and when the read was sent. added: the earliest planned since then
     struct buf others;        // the owners of planned rows that are another actor's (planned_look)
     int reading;
     struct call timer;        // for `first`. No call of the actor: it holds nothing back, neither its sleep nor the end of the repeating job
@@ -467,7 +468,7 @@ static void planned_look(struct actor *a) {
         t->timer.a = a, t->timer.kept = &clock, t->timer.wake = t->first, later(&t->timer);
         return;
     }
-    t->reading = 1, t->read = now;
+    t->reading = 1, t->read = now, t->asked = t->begun, t->added = 0;
     rk_sql_value v[4] = {others(t), count_(now), count_(now), others(t)};
     u me = op_new(a, O_PLANNED, 0);
     if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE state = 4 AND " NOT_OTHERS " AND due <= max(?, coalesce((SELECT min(due) FROM _calls WHERE state = 4 AND due > ? AND " NOT_OTHERS "), 0)) ORDER BY due, number"), v, 4, me, 0)) op_refused(me);
@@ -475,12 +476,16 @@ static void planned_look(struct actor *a) {
 static void planned_came(struct actor *a, const rk_sql_result *q) {
     struct table *t = a->table;
     if (a->leaving) return; // nothing starts here any more. `reading` stays, so the repeating job does too
-    t->reading = 0, t->first = 0;
+    t->reading = 0;
+    // Rivet keeps no order between two requests, so the answer may be older than what is known here. A call that has saved something since,
+    // and perhaps ended, may still wait in it, and would start twice. Then the rows are read again; each time a call has made progress.
+    if (t->begun != t->asked) { planned_look(a); return; }
+    t->first = t->added; // planned since then, so the answer may not know it
     a->calls++;
     int64_t epoch = t->epoch;
     for (size_t i = 0; i < q->row_count && epoch == t->epoch; i++) {
         const rk_sql_value *v = q->cells + i * C_ALL;
-        if (v[C_DUE].kind == RK_SQL_INTEGER && v[C_DUE].integer > t->read) { t->first = v[C_DUE].integer; continue; }
+        if (v[C_DUE].kind == RK_SQL_INTEGER && v[C_DUE].integer > t->read) { if (!t->first || v[C_DUE].integer < t->first) t->first = v[C_DUE].integer; continue; }
         char *number = line_name(v), input[65];
         if (!kept_find(t, number)) { // or it has started already and has not saved anything yet
             struct kept *e = kept_new(t, number);
@@ -498,7 +503,9 @@ static void planned_came(struct actor *a, const rk_sql_result *q) {
 }
 void planned_saved(struct actor *a, int64_t due) {
     struct table *t = a->table;
-    if (!t->first || due < t->first) t->first = due < 1 ? 1 : due;
+    due = due < 1 ? 1 : due;
+    if (!t->first || due < t->first) t->first = due;
+    if (t->reading && (!t->added || due < t->added)) t->added = due;
     planned_look(a);
 }
 int64_t planned_next(struct actor *a) { return a->table && a->table->phase == READY ? a->table->first : 0; }
@@ -1196,6 +1203,7 @@ static void committed(struct actor *a) {
     struct kept *e = t->flying;
     struct line l = e->row;
     e->row = e->next, e->next = l, e->broken = 0, t->flying = 0, t->doubts = 0;
+    if (l.n[C_STATE] == ROW_PLANNED) t->begun++;
     if (e->k && !e->row.n[C_DUE]) put(&e->in, e->k->pend.p, e->k->pend.n);
     else if (e->k) e->in.n = 0, num(&e->in, 0);
     on_committed(t->d, t->ticket, e->row.n[C_DUE]), pump(a);

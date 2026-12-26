@@ -111,8 +111,9 @@ class Engine:
 
 def settings(lab, name, go, port=0, pool=None, **more):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RIVET", "LAB_"))}
-    return env | dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN=TOKEN, FROZEN_KEY=KEY, RIVET_POOL=pool or lab.name,
+    env |= dict(DURABLE="1", RIVET_ENDPOINT=f"http://127.0.0.1:{port or lab.engine.port}", RIVET_TOKEN=TOKEN, FROZEN_KEY=KEY, RIVET_POOL=pool or lab.name,
                       LAB_LOG=lab.h.path, LAB_SERVER=name, LAB_RUN=lab.name, LAB_GO=go) | more
+    return {k: v for k, v in env.items() if v is not None}    # None: not set
 
 
 class Kept:

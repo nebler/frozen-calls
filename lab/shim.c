@@ -38,6 +38,11 @@
 //   LAB_PLANNED=1       makes the two tables that tests/everypoint/planned.c expects, for a server that is built with it
 //   LAB_FIRE=lose       a scheduled job that Rivet hands over is written down and then neither done nor answered
 //   LAB_LOSE=n          every call's commit of its n-th step happens, and the server is told that the storage failed: the reply is lost. Calls without a number of their caller only
+//   LAB_LATE=plan|end   the answer to an actor's read of planned rows that are due comes late (once for each actor; Rivet keeps no order between two requests):
+//       plan   the first answer with rows waits until the server knows of the next commit that plans a call, and 0.3 s more
+//       end    the first call that is started so may not begin its first commit until the next such read is answered, and that answer waits until this call has ended
+//   more points for LAB_HOLD, each also without a number (with LAB_LOSE only after a reply was lost): asks_next, told_next (which planned row is the earliest? the
+//       repeating job asks it) | asks_due, told_due (the rows that are due, to start them) | job (the repeating job comes)
 //   LAB_ALL=1           LAB_HOLD also stops at calls without a number
 //   LAB_ONLY=name       this server registers only the actors with this name, so it can serve no others
 //   LAB_LEAVE=whole     hide RK_REGISTRY_SHUTDOWN_DONE from the server, so that it leaves only when serving has ended
@@ -63,13 +68,13 @@ static rk_str S(const char *s) { return (rk_str){s, strlen(s)}; }
 uint64_t lab_true_ns(clockid_t);    // lab/clock.c: the history has the right time, also when LAB_CLOCK gives the server a wrong one
 static int64_t wall_ms(void) { return lab_true_ns(CLOCK_REALTIME) / 1000000; }
 
-struct actor { int plain; uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, jobs, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; struct actor *next; };
+struct actor { int plain; uint64_t h; char id[80], key[120], life[80]; int probing, cron, job, jobs, gone, open, safe; _Atomic int known; struct begin *held; int64_t probe_at; int late; int64_t late_at; char late_call[80]; struct late *kept; struct actor *next; };
 struct begin { uint64_t ctx, ms, k; rk_str name; struct begin *next; };    // a step that has to wait
-struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step, joined, end; struct call *next; };    // joined: the commit on its way holds the call's end too, as step `end` (docs/ending.md)
+struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int64_t id; char number[80], value[400], args[400]; int op, step, joined, end, plans; struct call *next; };    // joined: the commit on its way holds the call's end too, as step `end` (docs/ending.md)
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id, at; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
-enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK, O_ROW, O_PROOF };
-enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY, W_JOIN, W_TX, W_TX_SQL, W_TX_END };
+enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK, O_ROW, O_PROOF, O_DUE, O_NEXT };
+enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY, W_JOIN, W_TX, W_TX_SQL, W_TX_END, W_LATE };
 void lab_outcome(uint64_t, char *, size_t);    // lab/peek.c
 static struct actor *actors;
 static struct call *calls;
@@ -153,6 +158,12 @@ static void reach(const char *point, struct actor *a, struct call *c) {
     if (!strcmp(how, "stuck"))
         while (access(getenv("LAB_GO"), F_OK)) usleep(2000);
     say("released", a, c, "\"point\":\"%s\"", point);
+}
+
+static int lost;    // LAB_LOSE has taken a reply
+static void at_job(const char *point, struct actor *a) {
+    struct call none = {0};
+    if (a && (lost || !getenv("LAB_LOSE"))) reach(point, a, &none);
 }
 
 // ---- who is who
@@ -245,6 +256,7 @@ static void errand(void *(*f)(void *), struct actor *a, const char *key, long lo
     pthread_detach(t);
 }
 static struct own *own(int what, struct actor *a);
+static void begin_held(RT *rt, struct actor *a);
 static void make_safe(RT *rt, struct actor *a) {
     char key[80];
     if (a->safe) return;
@@ -259,12 +271,38 @@ static void make_safe(RT *rt, struct actor *a) {
 static void is_safe(RT *rt, struct actor *a) {
     say("safe", a, 0, 0);
     a->safe = 2;
+    begin_held(rt, a);
+}
+static void begin_held(RT *rt, struct actor *a) {
     struct begin *b = a->held;
     for (a->held = 0; b;) {
         struct begin *n = b->next;
         rk_sql_begin_transaction(rt, b->ctx, b->ms, b->name, b->k, 0);
         free(b), b = n;
     }
+}
+
+// ---- an answer that comes late (LAB_LATE). It is copied, and put in the place of the answer to a question of the lab's own when its time has come
+struct late { rk_completion c; rk_op_result r; rk_sql_result q; };
+static int late_by(const char *how) { char *w = getenv("LAB_LATE"); return w && !strcmp(w, how); }
+static int late_open;
+static void keep_answer(struct actor *a, const rk_completion *c) {
+    struct late *l = calloc(1, sizeof *l);
+    l->c = *c, l->r = *(const rk_op_result *)c->payload, l->q = *l->r.sql;
+    size_t n = l->q.row_count * l->q.column_count;
+    rk_sql_value *v = calloc(n + 1, sizeof *v);
+    for (size_t i = 0; i < n; i++) {
+        v[i] = l->q.cells[i];
+        if (v[i].kind != RK_SQL_TEXT && v[i].kind != RK_SQL_BLOB) continue;
+        uint8_t *p = malloc(v[i].bytes.len + 1);
+        memcpy(p, v[i].bytes.ptr, v[i].bytes.len), v[i].bytes.ptr = p;
+    }
+    l->q.cells = v, l->r.sql = &l->q, l->c.payload = &l->r, a->kept = l, late_open++;
+    say("due_held", a, 0, "\"rows\":%zu", l->q.row_count);
+}
+static void late_answers(RT *rt) {
+    for (struct actor *a = actors; a; a = a->next)
+        if (a->kept && a->late_at && wall_ms() >= a->late_at) a->late_at = 0, rk_sql_execute(rt, a->h, S("SELECT 1"), 0, 0, (uint64_t)own(W_LATE, a), 0);
 }
 
 // ---- large values: PUT:bytes,parts;; replaces everything by `parts` values of `bytes` each, in one transaction. GET reads them all back.
@@ -461,10 +499,11 @@ static int row_of(uint64_t k, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_
     if ((k & 3) == 3 && starts(q, "UPDATE _watch_self SET ready")) c->op = O_PROOF, c->a = actor_of(ctx), c->id = 0, *c->number = 0;
     if ((k & 3) == 3 || !fresh && !starts(q, "UPDATE _calls SET state = ?")) return 1;
     int more = !fresh && starts(q, "UPDATE _calls SET state = ?, build = ?");    // since c6b17f5's table a planned call gets its build with its first commit
+    if (more && memmem(q.ptr, q.len, "owner = ?, seal = ?", 19)) more = 2;    // since then the owner is written too
     const rk_sql_value *z = v + (fresh ? 0 : 12 + more);
     if (!tx) c->a = actor_of(ctx);
     snprintf(c->number, sizeof c->number, "%.*s", (int)z->bytes.len, z->bytes.ptr);
-    c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1 + more].integer, c->due = v[fresh ? 5 : 2 + more].integer, c->ended = v[fresh ? 3 : 0].integer;
+    c->op = tx ? O_NONE : O_ROW, c->tx = tx, c->id = 0, c->step = v[fresh ? 4 : 1 + !!more].integer, c->due = v[fresh ? 5 : 2 + !!more].integer, c->ended = v[fresh ? 3 : 0].integer;
     return 1;
 }
 // The commit with a call's row is with Rivet, and nobody knows yet what becomes of it.
@@ -488,6 +527,14 @@ enum rk_status lab_batch(RT *rt, uint64_t ctx, const rk_sql_statement *s, size_t
     return rk_sql_execute_batch(rt, ctx, t, 2, (uint64_t)owns, e);
 }
 enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_value *v, size_t n, uint64_t k, ER **e) {
+    if (k && starts(q, "SELECT number, ") && memmem(q.ptr, q.len, "FROM _calls WHERE state = 4 AND", 31)) {
+        struct call *c = call_of(k);
+        int due = !!memmem(q.ptr, q.len, "due <= max(", 11);
+        c->a = actor_of(ctx), c->id = 0, *c->number = 0, c->op = due ? O_DUE : O_NEXT;
+        int s = rk_sql_execute(rt, ctx, q, v, n, k, e);
+        if (!s) say(due ? "asks_due" : "asks_next", c->a, 0, 0), at_job(due ? "asks_due" : "asks_next", c->a);
+        return s;
+    }
     if (k && starts(q, "CREATE TABLE IF NOT EXISTS _frozen (")) {
         struct own o = {.a = actor_of(ctx), .tx = ctx, .reply = k};
         tables(rt, &o);
@@ -515,9 +562,16 @@ enum rk_status lab_sql_execute(RT *rt, uint64_t ctx, rk_str q, const rk_sql_valu
     return rk_sql_execute(rt, ctx, q, v, n, k, e);
 }
 enum rk_status lab_begin(RT *rt, uint64_t ctx, uint64_t ms, rk_str name, uint64_t k, ER **e) {
+    if (k & 1 && late_by("end") && actor_of(ctx) && actor_of(ctx)->late == 1) {    // the planned call that has just started
+        struct actor *a = actor_of(ctx);
+        struct begin *b = calloc(1, sizeof *b);
+        call_of(k)->op = O_NONE, a->late = 2;
+        *b = (struct begin){ctx, ms, k, name, a->held}, a->held = b;
+        return say("begin_held", a, 0, 0), RK_STATUS_OK;
+    }
     if (k & 1) return call_of(k)->op = O_NONE, rk_sql_begin_transaction(rt, ctx, ms, name, k, e);
     struct call *c = begun(k, ctx);
-    c->op = O_BEGIN, *c->value = 0, c->joined = 0;
+    c->op = O_BEGIN, *c->value = 0, c->joined = 0, c->plans = 0;
     if (getenv("LAB_SAFE") && c->a->safe != 2 && !strstr(c->a->key, "-watch\"")) {
         make_safe(rt, c->a);
         if (!safe_by("watcher-late")) {
@@ -532,6 +586,7 @@ enum rk_status lab_tx_execute(RT *rt, uint64_t tx, rk_str q, const rk_sql_value 
     if (row_of(k, 0, tx, q, v)) return rk_sql_tx_execute(rt, tx, q, v, n, k, e);
     struct call *c = call_of(k);
     c->op = O_WRITE;
+    if (starts(q, "INSERT INTO _calls")) c->plans = 1;
     if (starts(q, "INSERT INTO _frozen")) c->op = O_SAVE, c->id = v[0].integer;
     else if (starts(q, "DELETE FROM _frozen WHERE id =")) c->op = O_SAVE, c->id = v[0].integer, c->joined = 1;    // its last write is also its end; the journal gets a line for each
     else {    // what this step writes, for the journal: its values, with | between them
@@ -653,6 +708,12 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
     int pass = 0;
     const rk_sql_result *q = !c->status && c->payload ? ((const rk_op_result *)c->payload)->sql : 0;
     int step = q && q->row_count && q->column_count ? (int)q->cells[0].integer : -1;
+    if (o->what == W_LATE) {
+        if (c->status || !o->a->kept) return 0;
+        say("due_told_late", o->a, 0, "\"rows\":%zu", o->a->kept->q.row_count);
+        *c = o->a->kept->c, o->a->kept = 0, late_open--;
+        return 1;
+    }
     if (o->what == W_ACCEPT || o->what == W_ROW || o->what == W_JOIN) {
         ER *e = 0;
         int s = c->status;
@@ -784,9 +845,21 @@ static int seen(RT *rt, rk_completion *c) {
             if (k->joined) joined_end(k->a, k, "ended", why(0, 0));
             if (k->joined && mistake("early")) lab_cron_delete(rt, k->a->h, S("_frozen"), 0, 0);
             arm(rt, k->a, 0);
-            if (getenv("LAB_LOSE") && *k->number && k->step == atoi(getenv("LAB_LOSE"))) say("reply_lost", k->a, k, "\"joined\":%s", k->joined ? "true" : "false"), c->status = RK_STATUS_ERROR;    // without an error object: the server knows only that it failed
+            if (k->plans && k->a->kept && late_by("plan")) k->a->late_at = wall_ms() + 300;
+            if (getenv("LAB_LOSE") && *k->number && k->step == atoi(getenv("LAB_LOSE"))) lost = 1, say("reply_lost", k->a, k, "\"joined\":%s", k->joined ? "true" : "false"), c->status = RK_STATUS_ERROR;    // without an error object: the server knows only that it failed
             if (mistake("late") && !k->a->job) k->a->job = 1, job_set(rt, k->a, S("_frozen"), atoll(getenv("FROZEN_WAKE_MS")), S("_frozen"), (rk_bytes){0}, true, 0, 0, 0);
+        } else if (op == O_NEXT || op == O_DUE) {
+            say(op == O_DUE ? "told_due" : "told_next", k->a, 0, "\"rows\":%zu,%s", q ? q->row_count : 0, why(c->status, c->error));
+            at_job(op == O_DUE ? "told_due" : "told_next", k->a);
+            struct actor *a = k->a;
+            if (op == O_DUE && q && q->row_count && late_by("plan") && !a->late) return a->late = 3, keep_answer(a, c), 0;
+            if (op == O_DUE && q && q->row_count && late_by("end")) {
+                if (!a->late) a->late = 1, snprintf(a->late_call, sizeof a->late_call, "%.*s", (int)q->cells[0].bytes.len, q->cells[0].bytes.ptr);
+                else if (a->late == 2) return a->late = 3, keep_answer(a, c), begin_held(rt, a), 0;
+            }
         } else if (op == O_ROW || op == O_PROOF) {
+            for (struct actor *x = late_open && late_by("end") && op == O_ROW && !c->status && k->ended > 0 && k->ended < 4 ? actors : 0; x; x = x->next)
+                if (x->kept && !strcmp(k->number, x->late_call)) x->late_at = wall_ms() + 100;    // it has ended
             if (op == O_PROOF) say("watcher_ready", k->a, 0, "%s", why(c->status, c->error));
             else say("row", k->a, k, "\"state\":%lld,\"due_ns\":%lld,%s", k->ended, k->due, why(c->status, c->error));
             struct call none = {0};
@@ -889,7 +962,7 @@ static int seen(RT *rt, rk_completion *c) {
             return 0;
         }
         if (v->has_scheduled_fire && v->name.len == 7 && starts(v->name, "_frozen")) {    // the server's own repeating job
-            say("tick", a, 0, "\"own\":true");
+            say("tick", a, 0, "\"own\":true"), at_job("job", a);
             return 1;
         }
         if (a->plain || starts(v->name, "_")) {    // the watcher's business, and questions about numbered calls
@@ -918,7 +991,8 @@ enum rk_status lab_cq_wait(RT *rt, uint64_t q, rk_completion *b, size_t cap, uin
         else if (a->known) a->known = 0, asking--, is_safe(rt, a);
     engine_time(rt);
     if ((asking || lab_posting) && (ms > 2 || !ms)) ms = 2;    // an answer to one of the lab's threads is looked for here
-    if (tx_end_at && (ms > 20 || !ms)) ms = 20;
+    if (late_open) late_answers(rt);
+    if ((tx_end_at || late_open) && (ms > 20 || !ms)) ms = 20;
     int s = rk_cq_wait(rt, q, b, cap, ms, n, id, e);
     size_t j = 0;
     for (size_t i = 0; !s && i < *n; i++) if (seen(rt, b + i)) b[j++] = b[i];
