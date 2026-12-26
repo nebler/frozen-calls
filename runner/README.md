@@ -95,6 +95,31 @@ All statements of an actor share one database connection, and so do the server's
 
 `query.c` finds these in the text, because Rivet's C interface does not offer SQLite's own knowledge of a statement. It reads the text as SQLite's tokenizer does. A function is the name with empty brackets behind it, which no text, column or table is, so there are no false hits. `querytest.c` compares it with SQLite's authorizer, which names what a statement calls, sets and ends: 372 statements for the functions, and 1,261 for transactions and every `PRAGMA` of that SQLite but one (`hard_heap_limit`), each in 17 ways of writing it, without a difference. That is the SQLite of macOS; with 3.46.1 on Linux, which knows fewer names, it was 372 and 1,125, also without one.
 
+## What a program can reach
+
+Every part of Rivet's kit that an actor can call, and what it does in here. A refusal is an error that the program hears, with what to do instead. Read in the kit at the commit of `setup.sh`; what is refused or has no effect is tested with an actor in Blood (`tests/everypoint/nosy.sh`, `faults.py "of the kit"`).
+
+| In the kit | In here |
+|---|---|
+| `rivet.sql"..."` with `exec`, `all`, `one` | works, within the limits of "The connection" |
+| `rivet.transaction() { ... }` | refused: `wall.no_transactions` |
+| `Events.broadcast` | works. With `FROZEN_EFFECTS=1` an event has a number, so that a client can drop a second one |
+| `Clock.sleep`, `Clock.now`, `Clock.wall` | work. A wait is saved |
+| `at(key).action(...)`, asking another actor | works behind a setting: `FROZEN_ASKS=1` and a key, and only from a call with a number. Otherwise refused: `wall.not_offered`. So are `with_params` and `with_input` |
+| `after`, `at_time`: a call for later | works behind a setting: `FROZEN_PLANS=1`, from a saved call or one with a number. Otherwise refused: `wall.no_plans` |
+| `background`: a call that starts now, beside this one | the same as `after(0)`. Unlike in the kit it is saved |
+| `every`, `cron`: a repeating call | refused: `wall.not_offered`. Without `FROZEN_PLANS=1`: `wall.no_plans` |
+| `Schedule.list`, `cancel`, `repeating`, `stop` | refused: `wall.not_offered` |
+| `Connections`, `Conn`: the actor's own clients | refused: `wall.not_offered` |
+| `Context.info`: the actor's key and id | refused: `wall.not_offered` |
+| `Context.sleep`, `keep_awake`, `destroy` | refused: `wall.not_offered` |
+| `Context.allow_sleep` | **has no effect.** In the kit it cannot fail, and it only gives back what `keep_awake` gave, which is refused |
+| `Context.cancelled` | **always false**, also in a call with a number that somebody has cancelled with `_cancel`. Such a call is ended by the server, whatever the program asks |
+| `Response.stream` | refused: `wall.not_offered` |
+| `ActorRef.create_new`, `resolve`, `gateway_url`, `websocket_url`, `connect`, `events`, `fetch`, `fetch_stream`, `ClientSocket.open` | refused: `wall.not_offered` |
+| `connection_state`, `connection_error`, `disconnect` of another actor | have no effect: there is never a connection |
+| `Sockets`, the actor's WebSockets | not there: a program that needs it does not compile for in here |
+
 ## Programs of older builds
 
 A saved call names the image of its program, by the number that `wall.c` computes from its memory. With `FROZEN_IMAGES` a server leaves its own image in that folder before it takes any call, and does not start if it cannot. When it reads a saved call of another build it loads that image beside its own and continues the call on it (`images.c`). One process has one machine, and shows it the memory of one image at a time.

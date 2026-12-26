@@ -1,0 +1,17 @@
+/// The actor of `faults.py "refused by the kit"`.
+namespace nosy_inside
+
+@export("cell_call")
+pub fn cell_call(input: [u8], mut output: [u8]) -> u64 {
+    provide {
+        inside.RawDoors, rivet.App.Empty,
+        nosy.NosyLive, nosy.Nosy.Host(nosy.config()),
+    } {
+        let out = inside.answer(input)
+        let bytes = out.view_of()
+        if bytes.len() > output.len() { return 0 }
+        let i: u64 = 0
+        while i < bytes.len() { output[i] = bytes[i]; i += 1 }
+        bytes.len()
+    }
+}

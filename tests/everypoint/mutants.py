@@ -137,6 +137,8 @@ MUTANTS = [
     ("a ROLLBACK is let through with a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((k->kept) && !strcmp(code, \"no_transactions\") && strstr(why, \"a saved\") == why)) {", [F, "transaction of the server"]),
     ("the kit's own transaction is refused without a name", "runner/dispatch.c", "    case 2:\n    case 3:\n    case 4: //", "    //", [F, "kits own"]),
     ("only the begin of the kit's transaction has a name", "runner/dispatch.c", "    case 3:\n    case 4: //", "    //", [F, "kits own"]),
+    ("a refused door has no name", "runner/dispatch.c", "        why = not_offered(op);\n", "        why = 0;\n", [F, "refused door"]),
+    ("a server that does not plan says that the call is wrong", "runner/dispatch.c", "why = set.plans ? \"only", "why = 1 ? \"only", [F, "refused door"]),
     ("without saving these are refused as well", "runner/store.c", "(k->id || k->kept) && query_refused", "query_refused", [F, "statement before"]),
     ("a setting that nobody knows is let through", "runner/query.c", "    *code = \"no_such_setting\";", "    if (strcasecmp(name, \"foreign_keys\") && strcasecmp(name, \"defer_foreign_keys\") && strcasecmp(name, \"query_only\"))\n        return 0;\n    *code = \"no_such_setting\";", [F, "setting that"]),
     ("a setting that lasts is refused", "runner/query.c", '"user_version",\n        ', "", [F, "belongs to the connection"]),

@@ -708,6 +708,47 @@ def the_kits_own_transaction_is_refused_by_name(a):
 
 
 @test
+def every_refused_door_says_what_it_is(a):
+    # What an author reaches for in the kit, by the number of its door: the code, and a word that the text has to have.
+    lists = "listed, cancelled or stopped"; sleeps = "the server decides"
+    says = {6: "Events.broadcast", 7: "Events.broadcast", 8: "Events.broadcast", 9: "Events.broadcast", 10: "FROZEN_PLANS=1", 11: lists, 12: lists, 13: lists, 14: lists, 16: "Context.info", 17: sleeps, 18: "Context.destroy", 19: sleeps, 20: sleeps, 99: "does not know"}
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("doors:1", image="probe", **env); got = told(a)
+        if code or not a.heard[0].startswith("ok") or len(got) != 46: wrong.append(f"{how}: exit {code}, heard {a.heard}, {got}"); continue
+        for i, (door, word) in enumerate(says.items()):
+            name, told_, text = got[3 * i:3 * i + 3]; want = {10: "no_plans", 99: "no_such_door"}.get(door, "not_offered")
+            if name != f"D{door}" or told_ != f"told wall.{want}" or word not in text: wrong.append(f"{how}, door {door}: {name}, {told_}, {text}")
+    a.clean(); a.run("plan:1000", image="probe", DURABLE=None, FROZEN_PLANS=1)
+    if told(a)[1:2] != ["told wall.no_plans"]: wrong.append(f"a call without saving plans another: {told(a)}")
+    return wrong
+
+
+def pry(a, image, **env):
+    """What the actor in Blood heard that differs from what it should: everything the kit has and the wall does not."""
+    a.clean(); code = a.run("pry:1", image=image, ACTOR="nosy", **env); lines = dict(l.split(": ", 1) for l in told(a))
+    want = {n: "not_offered" for n in ("create_new", "resolve", "gateway_url", "connect", "events", "fetch", "fetch_stream", "socket", "stream", "info", "connections", "plans")}
+    wrong = [f"{n}: {lines.get(n)}" for n, c in dict(want, transaction="no_transactions").items() if not lines.get(n, "").startswith(f"wall.{c} ")]
+    if code or lines.get("cancelled") != "false": wrong.append(f"exit {code}, heard {a.heard}, {lines}")
+    return wrong
+
+
+@test
+def nothing_of_the_kit_fails_in_silence(a):
+    return [f"{how}: {w}" for how, env in SAVING for w in pry(a, "nosy", **env)]
+
+
+@test
+def the_kits_silent_answers_are_noticed(a):
+    # Planted: the same actor with the kit's own answers, as it was before. These three did nothing and said nothing.
+    wrong = pry(a, "nosy-planted")
+    return [f"{n} without our answer is not noticed" for n in ("create_new", "connect", "events") if f"{n}: nothing" not in wrong]
+
+
+nothing_of_the_kit_fails_in_silence.needs = "nosy"; the_kits_silent_answers_are_noticed.needs = "nosy-planted"
+
+
+@test
 def many_impossible_statements(a):
     return [f"durable {d}: exit {c}, heard {a.heard}" for d in (1, None) if (c := a.run("flood:20000", image="probe", DURABLE=d)) or a.heard != ["ok 20000"]]
 
@@ -1485,7 +1526,7 @@ def a_call_that_cannot_be_planned(a):
     a.run("badplan:1", **env)
     if told(a) != ["P0", "told wall.bad_arguments", "told wall.not_offered", "told wall.bad_time", "told wall.bad_time"] or planned(a): wrong.append(f"bad requests: {told(a)}, {planned(a)}")
     a.clean(); a.run("plan:1000", image="probe")
-    if told(a) != ["P0"] + ["told wall.no_such_door"] * 2 or planned(a): wrong.append(f"without the setting: {told(a)}")
+    if told(a) != ["P0"] + ["told wall.no_plans"] * 2 or planned(a): wrong.append(f"without the setting: {told(a)}")
     a.clean(); a.run("plan:1000", PLAN_SAYS="bad_action:1", **env)
     if told(a)[1] != "told wall.bad_action" or len(planned(a)) != 1: wrong.append(f"the table refuses: {told(a)}, {planned(a)}")
     for says in ("later:1", "later:3", "storage:2", "gone:1"): # the step starts again
@@ -1806,7 +1847,7 @@ def a_key_that_cannot_be_used(a):
 
 def one(name):
     t = time.time(); needs = getattr(TESTS[name], "needs", None)
-    if needs and not os.path.exists(f"{ROOT}/build/images/{needs}.elf"): print(f"--  {name}: skipped: no frame program ({needs})", flush=True); return None
+    if needs and not os.path.exists(f"{ROOT}/build/images/{needs}.elf"): print(f"--  {name}: skipped: no program {needs}.elf", flush=True); return None
     with tempfile.TemporaryDirectory() as f:
         try: wrong = TESTS[name](Actor(f))
         except Exception as e: wrong = [f"{type(e).__name__}: {e}"]

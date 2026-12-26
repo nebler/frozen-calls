@@ -581,6 +581,18 @@ u cell_call(const char *in, u n, char *out, u cap) {
         }
         note("after", 0);
         v = 8;
+    } else if (is(act, alen, "doors")) { // every door of the kit that is refused, and one that nobody has
+        static const int doors[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 99};
+        for (int i = 0; i < 15; i++) {
+            note_number("D", doors[i]);
+            o = ask, at = 0;
+            num(doors[i]);
+            door();
+            if (gotnum(0))
+                note_reason();
+        }
+        note("after", 0);
+        v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;

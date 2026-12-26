@@ -13,7 +13,7 @@ Every such request of a call has a number. The number is saved before the reques
 | Request | Today |
 |---|---|
 | Event to the connected clients (25) | sent. With `FROZEN_EFFECTS=1` as this page says |
-| Planning a later call (10) | refused as `wall.no_such_door`. With `FROZEN_PLANS=1` see "Later calls" |
+| Planning a later call (10) | refused as `wall.no_plans`. With `FROZEN_PLANS=1` see "Later calls" |
 | Request to another actor (15) | refused in the same way, nothing is sent. Calls with a number of their caller have their own way (`calls/README.md`) |
 
 ## The number

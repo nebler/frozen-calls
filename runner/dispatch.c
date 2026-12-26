@@ -189,10 +189,38 @@ static u own_clock(struct call *k) {
     k->clock_at = day;
     return k->clock;
 }
+// What the author of a program hears who reaches for something of Rivet's kit that is not here (runner/README.md, "What
+// a program can reach"). 0: nobody knows this door.
+static const char *not_offered(u door) {
+    switch (door) {
+    case 6: // list, current, send, disconnect
+    case 7:
+    case 8:
+    case 9:
+        return "the actor's connections are not offered here (Connections, Conn). Events.broadcast reaches every "
+               "client";
+    case 11: // list, cancel, repeating, stop
+    case 12:
+    case 13:
+    case 14:
+        return "planned calls cannot be listed, cancelled or stopped from a program (Schedule)";
+    case 16:
+        return "Context.info is not offered here. Whoever calls can pass the actor's key in the input";
+    case 18:
+        return "Context.destroy is not offered here: an actor cannot delete itself";
+    case 17: // sleep, keep_awake, allow_sleep
+    case 19:
+    case 20:
+        return "Context.sleep, keep_awake and allow_sleep are not offered here: the server decides when an actor "
+               "sleeps";
+    }
+    return 0;
+}
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {
     struct rd r = {k->c.box, 0, k->c.len};
     u op = rn(&r), ctx = k->inv ? k->inv : k->a->h;
+    const char *why;
     rk_error *e = 0;
     ans.n = 0;
     num(&ans, 0);
@@ -280,7 +308,9 @@ static enum served serve(struct call *k) {
                 submit(k, AT_BEGIN);
             return WAITING;
         }
-        deny(S("wall"), S("no_such_door"), S("this server does not offer that yet"));
+        why = set.plans ? "only a saved call or one with a number can plan another: this one is neither"
+                        : "this server does not plan calls: it was started without FROZEN_PLANS=1";
+        deny(S("wall"), S("no_plans"), S(why));
         return ANSWERED;
     case 22:
         num(&ans, wallclock());
@@ -301,7 +331,9 @@ static enum served serve(struct call *k) {
               "data right, because the call can end between two of them"));
         return ANSWERED;
     default:
-        deny(S("wall"), S("no_such_door"), S("this server does not offer that yet"));
+        why = not_offered(op);
+        deny(S("wall"), why ? S("not_offered") : S("no_such_door"),
+             why ? S(why) : S("the program asked for something that this server does not know"));
         return ANSWERED;
     }
 }
