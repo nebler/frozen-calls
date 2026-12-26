@@ -42,6 +42,10 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
            is sent again with the same number and the same bytes, or not at all. Without the setting it has no number
   cancel   somebody ends a call by its number, at every moment: before it comes, while it computes, waits, or commits, and when it is over. With
            a stop at every moment, and every commit in doubt, everybody hears one outcome, and a call that was cancelled does nothing more
+  refused  a write that the database refuses at its commit (a child without a parent, DEFERRABLE INITIALLY DEFERRED): the program hears it at
+           once, and once. If it ends the call, that is the outcome under its number; other calls go on, and the actor does not stop. Stopped
+           at every moment and once more in the restart, every commit in doubt, cancelled at every moment
+  full     Rivet's queue is full for a second, from every moment on: running, stopped, leaving, cancelled; nobody may notice
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
@@ -182,6 +186,7 @@ class Story:
             if a.action == "cry" and "done" in has:
                 n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 if n != [0, 1] and (n != [0] or "refused" not in str(ran_why.get(a.number))): out.append("a call that makes events did not write twice, or wrote again")
+            if a.action == "adopt": n = [0]  # m_refused looks itself
             if a.number in ran and not n: out.append("a caller heard an outcome of a call that is not in the data")
         inputs = {(l["call"], l["attempt"]): l.get("input_hash") for l in self.lines if l["event"] == "sent"}; first = {}
         for l in self.lines:
@@ -197,6 +202,7 @@ class Story:
         db.close()
         return out
 
+    held_ns = 0  # so long a save may be held up after the program asked for its wait
     loose = ()  # numbers that only this test knows: the server was not told them
     used = ()  # numbers whose first request surely arrived before any with another input
 
@@ -213,7 +219,7 @@ class Story:
         for ev, call, step, life, build, ih, vh, fault, ns, due, el, eff, kind, to in q("SELECT event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns, effect, kind, dest FROM _sim_journal ORDER BY pos"):
             rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=word(fault), wall_ns=ns, due_ns=due, elapsed_ns=el, effect=eff, kind=kind if ev == "effect" else None, to=at["actor"] if kind == "schedule" else to, **at)
             # Another image (IMAGE) can commit something that no trigger of the stand-in knows: that looks like a wait until 0.
-            if ev == "waiting" and (due or not os.environ.get("IMAGE")) and due - ns < WAIT: out.append("a wait is shorter than the program asked for")
+            if ev == "waiting" and (due or not os.environ.get("IMAGE")) and due - ns < WAIT - self.held_ns: out.append("a wait is shorter than the program asked for")
         h = short; rows = []
         for num, state, ans, g, c, m, build in q("SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
             rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
@@ -419,7 +425,8 @@ def m_nobody():
 def m_told():
     n, _, known, _ = undisturbed(ORDERS)
     def play(s, k):
-        s.run(again(s, ORDERS), k); bad = list(s.wrong)  # judged right after the stop
+        s.run(again(s, ORDERS), k, FROZEN_TURN_US=1000000)  # on a busy machine the run ahead can use up a turn of 5 ms; then the end is a commit of its own, which is right too
+        bad = list(s.wrong)  # judged right after the stop
         db = sqlite3.connect(s.f + "/db"); still = [r[0] for r in rows(s) if r[1] == 0]
         for a in ORDERS:  # an order ends right after its second write
             if a.number in still and a.action == "order" and db.execute("SELECT 1 FROM finished JOIN started ON first = started.id WHERE started.name = ?", (a.input["text"],)).fetchall(): bad.append("the last write of a call is saved without its answer")
@@ -1200,6 +1207,103 @@ def _open_at(k):
         s = Story(f); s.run(again(s, ORDERS), k); return any(r[1] == 0 and r[2] > 0 for r in rows(s))
 
 
+REFUSED = "wall.not_committed: the database refused to commit this write: a deferred foreign key is broken; nothing of it is there"
+TOO_BIG = "wall.not_committed: the database refused to commit this write: it changes more than one commit can hold; nothing of it is there; split it into smaller ones"
+def m_refused():
+    kinds = [("ends", 0), ("ends", 1), ("ends", 2), ("goes on", 0), ("goes on", 2), ("first", 9)]; size = {}; known = {}
+    def asks(kind): return [Ask("n-a", "adopt", "a", after=kind[1], how=kind[0]), Ask("n-b", "work", "b", after=3, how="fine")]
+    for x in kinds: n, c, known[x], _ = undisturbed(asks(x), "careless"); size[x] = (n, c)
+    def play(s, what, kind, k, k2=0):
+        if what == "big":  # refused for its size: the program hears that reason, and not the other
+            x = Ask("n-x", "work", "x", after=3, how="fine"); s.actor = "careless"; s.run([s.send(x)], LOSE=f"{k}:big", SETTLE=1); hit = "refused\n" in open(s.f + "/log").read(); bad = []
+            s.run([s.send(x)], SETTLE=1); said = {l.get("fault") for l in s.heard() if l.get("fault") != "unknown"}; db = sqlite3.connect(s.f + "/db"); wrote = [i for i, in db.execute("SELECT step FROM done ORDER BY id")]; db.close()
+            at = {4: 0, 6: 1, 7: 2}.get(k)  # its three writes. The others are a start, the accept or the save of a wait: no transaction of a write, so a doubt
+            if said != {None if at is None else TOO_BIG}: bad.append(f"the caller heard {sorted(map(str, said))}")
+            if wrote != list(range(3 if at is None else at)): bad.append(f"it wrote {wrote}")
+            s.moment_names = {"a commit was refused for its size"} if hit else (); return bad + s.wrong
+        s.actor = "careless"; s.used = (); mine = asks(kind); how, after = kind; first = again(s, mine); env = dict(LOSE=f"{k}:{what}") if what in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") else dict(LEAVE=k) if what == "leave" else {}
+        if what == "cancel": first.append(s.send(mine[0], k, "cancel"))
+        if what == "moved": env = dict(MEDDLE=k, MEDDLE_SQL="BEGIN IMMEDIATE; CREATE TABLE _sim_before AS SELECT life FROM _life; " + MEDDLE["life"] + "; CREATE TABLE _sim_then AS SELECT number, state, step FROM _calls; COMMIT")  # the actor has another owner from this moment on. This server still hears the refusal of its own SQLite
+        s.run(first, k if what == "stop" else 0, **env); hit = "refused\n" in open(s.f + "/log").read()
+        def ask(q): db = sqlite3.connect(s.f + "/db"); r = db.execute(q).fetchall(); db.close(); return r
+        bad = []
+        if what == "moved" and ask("SELECT 1 FROM sqlite_master WHERE name = '_sim_then'") and ask("SELECT 1 FROM _sim_before"):
+            then = {r[0]: r[1:] for r in ask("SELECT * FROM _sim_then")}; now = {r[0]: r[1:] for r in ask("SELECT number, state, step FROM _calls")}
+            if then != now: bad.append("an old owner wrote")
+            if any(l.get("fault") == REFUSED for l in s.heard("n-a")) and now.get("n-a", (0,))[0] != 2: bad.append("an old owner told a refusal that is not saved")
+            if hit and now.get("n-a", (0,))[0] == 0: s.moment_names = {"an old owner's commit was refused"}
+        named = getattr(s, "moment_names", set())
+        if what == "live":
+            if ask("SELECT life FROM _life") != [(1,)]: bad.append("the actor's calls began a new life")
+            if any(l.get("fault") == "unknown" for l in s.heard()) or len(s.heard()) != 2: bad.append("a caller got no answer")
+        if k2: s.run([], k2)
+        s.run([], SETTLE=1); bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] == 0])
+        late = Ask("n-c", "work", "c", after=3, how="fine"); s.run(again(s, mine) + [s.send(late)], SETTLE=1); s.run(again(s, mine) + [s.send(mine[0], 0, "attach")], SETTLE=1)
+        said = {l.get("fault") for l in s.heard("n-a") if l.get("fault") not in history.TURNED_AWAY}; gone = what == "cancel" and any((f or "").startswith("call.cancelled") for f in said)
+        if not gone and said != {None if how == "goes on" else REFUSED}: bad.append(f"the caller heard {sorted(map(str, said))}")
+        for a in (mine[1], late):
+            if {l.get("fault") for l in s.heard(a.number) if l.get("fault") not in history.TURNED_AWAY} != {None}: bad.append("the call beside it got no answer")
+        wrote = [x for x, in ask("SELECT step FROM done WHERE name = 'a' ORDER BY id")]; want = [] if how == "first" else list(range(after + 1)) if how == "ends" else [0, 1, 2]; children = ask("SELECT parent FROM children")
+        if wrote != want and not (gone and wrote == want[:len(wrote)]): bad.append(f"it wrote {wrote}")
+        if children != ([(7,)] if how == "goes on" else []) and not (gone and not children): bad.append(f"{len(children)} children")
+        s.moment_names = set(); judged = s.judge(mine[1:] + [late] if gone else mine + [late], plain={} if gone else known[kind]); s.moment_names = set(s.moment_names) | named | ({"a commit was refused"} if hit else set())
+        return bad + judged
+    jobs = []
+    for x in kinds:
+        n, c = size[x]; few = 1 if x in (("ends", 1), ("goes on", 0)) else 3
+        jobs += [("live", x, 0)] + [("stop", x, k) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(8, n + 1, few) for j in range(1 + k % STEP, 50, STEP)]
+        jobs += [(h, x, k) for h in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)] + [("moved", x, k) for k in range(1, n + 1)]
+    jobs += [("big", ("", 0), k) for k in range(1, 8)]
+    return jobs, play, ["a commit was refused for its size", "a commit was refused", "an old owner's commit was refused", "a stop between commit and reply"]
+
+
+FULL_AT = {"BEGIN": "a write found the queue full", "INSERT INTO _life": "a start found the queue full", "INSERT INTO _calls": "a new call found the queue full",
+           "UPDATE _calls SET state = ?": "a step without a transaction found the queue full", "FROM _calls LEFT JOIN": "the open rows found the queue full",
+           "FROM _calls WHERE state = 4": "the due rows found the queue full", "FROM _calls WHERE number": "somebody who fetches found the queue full"}
+def m_full():
+    # Rivet takes no more than 128 requests of an actor at a time and refuses the next. Nothing has happened then and nothing is broken, so
+    # nobody may notice, however often it is said: here for a second, which is far more often than a storage may fail.
+    sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {})}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
+    def play(s, what, set_, k, k2=0):
+        asks, s.actor, env = sets[set_]; s.held_ns = 10**9 + 25 * 10**6; known = base[set_][2]; found = set(); bad = []
+        def look():
+            for l in open(s.f + "/log"):
+                found.update(w for q, w in FULL_AT.items() if l.startswith("full " + q))
+        def quiet(n):
+            db = sqlite3.connect(s.f + "/db"); life = db.execute("SELECT life FROM _life").fetchall(); db.close()
+            if life != [(n,)]: bad.append("the actor's calls began a new life")
+            if "the actor stops" in s.stderr: bad.append("the actor stopped")
+            if any(l.get("fault") == "unknown" for l in s.heard()): bad.append("a caller heard that nobody knows")
+        first = again(s, asks)
+        if what == "cancel": first.append(s.send(asks[0], k + 1, "cancel"))
+        if what != "fetch": s.run(first, k + k2 if what == "stop" else 0, FULL=k, **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
+        if what in ("live", "cancel"):
+            quiet(1)
+            if len(s.heard()) != len(first): bad.append("a caller got no answer")
+        if what in ("live", "leave"):  # those who fetch, at a start whose queue is full
+            seen = len(s.heard()); s.run([s.send(a, 0, h) for a in asks for h in ("attach", "peek")] + [s.send(asks[0], 0, "cancel")] * (what == "live"), FULL=f"{k2}:1000", SETTLE=1, **env); look()
+            if what == "live" and len(s.heard()) != seen + 2 * len(asks) + 1 or {l["call"] for l in s.heard()[seen:]} != {a.number for a in asks}: bad.append("somebody who fetches got no answer")  # "running" is not written down
+            if what == "live": quiet(2)
+        elif what == "fetch":  # somebody fetches an answer from an actor that is told to leave meanwhile: the answer, or at once that it is not known
+            s.run(again(s, asks), SETTLE=1); seen = len(s.lines); s.run([s.send(a, 0, "attach") for a in asks], FULL=k2, LEAVE=k2 + k, GRACE=300, PLAN="400"); look()
+            new = [l["event"] for l in s.lines[seen:] if l["writer"] == "driver"]; unknown = open(s.f + "/log").read().count("told call.unknown")
+            if new.count("heard") + unknown != new.count("sent"): bad.append("somebody who fetches got no answer")
+            if unknown: found.add("told to leave while somebody fetches")
+        elif what == "stop": s.run(again(s, asks), FULL="1:1000", **env); look(); bad += ["the actor stopped"] * ("the actor stops" in s.stderr)
+        s.run([], SETTLE=1, **env); s.run(again(s, asks), SETTLE=1, **env)
+        bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
+        planned = [Ask(planned_number("n-" + t, 1), "order", t + " later1") for t in "ac"] if set_ == "planned" else []
+        if what == "cancel" and any((l.get("fault") or "").startswith("call.cancelled") for l in s.heard(asks[0].number)): asks = asks[1:]
+        judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave") else known)
+        s.moment_names = set(s.moment_names) | found; return bad + judged
+    jobs = []
+    for x in sets:
+        n = base[x][0]
+        jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
+    jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
+    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches"]
+
+
 def m_deploys():
     n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.image = other; s.run([s.send(new)], SETTLE=1); theirs = int(sqlite3.connect(f + "/db").execute("SELECT build FROM _calls").fetchone()[0], 16)
@@ -1275,7 +1379,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, full=m_full, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):

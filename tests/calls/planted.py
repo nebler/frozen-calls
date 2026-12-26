@@ -11,6 +11,16 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
+    "a full queue counts as a doubt": ("full", [(C, "    if (not_taken(c) && put_off(o)) return;", "")]),
+    "a full queue is asked again, but still counts": ("full", [(C, "if (not_taken(c) && put_off(o))", "if (not_taken(c) && ++o.a->table->doubts < MANY_DOUBTS && put_off(o))")]),
+    "who fetches hears of a full queue": ("full", [(C, "o.what == O_LOOK ? o.w->kind == NEEDED :", "o.what == O_LOOK ||")]),
+    "the due rows are not asked for again": ("full", [(C, " && o.what != O_PLANNED && o.what != O_BEGIN", " && o.what != O_BEGIN")]),
+    "a start with a full queue is a doubt": ("full", [(C, "(o.what != O_LIFE && o.what != O_ROWS", "(o.what != O_ROWS")]),
+    "reading the open rows with a full queue is a doubt": ("full", [(C, "o.what != O_LIFE && o.what != O_ROWS", "o.what != O_LIFE")]),
+    "a put-off write is forgotten": ("full", [(C, "    else send_commit(a, o.what, o.w); // the asker", "    // the asker")]),
+    "a put-off accept is sent as a step": ("full", [(C, "send_commit(a, o.what, o.w); // the asker", "send_commit(a, o.what, 0); // the asker")]),
+    "a put-off write outlives its table": ("full", [(C, "else if (o.epoch != a->table->epoch) ;", "else if (0) ;")]),
+    "a put-off request does not hold its actor": ("full", [(C, "// the request still counts as one of the actor's calls", "\n    o.a->calls--;"), (C, "asker still waits: only this commit's answer sends anybody away\n    a->calls--, actor_gone(a);", "\n    actor_gone(a);")]),
     "only a server's own image is taken": ("deploys", [(P, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
     "an old call runs in the new image": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),
     "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image, ", " : 0, 0, ")]),
@@ -173,6 +183,17 @@ FAULTS = {
     "a cut row under a key that is not here stays": ("hidden", [(C, "else if (line_cut(l)) e->stays = 0, whole = 0;", "else if (0) ;")]),
     "a longer seal counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
     "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
+    # a commit that the database refuses (docs/refused-commit.md)
+    "a refused commit counts as a doubt": ("refused", [(C, "commit_refused(c) : 0;", "0 : 0;")]),
+    "a doubt counts as a refused commit": ("refused", [(C, "commit_refused(c) : 0;", "commit_refused(c) ?: \"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\" : 0;")]),
+    "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "memmem(why.ptr, why.len, end, n - 2)")]),
+    "every internal error is a refusal": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "1")]),
+    "an error that says refused is believed although the commit happened": ("refused", [(C, "    if (what != O_COMMIT && !rows) { t->flying = 0, on_fenced", "    if (what != O_COMMIT && !rows) { committed(a); return; }\n    if (0) { t->flying = 0, on_fenced")]),
+    "every refusal is told as a broken foreign key": ("refused", [(C, "S(why));\n        save(k);", "S(\"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\"));\n        save(k);")]),
+    "a refusal is told before it is saved": ("refused", [(C, "        save(k);\n", "        for (struct want *w = t->wants; w; w = w->next) if (w->reply && !strcmp(w->number, e->number)) { rk_reply_error(rt, w->reply, S(\"wall\"), S(\"not_committed\"), S(\"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\"), (rk_str){0}, 0); w->reply = 1; break; }\n        save(k);\n")]),
+    "a refused commit counts as done": ("refused", [(C, "        save(k);\n        return;\n", "        committed(a);\n        return;\n")]),
+    "the program is not told that its commit was refused": ("refused", [(C, "        save(k);\n", "        ans.n = 0, num(&ans, 0), num(&ans, 0), num(&ans, 0), save(k);\n")]),
+    "a refused commit ends the call without a word to its program": ("refused", [(C, "S(why));\n        save(k);\n", "S(why));\n        struct buf b = {0};\n        raw(&b, ans.p + 8, ans.n - 8), take_outcome(e, 1, &b), free(b.p), e->early = 1, after(t, e, 2), end_line(e), finish_line(e);\n        u me = op_new(a, O_ONE, 0);\n        if (update(t, a, e, 0, me)) op_refused(me);\n")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 # The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.

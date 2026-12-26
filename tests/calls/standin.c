@@ -7,7 +7,9 @@
 //   HIST=file     lines of the driver and the server for the history (history/FORMAT.md); run.py adds what is missing
 //   SERVER=name   this process in the history        CLOCK=ns  where the clock starts
 //   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
-//                 lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | big (it did not, because it changes more than one commit can hold) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//   FULL=n[:ms]   from moment n on, for so many ms (1000), Rivet's queue is full: whatever the table of calls asks outside a transaction is
+//                 not taken, and it hears that at once. LOG: "full" and the beginning of the statement, of a SELECT from its FROM on
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
@@ -182,6 +184,7 @@ static const char *triggers[] = {
     "_calls", "CREATE TEMP TRIGGER sim_accept AFTER INSERT ON _calls WHEN NEW.state = 0 BEGIN "
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns, elapsed_ns) VALUES ('accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now(), NULL); END",
     "_calls", "CREATE TEMP TRIGGER sim_save AFTER UPDATE ON _calls WHEN NEW.step > OLD.step OR NEW.state <> OLD.state BEGIN "
+    "INSERT INTO _sim_data (value_hash) SELECT sim_hash('refused') WHERE NEW.state = 0 AND NEW.due = 0 AND OLD.state IN (0, 4) AND NOT " ASKS("OLD") " AND NOT " ASKS("NEW") " AND NOT " CRIES("NEW") " AND NOT EXISTS (SELECT 1 FROM _sim_data WHERE call IS NULL); " // a statement that failed: its error is the step
     "INSERT INTO _sim_journal (event, call, step, life, build, input_hash, wall_ns) SELECT 'accepted', NEW.number, 0, NEW.life, NEW.build, lower(substr(hex(NEW.input), 1, 16)), sim_now() WHERE OLD.state = 4 AND NOT " NEVER "; " // a planned call counts from the moment it runs, or is cancelled. A damaged row never does
     "INSERT INTO _sim_journal (event, call, step, life, build, fault, wall_ns) SELECT 'ended', NEW.number, 1, NEW.life, NEW.build, 'call.cancelled: ', sim_now() WHERE OLD.state = 4 AND NEW.state = 3; " // the row keeps only that the number is used up
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, 2, NEW.life, NEW.build, sim_now() WHERE OLD.state = 4 AND NEW.state = 3; "
@@ -285,6 +288,7 @@ rk_status rk_actor_factory_new(rk_runtime *r, uint64_t q, const rk_actor_config 
 static struct req *reqs, *open_req[4096];
 static int slept; // 1: asked, 2: answered
 static int nreq, stopped, retry, settle, nojobs, dead, awake;
+#define IN_KEY "[k: FOREIGN KEY constraint failed\\\"}]" // the actor's key, which callers choose, is in the text of an error
 static long lose, commits;
 static char how_lost[20];
 static long long awake_at;
@@ -1020,16 +1024,28 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             held = o;
             continue;
         }
+        static long full_at = -1;
+        static long long full_end;
+        if (full_at < 0 && (full_at = atol(getenv("FULL") ?: "0"))) full_end = -1;
+        if (full_at && full_end < 0 && moment >= full_at) full_end = clock_ns + atoll(strchr(getenv("FULL"), ':') ? strchr(getenv("FULL"), ':') + 1 : "1000") * 1000000;
+        if ((o->user & 3) == 1 && !o->tx && clock_ns < full_end && !dead) {
+            *p = o->next, point();
+            const char *q = o->what == BEGIN ? "BEGIN" : o->what == BATCH ? o->more->sql : o->sql, *f = strncmp(q, "SELECT", 6) ? 0 : strstr(q, "FROM");
+            fprintf(lg, "full %.40s\n", f ? f : q), fflush(lg);
+            set_err("sqlite", "transaction_queue_full", "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
+            return 0;
+        }
         *p = o->next;
         if (getenv("PAGELATE") && o->what == NOJOB && !o->v[1].integer && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "gone while open\n"), fflush(lg);
         if (getenv("PAGELATE") && o->what == JOB && o->v[2].integer > 15000 && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "slow while open\n"), fflush(lg);
         memset(&out, 0, sizeof out);
         if (!open_tx && !slept) known(); // what an actor says while it ends may come late
         point();
-        int bad = 0, fail = dead, commit = is_commit(o), wrong = 0;
+        int refused = 0, bad = 0, fail = dead, commit = is_commit(o), wrong = 0;
         if (commit && !fail && ++commits == lose) {
             fail = 1;
-            if (!strncmp(how_lost, "lost", 4)) fail = 2; // it happens, and nobody hears it
+            if (!strncmp(how_lost, "lost", 4) || !strcmp(how_lost, "wrong")) fail = 2; // it happens, and nobody hears it
             if (strstr(how_lost, "dead")) dead = 1;
         }
         static int turned;
@@ -1057,10 +1073,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad |= sql(bad ? "ROLLBACK" : "COMMIT");
             if (!bad) loaded();
         } else if (o->what >= JOB) bad = job(o);
-        else bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK"), open_tx = 0;
+        else {
+            bad = sql(o->what == COMMIT ? "COMMIT" : "ROLLBACK"), open_tx = 0;
+            if (bad && o->what == COMMIT) bad = sql("ROLLBACK"), refused = 1, fprintf(lg, "refused\n"), fflush(lg); // as Rivet's library does
+        }
         must(!bad, o->sql);
         point();
-        if (commit && !fail) lines(0);
+        if (commit && !fail && !refused) lines(0);
         if (fail == 2) lines("save_unknown");
         if (commit) told_all();
         if (o->what == ROLLBACK) nnew = 0; // after a commit in doubt the table is told all the same: the row may be there or not
@@ -1076,6 +1095,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             *n = 0;
             return 0;
         }
+        if (refused && !fail || fail == 2 && !refused && !strcmp(how_lost, "wrong")) set_err("core", "internal_error", "An internal error occurred"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0,
+            snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: FOREIGN KEY constraint failed\"}", IN_KEY); // as seen on engine 3.1.4 and 3.1.5
+        if (fail == 1 && commit && !strcmp(how_lost, "disk")) set_err("core", "internal_error", "An internal error occurred"), // an old owner hears this
+            snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: disk I/O error\"}", IN_KEY);
+        if (fail == 1 && commit && !strcmp(how_lost, "big")) fprintf(lg, "refused\n"), fflush(lg), set_err("core", "internal_error", "An internal error occurred"),
+            snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: the write changes more than fits into one transaction, so it only runs while the database's in-use pages fit under this limit\"}", IN_KEY);
         if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }
@@ -1097,6 +1122,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     long long w = next_visit();
     if (w >= 0 && w * 1000000 - 1800000000000000000ll < to) to = w * 1000000 - 1800000000000000000ll;
     for (struct mail *l = letters; l; l = l->next) if (l->at < to) to = l->at;
+    if (told_at && !going && clock_ns <= grace_end && to > grace_end) to = grace_end + 1; // Rivet cuts off then, also while the server waits to ask again
 
     clock_ns = to > clock_ns ? to : clock_ns + 1000000;
     if (dead && clock_ns > awake_at + 3000000000ll) goto over; // the database is closed for good: the server gives up

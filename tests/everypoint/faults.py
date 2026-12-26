@@ -534,6 +534,151 @@ def a_joined_wait_is_stopped_at_every_moment(a):
     return wrong + [f"{kinds[k][0]}: never saved at its wait" for k in range(len(kinds)) if not seen[k, "waiting"]]
 
 
+def crowd(a, where, n, code, whole=True, **env):
+    """n calls at once, each writes, waits a second and writes: all of them end once, whatever the queue of Rivet does."""
+    wrong = [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if code not in ((0,) if whole else (0, 137)): return [f"{where}: the server ended with {code}: {a.err[-300:]}"]
+    if "the actor stops" in a.err: wrong.append(f"{where}: the actor stopped")
+    if whole and a.heard != ["ok 1000"] * n: wrong.append(f"{where}: heard {dict(collections.Counter(a.heard))}")
+    if not whole:  # whoever began goes on after the restart, and nobody twice
+        heard = a.heard; code = a.run(image="probe", program="everypoint", **{**env, "KILL": None, "LEAVE": None, "END": None})
+        if code: return wrong + [f"{where}: the restart ended with {code}: {a.err[-300:]}"]
+        if sum(h.startswith("ok") for h in heard) > n: wrong.append(f"{where}: heard {len(heard)}")
+    got = collections.Counter(told(a))
+    if got["before"] != got["after"] or got["before"] > n or whole and got["before"] != n or a.rows("SELECT 1 FROM _frozen") or a.recorded(): wrong.append(f"{where}: then it wrote {dict(got)}, recorded {a.recorded()[:3]}")
+    return wrong
+
+
+@test
+def many_calls_at_once(a):
+    # Rivet lets 128 requests of an actor wait. The server never asks for more, so nobody is refused.
+    def work(a, job):
+        n, env = job; code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", **env); full = a.log.count("queue full")
+        return crowd(a, f"{n} calls {env}", n, code) + [f"{n} calls {env}: refused {full} times"] * bool(full)
+    return in_parts(work, [(n, env) for n in (100, 129, 200, 1000) for env in ({}, JOINED, dict(COMMIT_MS=25), dict(FROZEN_JOIN_END=None), dict(DURABLE=None))])
+
+
+@test
+def a_full_queue_is_no_failure(a):
+    # Others fill the queue too: here it is so short that the server's own limit does not help. Each refused request is sent again, for as long as it takes.
+    def work(a, job):
+        n, room, env = job; code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", QUEUE=room, **env); full = a.log.count("queue full")
+        return crowd(a, f"{n} calls, room for {room} {env}", n, code) + [f"{n} calls, room for {room} {env}: never refused"] * (not full)
+    return in_parts(work, [(n, room, env) for n, room in ((129, 40), (200, 40), (200, 5), (100, 1)) for env in ({}, JOINED, dict(DURABLE=None))])
+
+
+@test
+def many_calls_and_a_stop(a):
+    # Killed, told to leave, or the actor ends in the same process, while calls stand in the server's line and in Rivet's. What was still asked for is answered before the end or after it.
+    wrong, jobs = [], []
+    for n, room in ((129, 128), (129, 40), (200, 128)):
+        a.clean(); a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", QUEUE=room); m = a.moments()
+        jobs += [(n, room, what, at) for what in ("KILL", "LEAVE", "END", "END late") for at in range(1 + n % 7, m, m // 45)]
+    def work(a, job):
+        n, room, what, at = job; what, *late = what.split(); env = {"QUEUE": room, what: at, "ENDFIRST": 1 if late else None}
+        code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint-checked" if what == "END" else "everypoint", **env)
+        return crowd(a, f"{n} calls, room for {room}, {what} at {at}", n, code, False, **env)
+    print("     ", len(jobs), "stories"); return wrong + in_parts(work, jobs)
+
+
+ADOPT = ["before", "told wall.not_committed", "parent", "after"]
+
+
+def orphaned(a, where, code, lines=ADOPT, end=(), killed=False, **env):
+    """A commit that is refused every time: a beginning of the story, and after a restart all of it. The child is there only with its parent, and the actor does not stop."""
+    if code not in ((0, 137) if killed else (0,)): return [f"{where}: the server ended with {code}: {a.err[-200:]}"]
+    try: got, open_ = told(a), len(a.rows("SELECT 1 FROM _frozen"))
+    except sqlite3.OperationalError: got, open_ = [], 0
+    wrong = [f"{where}: {l}" for l in a.log if l.startswith("after_end")]
+    if got != lines[:len(got)] or got and got != lines and not open_: wrong.append(f"{where}: it wrote {got}, {open_} saved calls")
+    if not killed and "the actor stops" in a.err: wrong.append(f"{where}: the actor stopped")
+    if a.run(image="probe", program="everypoint", **env): return wrong + [f"{where}: the restart ended with an error {a.err[-200:]}"]
+    if "the actor stops" in a.err: wrong.append(f"{where}: the actor stopped after the restart")
+    if told(a) != (lines if got else []) or a.rows("SELECT 1 FROM _frozen") or a.recorded() != list(end) * bool(got): wrong.append(f"{where}: then it wrote {told(a)}, recorded {a.recorded()}")
+    if got and a.rows("SELECT a FROM child") != [(1000,)] * ("parent" in lines): wrong.append(f"{where}: children {a.rows('SELECT a FROM child')}")
+    return wrong
+
+
+def refusals(a): return sum(l.startswith("refused") for l in a.log)
+REFUSED = "refused FOREIGN KEY constraint failed"
+ADOPTS = [(call, lines, end, env) for call, lines, end in (("adopt:150", ADOPT, []), ("adopt:0", ADOPT, []), ("adopts:0", ["before"], ["shop.no_parent"]), ("adopts:150", ["before"], ["shop.no_parent"])) for env in ({}, JOINED)]
+ADOPTS += [("heavy:150", ADOPT, [], dict(PAGES=100)), ("heavy:0", ADOPT, [], dict(JOINED, PAGES=100))]  # refused because it changes too much, not for a key
+
+
+@test
+def a_commit_that_is_always_refused_is_told(a):
+    # A deferred foreign key, or more than one commit can hold. The program hears it, goes on, and nobody else in the actor notices. Also as the first request.
+    wrong = []
+    for call, lines, end, env in ADOPTS:
+        a.clean(); code = a.run(f"{call},rounds:5", image="probe", **env); where = f"{call} {env}"
+        heard = [f"error {call.split(':')[1]} shop.no_parent"] if end else [f"ok {call.split(':')[1]}"]
+        if code or sorted(a.heard) != sorted(heard + ["ok 5"]) or refusals(a) != 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, refused {refusals(a)} times, {a.err[-200:]}")
+        if sorted(told(a)) != sorted(lines + ROUNDS) or a.recorded() != end or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: wrote {told(a)}, recorded {a.recorded()}")
+        if a.rows("SELECT a FROM child") != [(1000,)] * (not end): wrong.append(f"{where}: children {a.rows('SELECT a FROM child')}")
+        code = a.run("foundling:7", image="probe", **env)  # as the first request too: the program hears it
+        if code or a.heard != ["ok 7"] or told(a)[-1:] != ["refused 1"] or refusals(a) != 1 or a.recorded() != end: wrong.append(f"{where}, first request: exit {code}, heard {a.heard}, {refusals(a)} refused")
+    for env in ({}, dict(FROZEN_JOIN_END=None)):  # its only request: the saved refusal is all there is of it, and the end has to take that away
+        a.clean(); a.run("adopt:0", image="probe"); before = told(a); code = a.run("foundling:0", image="probe", **env)
+        if code or a.heard != ["ok 0"] or refusals(a) != 1 or told(a) != before or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"the only request {env}: exit {code}, heard {a.heard}, {len(a.rows('SELECT 1 FROM _frozen'))} saved calls")
+    for v, why in ((1, "a deferred foreign key is broken; nothing of it is there"), (2, "it changes more than one commit can hold; nothing of it is there; split it into smaller ones")):
+        a.clean(); a.run(f"reasons:{v}", image="probe", PAGES=100)
+        if told(a) != ["the database refused to commit this write: " + why]: wrong.append(f"reason {v}: {told(a)}")
+    a.clean(); code = a.run("heavy:150", image="probe", DURABLE=None, PAGES=100)  # not saved: no transaction, and the statement hears the database's own error
+    if code or told(a) != ["before", "told core.internal_error", "parent", "after"]: wrong.append(f"not saved: exit {code}, {told(a)}")
+    a.clean(); code = a.run("stubborn:20", image="probe")  # each one is told, and none counts for the next
+    if code or told(a) != ["before", "refused 20"] or refusals(a) != 20: wrong.append(f"twenty: exit {code}, {told(a)}, {refusals(a)} refused")
+    return wrong
+
+
+@test
+def a_refused_commit_is_stopped_at_every_moment(a):
+    # Killed at every moment, and once more at moments of the restart: before the refusal, before it is saved, and before the program has heard it.
+    wrong, jobs = [], []
+    for kind, (call, _, _, env) in enumerate(ADOPTS):
+        a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and refusals(a) == 1, a.log
+        jobs += [(kind, k, j) for k in range(1, n + 1) for j in range(k % 5, n, 5)]
+    def work(a, job):
+        kind, kill, again = job; call, lines, end, env = ADOPTS[kind]; code = a.run(call, image="probe", KILL=kill, program="everypoint", **env)
+        if again: code = a.run(image="probe", KILL=again, program="everypoint", **env) or code
+        return orphaned(a, f"{call} {env}, killed at {kill} and {again}", code, lines, end, True, **env)
+    print("     ", len(jobs), "stories"); return wrong + in_parts(work, jobs)
+
+
+@test
+def a_refused_commit_and_a_failing_storage(a):
+    # Every request fails once or five times beside the refusals: failures before a refusal do not count, so the actor never stops.
+    def work(a, job):
+        kind, n, how, times = job; call, lines, end, env = ADOPTS[kind]
+        code = a.run(call, image="probe", FAIL=f"any:{n}:{how}:{times}", may_miss=True, program="everypoint", **env)
+        return orphaned(a, f"{call} {env}, request {n} {how} {times}", code, lines, end, **env)
+    return in_parts(work, [(kind, n, how, times) for kind in range(len(ADOPTS)) for n in range(1, 40) for how in ("refuse", "before", "after") for times in (1, 5)])
+
+
+@test
+def a_failed_commit_that_names_nothing(a):
+    # An old owner's commit has the group and code of a refusal. Only the end of the text tells them apart, and the key of the actor, which callers choose, stands before it.
+    wrong = []
+    for env in ({}, JOINED, dict(ACTOR_KEY='x: FOREIGN KEY constraint failed"}')):
+        for n in (1, 2, 3):
+            for how, times in (("old", 1), ("old", 3), ("disk", 1), ("disk", 3)):
+                a.clean(); code = a.run("swallow:7", image="probe", FAIL=f"commit:{n}:{how}:{times}", **env); there = n > 1 or how == "disk"
+                if code or a.heard != ["ok 7" if there else "error 7 wall.not_saved"] or told(a) != ["one", "two", "three"] * there or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"commit {n} {how} {times} {env}: exit {code}, heard {a.heard}, wrote {told(a)}")
+    return wrong
+
+
+@test
+def a_refusal_leaves_only_when_it_is_saved(a):
+    # An old owner's database refuses too, without asking anybody. Its next save fails, for good: nobody may hear of the refusal, and the next server decides.
+    wrong = []
+    for call, lines, end, env in ADOPTS[:8]:  # what is too much stays too much
+        a.clean(); code = a.run(call, image="probe", FAIL="wait:1:old:0", **env); v = call.split(":")[1]
+        if not refusals(a) or a.heard != [f"error {v} wall.unknown"] or told(a) != ["before"] or a.recorded() or len(a.rows("SELECT 1 FROM _frozen")) != 1: wrong.append(f"{call} {env}: exit {code}, heard {a.heard}, wrote {told(a)}, recorded {a.recorded()}")
+        a.rows("INSERT INTO log (id, what) VALUES (1000, 'found')"); a.run(image="probe", **env)  # the parent is there by now
+        want = ["before", "found", "after"]
+        if a.recorded() or a.rows("SELECT 1 FROM _frozen") or (told(a) != want[:2] if end else "told wall.not_committed" in told(a) or told(a)[-1] != "after") or not a.rows("SELECT a FROM child"): wrong.append(f"{call} {env}, the next server: wrote {told(a)}, recorded {a.recorded()}")
+    return wrong
+
+
 @test
 def a_joined_wait_and_a_failing_storage(a):
     # Every request fails once, or six times, in each way. The row says whether a commit in doubt happened, also the first one.
@@ -694,6 +839,63 @@ def a_saved_call_cannot_end_the_transaction_of_the_server(a):
     for how, env in SAVING[1:]:
         a.clean(); code = a.run("ends:1", image="probe", **env)
         if code or not a.heard[0].startswith("ok") or told(a) != [x for i in range(5) for x in (f"W{i}", "told wall.no_transactions")] + ["after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+ORPHANS = "CREATE TABLE IF NOT EXISTS orphan (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)"
+
+
+@test
+def a_refused_commit_is_taken_back(a):
+    # The stand-in itself: like Rivet's library it takes back what SQLite refuses to commit, and the actor's next request works.
+    a.run("hand:5", image="probe"); a.rows(ORPHANS); before = told(a)
+    code = a.run("orphan:0", image="probe", ACTOR_KEY='["x"]'); refused = [l for l in a.log if l.startswith("refused")]
+    if code or refused != [REFUSED] or a.heard != ["ok 0"]: return [f"exit {code}, {refused[:3]}, heard {a.heard}, {a.err[-300:]}"]
+    said = [l[9:] for l in a.log if l.startswith("metadata")] # Rivet's words, as JSON; the rule for a refusal looks at their end
+    if len(said) != 1 or "key [\"x\"]" not in json.loads(said[0])["error"] or not said[0].endswith(': FOREIGN KEY constraint failed"}'): return [f"metadata {said}"]
+    return [] if told(a) == before + ["told wall.not_committed", "after"] and not a.rows("SELECT * FROM orphan") else [f"{told(a)}"]
+
+
+@test
+def a_refused_commit_stops_nobody(a):
+    # With a number and without one: a child without its parent. No stop, both callers are answered, and the program hears the error. Also
+    # when the environment asks Rust for backtraces: they would stand behind the words that tell a refusal, so the server turns them off.
+    wrong = []
+    for how, env in (("saved", {}), ("with a number", dict(NUMBERED=1))):
+        for more in ({}, dict(RUST_BACKTRACE="1"), dict(RUST_LIB_BACKTRACE="1"), dict(RUST_BACKTRACE="full", RUST_LIB_BACKTRACE="full")):
+            a.clean(); code = a.run("orphan:1,hand:5", image="probe", **env, **more)
+            what = [l for l in a.log if l.startswith(("refused", "stopped"))]
+            if code or what != [REFUSED] or sorted(a.heard) != ["ok 1", "ok 5"] or "told wall.not_committed" not in told(a) or a.rows("SELECT * FROM orphan"): wrong.append(f"{how} {more}: exit {code}, {what[:9]}, heard {a.heard}, {told(a)}")
+        a.clean(); code = a.run("heavy:1,hand:5", image="probe", PAGES=100, **env)  # more than one commit can hold
+        if code or refusals(a) != 1 or any(l.startswith("stopped") for l in a.log) or sorted(a.heard) != ["ok 1", "ok 5"] or "told wall.not_committed" not in told(a) or a.rows("SELECT * FROM heap"): wrong.append(f"{how}, too much: exit {code}, {refusals(a)} refused, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def a_commit_that_failed_in_another_way_stays_a_doubt(a):
+    # What the engine says when another server has the actor, when nobody knows, and when the transaction took too long. None of it says
+    # that the database refused the commit, whatever the name of the actor is: callers choose its key, and the error quotes it. The server
+    # reads its row, and every line is there once. A server that searches the text for the refusal instead of comparing its end is caught here.
+    refusal = "FOREIGN KEY constraint failed"
+    def work(a, job):
+        key, how, (way, env) = job; wrong = []
+        for n in range(1, 5):
+            a.clean(); code = a.run("swallow:1", image="probe", FAIL=f"commit:{n}:{how}", ACTOR_KEY=key, may_miss=True, **env)
+            if not any(l.startswith("fault") for l in a.log): break
+            if code == 0: code = a.run(image="probe", **env)
+            lines = told(a); nothing = a.heard and a.heard[0].endswith("wall.not_saved") and not lines
+            if code or lines not in (["one", "two", "three"], []) or (not lines and n > 1 and way == "saved"): wrong.append(f"key {key}, {way}, commit {n} {how}: exit {code}, {lines}, {a.err[-200:]}")
+        return wrong + ([f"{way}: only {n} commits"] if n < 3 else [])
+    return in_parts(work, [(key, how, way) for key in (None, refusal, f': {refusal}"}}', ", so it only runs while the database's in-use pages fit under this limit\"}") for how in ("old", "disk", "expired", "before", "after") for way in SAVING[1:]])
+
+
+@test
+def a_statement_that_ends_the_transaction_itself(a):
+    # INSERT OR ROLLBACK that meets a key which is there. The program hears its error once, and nothing else is disturbed.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("undoes:1", image="probe", **env)
+        if code or not a.heard[0].startswith("ok") or told(a) != ["before", "told sqlite.remote_execution_failed", "after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
     return wrong
 
 

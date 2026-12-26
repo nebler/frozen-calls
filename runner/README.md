@@ -14,7 +14,7 @@
 | `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
-| `queue.c` | who runs next. Knows no clock |
+| `queue.c` | who runs next, and who may ask the database next. Knows no clock |
 | `query.c` | finds what a saved call may not ask of the database connection ("The connection", below) |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |
@@ -80,7 +80,7 @@ All statements of an actor share one database connection, and so do the server's
 | `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | they would end the server's transaction. A `ROLLBACK` would undo nothing, because the writes before it are saved | **loud**: `wall.no_transactions` |
 | `rivet.transaction() { ... }`, the kit's own way | not offered in any call, **also without saving**: the server carries out each statement by itself. Nothing in the braces runs. Put what belongs together into one statement, with `RETURNING` for its result, or write statements that each leave the data right, because the call can end between two of them | **loud**: `wall.no_transactions` |
 | `PRAGMA foreign_keys = ...` | SQLite ignores it inside a transaction. Foreign keys **are enforced**, for saved, numbered and unsaved calls (confirmed on Rivet's engine; the library is built with `SQLITE_DEFAULT_FOREIGN_KEYS=1`). The program hears only `core.internal_error`, not which rule it broke. A saved call cannot change that, it can only read it | **loud**: `wall.no_such_setting` |
-| `PRAGMA defer_foreign_keys = ...` | it would end with that one statement. `DEFERRABLE` in the table does not help either: every statement is checked at its own commit | **loud**, the same |
+| `PRAGMA defer_foreign_keys = ...` | it would end with that one statement. `DEFERRABLE` in the table does not help either: every statement is checked at its own commit. The program then hears `wall.not_committed` (`docs/refused-commit.md`) | **loud**, the same |
 | `PRAGMA query_only = ...` | the server could save nothing, and the whole actor would stop | **loud**, the same |
 | Every other `PRAGMA` with a value, also an unknown one | it belongs to the connection, so a stop would lose it. SQLite itself says nothing about a name that it does not know | **loud**, the same |
 | `PRAGMA user_version`, `application_id` with a value | kept in the database | works |

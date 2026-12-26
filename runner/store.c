@@ -113,7 +113,7 @@ enum event store_send(struct call *k, enum place p) {
     rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
     if (p == AT_BEGIN)
         s = rk_sql_begin_transaction(rt, k->inv ? k->inv : k->a->h, 0, S("step"), (u)k, 0);
-    else if (p == AT_STATEMENT) {
+    else if (p == AT_STATEMENT || p == AT_DIRECT) {
         k->plan = 0;
         e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);
         k->pend.n = 0;
@@ -130,8 +130,8 @@ enum event store_send(struct call *k, enum place p) {
             s = save(k, &k->ahead, 0);
         } else
             s = save(k, &k->c, 1);
-    } else if (p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
-        s = save(k, &k->c, p == AT_SAVE_SEND ? 2 : 0);
+    } else if (p == AT_SAVE_WAIT || p == AT_SAVE_SEND || p == AT_SAVE_REFUSED)
+        s = save(k, &k->c, p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1);
     else if (p == AT_COMMIT) {
         if (k->plan)
             k->a->planned++;
@@ -160,6 +160,11 @@ enum event store_send(struct call *k, enum place p) {
     }
     return s ? EV_BROKEN : e;
 }
+#define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
+int not_taken(const rk_completion *c) {
+    return c->status == RK_STATUS_ERROR && c->error && IS(rk_error_group(c->error), "sqlite") &&
+           IS(rk_error_code(c->error), "transaction_queue_full");
+}
 // What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
 // this list does not know counts as the statement's: undoing it then shows whether the storage still works.
 enum event store_event(const rk_completion *c, enum place at) {
@@ -168,7 +173,8 @@ enum event store_event(const rk_completion *c, enum place at) {
     if (!c->error || c->status != RK_STATUS_ERROR)
         return EV_BROKEN;
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
-#define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
+    if (at == AT_COMMIT)
+        return commit_refused(c) ? EV_WRONG : EV_BROKEN;
     int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");
     if (at == AT_STATEMENT)
         return IS(g, "actor") || IS(g, "sqlite") && !too_large && !IS(d, "remote_execution_failed") &&
@@ -176,6 +182,31 @@ enum event store_event(const rk_completion *c, enum place at) {
                    ? EV_BROKEN
                    : EV_WRONG;
     return at == AT_SAVE && too_large ? EV_WRONG : EV_BROKEN;
+}
+// Only the end of the reason counts. The text before it holds the actor's key, and callers choose that.
+const char *commit_refused(const rk_completion *c) {
+    static const struct {
+        const char *end, *says;
+    } known[] = {
+        {": FOREIGN KEY constraint failed\"}",
+         "the database refused to commit this write: a deferred foreign key is broken; nothing of it is there"},
+        // The numbers in this one are settings of Rivet's library, so they are left out.
+        {", so it only runs while the database's in-use pages fit under this limit\"}",
+         "the database refused to commit this write: it changes more than one commit can hold; nothing of it is there; "
+         "split it into smaller ones"},
+    };
+    if (!c->error || c->status != RK_STATUS_ERROR)
+        return 0;
+    rk_str g = rk_error_group(c->error), d = rk_error_code(c->error), why = rk_error_metadata_json(c->error);
+    if (!IS(g, "core") || !IS(d, "internal_error"))
+        return 0;
+    for (int i = 0; i < 2; i++) {
+        const char *end = known[i].end;
+        size_t n = strlen(end);
+        if (why.len >= n && !memcmp(why.ptr + why.len - n, end, n))
+            return known[i].says;
+    }
+    return 0;
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {

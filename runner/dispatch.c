@@ -77,6 +77,15 @@ static void beat_step(struct call *k, enum event e, const rk_completion *c);
 static int sets_job(enum place p) {
     return p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_SLOWER || p == AT_NO_WAKE_UP || p == AT_BEAT;
 }
+// Rivet lets 128 requests of an actor wait and refuses the next (docs/many-calls.md). Its transactions run one at a
+// time, so more of them waiting there gains nothing: the other half is left for the job, the table of calls and Rivet
+// itself.
+enum { MOST_ASKING = 64 };
+// Whether a request at this place is one of them. Inside a transaction they are not.
+static int asks(struct call *k, enum place p) {
+    return !k->tx && (p == AT_DIRECT || p == AT_BEGIN || p == AT_SAVE_REFUSED || p == AT_SAVE_WAIT ||
+                      p == AT_SAVE_SEND || p == AT_READ_BACK || p == AT_RECORD);
+}
 static void job_unchanged(void) {
     fprintf(stderr, "one: the repeating job could not be changed, or nobody knows whether it was\n");
 }
@@ -89,9 +98,16 @@ static void submit(struct call *k, enum place p) {
         k->in_line = 1;
         return;
     }
+    int one = asks(k, p);
+    if (one && a->asking >= MOST_ASKING) {
+        hold_back(k);
+        return;
+    }
     enum event e = store_send(k, p);
     if (e == EV_DONE) {
         k->sent = 1;
+        k->asking = one;
+        a->asking += one;
         if (sets_job(p))
             a->setting = k;
         return;
@@ -229,11 +245,14 @@ static enum served serve(struct call *k) {
             calls_write(k);
         } else if (k->id)
             submit(k, AT_BEGIN);
+        else if (k->a->asking >= MOST_ASKING)
+            submit(k, AT_DIRECT);
         else if (send_statement(k)) // answered here: an actor that repeats it must not make this stack grow
             return ANSWERED;
         else {
             k->at = AT_DIRECT;
-            k->sent = 1;
+            k->sent = k->asking = 1;
+            k->a->asking++;
             frozen(k, 1);
         }
         return WAITING;
@@ -612,7 +631,10 @@ static void ask_wake_up(struct call *k) {
 }
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
-    if (k->at == AT_SAVE && e != EV_DONE && k->ends) { // not in a commit that may have happened
+    if (k->ends && (k->at == AT_SAVE && e != EV_DONE || k->at == AT_COMMIT && e == EV_WRONG)) {
+        // not in a commit that may have happened
+        if (k->ends == RESTS) // it does not wait: a server that finds its next row is not to come only then
+            k->due = wallclock();
         k->ends = 0;
         ahead_drop(k);
     }
@@ -620,7 +642,8 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     int rested = k->ends == RESTS;
     struct next x = next_step(k->at, e, k->failures, rested && k->at != AT_COMMIT || !k->ends ? k->saved : k->ends);
     struct actor *a = k->a;
-    if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
+    if (e == EV_DONE &&
+        (k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
         k->saved = 1;
     // After a commit in doubt it is planned, or will be again. With the end in that commit there is no row to read.
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) || k->at == AT_READ_BACK && x.act == DO_END)
@@ -750,6 +773,10 @@ static void completed_one(struct call *k, const rk_completion *c) {
         calls_written(k, c);
         return;
     }
+    if (not_taken(c)) { // nothing happened, and the storage is well: once more, for as long as that is the only reason
+        wait_until(k, wallclock() + 25000000, 1);
+        return;
+    }
     enum event e = store_event(c, k->at);
     if (k->beat) {
         beat_step(k, e, c);
@@ -760,6 +787,12 @@ static void completed_one(struct call *k, const rk_completion *c) {
     if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_SAVE && e == EV_WRONG) {
         if (read_answer(c) && e == EV_DONE)
             e = EV_WRONG; // it does not fit
+        k->pend.n = 0;
+        raw(&k->pend, ans.p, ans.n);
+    }
+    if (k->at == AT_COMMIT && e == EV_WRONG) {
+        const char *why = commit_refused(c);
+        deny(S("wall"), S("not_committed"), (rk_str){why, strlen(why)});
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
     }
@@ -779,8 +812,20 @@ static void completed_one(struct call *k, const rk_completion *c) {
         e = !o->sql->row_count ? EV_NO_ROW : from_row(k, o->sql->cells) ? EV_BAD_ROW : EV_DONE;
     step(k, e, c);
 }
+// Those that have waited longest ask first, also before the call whose answer made room.
+static void next_asking(struct actor *a) {
+    struct call *k;
+    while (a->asking < MOST_ASKING && (k = held_back(a)))
+        if (!too_late(k))
+            submit(k, k->at);
+}
 static void completed(struct call *k, const rk_completion *c) {
     struct actor *a = k->a;
+    if (k->asking) {
+        k->asking = 0;
+        a->asking--;
+        next_asking(a);
+    }
     if (a->setting != k) {
         completed_one(k, c);
         return;

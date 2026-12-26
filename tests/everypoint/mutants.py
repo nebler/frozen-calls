@@ -2,7 +2,7 @@
 """Puts each mistake back that was once fixed, or plants a new one, and checks that a test notices.
 
 usage: mutants.py [NAME]...     Exits with 1 if a mistake is not noticed, or if its place in the code is gone.
-Each one is built in a copy of this checkout. WORKERS=n (default 3) copies at a time.
+Each one is built in a copy of this checkout, on a Mac or on Linux for ARM64 (after tools/server/everypoint.sh). WORKERS=n (default 3) copies at a time.
 """
 import os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -120,6 +120,26 @@ MUTANTS = [
     ("a joined wait counts from before its commit", "runner/dispatch.c", "    if (k->due < due)\n        k->due = due;\n", "", [F, "counts from its commit"]),
     ("a joined wait may be too long", "runner/ahead.c", " && ns <= set.max_wait_ns", "", [F, "joined wait that is too long"]),
     ("a joined wait loses the time in its row", "runner/ahead.c", "            k->due = wallclock() + k->rest_ns;\n", "", [F, "joined wait keeps"]),
+    # a commit that the database refuses every time (docs/refused-commit.md)
+    ("a refused commit counts as a doubt", "runner/store.c", "constraint failed\\\"}\"", "constraint broken\\\"}\"", [F, "always refused"]),
+    ("a commit that is too large counts as a doubt", "runner/store.c", "fit under this limit\\\"}\"", "fit under this limit.\\\"}\"", [F, "always refused"]),
+    ("a commit that is too large is told as a broken foreign key", "runner/store.c", "return known[i].says;", "return known[0].says;", [F, "always refused"]),
+    ("an old owner's failed commit counts as refused", "runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "1", [F, "names nothing"]),
+    ("the reason of a failed commit is searched in the whole text", "runner/store.c", "!memcmp(why.ptr + why.len - n, end, n)", "memmem(why.ptr, why.len, end, n - 2)", [F, "names nothing"]),
+    ("Rust may put a backtrace behind the words of a refusal", "runner/server.c", "    setenv(\"RUST_LIB_BACKTRACE\", \"0\", 1);", "", [F, "stops nobody"]),
+    ("the program hears of a refused commit before that is saved", "runner/step.c", "return go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "return go_to(DO_ANSWER, AT_COMPUTE, 0);", [F, "leaves only when"]),
+    ("failures before a refusal count", "runner/step.c", "go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "go_to(DO_SEND, AT_SAVE_REFUSED, failures);", [F, "decisions"]),
+    ("a refused commit is told as done", "runner/dispatch.c", "    if (k->at == AT_COMMIT && e == EV_WRONG) {", "    if (0) {", [F, "always refused"]),
+    ("a refusal is saved without its answer", "runner/store.c", "p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1", "p == AT_SAVE_SEND ? 2 : 0", [F, "refused commit is stopped"]),
+    ("after a refused commit the call goes on with the end it did not have", "runner/dispatch.c", " || k->at == AT_COMMIT && e == EV_WRONG))", "))", [F, "always refused"]),
+    ("a refusal as the first save does not count as saved", "runner/dispatch.c", "(k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || ", "(k->at == AT_COMMIT || ", [F, "always refused"]),
+    # more calls at once than Rivet lets wait (docs/many-calls.md)
+    ("no limit for what one actor asks at once", "runner/dispatch.c", "MOST_ASKING = 64", "MOST_ASKING = 100000", [F, "many calls at once"]),
+    ("calls that are not saved ask without a limit", "runner/dispatch.c", "else if (k->a->asking >= MOST_ASKING)", "else if (0)", [F, "many calls at once"]),
+    ("a full queue counts as a doubt", "runner/dispatch.c", "if (not_taken(c)) {", "if (0) {", [F, "full queue"]),
+    ("an answer does not make room for the next", "runner/dispatch.c", "        a->asking--;\n", "", [F, "many calls at once"]),
+    ("nobody in the line is asked to go on", "runner/dispatch.c", "        next_asking(a);\n", "", [F, "many calls at once"]),
+    ("a call that is dropped stays in the line", "runner/life.c", "    if (k->in_wait)\n        not_held_back(k);\n", "", [F, "many calls and a stop"]),
     # what a saved call may not ask of the connection (runner/query.c)
     ("last_insert_rowid() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"last_insert_rowid()\") == why)) {", [F, "statement before"]),
     ("changes() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"changes()\") == why)) {", [F, "statement before"]),
@@ -218,6 +238,8 @@ MUTANTS = [
     ("a wait inside the program ends the program", "runner/kernel.c", "    err = 38; // ENOSYS.", "    _exit(8); // ENOSYS.", [F, "wait inside the program"]),
     ("calls start before the alarm is stored", "runner/dispatch.c", "(a->alarm_stored || !set.alarm_stored)", "1", [F, "has the alarm"]),
     ("an old alarm counts for a new job", "runner/dispatch.c", "a->wake_up = THERE, a->alarm_stored = 0;", "a->wake_up = THERE;", [F, "has the alarm"]),
+    ("a refused commit leaves its transaction open", "tests/everypoint/rivet.c", "if ((bad || !commit) && ", "if (!commit && ", [F, "refused commit is taken back"]),
+    ("a transaction that is over cannot be taken back", "tests/everypoint/rivet.c", "(bad || !commit) && !sqlite3_get_autocommit(db)", "bad || !commit", [F, "ends the transaction itself"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
 ]
 
@@ -229,11 +251,15 @@ def one(m):
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
+        build = [t + "/tests/everypoint/build.sh"]
+        if sys.platform == "linux":
+            for d in ("tools/server", "tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+            build = [t + "/tools/server/everypoint.sh", t + "/build/obj/waiter.a"]
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False
         open(f"{t}/{file}", "w").write(s.replace(old, new))
         env = dict(os.environ, KIT=KIT, WORKERS="2", STEP="27")
-        b = subprocess.run([t + "/tests/everypoint/build.sh"], env=env, capture_output=True, text=True)
+        b = subprocess.run(build, env=env, capture_output=True, text=True)
         if b.returncode: print(f"BAD {name}: does not build\n{b.stderr[-500:]}"); return False
         p = subprocess.run([sys.executable, f"{t}/{how[0]}", *how[1:]], env=env, capture_output=True, text=True)
         if "\n0 of 0 passed" in "\n" + p.stdout: print(f"--  {name}: skipped: no frame program"); return None

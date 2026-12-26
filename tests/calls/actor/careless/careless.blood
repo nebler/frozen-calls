@@ -25,12 +25,16 @@ pub shareable service Careless {
     fn cry(input: Job) -> Done fails { rivet.Error };
     /// A write, then a call of `work` for later, `wait_ms` from now, and a write.
     fn remind(input: Job) -> Done fails { rivet.Error };
+    /// Three writes with a wait after the first. After write number `after` comes a child without a parent, which the database refuses only at
+    /// the commit. `how`: "ends" (the call fails with that), "goes on" (it adds the parent, tries again and goes on), "first" (the child is the
+    /// first thing it does, and the call fails).
+    fn adopt(input: Job) -> Done fails { rivet.Error };
 }
 
 pub fn config() -> rivet.Config {
     rivet.Config {
         action_timeout_ms: 300_000
-        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS done (id INTEGER PRIMARY KEY, name TEXT NOT NULL, step INTEGER NOT NULL)"]
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS done (id INTEGER PRIMARY KEY, name TEXT NOT NULL, step INTEGER NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS parents (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS children (id INTEGER PRIMARY KEY, name TEXT NOT NULL, parent INTEGER NOT NULL REFERENCES parents (id) DEFERRABLE INITIALLY DEFERRED)"]
     }
 }
 
@@ -40,6 +44,12 @@ fn go_wrong(how: str, zero: u64) -> u64 fails { rivet.Error } {
     let x: u64 = zero
     while how == "endless" { x = (x + 7) % 1_000_003 }
     x
+}
+
+/// A child of parent 7. If that one is not there, the statement succeeds and the commit does not.
+fn child(name: str) -> Row needs { rivet.Sql } fails { rivet.Error } {
+    let row: Row = rivet.sql"INSERT INTO children (name, parent) VALUES (${name}, 7) RETURNING parent AS n".one()?
+    row
 }
 
 pub layer CarelessLive: Careless needs { rivet.Sql, rivet.Events, rivet.Schedule, std.sys.Clock } {
@@ -74,5 +84,28 @@ pub layer CarelessLive: Careless needs { rivet.Sql, rivet.Events, rivet.Schedule
         let _ = Careless.after(input.wait_ms.to_u64()).work(Job { text: "${input.text} later", wait_ms: 1, after: input.after, how: input.how.clone() })?
         let second: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, 1) RETURNING step AS n".one()?
         Done { text: input.text.clone(), total: first.n + second.n }
+    }
+
+    fn adopt(input: Job) -> Done fails { rivet.Error } {
+        if input.how == "first" { let _: Row = child(input.text)? }
+        let total: u64 = 0
+        for i in 0u64..3u64 {
+            let row: Row = rivet.sql"INSERT INTO done (name, step) VALUES (${input.text}, ${i}) RETURNING step AS n".one()?
+            total += row.n + 1
+            if i == input.after {
+                let found = child(input.text) catch { e => {
+                    if input.how == "ends" || e.code != "not_committed" { fail e }
+                    Row { n: 100 }
+                } }
+                total += found.n
+                if found.n == 100 {
+                    let _: Row = rivet.sql"INSERT INTO parents (id, name) VALUES (7, ${input.text}) RETURNING id AS n".one()?
+                    let again = child(input.text)?
+                    total += again.n
+                }
+            }
+            if i == 0 { std.sys.Clock.sleep(std.time.millis(input.wait_ms)) }
+        }
+        Done { text: input.text.clone(), total }
     }
 }

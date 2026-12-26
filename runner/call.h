@@ -42,7 +42,9 @@ struct actor {
     struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`
-    struct actor *after;                   // the actor whose turn is after this one
+    int asking; // how many of its calls wait for an answer of the database outside a transaction
+    struct call *line_first, *line_last; // those that may not ask yet, linked by `behind`
+    struct actor *after;                 // the actor whose turn is after this one
     struct actor *next;
 };
 // One event being worked on: an action in its computer, or the migrations of an actor that starts.
@@ -71,6 +73,9 @@ struct call {
     size_t mig, slot;  // slot: its place in the heap, counted from 1
     long counted;      // bytes in frozen_bytes
     struct call *next, *sister, **me;
+    int asking;  // counted in its actor's `asking`
+    int in_wait; // it stands in its actor's line until it may ask
+    struct call *behind, *before;
     int ends; // ENDS: the commit on its way, or the last one, holds its end too: `end` is what its caller hears
               // RESTS: the commit on its way holds the wait after it too: `ahead` is the call at that wait
     struct buf end;

@@ -8,6 +8,7 @@ int sqlite3_open(const char *, sqlite3 **), sqlite3_exec(sqlite3 *, const char *
 const char *sqlite3_errmsg(sqlite3 *), *sqlite3_column_name(sqlite3_stmt *, int);
 int sqlite3_prepare_v2(sqlite3 *, const char *, int, sqlite3_stmt **, const char **), sqlite3_step(sqlite3_stmt *), sqlite3_finalize(sqlite3_stmt *);
 int sqlite3_total_changes(sqlite3 *);
+int sqlite3_get_autocommit(sqlite3 *);
 int sqlite3_bind_int64(sqlite3_stmt *, int, long long), sqlite3_bind_double(sqlite3_stmt *, int, double);
 int sqlite3_bind_text(sqlite3_stmt *, int, const char *, int, void (*)(void *)), sqlite3_bind_blob(sqlite3_stmt *, int, const void *, int, void (*)(void *));
 int sqlite3_column_count(sqlite3_stmt *), sqlite3_column_type(sqlite3_stmt *, int), sqlite3_column_bytes(sqlite3_stmt *, int);
