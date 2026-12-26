@@ -187,7 +187,7 @@ class Wire:
     then says is noted as `engine_said`. With `lose` set to True it drops every message that gives the engine an actor's new alarm;
     the server is not told, which is what happens when it dies before the message has left. `spare`: actor IDs whose alarms still pass.
     `stall` (says yes to a message): from the first alarm that it wants on, nothing more goes from the server to the engine on that connection, in the
-    order in which it was said; the engine's words still arrive. `delay`: every piece waits so many seconds in both directions, a slow engine. `snap` breaks the connection, and what was held is gone, as on a real network."""
+    order in which it was said; the engine's words still arrive. `delay`: every piece waits so many seconds in both directions, a slow engine. `mute`: the engine's words are lost (break the connections before it ends). `snap` breaks the connection, and what was held is gone, as on a real network."""
     def frames(self, buf):
         """Cuts whole WebSocket frames off the front of `buf`: (bytes, content without its mask)."""
         while len(buf) >= 2:
@@ -253,7 +253,7 @@ class Wire:
         self.lose, self.lost, self.within, self.spare, self.every = False, 0, 20000, [], False
         self.lose_answers, self.answers = False, 0
         self.stall, self.stalled, self.after = None, None, []
-        self.clears, self.hold_clear, self.delay = [], False, 0
+        self.clears, self.hold_clear, self.delay, self.mute = [], False, 0, False
         self.catch, self.caught, self.listen, self.hear, self.passed = catch, None, 0, hear, 0
         self.h, self.open, self.held, self.tasks = lab.h, asyncio.Event(), 0, set()
         self.open.set()
@@ -263,6 +263,7 @@ class Wire:
                     self.passed += len(d)
                     if up and not self.open.is_set(): self.held += len(d)
                     await self.open.wait()
+                    if self.mute and not up: continue
                     if self.delay: await asyncio.sleep(self.delay)
                     w.write(d); await w.drain()
             except OSError: pass

@@ -5,7 +5,7 @@
 #   The first two can run side by side; `variants` comes after both.
 #   OLD: a commit from before the move to 0.0.23, built with ~/.blood. NEW: one after it, built with its own tools/blood.sh, which installs 0.0.23 under build/blood23 and nowhere else
 #   build/kit.tar: `git archive cfa0e60 rivetkit-blood` of Rivet's repository, the kit without its Rust library
-#   build/lab/compilers/19 and /23: server; waiter.elf; reads.elf (an order that also reads after its wait); returning.elf (lab/returning.blood); probe.elf (C, so only its kernel differs)
+#   build/lab/compilers/19 and /23: server; waiter.elf; reads.elf (an order that also reads after its wait); returning.elf (lab/returning.blood); kit.elf (lab/kit.blood, for kitjoin-*); doubt.elf (lab/doubt.blood, for lab/stops.py; LAB_GUESTS="kit doubt" builds only these); probe.elf (C, so only its kernel differs)
 #   build/lab/variants-23/{a,b,c}.elf: a and c with 0.0.19, b with 0.0.23, each with its name in its answers; variants-32: the other way round
 #   build/lab/variants-only23: a, b and c all with 0.0.23; build/lab/plain{19,23}/a.elf: reads.elf, in the place of the program with frames (LAB_FRAMES)
 set -euo pipefail
@@ -27,11 +27,11 @@ one() {    # commit, version, command that runs blood
     cp -R packages "$K/rivetkit-blood/wall"; cp runner/wall.c runner/wall.h runner/elf.h "$K/rivetkit-blood/wall/outside/"
     patch -s -d "$K/rivetkit-blood" -p1 <patches/inside-kit.patch
     cp packages/waiter/waiter.blood waiter.first
-    for name in waiter reads returning; do
-        python3 - "$name" "$K/rivetkit-blood/wall/waiter/waiter.blood" "$D/lab/returning.blood" <<'Q'
+    for name in ${LAB_GUESTS:-waiter reads returning kit doubt}; do
+        python3 - "$name" "$K/rivetkit-blood/wall/waiter/waiter.blood" "$D/lab" <<'Q'
 import sys
-name, to, returning = sys.argv[1:]; s = open("waiter.first").read()
-if name == "returning": s = open(returning).read()
+name, to, lab = sys.argv[1:]; s = open("waiter.first").read()
+if name in ("returning", "kit", "doubt"): s = open(f"{lab}/{name}.blood").read()
 if name == "reads":    # lab/export.py, "reads": the third commit of an order is the number of its row, read after the wait
     a = "        let done: Row = rivet.sql\"INSERT INTO finished (name, first) VALUES (${input.text}, ${begun.n}) RETURNING id AS n\".one()?\n"; assert s.count(a) == 1
     s = s.replace(a, "        let seen: Row = rivet.sql\"SELECT id AS n FROM started WHERE id = ${begun.n}\".one()?\n" + a.replace("begun.n", "seen.n"))
@@ -42,7 +42,7 @@ Q
         image_ "$S/$name.a" "$S/$name.elf" 0x20000
         warned "$v $name" "$S/$name.log" "$(($(date +%s) - t)) s, library $(wc -c <"$S/$name.a" | tr -d " ") bytes, image $(wc -c <"$S/$name.elf" | tr -d " ")"
     done
-    image_ "$S/waiter.a" "$S/waiter-c.elf" 0x40000
+    [ ! -e "$S/waiter.a" ] || image_ "$S/waiter.a" "$S/waiter-c.elf" 0x40000
     cd "$D"; rm -rf "$X"
 }
 if [ "$1" = old ]; then one "$2" 19 env PATH="$HOME/.blood/bin:$PATH"; exit; fi

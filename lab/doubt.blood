@@ -1,0 +1,80 @@
+/// For lab/stops.py: a program with Rivet's kit whose commit the database refuses. `child` is checked only at COMMIT, `strict` at the statement.
+/// Takes the place of packages/waiter/waiter.blood; built by lab/compilers.sh.
+namespace waiter
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json)
+pub struct Answer { pub text: str }
+
+@derive(std.Json)
+pub struct Totals { pub started: u64, pub finished: u64, pub twice: u64, pub before: u64, pub after: u64, pub children: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    /// A write, a wait, a second write.
+    fn order(input: Question) -> Answer fails { rivet.Error };
+    /// A write, then a child without a parent, and it writes down what it heard about that.
+    fn orphan(input: Question) -> Answer fails { rivet.Error };
+    /// The child without a parent is the first request of the call.
+    fn first(input: Question) -> Answer fails { rivet.Error };
+    /// The same as `orphan` with a key that is checked at once.
+    fn strict(input: Question) -> Answer fails { rivet.Error };
+    /// The parent that was missing.
+    fn adopt() -> Answer fails { rivet.Error };
+    fn check() -> Totals fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [
+            rivet.sql"CREATE TABLE IF NOT EXISTS said (id INTEGER PRIMARY KEY, what TEXT NOT NULL)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS finished (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS child (id INTEGER PRIMARY KEY, p INTEGER NOT NULL REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS strict (id INTEGER PRIMARY KEY, p INTEGER NOT NULL REFERENCES parent (id))",
+        ]
+    }
+}
+
+fn say(what: str) needs { rivet.Sql } fails { rivet.Error } { rivet.sql"INSERT INTO said (what) VALUES (${what})".exec()? }
+
+fn heard(query: rivet.Query) -> str needs { rivet.Sql } fails { rivet.Error } {
+    let text = { query.exec()?; "no error" } catch { error => "error $error" }
+    say("after")?
+    text
+}
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
+    fn order(input: Question) -> Answer fails { rivet.Error } {
+        rivet.sql"INSERT INTO started (name) VALUES (${input.text})".exec()?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        rivet.sql"INSERT INTO finished (name) VALUES (${input.text})".exec()?
+        Answer { text: input.text.clone() }
+    }
+    fn orphan(input: Question) -> Answer fails { rivet.Error } {
+        say("before")?
+        Answer { text: heard(rivet.sql"INSERT INTO child (p) VALUES (999)")? }
+    }
+    fn first(input: Question) -> Answer fails { rivet.Error } {
+        Answer { text: heard(rivet.sql"INSERT INTO child (p) VALUES (999)")? }
+    }
+    fn strict(input: Question) -> Answer fails { rivet.Error } {
+        say("before")?
+        Answer { text: heard(rivet.sql"INSERT INTO strict (p) VALUES (999)")? }
+    }
+    fn adopt() -> Answer fails { rivet.Error } {
+        rivet.sql"INSERT OR IGNORE INTO parent (id) VALUES (999)".exec()?
+        Answer { text: "adopted" }
+    }
+    fn check() -> Totals fails { rivet.Error } {
+        rivet.sql"""
+            SELECT (SELECT COUNT(*) FROM started) AS started, (SELECT COUNT(*) FROM finished) AS finished,
+                   (SELECT COUNT(*) - COUNT(DISTINCT name) FROM started) + (SELECT COUNT(*) - COUNT(DISTINCT name) FROM finished) AS twice,
+                   (SELECT COUNT(*) FROM said WHERE what = 'before') AS before, (SELECT COUNT(*) FROM said WHERE what = 'after') AS after, (SELECT COUNT(*) FROM child) AS children
+            """.one()?
+    }
+}
