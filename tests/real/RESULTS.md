@@ -1,5 +1,7 @@
 # What the real engine did
 
+**The version of Rivet's engine.** Sections 0 to 26 ran on **engine 3.1.4**, each of them, on both machines; every history names the version in its first line, and no other version is in them. **Section 27 is the only one on 3.1.5.** The library in our servers is commit `cfa0e60` throughout, whose source calls itself 3.1.4.
+
 **Two servers were tested.** Sections 1 to 6 are about the first one (`main` f373981 and before), called "today's runner" there. The next section is about its successor, split into files (`integration` 90ba153), with the same scenarios.
 
 ## 0. The split server: what changed
@@ -682,7 +684,25 @@ An action that saves nothing, Linux on one CPU, three rounds of 400 requests one
 
   `safe-watcher-late` lets a call be saved before its actor is registered with the watcher, and kills the server at the first confirmed save. That was a race: in the second run the actors whose calls were saved had been registered 0.1 s earlier, so nothing was stranded. The server was dead before any call ended, so the ending could not matter. The registration now comes 3 s late on purpose, and with that the stranded call is found with both endings (26 December, 4ebd52d, on Linux behind the process wall).
 
-**Again on the final commit 4f596f3** of the branch, which has the scheduled calls of bb43c74 in it and 0 as the default: `lab/ending.sh 4f596f3`, `run.py 'ending-*'`, 25 December, Linux, ARM64, **behind the process wall, a test wall**. **78 of 78 runs pass** (37 as before, 37 shorter, 4 shorter with frames), and both planted faults are found. These calls make no plans: a plan made in the last write is not among them.
+**Again on the final commit 4f596f3** of the branch, which has the scheduled calls of bb43c74 in it and 0 as the default: `lab/ending.sh 4f596f3`, `run.py 'ending-*'`, 25 December, Linux, ARM64, **behind the process wall, a test wall**. **78 of 78 runs pass** (37 as before, 37 shorter, 4 shorter with frames), and both planted faults are found.
+
+**A part of it on a Mac, behind Apple's hypervisor, the real wall** (4f596f3, 26 December, load 12 to 18): `run.py 'ending-1*' ending-0 'ending-planted-*'`, that is the whole list with the shorter ending, with and without frames, and one run with the ending as before. **42 of 42 pass**, and both planted faults are found. The 36 stops with the ending as before were not repeated there on this commit.
+
+### A call planned in the last write
+
+`main` **90acb65**, `lab/ending.sh 90acb65`, `run.py 'last-plan-*'`, `FROZEN_PLANS=1`, 25 December, Linux, **the process wall (a test wall)**. A call without a number writes twice; the second write plans a call for 5 s later, and with the shorter ending that commit also holds the end. Three runs of each:
+
+| What happens to that commit | Actors in a run | Planned calls that ran once, shorter ending | The latest start after the time | The same, ending as before |
+|---|---|---|---|---|
+| nothing | 4 | 12 of 12 | 0.01 s | 12 of 12, 0.01 s |
+| it happens, but the server hears that the storage failed (`LAB_LOSE=2`) | 4 | 12 of 12 | 0.01 s | 12 of 12, 0.01 s |
+| the server is killed before it; another one goes on from the row | 1 | 3 of 3 | 0.01 s | 3 of 3, 0.01 s |
+| the server is killed after it | 1 | 3 of 3 | 11.6 s | 3 of 3, 11.0 s |
+
+- **24 of 24 runs pass.** In the second case each server lost the reply, asked for the row and, with the shorter ending, found none.
+- The late start after a kill is the time until the engine gives the actor to another server.
+- **Planted:** the fix 4ebd52d taken out. All 4 planned calls are found missing.
+- **That mistake does more harm than a late start.** In 90 s none of the 4 calls began. The server's repeating job came every 5 s all that time, and the server did not start a call that was overdue in its table: a server starts planned calls by a time that it keeps in memory (`t->first` in `calls/calls.c`), and the job does not read the table for it. By reading the code, a new start of the actor would find them; that was not run. No such case is known without the planted mistake.
 
 ### Is it faster?
 
@@ -806,7 +826,7 @@ Four promises of `docs/contract.md` that only the stand-in had shown (P8, P14, P
 
 | | `run.py` | Runs that must pass | Planted faults, all found |
 |---|---|---|---|
-| P8 | `cpu-*`, one at a time | 6 of 6 | 2 |
+| P8 | `cpu-*`, one at a time | 12 of 12 | 2 |
 | P14 | `damaged-*` | 6 of 6 | 2 |
 | P11 | `elapsed-*` | 12 of 12 | 2 |
 | P6 | `week-*` | 6 of 6 | 1 |
@@ -819,7 +839,17 @@ A call writes a line and then computes without end, three runs with a number and
 - **The neighbours answered all the while:** 35 or 36 times each, the middle answer after 7 to 9 ms, the slowest after 19 ms.
 - The server was killed afterwards. The next one had the same record, and gave the same failure for the same number.
 - **Planted:** a limit of 60 s (no end within 12 s), and turns of 1 s in place of the short ones (the neighbours waited up to 2 s).
-- **Where processors are short, neighbours do wait.** With all eight of these runs side by side on one and a half processors, neighbours took up to 3 s. Those runs do not count above.
+- **Several loops in one server** (`cpu-together*`, one server on one and a half processors; three runs each, and for one loop the six above):
+
+  | Loops at once | The loop that was timed ended after | Neighbours: middle answer | Slowest answer |
+  |---|---|---|---|
+  | 1 | 1.4 s | 7 to 9 ms | 19 ms |
+  | 2 | 2.7 to 3.2 s | 7 to 8 ms | 33 ms |
+  | 8 | 10.3 to 10.7 s | 8 ms | 69 ms |
+
+**What a user can take from this:** a call that loops is stopped after it has computed for `FROZEN_CPU_MS` (1 s), and other calls of the same server hardly notice it, also when eight loop at once. The loops share the server's computing time among themselves, so each takes longer to reach its limit: eight of them kept the server busy for about ten seconds. The limit is computing time, not time on the clock. Not measured: neighbours that compute much themselves.
+
+**What does make neighbours wait is a machine with too few processors.** When all eight runs of the first list were started side by side, one engine and eight servers, one loop in each, shared one and a half processors, and neighbours took up to 3 s. Turns are taken within one server; between servers the operating system decides. Those runs do not count above.
 
 ### Damaged rows (P14)
 
@@ -862,6 +892,21 @@ Two calls, with and without a number, read their own clock and the time of day a
 - The lab's way to read the database cuts long values. Damaged bytes made from such a piece were no test.
 - A caller who hears "unknown" for a call that stays was taken for one who had heard an end.
 
+## 27. An old owner on engine 3.1.5
+
+`docs/rivet-assumptions.md`, row 2, asks for this at every new version of the engine. `run.py 'owner-*' refused refused-not`, server of `main` 90acb65, Linux, ARM64, the process wall (a test wall), 26 December. The engine is Rivet's own program from npm (`@rivetkit/engine-cli-linux-arm64-musl` 3.1.5). **Only the engine is new:** the library in the server is the one of the other sections.
+
+| Engine | `FROZEN_JOIN_END` | Runs that pass |
+|---|---|---|
+| 3.1.5 | 1, twice | 20 of 20 |
+| 3.1.5 | 0 | 10 of 10 |
+| 3.1.4, within the same ten minutes, to compare | 1 | 10 of 10 |
+
+- **An old owner on 3.1.5 can neither read nor write.** All 201 reads and 201 writes that the lab tried after a move failed, and so did all 72 times that the server itself asked for its row again.
+- **It is told the same, scenario by scenario:** the same errors, the same number of times, on both versions.
+- A commit of the old owner that arrives late is refused with `depot.head_fence_mismatch` (3 of 3). The control `refused-not`, the same commit without a move, is accepted (3 of 3).
+- Nothing else was run on 3.1.5. The keeper speaks only to the version it knows, so on 3.1.5 it would say nothing and the engine's own threshold applies (read, not run).
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 26 also on one Linux server). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 27 also on one Linux server, 27 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

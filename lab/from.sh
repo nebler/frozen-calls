@@ -17,6 +17,13 @@ Q
 make_() {    # name
     if [ -n "$LINUX" ]; then LAB=1 CC="clang ${LAB_FLAGS:-}" OUT=$S/$1 tools/server/build.sh; else LAB_BIN=$S/$1 lab/build.sh; fi
 }
+later_() {    # what a planned call of the test program does: write, wait 3 s, write
+python3 - <<'Q'
+f = "tests/everypoint/guest.c"; s = open(f).read(); a = '} else if (is(act, alen, "wait")) {'; assert s.count(a) == 1    # what a planned call does: write, wait, write
+open(f, "w").write(s.replace(a, '} else if (is(act, alen, "wait") || is(act, alen, "later")) {').replace("        note(\"before\", 0);\n        if (wait_(v * 1000000))\n            note_error();\n        note(\"after\", 0);", "        note(\"before\", 0);\n        if (wait_((*act == 'l' ? 3000 : v) * 1000000))\n            note_error();\n        note(\"after\", 0);"))
+assert open(f).read().count("*act == 'l' ? 3000") == 1
+Q
+}
 probe() {    # the test program of the taken commit
     local T=build/lab/obj F="-target aarch64-freestanding-none -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w" NM
     if [ -n "$LINUX" ]; then

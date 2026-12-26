@@ -23,7 +23,7 @@ python3 lab/export.py build/lab/runs/RUN/owner-paused.jsonl FOLDER     # the run
 | `beat.py` | the actor's own beat falls between its server's death and the keeper's notice: how long until the actor is back, if nobody asks and if a caller does. See below |
 | `planted.sh` | builds a server with one mistake in it: `ready` (the watcher says that it is ready as soon as it sets its alarm; `proof-stall*` must notice), `attempt` (each attempt of a request between actors has another number; `asks-asker` and `asks-asked` must notice) |
 | `commits.py`, `commits.c`, `knock.c` | what one commit costs in the engine and what the gateway adds: a server that only saves, a caller written in C, and the engine's own counters before and after (section 21 of the results) |
-| `ending.sh`, `rollback.sh` | build the servers for `ending-*` (a call's last write holds its end) and `rule-*` (an older build meets rows it cannot judge) from other commits, also with planted mistakes |
+| `ending.sh`, `rollback.sh` | build the servers for `ending-*` and `last-plan-*` (a call's last write holds its end, and there may be a plan in it) and `rule-*` (an older build meets rows it cannot judge) from other commits, also with planted mistakes |
 | `steps.py` | the table of the times after a kill, from the runs `steps-*` |
 | `peek.c` | reads the outcome of a call from the server's memory, for the journal |
 | `clock.c` | gives the server and Rivet's library in it a wrong time of day (`LAB_CLOCK`); the history keeps the right one |
