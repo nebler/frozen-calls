@@ -11,6 +11,7 @@
 //                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
 //                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
+//                  large: not done, because its transaction has got too large, so trying again is no use
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
@@ -114,7 +115,7 @@ struct op {
     rk_sql_value *v;
     long life;
     rk_sql_result *early;   // with EARLY: the answer as it was when the question came
-    int fail;               // 0, or 'b' (not done) or 'a' (done, reported as failed)
+    int fail;               // 0, or 'b' (not done), 'l' (not done, for good) or 'a' (done, reported as failed)
     struct op *more, *next; // more: the other statements of a batch
 };
 static struct op *ops;
@@ -521,9 +522,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         int bad = 0;
         long wrote = sqlite3_total_changes(db);
         requests++;
-        if (closed || o->tx && o->tx != open_tx || o->fail == 'b') {
+        if (closed || o->tx && o->tx != open_tx || o->fail == 'b' || o->fail == 'l') {
             bad = 1;
-            set_err("sqlite", closed || o->fail ? "remote_unavailable" : "transaction_terminal", "not done");
+            set_err("sqlite",
+                    !closed && o->fail == 'l' ? "transaction_too_large"
+                    : closed || o->fail       ? "remote_unavailable"
+                                              : "transaction_terminal",
+                    "not done");
             if (o->fail && o->what == COMMIT) // it is over either way
                 sql("ROLLBACK"), open_tx = 0;
         } else if (o->what == RUN) {

@@ -458,6 +458,15 @@ u cell_call(const char *in, u n, char *out, u cap) {
         for (int i = 0; i < 3; i++)
             note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(40000000), wait_(v * 1000000);
         v = 8;
+    } else if (is(act, alen, "learns")) { // three times a write, a wait of v ms, and then what that write had said
+        for (int i = 0; i < 3; i++) {
+            u bad = sql("INSERT INTO log (what) VALUES ('w') RETURNING id"), id = 0;
+            if (!bad)
+                memcpy(&id, got + 34 + 16 - 8, 8); // one row of one column with a name of two letters
+            wait_(v * 1000000);
+            note_number(bad ? "refused " : "got ", id);
+        }
+        v = 8;
     } else if (is(act, alen, "timed")) { // the same, and the length of its answer says whether v ms went by at the end
         note("round 1", 0), note("round 2", 0);
         u t = ask_clock(23);

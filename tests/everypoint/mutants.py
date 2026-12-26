@@ -114,7 +114,7 @@ MUTANTS = [
     ("a joined wait is saved outside the transaction of the write", "runner/store.c", "s = save(k, &k->ahead, 0);", "u tx = k->tx;\n            k->tx = 0, s = save(k, &k->ahead, 0), k->tx = tx;", [F, "joined wait is stopped"]),
     ("a joined wait in doubt is taken for done", "runner/step.c", "        return after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "        return saved == RESTS ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", [F, "joined wait and a failing"]),
     ("after a first commit in doubt no row counts as a loss", "runner/dispatch.c", "rested && k->at != AT_COMMIT || !k->ends", "!k->ends", [F, "joined wait and a failing"]),
-    ("a call whose row failed waits all the same", "runner/dispatch.c", "        k->ends = 0;\n        ahead_drop(k);\n", "", [F, "joined wait and a failing"]),
+    ("a call whose row failed waits all the same", "runner/dispatch.c", "        k->ends = 0;\n        ahead_drop(k);\n", "", [F, "joined wait whose row"]),
     ("the call before the wait goes on after it", "runner/dispatch.c", "    wall_drop(&k->c);\n    k->c = k->ahead;\n", "    wall_drop(&k->ahead);\n", [F, "joined wait keeps"]),
     ("a short wait before a joined one does not count", "runner/ahead.c", "k->rest_ns = wait + ns;", "k->rest_ns = ns;", [F, "joined wait keeps"]),
     ("a joined wait counts from before its commit", "runner/dispatch.c", "    if (k->due < due)\n        k->due = due;\n", "", [F, "counts from its commit"]),

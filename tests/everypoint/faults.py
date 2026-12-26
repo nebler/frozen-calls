@@ -391,6 +391,7 @@ def recording_a_failure_can_fail_too(a):
 
 
 ROUNDS = ["round 1", "round 2", "round 3"]
+LEARNT = ["w", "got 1", "w", "got 3", "w", "got 5"]
 
 
 def cost(a, call, **env):
@@ -512,7 +513,7 @@ def rests(a):
 @test
 def a_joined_wait_is_stopped_at_every_moment(a):
     # docs/join-wait.md. As for a joined end; and right after the commit of a write the row already waits.
-    kinds = [(call, lines, dict(JOINED, FROZEN_FRAMES=frames, FROZEN_KEY=k)) for call, lines, frames in (("rounds:150", ROUNDS, 0), ("hand:0", ["H0 0", "H3 173"], 1)) for k in (None, key(OLD))]
+    kinds = [(call, lines, dict(JOINED, FROZEN_FRAMES=frames, FROZEN_KEY=k)) for call, lines, frames in (("rounds:150", ROUNDS, 0), ("learns:150", LEARNT, 0), ("hand:0", ["H0 0", "H3 173"], 1)) for k in (None, key(OLD))[:1 + (lines != LEARNT)]]
     wrong, seen, jobs = [], collections.Counter(), []
     for kind, (call, lines, env) in enumerate(kinds):
         a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and a.heard == [f"ok {call.split(':')[1]}"] and told(a) == lines, a.heard
@@ -527,7 +528,7 @@ def a_joined_wait_is_stopped_at_every_moment(a):
         if again: a.run(image="probe", KILL=again, program="everypoint", **env); a.heard = []
         return after_the_end(a, where, code, True, lines, **env)
     wrong += in_parts(work, jobs)
-    return wrong + [f"{kinds[k][0]}: never saved at its wait" for k in range(4) if not seen[k, "waiting"]]
+    return wrong + [f"{kinds[k][0]}: never saved at its wait" for k in range(len(kinds)) if not seen[k, "waiting"]]
 
 
 @test
@@ -545,6 +546,16 @@ def a_joined_wait_and_a_failing_storage(a):
         for n in (1, 2, 3):
             a.clean(); a.run("rounds:150", image="probe", FAIL=f"save:{n}:{how}", **JOINED); there = n > 1
             if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"]: wrong.append(f"row {n} {how}: heard {a.heard}, wrote {told(a)}")
+    return wrong
+
+
+@test
+def a_joined_wait_whose_row_is_too_large(a):
+    # The write is undone for good and the program hears it. Then it waits: the copy that waits after a write that worked must be gone.
+    wrong = []
+    for n, want in ((1, ["refused 0", "w", "got 2", "w", "got 4"]), (3, ["w", "got 1", "refused 0", "w", "got 4"]), (5, ["w", "got 1", "w", "got 3", "refused 0"])):
+        a.clean(); code = a.run("learns:150", image="probe", FAIL=f"save:{n}:large", **JOINED)
+        if code or a.heard != ["ok 150"] or told(a) != want: wrong.append(f"row {n}: exit {code}, heard {a.heard}, wrote {told(a)}")
     return wrong
 
 
