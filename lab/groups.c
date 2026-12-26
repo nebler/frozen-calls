@@ -30,7 +30,7 @@ static void esc(char *o, size_t cap, const char *s, size_t n) {
     o[j] = 0;
 }
 static void line(const char *job, int step, const char *what, double t, int status, const rk_error *e, const char *rows, long changes) {
-    char w[400], m[900] = "", d[900] = "", r[900]; rk_str g = e ? rk_error_group(e) : S(""), c = e ? rk_error_code(e) : S("");
+    char w[400], m[900] = "", d[4000] = "", r[900]; rk_str g = e ? rk_error_group(e) : S(""), c = e ? rk_error_code(e) : S("");
     esc(w, sizeof w, what, strlen(what)); esc(r, sizeof r, rows, strlen(rows)); if (e) { rk_str s = rk_error_message(e); esc(m, sizeof m, s.ptr, s.len); s = rk_error_metadata_json(e); esc(d, sizeof d, s.ptr, s.len); }
     printf("{\"at\":%.1f,\"job\":\"%s\",\"step\":%d,\"what\":\"%s\",\"ms\":%.1f,\"status\":%d,\"error\":\"%.*s%s%.*s\",\"text\":\"%s\",\"more\":\"%s\",\"rows\":\"%s\",\"changes\":%ld}\n", now(), job, step, w, now() - t, status, (int)g.len, g.ptr, g.len ? "." : "", (int)c.len, c.ptr, m, d, r, changes);
 }

@@ -1289,7 +1289,7 @@ Rivet does not refuse the statement after it. **(c) cannot be relaxed** by the e
 
 ### 3. Over 128 MiB
 
-140 inserts of 1 MiB, or 9,000 of 16 KB: every statement works, only the commit fails (table in 1), after 0.3 s. Nothing is stored, the actor goes on. 100 MiB is stored, and that commit took 2.0 s. **The server has to count for itself, or take this refusal as definite like the one of a key** (h); a commit near the limit is much longer than the second of (g).
+140 inserts of 1 MiB, or 9,000 of 16 KB: every statement works, only the commit fails (table in 1), after 0.3 s. Nothing is stored, the actor goes on. One single statement of 140 MiB does the same: it works, and the commit is refused; outside a transaction the statement itself hears it. The text ends with `fit under this limit"}`, the same on 3.1.5; `sqlite.transaction_too_large` was never heard. 100 MiB is stored, and that commit took 2.0 s. **The server has to count for itself, or take this refusal as definite like the one of a key** (h); a commit near the limit is much longer than the second of (g).
 
 ### 4. Rivet's limit on time
 
@@ -1371,6 +1371,14 @@ A group is about five times as fast near the engine and eight times farther away
 | g | **stricter**: one second, and a limit well under 128 on what the server lets wait (5); a group near 128 MiB needs seconds for its commit (3) |
 | h | keep, and today's server needs it without groups (1). It can be **more direct**: this refusal is certain the first time, so "twice in a row" is not needed for it. The size limit (3) and a full queue (5) are certain as well |
 
+## 36. What is missing in the kit says so, on the engine
+
+`main` 432a4ce, engine 3.1.4, Linux, the process wall (a test wall), 26 December. An actor in Blood (`tests/everypoint/nosy.sh`, one action added by `lab/doors.sh`) reaches for everything of Rivet's kit that the server does not offer. `lab/stops.py 'doors-*'`, one run each: saved, not saved, with a number of the caller.
+
+- **`rivet.transaction()` hears `wall.no_transactions`, and nothing in its braces ran. The twelve others hear `wall.not_offered`** (`create_new`, `resolve`, `gateway_url`, `connect`, `events`, `fetch`, `fetch_stream`, a socket, a streamed answer, `Context.info`, the connections, the list of plans). The call then went on and ended; the actor never stopped.
+- **Planted:** the same actor with the kit's own answers. Eight wrong ones are found, three of them silent.
+- **Not run:** `wall.no_plans` (a planned call without the setting), Apple's hypervisor.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 35 also on one Linux server, 27 to 32, 34 and 35 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 36 also on one Linux server, 27 to 32 and 34 to 36 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

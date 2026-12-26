@@ -10,6 +10,7 @@ import lab
 GROUPS = os.path.abspath(os.environ.get("LAB_GROUPS", lab.ROOT + "/build/lab/groups"))
 MiB = 1 << 20
 row = lambda n: f"INSERT INTO rows VALUES ({n})"
+ONE = f"INSERT INTO big WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM a WHERE n < 140) SELECT randomblob({MiB}) FROM a"    # one statement of 140 MiB
 ROWS = "r SELECT group_concat(n, ' ') FROM rows"
 
 
@@ -166,6 +167,8 @@ CASES = {
     "3-over-commit": (steps, "begin 0", "x " + row(1), f"many 140 {MiB}", "x SELECT count(*) FROM big", "commit", "rollback", ROWS, "r SELECT count(*) FROM big"),
     "3-over-rollback": (steps, "begin 0", "x " + row(1), f"many 140 {MiB}", "rollback", ROWS, "r SELECT count(*) FROM big"),
     "3-over-small": (steps, "begin 0", "x " + row(1), "many 9000 16000", "x SELECT count(*) FROM big", "commit", "rollback", ROWS, "r SELECT count(*) FROM big"),
+    "3-over-one": (steps, "begin 0", "x " + row(1), "x " + ONE, "commit", ROWS, "r SELECT count(*) FROM big"),
+    "3-over-alone": (steps, "r " + ONE, "r SELECT count(*) FROM big"),
     "3-under": (steps, "begin 0", "x " + row(1), f"many 100 {MiB}", "commit", ROWS, "r SELECT count(*) FROM big"),
     "4-limit-statement": (limit, "x " + row(2), "commit"), "4-limit-commit": (limit, "commit"), "4-limit-rollback": (limit, "rollback"), "4-limit-release": (limit, "release"), "4-edge": (edge,),
     "5-1s-100": (crowd, 1000, 100), "5-1s-200": (crowd, 1000, 200), "5-3s-200": (crowd, 3000, 200),

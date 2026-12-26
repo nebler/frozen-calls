@@ -17,6 +17,8 @@ pub shareable service Waiter {
     fn order(input: Question) -> Answer fails { rivet.Error };
     /// A write, then a child without a parent, and it writes down what it heard about that.
     fn orphan(input: Question) -> Answer fails { rivet.Error };
+    /// The same after a wait: by then another server may own the actor.
+    fn late(input: Question) -> Answer fails { rivet.Error };
     /// The child without a parent is the first request of the call.
     fn first(input: Question) -> Answer fails { rivet.Error };
     /// The same as `orphan` with a key that is checked at once.
@@ -57,6 +59,11 @@ pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
     }
     fn orphan(input: Question) -> Answer fails { rivet.Error } {
         say("before")?
+        Answer { text: heard(rivet.sql"INSERT INTO child (p) VALUES (999)")? }
+    }
+    fn late(input: Question) -> Answer fails { rivet.Error } {
+        say("before")?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
         Answer { text: heard(rivet.sql"INSERT INTO child (p) VALUES (999)")? }
     }
     fn first(input: Question) -> Answer fails { rivet.Error } {
