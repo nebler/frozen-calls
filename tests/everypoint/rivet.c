@@ -15,6 +15,7 @@
 //                  These are for a commit and say what the engine says (tests/real/RESULTS.md). In all of them nobody
 //                  knows for sure: old: not done, another server has the actor. disk: done, with the same words.
 //                  expired: not done, it took too long
+//                  getpages: not done, the engine did not send a page of the database in time
 //                  invalid: at once, not done, and never will be
 //                  These are for any request (docs/rivet-errors.md): slow: not done, the storage has too much to do and
 //                  names a pause. never: done, but the answer is lost, as when Rivet's queue of answers is full
@@ -679,7 +680,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                     : closed || o->fail       ? "remote_unavailable"
                                               : "transaction_terminal",
                     "not done");
-            if (o->fail == 'o')
+            if (o->fail == 'g')
+                set_plain_err("sqlite storage get_pages timed out before storage answered");
+            else if (o->fail == 'o')
                 set_plain_err("disk I/O error");
             else if (o->fail == 's')
                 set_err("sqlite", "storage_overloaded",

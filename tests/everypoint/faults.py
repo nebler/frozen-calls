@@ -2135,18 +2135,22 @@ def an_answer_that_rivet_refuses_is_another_one(a):
 
 @test
 def a_page_that_cannot_be_read_is_not_the_programs_mistake(a):
-    # "disk I/O error" at a statement: the storage's failure, so it is asked again and the program hears nothing of it. Only the end of the reason tells.
-    wrong = []; a.run("wait:100", image="probe"); want = told(a); n = hit = 0
-    for n in range(1, 60):
-        a.clean(); code = a.run("wait:100", image="probe", FAIL=f"statement:{n}:old", may_miss=True)
-        if not any(l.startswith("fault") for l in a.log): break
-        hit += any(l.startswith("fault") and "INTO log" in l for l in a.log)
-        first = a.heard == ["error 100 wall.not_saved"] and not told(a)  # its first statement: nothing is there, and it hears that
-        if code or not first and (a.heard != ["ok 100"] or told(a) != want): wrong.append(f"statement {n}: exit {code}, heard {a.heard}, wrote {told(a)}")
-    if hit < 2: wrong.append(f"only {hit} statements of the program were hit")
+    # A page is lost, in either of the two ways that Rivet tells: the storage's failure, so it is asked again and the program hears nothing of it. Only the end of the reason tells.
+    wrong = []; a.run("wait:100", image="probe"); want = told(a)
+    for how in ("old", "getpages"):
+        for env in ({}, dict(NUMBERED=1)):
+            hit = 0
+            for n in range(1, 60):
+                a.clean(); code = a.run("wait:100", image="probe", FAIL=f"statement:{n}:{how}", may_miss=True, **env); where = f"{how} {env} statement {n}"
+                if not any(l.startswith("fault") for l in a.log): break
+                hit += any(l.startswith("fault") and "INTO log" in l for l in a.log)
+                first = a.heard == ["error 100 call.unknown" if env else "error 100 wall.not_saved"] and not told(a)  # its first statement: nothing is there, and it hears nothing false
+                if code or not first and told(a) != want or not env and not first and a.heard != ["ok 100"]: wrong.append(f"{where}: exit {code}, heard {a.heard}, wrote {told(a)}")
+            if hit < 2: wrong.append(f"{how} {env}: only {hit} statements of the program were hit")
     a.clean(); a.run("badsql:1", image="probe", PLAIN=1); want = told(a)
-    a.clean(); code = a.run("badsql:1", image="probe", PLAIN=1, ACTOR_KEY='x: disk I/O error"}')  # callers choose the key, and it stands in the reason
-    if code or told(a) != want or "told core.internal_error" not in want: wrong.append(f"a key with these words: exit {code}, wrote {told(a)}, not {want}")
+    for key in ('x: disk I/O error"}', 'sqlite storage get_pages timed out before storage answered"}'):  # callers choose the key, and it stands in the reason
+        a.clean(); code = a.run("badsql:1", image="probe", PLAIN=1, ACTOR_KEY=key)
+        if code or told(a) != want or "told core.internal_error" not in want: wrong.append(f"a key with these words: exit {code}, wrote {told(a)}, not {want}")
     return wrong
 
 

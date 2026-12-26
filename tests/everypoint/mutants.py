@@ -253,6 +253,7 @@ MUTANTS = [
     ("a letter goes on past the text", "runner/codec.c", "if (!k || k > n)", "if (!k)", [F, "is no text"]),
     ("a long code is cut inside a letter", "runner/store.c", "(code[n] & 0xc0) == 0x80;", "0;", [F, "is no text"]),
     ("a page that cannot be read is the statement's mistake", "runner/store.c", "return page_failed(c) || ", "return ", [F, "a page that cannot"]),
+    ("a page that comes too late is the statement's mistake", "runner/store.c", "ends_with(why, \"sqlite storage get_pages", "0 && ends_with(why, \"sqlite storage get_pages", [F, "a page that cannot"]),
     ("the key makes a mistake a failure of the storage", "runner/store.c", "    return s.len >= n && !memcmp(s.ptr + s.len - n, end, n);", "    return memmem(s.ptr, s.len, \"disk I/O error\", 14) != 0;", [F, "a page that cannot"]),
     ("a refused server leaves as if all were well", "runner/dispatch.c", "                _exit(1); // whoever", "                _exit(0); // whoever", [F, "engine refuses"]),
     ("a refused server says that it serves", "runner/dispatch.c", "if (c->status || c->error) {\n            print_reason", "if (0) {\n            print_reason", [F, "engine refuses"]),

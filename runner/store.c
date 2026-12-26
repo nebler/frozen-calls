@@ -176,8 +176,11 @@ static int ends_with(rk_str s, const char *end) {
 // SQLite could not read or write a page: the storage's failure, though Rivet has no code of its own for it. As in
 // commit_refused only the end counts: the actor's key stands in this text, and callers choose that.
 static int page_failed(const rk_completion *c) {
+    rk_str why = rk_error_metadata_json(c->error);
     return IS(rk_error_group(c->error), "core") && IS(rk_error_code(c->error), "internal_error") &&
-           ends_with(rk_error_metadata_json(c->error), ": disk I/O error\"}");
+           (ends_with(why, ": disk I/O error\"}") ||
+            // The engine did not send a page in time. The actor lives on, and its next statements may work.
+            ends_with(why, "sqlite storage get_pages timed out before storage answered\"}"));
 }
 // What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
 // this list does not know counts as the statement's: undoing it then shows whether the storage still works.
