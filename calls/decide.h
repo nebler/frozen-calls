@@ -52,6 +52,8 @@ void decide_done(struct todo *);
 struct entry *decide_find(struct decide *, str call);
 void decide_drop(struct decide *, str call); // forgets a finished row in memory only. The database still has it
 
+bool decide_waits(struct decide *, str conn, str call); // this caller waits for the end of an accepted call
+
 void on_opened(struct decide *);
 void on_ask(struct decide *, str conn, str call, str input, str parent);
 void on_cancel(struct decide *, str conn, str call);

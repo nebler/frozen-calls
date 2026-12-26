@@ -15,8 +15,8 @@
 |---|---|---|---|
 | 1 | **Sends many numbered calls with large inputs at once** | **The whole server.** Their inputs are held in memory and `FROZEN_ACTOR_BYTES` does not count them. 60 inputs of 60,000 bytes were all taken where 1 MB was allowed. With the limit of 10,000 calls that is about 600 MB for each actor; if the server ends for lack of memory, all its actors end | Ran; the last sentence is inferred. Without a number the limit works (ran) |
 | 2 | **Sends many different numbers at once** | **The whole server.** Each new one looks through all that wait, several times over. Four times as many cost 13 times the processor time (300 and 1,200). One thread serves all actors, so they all wait | Ran, one run each, on a shared machine; that others wait is read |
-| 3 | **Waits for one long call many times** (`_attach`, or the same number again) | **Nobody else gets into the actor**: `wall.too_many_calls`. Each of the 10,000 places costs one small request, and it stays taken until that call ends, also when Rivet has long told the one who waits that its time is over, or it has gone. A call can wait for days | Ran with a limit of 20. That a place stays after the caller has left is read: `on_left` in `calls/decide.c` is there for it, and nothing calls it |
-| 4 | the same, and somebody wants to end that call | **The full actor refuses the cancel too.** So nobody can free it | Ran |
+| 3 | **Waits for one long call many times** (`_attach`, or the same number again) | **Repaired:** whoever waits for longer than the action's own time is let go, and at most 100 wait for one call. Before: **Nobody else gets into the actor**: `wall.too_many_calls`. Each of the 10,000 places costs one small request, and it stays taken until that call ends, also when Rivet has long told the one who waits that its time is over, or it has gone. A call can wait for days | Ran with a limit of 20. That a place stays after the caller has left is read: `on_left` in `calls/decide.c` is there for it, and nothing calls it |
+| 4 | the same, and somebody wants to end that call | **Repaired:** a full actor takes up to 16 cancels at a time. Before: **The full actor refuses the cancel too.** So nobody can free it | Ran |
 | 5 | **Starts a numbered call that takes long**: many writes, many short waits, much computing | **All other numbered calls of the actor stand still** until it ends or waits for longer than 100 ms. The limit of one second counts only computing, not the commits. 400 writes with an engine 25 ms away are 10 s | Ran: a neighbour waited to the very end. Without a number it did not wait at all. The 400 writes are inferred |
 | 6 | **Uses somebody else's number first**: cancels it, or sends another input with it | The rightful caller hears `call.cancelled` or `call.conflict`, **and its call never runs**. The number is used for ever | Ran, both |
 | 7 | **Cancels or fetches somebody else's call** | The call ends; or its answer is read by a stranger | Ran. Intended: whoever knows the number may ([calls/README.md](../calls/README.md)) |
@@ -28,7 +28,7 @@ Numbers 1 to 5 need no knowledge of anybody else. 6 and 7 need the other's numbe
 
 ### The worst ones told
 
-**Filling an actor (3, 4).** Mallory finds an action that waits, say a reminder for next week, and starts it with a number of their own. Then they send `_attach` with that number, 10,000 times. After 60 s Rivet tells each of these requests that its time is over. Our server does not notice: it still keeps 10,000 who wait. Ann's order hears "this actor has as many calls as this server allows", for a week. The operator sends `_cancel` for the reminder and hears the same words. Restarting the server helps, until Mallory does it again.
+**Filling an actor (3, 4), before the repair.** Mallory finds an action that waits, say a reminder for next week, and starts it with a number of their own. Then they send `_attach` with that number, 10,000 times. After 60 s Rivet tells each of these requests that its time is over. Our server does not notice: it still keeps 10,000 who wait. Ann's order hears "this actor has as many calls as this server allows", for a week. The operator sends `_cancel` for the reminder and hears the same words. Restarting the server helps, until Mallory does it again.
 
 **One call at a time (5).** With a number the actor computes one call after the other, and a commit does not give the turn away: after it the same call goes on. A program that writes one row for each line of its input lets its caller decide how long that takes.
 
@@ -50,7 +50,7 @@ Numbers 1 to 5 need no knowledge of anybody else. 6 and 7 need the other's numbe
 | **The encoding** (`bare`, `cbor`, JSON) | Only as the way in for texts that are not UTF-8 |
 | **The action's name** | An unknown one starts a computer that then fails: the price of a small call. `_visit`, `_thanks`, `_needed` need a server's seal: `not_allowed` (ran). `_frozen` from outside is an ordinary name (ran) |
 | **How many, how fast** | 1, 2, 9, 10 |
-| **Fetching** (`_peek`) | No. 400 at once are more than Rivet's queue holds; two neighbours, with and without a number, were answered within a second of their time and nothing stopped (ran) |
+| **Fetching** (`_peek`) | No. 400 at once are more than Rivet's queue holds, so at most 32 of them ask the database at a time; two neighbours, with and without a number, were answered within a second of their time and nothing stopped (ran) |
 | **Waiting** (`_attach`) | 3, 4. When the call ends all of them get its answer, each a copy: 10,000 times up to 64 KB (inferred) |
 | **Cancelling** | 6, 7, 8. A cancel gets through a crowd of 300 other numbered calls (ran) |
 | **Connections** that are opened and dropped | Our server keeps nothing for a connection (read). What one costs Rivet, and whether it has a limit there, was not looked at. A dropped one does not end its call, which is intended, and does not free its place: 3 |
@@ -73,7 +73,7 @@ Proposals, not built. ✓: tried as a rough patch in a copy.
 
 **The order:** 3 and 4 first, because one person with one small script can do it today and both are small; then 1; then 2; 5 after a model.
 
-Until they are repaired, 1 to 8 stand in the README's known problems.
+3 and 4 are repaired ([calls/README.md](../calls/README.md), "Who waits"; stories `crowd` in `tests/calls/run.py`; not run on Rivet's engine). Until they are repaired, the others stand in the README's known problems.
 
 ## Questions for the engine team
 
