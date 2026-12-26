@@ -25,38 +25,11 @@ void letter_to(enum post_to to, rk_str whom, uint8_t out[16]) {
     rk_str id = rt_(&r);
     id.len ? half(id.ptr, id.len, out) : half(whom.ptr, named, out);
 }
-static void utf8(struct buf *b, unsigned c) {
-    uint8_t x[4];
-    int n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-    for (int i = n - 1; i > 0; i--, c >>= 6) x[i] = 0x80 | (c & 63);
-    x[0] = n == 1 ? c : (0xf00 >> n & 0xff) | c, raw(b, x, n);
-}
-static unsigned four(const char *p) { unsigned x = 0; char s[5] = {p[0], p[1], p[2], p[3]}; sscanf(s, "%4x", &x); return x; }
-void letter_own(rk_str name, rk_str j, uint8_t out[16]) { // the key is a JSON array of texts and numbers
-    struct buf parts = {0}, one = {0}, all = {0};
-    u n = 0;
-    for (size_t i = 1; i < j.len && j.ptr[i] != ']';) {
-        char c = j.ptr[i];
-        if (c == ',' || c == ' ') { i++; continue; }
-        one.n = 0, n++;
-        if (c != '"') { for (; i < j.len && !strchr(",] ", j.ptr[i]); i++) raw(&one, j.ptr + i, 1); }
-        else {
-            for (i++; i < j.len && j.ptr[i] != '"'; i++) {
-                if (j.ptr[i] != '\\' || i + 1 >= j.len) { raw(&one, j.ptr + i, 1); continue; }
-                const char *e = strchr("b\bf\fn\nr\rt\t", j.ptr[++i]);
-                if (j.ptr[i] == 'u' && i + 4 < j.len) {
-                    unsigned x = four(j.ptr + i + 1);
-                    i += 4;
-                    if (x >> 10 == 0x36 && i + 6 < j.len && j.ptr[i + 1] == '\\') x = 0x10000 + ((x & 1023) << 10) + (four(j.ptr + i + 3) & 1023), i += 6;
-                    utf8(&one, x);
-                } else raw(&one, e ? e + 1 : j.ptr + i, 1);
-            }
-            i++;
-        }
-        txt(&parts, one.p, one.n);
-    }
+void letter_own(rk_str name, rk_str key_json, uint8_t out[16]) {
+    struct buf parts = {0}, all = {0};
+    u n = key_parts(key_json, &parts);
     txt(&all, name.ptr, name.len), num(&all, n), raw(&all, parts.p, parts.n), half(all.p, all.n, out);
-    free(parts.p), free(one.p), free(all.p);
+    free(parts.p), free(all.p);
 }
 
 // ---- the message

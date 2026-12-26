@@ -39,6 +39,7 @@ void actor_gone(struct actor *a) {
     if (a->ended && !a->calls && !a->busy) {
         struct actor **p = find(a->h);
         *p = a->next;
+        count.uneven += a->bytes != 0;
         rk_actor_ctx_release(rt, a->h, 0);
         free(a->info.p);
         free(a->left);
