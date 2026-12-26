@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The servers and the program for the scenarios `cpu-*`, `damaged-*`, `elapsed-*` and `week-*` of tests/real/run.py (promises P8, P14, P11, P6 of docs/contract.md).
+# The servers and the program for the scenarios `cpu-*`, `damaged-*`, `cut-*`, `elapsed-*` and `week-*` of tests/real/run.py (promises P8, P14, P11, P6 of docs/contract.md).
 # usage: [settings of lab/from.sh] lab/promises.sh COMMIT [BEFORE]
-#   build/lab/servers/promises: server; before (BEFORE, the build that a line cut to nothing could end); planted-trust (believes every sum and seal), planted-clock (a call that is taken over starts its own clock again), planted-back (its clock follows the time of day back),
+#   build/lab/servers/promises: server; before (BEFORE, a build from before the fixes for a line cut to nothing and for a cut row: 5f941e7); planted-trust (believes every sum and seal), planted-length (takes every row of another key for a cut one), planted-clock (a call that is taken over starts its own clock again), planted-back (its clock follows the time of day back),
 #   planted-forget (after 7 days the number goes too, not only the answer); probe.elf, whose action `clock` writes down what it reads
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +21,7 @@ Q
 }
 plant planted-trust runner/row.c 'if (v != SEAL_GOOD)' 'if (v == SEAL_OTHER_KEY)' runner/row.c 'else if (get(p + size) != row_sum(p, size))' 'else if (0)' \
     calls/calls.c 'return v == SEAL_GOOD;' 'return v != SEAL_OTHER_KEY;' calls/calls.c 'return seal->n == 32 && (sha256(t.p, t.n, s), !memcmp(seal->p, s, 32));' 'return 1;'
+plant planted-length runner/row.c 'if (v == SEAL_OTHER_KEY && cut(p, size, &r->owner, frame, counted))' 'if (v == SEAL_OTHER_KEY)'
 plant planted-clock runner/store.c 'k->clock_at = r.clock_at;' 'k->clock_at = r.clock_at, k->clock = 1;' calls/place.c 'k->clock = r.clock,' 'k->clock = 1,'
 plant planted-back runner/dispatch.c 'day > k->clock_at ? day - k->clock_at : 0;' 'day - k->clock_at;'
 plant planted-forget calls/calls.c 'UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "

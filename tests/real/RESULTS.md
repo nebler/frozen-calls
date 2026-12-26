@@ -858,14 +858,13 @@ In each actor two calls wait, one with a number and one without. One of them is 
 | What was done to the saved call | Without `FROZEN_KEY` | With a key |
 |---|---|---|
 | one bit of one byte changed | ends as a recorded failure, 6 of 6 | the same, 6 of 6 |
-| cut in half | the same, 6 of 6 | with a number: the same, 3 of 3. **Without one: refused and named in the log, but it stays open,** 3 of 3 |
+| cut in half | the same, 6 of 6 | with a number: the same, 3 of 3. Without one: refused and named in the log, but it stayed open, 3 of 3. **Corrected since, see "A row that is cut"** |
 | one bit of its sum or seal changed | the same, 6 of 6 | the same, 6 of 6 |
 | a seal of a key that is not here | – | stays, named in the log, 6 of 6; that is the rule of section 24 |
 
 - **None of the 42 ran on.** The record is `call.damaged` with a number and `wall.damaged` without one.
 - **No harm to others:** all 42 good calls ended once, every actor took a new call, and the server stayed up.
 - **What stays is not lost:** with their own bytes put back, all 9 such calls went on and ended once.
-- **A gap between the text and the code:** `docs/contract.md` says that a damaged call ends as a recorded failure. A sealed row without a number that is cut short does not. What then stands at its end names no key that the server has, so `runner/row.c` takes it for a row of another key. Nothing wrong runs, but nobody ends that call either.
 - **Planted:** a server that believes every sum and seal runs damaged calls on, with and without a key.
 
 **A column cut to nothing** (26 December, `main` **95a2359**, the rest as above; `lab/promises.sh 95a2359 5f941e7`, then `run.py 'damaged-*'`, two rounds of six runs). In the open line of a call with a number, `owner` or `build` is emptied. The other damage of the table was done again in the same runs, with the same outcome.
@@ -878,6 +877,22 @@ In each actor two calls wait, one with a number and one without. One of them is 
 - With the fix the server stayed up in all 12 runs, the callers heard "failed", and the good calls beside them ended once.
 - **The scenario would have caught both faults:** `damaged-before-key` and `damaged-before-nokey` run against 5f941e7 and must be found. Each verdict comes from one run. In an earlier run with a key the scenario waited for an answer of the dead server until its time was up, and gave no verdict; now it watches for the end of the server.
 - That it is `owner` which kills the server is what the calls team found on the stand-in; here both columns were emptied in the same run.
+
+**A row that is cut** (26 December). A sealed row without a number that was cut short stayed open for ever: what then stands at its end names no key, so the server took it for a row of another key. The contract says that a damaged call ends, so the code was changed. Server **fb06361**: `main` 74f7fa9 together with the runner's change **db0c81f**; the rest as above. `lab/promises.sh fb06361 5f941e7`, then `run.py 'cut-*' 'damaged-*'`. Three runs of `cut-*`, all with a key:
+
+| What was done to the saved place | Without a number | With a number |
+|---|---|---|
+| cut to 60 bytes | ends, `wall.damaged` with the reason `too_short`, 3 of 3 | ends, `call.damaged`, 3 of 3 |
+| cut to its half; cut by its seal; cut by one byte; one byte longer | ends, `wall.damaged` with the reason `length`, 12 of 12 | ends, `call.damaged`, 12 of 12 |
+| made into a row without a seal, then cut to its half or by one byte | ends, `wall.damaged` with the reason `length`, 6 of 6 | – |
+| made into a complete row without a seal | stays, `no_seal`, 3 of 3 | – |
+| complete, with the seal of a key that is not here | stays, `other_key`, 3 of 3 | stays, 3 of 3 |
+
+- The server stayed up in every run, the 45 good calls beside them ended once, and every actor took a new call. The 9 that stayed went on once their own bytes were back.
+- **With a number it is `call.damaged`, and it was so before the change too:** the seal of the call's own line covers the place and is looked at first.
+- The rows without a seal were made by the lab from sealed ones, with the format and the sum that `runner/row.c` writes without a key. No server without a key wrote them.
+- `damaged-*` on the same server: 6 of 6, and the row that was cut in half now ends with a key as well, 3 of 3.
+- **Found, as they must be:** the server from before the change (5f941e7), where the six cut or longer rows without a number stay open; and a planted server that takes every row of another key for a cut one, which ended the complete row too.
 
 ### Elapsed time (P11)
 

@@ -490,7 +490,7 @@ def forged_place(place, image):
 
 
 def m_damaged():
-    n, _, known, _ = undisturbed(ORDERS); fields = ("place", "due", "step", "input", "forged")
+    n, _, known, _ = undisturbed(ORDERS); fields = ("place", "due", "step", "input", "forged", "cut")
     def play(s, k, field):
         key = {} if k % 2 else dict(FROZEN_KEY=None)  # sealed, or with a plain sum
         s.run(again(s, ORDERS), k, **key); before = counts(s); open_ = [r for r in rows(s) if r[1] == 0]
@@ -500,6 +500,8 @@ def m_damaged():
         # Written past the triggers of the stand-in, which belong to the server's connection.
         if field == "forged" and not db.execute("SELECT step FROM _calls WHERE number = ?", (hit,)).fetchone()[0]: field = "place"  # before its first save a call has no computer
         if field == "forged": forge(db, hit, secret="first" if k % 2 else None)
+        elif field == "cut":  # the saved computer, or before the first save the input, ends too early
+            b = db.execute("SELECT place FROM _calls WHERE number = ?", (hit,)).fetchone()[0]; db.execute("UPDATE _calls SET place = ? WHERE number = ?", (b[:min(len(b) - 1, (len(b) - 1, len(b) - 40, len(b) // 2, 152, 60)[k // 2 % 5])], hit))
         elif field in ("place", "input"):
             b = bytearray(db.execute(f"SELECT {field} FROM _calls WHERE number = ?", (hit,)).fetchone()[0]); b[len(b) * (k % 7) // 7] ^= 1 << k % 8
             db.execute(f"UPDATE _calls SET {field} = ? WHERE number = ?", (bytes(b), hit))

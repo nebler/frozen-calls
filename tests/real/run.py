@@ -740,23 +740,33 @@ def too_long(numbered, loops=1, slowest=500, **more):
     return go
 
 
-def damaged(keyed, binary="server"):
+def damaged(keyed, binary="server", cuts=False):
     """P14. In each of several actors two calls wait: one is damaged in the database while its server lives and is then killed, the other is left alone. The next server has to refuse and
     report the damaged one, never run it on, end the other as if nothing were, and take new calls. A seal of a key that nobody has here is no damage: that call stays, and runs once the
-    seal is back. The same holds for a sealed row of `_frozen` that is cut short: what then stands at its end names no key that the server has, so it cannot tell the two apart.
-    `owner`, `build`: that column of an open line of `_calls` is emptied. `binary`: what the second server is."""
+    seal is back. `owner`, `build`: that column of an open line of `_calls` is emptied. `binary`: what the second server is.
+    `cuts`: a saved place is cut to 60 bytes, to its half, by its seal and by one byte, or is one byte longer. `plain-*`: before that it is made into a row without a seal, as a server without
+    a key writes it. Such a row stays when it is complete (`plain`), and ends when it is cut."""
     more = dict(FROZEN_KEY=K1 if keyed else "")    # without this the lab gives every server a key
-    ways = ["byte", "short", "seal", "owner", "build"] + (["key"] if keyed else []); away = ("key-n", "key-u", "short-u") if keyed else ()    # `away`: refused, and it stays
+    ways = ["tiny", "short", "end", "last", "long", "key", "plain", "plain-short", "plain-last"] if cuts else ["byte", "short", "seal", "owner", "build"] + (["key"] if keyed else [])
+    away = ("key-n", "key-u", *(["plain-u"] if cuts else [])) if keyed else ()    # `away`: refused, and it stays
+    kinds = lambda way: "n" if way in ("owner", "build") else "u" if way.startswith("plain") else "nu"    # n: the damaged call has a number, u: it has none
+    cut = {"tiny": lambda b: b[:60], "short": lambda b: b[:len(b) // 2], "end": lambda b: b[:-40], "last": lambda b: b[:-1], "long": lambda b: b + b"\0"}
+    def plain(b):    # format 5 of runner/row.c, with the sum of row_sum() in the place of the seal
+        b = b[:4] + b"\5" + b[5:-40]; h, most = len(b), 2 ** 64 - 1
+        for i in range(0, len(b) - 7, 8): h = (h ^ int.from_bytes(b[i:i + 8], "little")) * 0x9e3779b97f4a7c15 & most; h ^= h >> 32
+        h = (h ^ int.from_bytes(b[len(b) & ~7:], "little")) * 0x9e3779b97f4a7c15 & most
+        return b + (h ^ h >> 32).to_bytes(8, "little")
     def harm(way, b):
+        if way.startswith("plain"): b = plain(b); return cut[way[6:]](b) if way[6:] else b
         i, seal = len(b) // 2, len(b) - (40 if keyed else 8)
         if way == "byte": i = min(i, seal - 1); return b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
-        if way == "short": return b[:i]
+        if way in cut: return cut[way](b)
         if way == "seal": return b[:-1] + bytes([b[-1] ^ 1])
         return b[:seal] + bytes(x ^ 255 for x in b[seal:seal + 8]) + b[seal + 8:]
     async def go(l):
         l.plan(end_s=0, guard_gone=False); ask, bad, was, facts = Asker(l), [], {}, {}
         a = await ask.server("A", **more)
-        keys = [f"{way}-{kind}" for way in ways for kind in ("n" if way in ("owner", "build") else "nu")]    # n: the damaged call has a number, u: it has none
+        keys = [f"{way}-{kind}" for way in ways for kind in kinds(way)]
         jobs = [asyncio.create_task(ask(k, "d", "wait", 20000, k[-1] == "n")) for k in keys]
         table = lambda k: ("_calls", "number = 'd'") if k[-1] == "n" else ("_frozen", "id = (SELECT min(id) FROM _frozen)")
         for k in keys:    # each call is saved with its wait before the next one comes
@@ -770,7 +780,7 @@ def damaged(keyed, binary="server"):
             b = await ask.bytes(k, t, which, col); was[k] = (t, which, col, b)
             if way in ("owner", "build"): new = b""
             elif col == "seal": new = b[:-1] + bytes([b[-1] ^ 1]) if way == "seal" else bytes(x ^ 255 for x in b[:8]) + b[8:]
-            elif col == "place": i = len(b) // 2; new = b[:i] if way == "short" else b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
+            elif col == "place": i = len(b) // 2; new = cut[way](b) if way in cut else b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
             else: new = harm(way, b)
             await l.sql(k, f"UPDATE {t} SET {col} = {'X' * (col != 'build')}'{new.hex()}' WHERE {which}", "probe")
             if await ask.bytes(k, t, which, col) != new: bad.append(f"lab: {k} was not damaged")
@@ -797,10 +807,11 @@ def damaged(keyed, binary="server"):
             if stays:
                 if n and (word in ("answered", "failed", "gone") or record[0] in (1, 2, 3)) or not n and record: bad.append(f"A14 {k}: a call that this server cannot judge has ended: {record}, {word}")
             elif "damaged" not in str(record) or n and word != "failed": bad.append(f"A14 {k}: no recorded failure: {record}, the caller hears {word}")
+            elif not n and cuts and binary == "server" and record[0][1] != ("too_short" if way == "tiny" else "length"): bad.append(f"A14 {k}: another reason: {record}")
             if "answered" not in str((await ask.until(k, "x", "wait", 100, limit=20))[0]): bad.append(f"A14 {k}: the actor takes no new call")
         words = collections.Counter(re.sub(r"[(]number .*|[(]\d+ so far.*", "", x).strip() for x in log.splitlines() if "refused" in x)
         if b.p.poll() is not None: bad.append("A14 the server has ended")
-        for word, least in [("damaged", len(ways) - keyed)] + ([("other_key", len(away))] if keyed else []):
+        for word, least in [("damaged", sum(k[-1] == "n" and k not in away for k in keys))] + ([("other_key", 2)] if keyed else []) + ([("no_seal", 1), ("length", 6)] if cuts else []):
             if binary == "server" and sum(c for w, c in words.items() if word in w) < least: bad.append(f"A14 the log does not name each: {dict(words)}")
         if keyed and binary == "server":    # the seal comes back, and with it the call
             for k in away:
@@ -2682,6 +2693,7 @@ PROMISES = {**{f"cpu-{n}-{i}": (FAST, too_long(x), "pass") for i in range(3) for
     **{f"cpu-together{m}-{i}": (FAST, too_long(True, m), "pass") for i in range(3) for m in (2, 8)}, "cpu-planted-endless": (FAST, too_long(True, FROZEN_CPU_MS="60000"), "A8+A6"), "cpu-planted-turn": (FAST, too_long(True, FROZEN_TURN_US="1000000"), "A8"),    # a limit nobody reaches; one turn of 1 s
     **{f"damaged-{n}-{i}": (FAST, damaged(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, "damaged-planted-key": (FAST, damaged(True, "planted-trust"), "A14"), "damaged-planted-nokey": (FAST, damaged(False, "planted-trust"), "A14"),
     **{f"damaged-before-{n}": (FAST, damaged(k, "before"), "A14") for n, k in (("key", True), ("nokey", False))},    # the build before the fix for a line that is cut to nothing
+    **{f"cut-{i}": (FAST, damaged(True, cuts=True), "pass") for i in range(3)}, "cut-before": (FAST, damaged(True, "before", True), "A14"), "cut-planted": (FAST, damaged(True, "planted-length", True), "A14"),
     **{f"elapsed-{n}-{i}": (FAST, elapsed(ms), "pass") for i in range(3) for n, ms in (("same", 0), ("behind", -5000), ("ahead", 5000))}, **{f"elapsed-back-{i}": (FAST, elapsed(45000, back=True), "pass") for i in range(3)}, "elapsed-planted": (FAST, elapsed(0, "planted-clock"), "A11"), "elapsed-planted-back": (FAST, elapsed(45000, "planted-back", True), "A11"),
     **{f"week-{n}-{i}": (FAST, week(d), "pass") for i in range(3) for n, d in (("6days", 6), ("8days", 8))}, "week-planted": (FAST, week(8, "planted-forget"), "A6+A3")}
 # The last thing that a call writes is a call planned for 5 s later. Servers: lab/ending.sh, from a commit that has scheduled calls
