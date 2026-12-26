@@ -182,7 +182,7 @@ class Server:
 class Wire:
     """A network between a server and the engine that can be cut. While it is cut nothing passes and nobody is told;
     what was sent meanwhile arrives when it is healed. With `catch` it instead holds back one message, the first WebSocket frame
-    from the server to the engine that contains these bytes; everything else passes. `let_go` sends it on, and what the engine
+    from the server to the engine that contains these bytes (or for which this function says yes); everything else passes. With `every` set to True no such message ever arrives. `let_go` sends it on, and what the engine
     then says is noted as `engine_said`. With `lose` set to True it drops every message that gives the engine an actor's new alarm;
     the server is not told, which is what happens when it dies before the message has left. `spare`: actor IDs whose alarms still pass.
     `stall` (says yes to a message): from the first alarm that it wants on, nothing more goes from the server to the engine on that connection, in the
@@ -203,7 +203,8 @@ class Wire:
         buf, greeted = bytearray(), False
         try:
             while d := await r.read(65536):
-                buf += d
+                if up and not self.open.is_set(): self.held += len(d)
+                await self.open.wait(); buf += d
                 if not greeted:
                     if b"\r\n\r\n" not in buf: continue
                     h, _, rest = bytes(buf).partition(b"\r\n\r\n")
@@ -228,7 +229,7 @@ class Wire:
                         if self.hold_clear and not self.stalled: self.stalled = w; self.h.write("stalled", held="that there is no alarm any more, and everything after it")
                         else: self.h.write("clear_passes", size=len(body), held=self.stalled is w)
                     if self.stalled is w: self.after.append(raw); continue
-                    if up and self.catch and self.catch in body and not self.caught:
+                    if up and self.catch and (self.every or not self.caught) and (self.catch(body) if callable(self.catch) else self.catch in body):
                         self.caught = (raw, w); self.h.write("caught", size=len(body)); continue
                     if not up and self.listen and len(body) > 8:
                         self.listen -= 1
@@ -248,7 +249,7 @@ class Wire:
         if not w.is_closing(): w.write(raw)
 
     async def start(self, lab, to, catch=None, hear=False, frames=False):
-        self.lose, self.lost, self.within, self.spare = False, 0, 20000, []
+        self.lose, self.lost, self.within, self.spare, self.every = False, 0, 20000, [], False
         self.lose_answers, self.answers = False, 0
         self.stall, self.stalled, self.after = None, None, []
         self.clears, self.hold_clear, self.delay = [], False, 0

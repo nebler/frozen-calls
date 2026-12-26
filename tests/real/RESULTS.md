@@ -951,6 +951,46 @@ Two calls, with and without a number, read their own clock and the time of day a
 - Twelve of these runs went side by side on one and a half processors, so the times show the size only.
 - The keeper now speaks to 3.1.4 and 3.1.5. The last row is what a user gets on any other version, with a line in the keeper's log.
 
+## 29. Does a read outside a transaction see what another call has not committed yet?
+
+**No, on an actor that has been stored once. One exception: in the first moments of a new actor a read can see what Rivet has confirmed and not yet stored.**
+
+The question comes from a plan to leave out the save after a plain `SELECT`, which would then run outside a transaction. That is only safe if it never sees a write that is later not there (A3).
+
+**Read** (`rivetkit-core/src/actor/sqlite/tx.rs`): a transaction holds a lock of its actor from `BEGIN` until its `COMMIT` has been answered or has failed. A statement outside a transaction waits for that lock. All statements of an actor also go one by one over one connection, so a write without a transaction keeps a read waiting as well. When the outcome of a commit is unknown, or the engine refuses it to an old owner, the connection is closed for good.
+
+**Ran:** server fb06361, engine 3.1.4 with `node_lost_threshold` 7 s, Rivet's library as in the other sections, Linux, ARM64, the process wall (a test wall), 26 December. `lab/promises.sh fb06361`, then `run.py 'reads-*'`. Something writes one line, and its commit is held back between the server and the engine. Meanwhile plain `SELECT`s of the same table reach the same actor, five a second. The writer is the first write of a real call, one `INSERT` without a transaction, or a transaction that has stood open for a second. Each case ran with a server that had the actor for a while, and with one that had just taken it over from a dead server. What counts is what the server is told, not what the caller hears.
+
+| What becomes of the commit | Runs | Reads that waited for it | Reads later |
+|---|---|---|---|
+| it goes on after 3 s | 18 | answered only after it, **with the line** | with the line, 467 of 467 |
+| the server is killed | 20 | never answered | on the next server the line is not there |
+| the connection breaks, outcome unknown | 18 | error | without the line |
+| it hangs for 45 s, then arrives | 18 | error after about 30 s: Rivet gives up and starts the actor again | without the line, also after it has arrived |
+| the actor has moved, then it arrives | 15 | error | without the line, on the new server too |
+| the server is cut off, another one takes the actor over, then it arrives | 18 | error | the same |
+| the transaction is taken back | 6 | answered after that, without the line | without the line |
+| the server is killed before it commits | 6 | never answered | without the line |
+
+- **6,572 reads in 119 runs. None saw the line before its commit had come through, and none was given any data while the commit was held.** They wait, and then they get the truth or an error.
+- **Refused while server and engine are well:** a transaction of 130 MiB, which Rivet's library refuses. Four reads beside it saw the table as it was. One run.
+- **Planted:** a `BEGIN` sent as an ordinary statement. Rivet does not take it for a transaction, so there is no lock, and all 15 reads of each run saw the line, which was then taken back. Found in 6 of 6 runs. So whoever opens a transaction in this way shows its neighbours what is not committed.
+
+**New actors.** Until a new actor is ready, Rivet keeps its commits in memory and confirms them (near the top of this file: "Rivet confirms what a new actor writes at its start before it is stored"). In nine runs no commit of 25 new actors ever reached the engine:
+
+- **A read by the server during the start saw a write that was never stored, 225 of 225.**
+- **It did not happen to a call here:** 1,350 reads were sent to these actors together with a write; none was answered before the server was killed. That does not rule it out: in earlier runs some first writes of new actors were confirmed within 1 ms.
+- (Inferred, not run:) if a call did read in that window, and the start was lost, then everything the actor had written since would be lost with it, the call too. What the call has already sent outside would not. That gap is the one of the first save, and it is there today.
+
+**What this means for the plan:**
+
+- As far as A3 goes, a plain `SELECT` may run outside a transaction. It waits exactly as one with its own transaction does.
+- The exception is the first moments of a new actor. If nothing may go outside on the strength of an unsaved read, as the plan already demands, it adds no new case (inferred).
+- An error is no answer. The call has to be told nothing on the strength of it, as today.
+- This is a property of Rivet's library, not of the engine: it has to be run again when the library changes. Only this library was run.
+
+**What did not count:** 39 runs of `moved`, because the lab did not wait long enough or the engine gave the actor to the same server again, and one with only two reads. In the lab's first version `moved` tested nothing new, because its commit had been given up before the move.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 28 also on one Linux server, 27 and 28 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 29 also on one Linux server, 27 to 29 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
