@@ -39,6 +39,7 @@ void actor_gone(struct actor *a) {
         struct actor **p = find(a->h);
         *p = a->next;
         rk_actor_ctx_release(rt, a->h, 0);
+        free(a->info.p);
         free(a->left);
         free(a->was);
         free(a->table);

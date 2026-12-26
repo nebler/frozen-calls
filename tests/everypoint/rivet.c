@@ -25,6 +25,7 @@
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
+//   KEY_JSON=[..] REGION=x   the actor's key (default ["a1"]) and where this server says that it runs
 //   ACTOR_ID=x NAMESPACE=y   what Rivet calls this actor (default a1 in one). NAMELESS=n: it cannot say in the first n
 //   lives NOTX=1         breaks the promise on purpose: a write and its save are no longer one transaction
 #include <signal.h>
@@ -316,6 +317,9 @@ static char *calls;
 static char names[200][64], waits[200];
 static uint8_t args[200000]; // the longest text a test may ask for
 static const char *actor;
+static rk_str as_str(const char *s) {
+    return (rk_str){s, strlen(s)};
+}
 static rk_ev_registry ev_reg;
 static rk_ev_actor_starting ev_start;
 static rk_ev_action ev_act;
@@ -402,7 +406,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         phase = MIGRATE;
         c->actor = LIFE + ++life, gone = 0;
         must(life < 50, "the actor never stays up");
-        c->kind = RK_EV_ACTOR_STARTING, ev_start.name = (rk_str){actor, strlen(actor)}, c->payload = &ev_start;
+        c->kind = RK_EV_ACTOR_STARTING, ev_start.name = as_str(actor), c->payload = &ev_start;
+        ev_start.actor_id = as_str(getenv("ACTOR_ID") ?: "a1"), ev_start.region = as_str(getenv("REGION") ?: "here");
+        static char *key; // exactly as long as it is, so that the address checker sees whoever reads on
+        ev_start.key_json = as_str(getenv("KEY_JSON") ?: "[\"a1\"]");
+        free(key), key = malloc(ev_start.key_json.len), memcpy(key, ev_start.key_json.ptr, ev_start.key_json.len);
+        ev_start.key_json.ptr = key;
         return 0;
     }
     if (phase == MIGRATE && answered) {

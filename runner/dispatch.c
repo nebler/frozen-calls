@@ -204,8 +204,6 @@ static const char *not_offered(u door) {
     case 13:
     case 14:
         return "planned calls cannot be listed, cancelled or stopped from a program (Schedule)";
-    case 16:
-        return "Context.info is not offered here. Whoever calls can pass the actor's key in the input";
     case 18:
         return "Context.destroy is not offered here: an actor cannot delete itself";
     case 17: // sleep, keep_awake, allow_sleep
@@ -314,6 +312,9 @@ static enum served serve(struct call *k) {
         return ANSWERED;
     case 22:
         num(&ans, wallclock());
+        return ANSWERED;
+    case 16: // Context.info. The same on every server, so nothing about it is saved
+        raw(&ans, k->a->info.p, k->a->info.n);
         return ANSWERED;
     case 23:
         num(&ans, own_clock(k));
@@ -851,6 +852,14 @@ static void handle(const rk_completion *c, struct actor *a) {
                 a->t = types + i;
         *find(a->h) = a;
         letter_own(s->name, s->key_json, a->named);
+        struct buf key = {0};
+        u parts = key_parts(s->key_json, &key);
+        txt(&a->info, s->actor_id.ptr, s->actor_id.len);
+        txt(&a->info, s->name.ptr, s->name.len);
+        txt(&a->info, "", 0); // the datacenter: this server's, so it would change under a call that moves
+        num(&a->info, parts);
+        raw(&a->info, key.p, key.n);
+        free(key.p);
         if (c->reply)
             rk_reply_unit(rt, c->reply, 0);
         return;
