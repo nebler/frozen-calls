@@ -7,7 +7,7 @@
 //   HIST=file     lines of the driver and the server for the history (history/FORMAT.md); run.py adds what is missing
 //   SERVER=name   this process in the history        CLOCK=ns  where the clock starts
 //   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
-//                 wrong (it happened, and the error is that of a refusal) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
@@ -286,6 +286,7 @@ rk_status rk_actor_factory_new(rk_runtime *r, uint64_t q, const rk_actor_config 
 static struct req *reqs, *open_req[4096];
 static int slept; // 1: asked, 2: answered
 static int nreq, stopped, retry, settle, nojobs, dead, awake;
+#define IN_KEY "[k: FOREIGN KEY constraint failed\\\"}]" // the actor's key, which callers choose, is in the text of an error
 static long lose, commits;
 static char how_lost[20];
 static long long awake_at;
@@ -1080,7 +1081,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             *n = 0;
             return 0;
         }
-        if (refused && !fail || fail == 2 && !refused && !strcmp(how_lost, "wrong")) set_err("core", "internal_error", "An internal error occurred"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
+        if (refused && !fail || fail == 2 && !refused && !strcmp(how_lost, "wrong")) set_err("core", "internal_error", "An internal error occurred"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0,
+            snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: FOREIGN KEY constraint failed\"}", IN_KEY); // as seen on engine 3.1.4 and 3.1.5
+        if (fail == 1 && commit && !strcmp(how_lost, "disk")) set_err("core", "internal_error", "An internal error occurred"), // an old owner hears this
+            snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: disk I/O error\"}", IN_KEY);
         if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }

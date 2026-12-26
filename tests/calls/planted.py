@@ -174,8 +174,10 @@ FAULTS = {
     "a longer seal counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
     "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
     # a commit that the database refuses (docs/refused-commit.md)
-    "a refused commit counts as a doubt": ("refused", [(C, "if (!r && what == O_COMMIT && store_event(c, AT_STATEMENT) == EV_WRONG) {", "if (0) {")]),
-    "a doubt counts as a refused commit": ("refused", [(C, "if (!r && what == O_COMMIT && store_event(c, AT_STATEMENT) == EV_WRONG) {", "if (!r && what == O_COMMIT) {"), (C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
+    "a refused commit counts as a doubt": ("refused", [(C, "if (!r && what == O_COMMIT && commit_refused(c)) {", "if (0) {")]),
+    "a doubt counts as a refused commit": ("refused", [(C, "if (!r && what == O_COMMIT && commit_refused(c)) {", "if (!r && what == O_COMMIT) {"), (C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
+    "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, END, n)", "memmem(why.ptr, why.len, END + 0, n - 2)")]),
+    "every internal error is a refusal": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, END, n)", "1")]),
     "an error that says refused is believed although the commit happened": ("refused", [(C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
     "a commit that happened under such an error makes the actor give up": ("refused", [(C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "")]),
     "a refused commit counts as done": ("refused", [(C, "        e->refused = 1, save(k);\n        return;\n", "        e->refused = 1, committed(a);\n        return;\n")]),

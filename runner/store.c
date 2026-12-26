@@ -177,6 +177,15 @@ enum event store_event(const rk_completion *c, enum place at) {
                    : EV_WRONG;
     return at == AT_SAVE && too_large ? EV_WRONG : EV_BROKEN;
 }
+// Only the end of the reason counts. The text before it holds the actor's key, and callers choose that.
+bool commit_refused(const rk_completion *c) {
+    if (!c->error || c->status != RK_STATUS_ERROR)
+        return false;
+    rk_str g = rk_error_group(c->error), d = rk_error_code(c->error), why = rk_error_metadata_json(c->error);
+    static const char END[] = ": FOREIGN KEY constraint failed\"}";
+    size_t n = sizeof END - 1;
+    return IS(g, "core") && IS(d, "internal_error") && why.len >= n && !memcmp(why.ptr + why.len - n, END, n);
+}
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {
     struct row r = {

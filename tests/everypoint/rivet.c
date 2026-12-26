@@ -98,12 +98,13 @@ static char *dup_(const void *p, size_t n) {
     return d;
 }
 struct rk_error {
-    char g[32], c[48], m[256];
+    char g[32], c[48], m[256], why[300]; // why: its metadata
 };
 static rk_error err;
 static void set_err(const char *g, const char *c, const char *m) {
     snprintf(err.g, sizeof err.g, "%s", g), snprintf(err.c, sizeof err.c, "%s", c);
     snprintf(err.m, sizeof err.m, "%s", m);
+    *err.why = 0;
 }
 // Requests to the database, worked off one at a time. An open transaction keeps the others waiting.
 enum { RUN, BEGIN, COMMIT, ROLLBACK, BATCH };
@@ -850,6 +851,9 @@ rk_str rk_error_group(const rk_error *e) {
 }
 rk_str rk_error_code(const rk_error *e) {
     return (rk_str){e->c, strlen(e->c)};
+}
+rk_str rk_error_metadata_json(const rk_error *e) {
+    return (rk_str){e->why, strlen(e->why)};
 }
 rk_str rk_error_message(const rk_error *e) {
     return (rk_str){e->m, strlen(e->m)};

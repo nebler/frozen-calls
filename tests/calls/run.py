@@ -1204,13 +1204,13 @@ def _open_at(k):
         s = Story(f); s.run(again(s, ORDERS), k); return any(r[1] == 0 and r[2] > 0 for r in rows(s))
 
 
-REFUSED = "wall.not_committed: the database refused to commit this write, for example for a deferred foreign key; nothing of it is there"
+REFUSED = "wall.not_committed: the database refused to commit this write: a deferred foreign key is broken; nothing of it is there"
 def m_refused():
     kinds = [("ends", 0), ("ends", 1), ("ends", 2), ("goes on", 0), ("goes on", 2), ("first", 9)]; size = {}; known = {}
     def asks(kind): return [Ask("n-a", "adopt", "a", after=kind[1], how=kind[0]), Ask("n-b", "work", "b", after=3, how="fine")]
     for x in kinds: n, c, known[x], _ = undisturbed(asks(x), "careless"); size[x] = (n, c)
     def play(s, what, kind, k, k2=0):
-        s.actor = "careless"; s.used = (); mine = asks(kind); how, after = kind; first = again(s, mine); env = dict(LOSE=f"{k}:{what}") if what in ("lost", "refused", "wrong", "lostdead", "refuseddead") else dict(LEAVE=k) if what == "leave" else {}
+        s.actor = "careless"; s.used = (); mine = asks(kind); how, after = kind; first = again(s, mine); env = dict(LOSE=f"{k}:{what}") if what in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") else dict(LEAVE=k) if what == "leave" else {}
         if what == "cancel": first.append(s.send(mine[0], k, "cancel"))
         s.run(first, k if what == "stop" else 0, **env); hit = "refused\n" in open(s.f + "/log").read()
         def ask(q): db = sqlite3.connect(s.f + "/db"); r = db.execute(q).fetchall(); db.close(); return r
@@ -1234,7 +1234,7 @@ def m_refused():
     for x in kinds:
         n, c = size[x]; few = 1 if x in (("ends", 1), ("goes on", 0)) else 3
         jobs += [("live", x, 0)] + [("stop", x, k) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(8, n + 1, few) for j in range(1 + k % STEP, 50, STEP)]
-        jobs += [(h, x, k) for h in ("lost", "refused", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)]
+        jobs += [(h, x, k) for h in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)]
     return jobs, play, ["a commit was refused", "a stop between commit and reply"]
 
 

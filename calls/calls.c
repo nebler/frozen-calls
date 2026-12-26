@@ -1222,10 +1222,10 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     }
     if (what == O_COMMIT && r && k) planned_now(k); // if nobody knows whether it happened, the table is read again anyway
     leave_tx(k, what == O_SAVE);
-    // The database refused this commit, for example for a deferred foreign key, and Rivet has rolled it back. It would be refused each time, so this
-    // is no doubt: the program hears it. The row that says so is written only from the step before the write, so it also proves that nothing of it is there.
-    if (!r && what == O_COMMIT && store_event(c, AT_STATEMENT) == EV_WRONG) {
-        deny(S("wall"), S("not_committed"), S("the database refused to commit this write, for example for a deferred foreign key; nothing of it is there"));
+    // The database refused this commit for a deferred foreign key, and Rivet has rolled it back. It would be refused each time, so this is no doubt:
+    // the program hears it. The row that says so is written only from the step before the write, so it also proves that nothing of it is there.
+    if (!r && what == O_COMMIT && commit_refused(c)) {
+        deny(S("wall"), S("not_committed"), S("the database refused to commit this write: a deferred foreign key is broken; nothing of it is there"));
         e->refused = 1, save(k);
         return;
     }
