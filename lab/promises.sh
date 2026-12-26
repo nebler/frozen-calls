@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The servers and the program for the scenarios `cpu-*`, `damaged-*`, `cut-*`, `elapsed-*`, `week-*` and `reads-*` of tests/real/run.py (promises P8, P14, P11, P6 of docs/contract.md).
-# usage: [settings of lab/from.sh] lab/promises.sh COMMIT [BEFORE]
-#   build/lab/servers/promises: server; before (BEFORE, a build from before the fixes for a line cut to nothing and for a cut row: 5f941e7); planted-trust (believes every sum and seal), planted-length (takes every row of another key for a cut one), planted-clock (a call that is taken over starts its own clock again), planted-back (its clock follows the time of day back),
+# usage: [settings of lab/from.sh] lab/promises.sh COMMIT [BEFORE [HIDING]]
+#   build/lab/servers/promises: server; before (BEFORE, a build from before the fixes for a line cut to nothing and for a cut row: 5f941e7); hiding (HIDING, a build in which one damaged value hides a call or stops its actor: 20988bf); planted-trust (believes every sum and seal), planted-length (takes every row of another key for a cut one), planted-clock (a call that is taken over starts its own clock again), planted-back (its clock follows the time of day back),
 #   planted-forget (after 7 days the number goes too, not only the answer); probe.elf, whose action `clock` writes down what it reads
 set -euo pipefail
 cd "$(dirname "$0")/.."
 D=$PWD S=$PWD/build/lab/servers/promises X=$PWD/build/lab/src-promises; . lab/from.sh
 [ -z "${2:-}" ] || { take "$2"; make_ before; }
+[ -z "${3:-}" ] || { take "$3"; make_ hiding; }
 take "$1"; make_ server
 plant() {    # name, then file, text, other text, and so on
     local name=$1 f; shift; local all=("$@")
@@ -37,5 +38,6 @@ open(f, "w").write(s[:i] + '''} else if (is(act, alen, "clock")) {    // its own
         }
 ''' + s[j:])
 Q
+later_    # a planned call writes, waits 3 s and writes
 probe
 cd "$D"; rm -rf "$X"

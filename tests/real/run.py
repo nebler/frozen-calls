@@ -827,6 +827,61 @@ def damaged(keyed, binary="server", cuts=False):
     return go
 
 
+HIDES = {"number-empty": "number = ''", "number-blob": "number = CAST(number AS BLOB)", "step-text": "step = 'abc'", "due-0": "due = 0", "owner-cut": "owner = substr(owner, 1, 16)",
+         "owner-changed": "owner = CAST(substr(owner, 1, 31) || CASE WHEN substr(owner, 32) = x'5a' THEN x'a5' ELSE x'5a' END AS BLOB)", "none": "due = due"}
+def hidden(keyed, binary="server"):
+    """P14. A damaged value in the table of numbered calls must not hide its call or hold up others. Every actor has four calls: an open one with a number and one without, a planned one, and the one that is
+    damaged, which is open or planned itself. The server is killed and the next one gets one request for each actor. The damaged call has to end as damaged, the other three once, and the actor takes new calls.
+    A planned call whose step is no number is read as step 0, which is what it was: it may run, once. `none`: nothing is damaged, and all four end."""
+    more = dict(FROZEN_KEY=K1 if keyed else "", FROZEN_PLANS="1")
+    keys = [f"{v}-{w}" for v in HIDES for w in ("open", "planned") if not (v == "due-0" and w == "open")]
+    async def go(l):
+        l.plan(end_s=0, guard_gone=False); ask, bad, facts, row, jobs = Asker(l), [], {}, {}, []; a = await ask.server("A", **more); sql = lambda k, q: l.sql(k, q, "probe")
+        async def ready(k):
+            if k.endswith("open"): jobs.append(asyncio.create_task(ask(k, "d", "wait", 40000)))
+            else: await ask(k, "p1", "soon", 40000, False)
+            jobs.extend(asyncio.create_task(ask(k, n, "wait", 40000, n == "g")) for n in "gu"); await ask(k, "p2", "soon", 42000, False)
+            while (await sql(k, "SELECT (SELECT count(*) FROM _calls WHERE due > 0) + (SELECT count(*) FROM _frozen WHERE due > 0)"))[0][0] < 4: await asyncio.sleep(0.1)
+            row[k] = (await sql(k, "SELECT rowid FROM _calls WHERE " + ("number = 'd'" if k.endswith("open") else "state = 4 ORDER BY due LIMIT 1")))[0][0]
+            v = k.rpartition("-")[0]; value = lambda: sql(k, f"SELECT typeof({v.split('-')[0]}) || hex({v.split('-')[0]}) FROM _calls WHERE rowid = {row[k]}") if v != "none" else asyncio.sleep(0, row[k])
+            old = await value(); await sql(k, f"UPDATE _calls SET {HIDES[v]} WHERE rowid = {row[k]}")
+            if v != "none" and await value() == old: bad.append(f"lab: {k} was not damaged")
+        await asyncio.gather(*map(ready, keys)); early = [k for k in keys if (await ask.wrote(k)).count("after")]
+        a.fault("stop"); b = await ask.server("B", binary, **more); born = time.time()
+        if early: bad.append(f"lab: a call went on before the fault: {early}")
+        async def judge(k):
+            v, w = k.rsplit("-", 1); may = v == "none" or v == "step-text" and w == "planned"; fact = facts[k] = {}
+            async def look():
+                try: return (await asyncio.wait_for(sql(k, f"SELECT state, fault_group || '.' || fault_code, (SELECT count(*) FROM _calls WHERE state NOT IN (1, 2, 3)) + (SELECT count(*) FROM _frozen) FROM _calls WHERE rowid = {row[k]}"), 15))[0]
+                except (RuntimeError, asyncio.TimeoutError): return
+            await look(); end = born + 100
+            while True:
+                r = await look()
+                if r: fact.update(damaged_call=r[:2], still_open=r[2])
+                if r and not r[2] or time.time() > end or b.p.poll() is not None: break
+                await asyncio.sleep(2)
+            fact["after_s"] = round(time.time() - born)
+            try: wrote = await asyncio.wait_for(ask.wrote(k), 15)
+            except (RuntimeError, asyncio.TimeoutError): wrote = None
+            ran = fact.get("damaged_call", [0])[0] == 1; opened = w == "open"
+            want = (4, 4) if ran else (3 + opened, 3); got = fact["lines"] = wrote and (wrote.count("before"), wrote.count("after"))
+            if not fact.get("damaged_call"): bad.append(f"A14 {k}: the actor does not answer")
+            elif fact["damaged_call"] != [2, "call.damaged"] and not (may and ran): bad.append(f"A14 {k}: the damaged call is {fact['damaged_call']}")
+            if fact.get("still_open", 1): bad.append(f"A14 {k}: {fact.get('still_open')} calls of its actor are still open after {fact['after_s']} s")
+            if got != want: bad.append(f"A14 {k}: the calls of its actor wrote {got}, not {want}")
+            fact["new_call"] = (await ask.until(k, "x", "wait", 100, limit=10))[0]
+            if fact["new_call"] != "answered": bad.append(f"A14 {k}: the actor takes no new call")
+            if opened and not v.startswith("number") and v != "none":
+                fact["heard"] = (await ask.until(k, "d", "wait", 40000, limit=3))[0]
+                if fact["heard"] != "failed": bad.append(f"A14 {k}: its caller hears {fact['heard']}")
+        await asyncio.gather(*map(judge, keys))
+        if b.p.poll() is not None: bad.append(f"A14 the server has ended with {b.p.returncode}")
+        words = collections.Counter(re.sub(r"saved call .* refused", "saved call refused", re.sub(r"[(]number .*|[(]\d+ so far.*", "", x)).strip() for x in ask.log("B").splitlines() if "refused" in x or "the actor stops" in x)
+        l.h.write("facts", hidden=facts, log=dict(words)); await asyncio.gather(*jobs); l.h.write("numbered", accepted=4 * len(keys), stranded=0, bad=bad)
+    go.limit = 320
+    return go
+
+
 def elapsed(shift_ms=0, binary="server", back=False):
     """P11. Two calls, with and without a number, read their own clock and the time of day around each of eight waits of 1.5 s. Their server is killed, and later the next one, so they stand
     still twice. `shift_ms`: the clock of the second server is wrong by so much, that of the third is right. A call
@@ -2812,6 +2867,7 @@ PROMISES = {**{f"cpu-{n}-{i}": (FAST, too_long(x), "pass") for i in range(3) for
     **{f"cpu-together{m}-{i}": (FAST, too_long(True, m), "pass") for i in range(3) for m in (2, 8)}, "cpu-planted-endless": (FAST, too_long(True, FROZEN_CPU_MS="60000"), "A8+A6"), "cpu-planted-turn": (FAST, too_long(True, FROZEN_TURN_US="1000000"), "A8"),    # a limit nobody reaches; one turn of 1 s
     **{f"damaged-{n}-{i}": (FAST, damaged(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, "damaged-planted-key": (FAST, damaged(True, "planted-trust"), "A14"), "damaged-planted-nokey": (FAST, damaged(False, "planted-trust"), "A14"),
     **{f"damaged-before-{n}": (FAST, damaged(k, "before"), "A14") for n, k in (("key", True), ("nokey", False))},    # the build before the fix for a line that is cut to nothing
+    **{f"damaged-hidden-{n}-{i}": (FAST, hidden(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, **{f"damaged-hiding-{n}": (FAST, hidden(k, "hiding"), "A14") for n, k in (("key", True), ("nokey", False))},    # `hiding`: the build before that fix
     **{f"cut-{i}": (FAST, damaged(True, cuts=True), "pass") for i in range(3)}, "cut-before": (FAST, damaged(True, "before", True), "A14"), "cut-planted": (FAST, damaged(True, "planted-length", True), "A14"),
     **{f"elapsed-{n}-{i}": (FAST, elapsed(ms), "pass") for i in range(3) for n, ms in (("same", 0), ("behind", -5000), ("ahead", 5000))}, **{f"elapsed-back-{i}": (FAST, elapsed(45000, back=True), "pass") for i in range(3)}, "elapsed-planted": (FAST, elapsed(0, "planted-clock"), "A11"), "elapsed-planted-back": (FAST, elapsed(45000, "planted-back", True), "A11"),
     **{f"week-{n}-{i}": (FAST, week(d), "pass") for i in range(3) for n, d in (("6days", 6), ("8days", 8))}, "week-planted": (FAST, week(8, "planted-forget"), "A6+A3")}
