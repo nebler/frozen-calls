@@ -1061,6 +1061,33 @@ Servers from `lab/planned.sh dae8eec 8354942`, `run.py 'timed-*' 'pushed-*'`: **
 
 **They are enforced on the engine, with saving on and off.** `run.py 'foreign-*'`, same server: a saved call, a saved call with a number and a call without saving each insert a row that refers to a name that is not there. All three hear an error (`core.internal_error`, so not which rule was broken), and the row is not in the table. `PRAGMA foreign_keys` reads 1. **Control:** with the check switched off on the connection, the row goes in all three times, and the scenario fails as it should. One run of each.
 
+## 31. What a saved call may not ask of the database connection
+
+**On the engine every refused statement fails with the error named in [runner/README.md](../../runner/README.md), nothing else in the actor is disturbed, and `RETURNING` gives the values that the error promises.** Two runs, both as described here.
+
+**Ran:** server 24cc54b, engine 3.1.4 with `node_lost_threshold` 7 s, Linux, ARM64, the process wall (a test wall), 26 December. The program is `lab/returning.blood`: Rivet's real kit inside the wall. `lab/returning.sh program` (Mac), `lab/returning.sh servers 24cc54b`, then `run.py 'connection-*' 'returning-*'`. Each statement has an actor of its own. The call writes a line and three rows and then sends the statement. Another call waits beside it, and one more comes afterwards.
+
+| Statement | Saved; numbered; numbered with saving off | Neither saved nor numbered |
+|---|---|---|
+| `last_insert_rowid()` | `wall.use_returning` | 103, the last of the three rows |
+| `changes()` | the same | 3 |
+| `total_changes()`, before and after two more rows | the same | 2 more |
+| `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, each alone | `wall.no_transactions` | not run alone |
+| two rows between `BEGIN` and `ROLLBACK`, `BEGIN` and `COMMIT`, or taken back to a savepoint | the first statement fails, the rows are not written | gone, there, gone |
+| `PRAGMA foreign_keys = OFF`, `recursive_triggers = ON` | `wall.no_such_setting` | reads 0 and 1 afterwards |
+| `PRAGMA defer_foreign_keys = ON` | the same | accepted; its effect was not looked at |
+| `PRAGMA query_only = ON` | the same | not run: it would close the actor's database for every call |
+| `PRAGMA user_version = 77`, and reading `foreign_keys` | work: 77 and 1 | the same |
+
+- **Caught:** the program hears the code and the whole advice, writes it down and goes on to its end. 48 of 48 in each run (16 rows of statements, three kinds of call).
+- **Not caught:** the call ends there with that code, and what it wrote before stays. 48 of 48. With a number the failure is recorded: the same number again gives the same code and text. **Without a number the caller gets the code, but Rivet replaces the text** by "An internal error occurred".
+- The call that waited beside it and the one that came afterwards ended normally in every actor, and no actor was started again.
+- **Planted:** a server that lets `changes()` through in a saved call. The program hears **1** instead of 3, with and without a number; found 4 of 4.
+
+**`RETURNING`** through the kit: an insert of three rows, an update of two, an update of none, a delete, and an insert that meets a row which is there and updates it. All five give the right rows and values, in all four kinds of call. The same when the server is killed between the second and the third statement and another one goes on: right for a saved and for a numbered call. (In the first run the lab then repeated the number with another input and was told `conflict`, as it should be; that was corrected for the second.)
+
+**`rivet.transaction() { ... }`,** the kit's own way, does not work inside the wall in any call, also without saving: `wall.no_such_door`, "this server does not offer that yet". It is loud, but it is another error than for a written `BEGIN`, and it does not say what to do instead.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 30 also on one Linux server, 27 to 30 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 31 also on one Linux server, 27 to 31 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
