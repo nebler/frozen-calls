@@ -1233,6 +1233,8 @@ Asked by [docs/transactions-judged.md](../../docs/transactions-judged.md), which
 
 ### 1. A commit that the database refuses: a mistake of today's server
 
+Repaired since, see section 37.
+
 A saved call writes a row and inserts a child without a parent (`DEFERRABLE INITIALLY DEFERRED`, checked at `COMMIT`). Watched for 35 s, then the parent is inserted.
 
 | | The actor stopped | Callers |
@@ -1255,9 +1257,11 @@ It does not end by itself. After the parent came, the call went on and ended, no
 | after the time limit | `sqlite.transaction_expired` | `{"timeout_ms":2000}` | no |
 | in doubt: the request was lost, or the answer | `sqlite.remote_indeterminate_result` | `{"operation":"commit"}` | no; yes |
 
-`rk_error_message` says "An internal error occurred" for the first four. So a refusal can be told from a doubt, by the end of that text and by nothing else. The text holds the actor's key as well, which callers choose: compare the end, do not search. After a refusal Rivet has rolled back, and the actor goes on. After a doubt its database is closed. **An old owner hears the same refusal**, because SQLite decides it on the server. So it proves that nothing was stored, not that the server still owns the actor: save it before anyone hears of it (d).
+`rk_error_message` says "An internal error occurred" for the first four. So a refusal can be told from a doubt, by the end of that text and by nothing else. The text holds the actor's key as well, which callers choose: compare the end, do not search. With `RUST_BACKTRACE=1` or `RUST_LIB_BACKTRACE=1` in the server's environment a backtrace follows (`\n\nStack backtrace:\n   0: …`) and the end no longer matches; `RUST_LIB_BACKTRACE=0` beside `RUST_BACKTRACE=1` brings the short text back. After a refusal Rivet has rolled back, and the actor goes on. After a doubt its database is closed. **An old owner hears the same refusal**, because SQLite decides it on the server. So it proves that nothing was stored, not that the server still owns the actor: save it before anyone hears of it (d).
 
 ### 5. More than 128 at once: a mistake of today's server
+
+Repaired since, see section 37.
 
 Each call writes, waits 1 s and writes. The engine is near, or every message comes 25 ms later in each direction, or it is silent for a moment.
 
@@ -1289,7 +1293,7 @@ Rivet does not refuse the statement after it. **(c) cannot be relaxed** by the e
 
 ### 3. Over 128 MiB
 
-140 inserts of 1 MiB, or 9,000 of 16 KB: every statement works, only the commit fails (table in 1), after 0.3 s. Nothing is stored, the actor goes on. 100 MiB is stored, and that commit took 2.0 s. **The server has to count for itself, or take this refusal as definite like the one of a key** (h); a commit near the limit is much longer than the second of (g).
+140 inserts of 1 MiB, or 9,000 of 16 KB: every statement works, only the commit fails (table in 1), after 0.3 s. Nothing is stored, the actor goes on. One single statement of 140 MiB does the same: it works, and the commit is refused; outside a transaction the statement itself hears it. The text ends with `fit under this limit"}`, the same on 3.1.5; `sqlite.transaction_too_large` was never heard. 100 MiB is stored, and that commit took 2.0 s. **The server has to count for itself, or take this refusal as definite like the one of a key** (h); a commit near the limit is much longer than the second of (g).
 
 ### 4. Rivet's limit on time
 
@@ -1371,6 +1375,188 @@ A group is about five times as fast near the engine and eight times farther away
 | g | **stricter**: one second, and a limit well under 128 on what the server lets wait (5); a group near 128 MiB needs seconds for its commit (3) |
 | h | keep, and today's server needs it without groups (1). It can be **more direct**: this refusal is certain the first time, so "twice in a row" is not needed for it. The size limit (3) and a full queue (5) are certain as well |
 
+## 36. What is missing in the kit says so, on the engine
+
+`main` 432a4ce, engine 3.1.4, Linux, the process wall (a test wall), 26 December. An actor in Blood (`tests/everypoint/nosy.sh`, one action added by `lab/doors.sh`) reaches for everything of Rivet's kit that the server does not offer. `lab/stops.py 'doors-*'`, one run each: saved, not saved, with a number of the caller.
+
+- **`rivet.transaction()` hears `wall.no_transactions`, and nothing in its braces ran. The twelve others hear `wall.not_offered`** (`create_new`, `resolve`, `gateway_url`, `connect`, `events`, `fetch`, `fetch_stream`, a socket, a streamed answer, `Context.info`, the connections, the list of plans). The call then went on and ended; the actor never stopped.
+- **Planted:** the same actor with the kit's own answers. Eight wrong ones are found, three of them silent.
+- **Not run:** `wall.no_plans` (a planned call without the setting), Apple's hypervisor.
+
+## 37. A refused commit, and many calls at once: before and after the two fixes
+
+26 December, Linux, ARM64, the process wall (a test wall), engine 3.1.4, Rivet's library at `cfa0e60`, `lab/stops.py`, **one run of each case**, on a machine with other work. "Before" is the table in section 35, from 432a4ce's server. Built from 59f86f8 (the refused commit), f7be178 (that and the limit of 64) and 93d83ff (both on `main` with `Context.info()`). The two fixes are in `main` since 6a1ed7b.
+
+### The refused commit (`orphan-*`, server 59f86f8)
+
+| Case | Before: the actor stopped | After | The program hears after the fix |
+|---|---:|---:|---|
+| no number | 9 times | 0 | `wall.not_committed` |
+| with a number | 15 times | 0 | `wall.not_committed` |
+| the child is the first request, no number; with one | 0; not run | 0; 0 | `wall.not_committed` |
+| not saved; a key that is checked at once | 0 | 0 | Rivet's own error, as before |
+
+- After the fix the call that waited beside it and all nine new calls were answered.
+- **An old owner:** it slept during the wait, or was stopped between the statement and its commit. It told nobody of the refusal that comes from its old data; the caller hears "unknown". In these runs the parent came too late for the new owner as well, which was then rightly refused too. So they show that the old owner said nothing, not that its silence made a difference.
+- **Backtraces hid the refusal at 59f86f8.** With `RUST_BACKTRACE=1` in the server's environment the actor stopped 9 times (no number) and 15 times (with one), as before the fix. The server now switches them off (`RUST_LIB_BACKTRACE=0`); that this works in the library is in section 35, and on the engine in the next table.
+
+**The same cases on the code that is in `main`** (d56521e; `main` d2e7d1d differs from it only in texts), `lab/stops.py 'orphan-*'`, one run of each of 15 cases:
+
+| Case | The actor stopped | The program hears |
+|---|---:|---|
+| no number; with a number | 0; 0 | `wall.not_committed` |
+| the same two with `RUST_BACKTRACE=1` | 0; 0 (9 and 15 at 59f86f8) | `wall.not_committed` |
+| the child is the first request, no number; with one | 0; 0 | `wall.not_committed` |
+| a write of 140 MB, no number; with one | 0; 0 | `wall.not_committed`: "it changes more than one commit can hold; nothing of it is there; split it into smaller ones" |
+| not saved; a key that is checked at once | 0; 0 | Rivet's own error, as before |
+
+- In all ten the call beside it and all nine new calls were answered, and nothing ran twice. The write of 140 MB has no run on a server from before the fix to compare with.
+- **An old owner, five cases:** the caller hears "unknown" in all five, and the new owner never stopped. The old owner itself stopped once in the two saved cases without a number, and not in the other three. The two calls with a number, asked again, heard `wall.not_committed` from the new owner: the parent came too late there too, so the limit named above stays.
+
+### Many calls at once (`queue-*`, server f7be178)
+
+Each call writes, waits 1 s and writes. "Far": every message 25 ms later in each direction. **No actor stopped and no call ran twice, in all 19 cases.** Seconds until the last answer:
+
+| Calls at the same moment | near | near, with a number | far | far, with a number |
+|---|---:|---:|---:|---:|
+| 100 | 5.0 | | 25.8 | |
+| 129 | 3.6 | 4.5 | 32.7 | 37.0 |
+| 200 | 10.3 | 5.7 | 50.0 | 50.0 |
+| 1,000 | 32.7 (935 answered) | 38.9 | 246.4 | 274.3 |
+
+| Other cases | Seconds until the last answer |
+|---|---:|
+| 200, not saved, far | 26.0 |
+| 200, silent for 1 s; for 3 s; for 3 s with a number | 10.0; 8.3; 5.3 |
+| 100, silent for 3 s | 1.4 (16 answered) |
+
+- **All callers were answered, except in two cases.** With 1,000 near, 65 heard `service_unavailable`, an HTTP 503 of the engine; with 100 and a silence of 3 s, 84 did. Their calls never started. Both happened in the same second, with five cases side by side. **Each run again alone: all answered** (1,000 in 25.7 s, 100 in 2.1 s; 1,000 with a number in 33.2 s). That fits an overloaded engine; it is not proved.
+- Compared with before: 129 far stopped the actor and none was answered; of 200 near 128 were answered, of 1,000 near 129.
+
+**Nine of these cases on the code that is in `main`** (d56521e), one run each, three side by side: no actor stopped, no call ran twice, and **every caller was answered, the 1,000 as well**. Seconds until the last answer:
+
+| Calls at the same moment | near | near, with a number | far | far, with a number |
+|---|---:|---:|---:|---:|
+| 129 | 5.3 | 6.4 | | |
+| 200 | 10.7 | 11.7 | 50.0 | 50.0 |
+| 200, silent for 3 s | | 6.7 | | |
+| 1,000 | 39.2 | 37.9 | | |
+
+The load of the machine was 19 to 27, from other work. So a difference in seconds from the table above says nothing about the code.
+
+### What the limit of 64 costs
+
+`burst-*`: all callers at once, once per round, the servers in turns on one engine. Middle of 5 rounds near and 3 far, seconds until the last answer. Before is efcf504, the others are f7be178 with another constant:
+
+| At once | before | 64, as it is | 96 | 112 |
+|---|---:|---:|---:|---:|
+| 100 near | 2.79 | 2.72 | 2.68 | 2.49 |
+| 128 near | 2.69 | 2.84 | 2.93 | 2.74 |
+| 100 far | 23.9 | 24.5 | 23.7 | 24.1 |
+| 128 far | 3 stops, 127 of 384 not answered | 30.8 | 30.7 | 30.5 |
+
+The rounds of one server differ by up to 1.8 s, more than the servers do, so **no cost was seen and no reason for a higher limit**. 128 at once far away already broke before the fix. Records in the engine's log for each call: 4.1 near for all four; far 4.8 to 4.9, and 5.2 with 64.
+
+`speed-*`: each caller asks again as soon as it has its answer; 12 rounds of 3 s; the old server entered twice to show the noise. Saved calls each second, mean:
+
+| At once | efcf504 | efcf504 again | 93d83ff |
+|---:|---:|---:|---:|
+| 16 | 34.3 | 33.7 | 35.5 |
+| 64 | 35.1 | 36.3 | 34.2 |
+
+A first series of six rounds had shown 7 % less at 16 and 15 % less at 64 (f7be178). **The longer one does not confirm it**; a few per cent at 64 cannot be excluded. In the first series one caller, calls with a number and calls that are not saved differed by about 5 % at most, in both directions. The load of the machine was 13 to 17 in the second series, and all rates half of the first: only the relation within a table counts, and none of these numbers is a benchmark.
+
+**Not run:** 64 and fewer callers far away; Apple's hypervisor.
+
+## 38. Texts that are not UTF-8, and a page that cannot be read
+
+Stories 1 to 4 of Team 2's list of errors that the server takes wrongly; they had run in the stand-in only. Same day, machine and versions; the program is `probe` of `tests/everypoint/guest.c`, `lab/stops.py 'text-*'`, one run each. **Rivet's engine can say all of them.**
+
+| | Today (93d83ff, and again d56521e) | With the repair for calls with a number (dc20878, not in `main`) |
+|---|---|---|
+| A program fails with a broken text after a write, no number | 7 stops in 25 s and no end; the caller `unknown`, others answered | the same |
+| before any write, no number | no stop; **the caller hears nothing for 75 s**, when it gave up | the same |
+| after a write, with a number | 12 to 13 stops in 25 s and no end; **everybody at this actor hears `unknown`** | 0 stops; the caller hears the error with U+FFFD in place of the broken byte, the others are answered |
+| before any write, with a number | 11 to 12 stops, the same | the same as above |
+| One caller's number is not UTF-8, sent with the encoding `bare` | the call that waits beside it hears `unknown`; asked again, it has its answer | `bad_number`, nothing was run; the neighbour is answered |
+| seven such numbers | 1 stop, the neighbour `unknown` | 0 stops, the neighbour answered |
+
+- **Controls:** a proper text and a proper number through `bare` are right before and after. Through `cbor` Rivet refuses the broken number itself (400).
+- **The net under it.** With the repair of the text taken out on purpose (never for `main`), Rivet refuses the text, the one call ends with `wall.not_saved`, the actor does not stop and everybody else is answered: after a write, with two calls waiting, and before any write. The same number asked again hears the same.
+
+### A page that cannot be read (`lab/groups.py 'page-*'`, `hang-read-lost`)
+
+Rivet's library without our server. A statement reads 8 MB (30 MB in two runs) that are not in the memory of a server that has just started.
+
+| What happens during the read | The statement hears | The actor |
+|---|---|---|
+| **one request for a page is lost, all else passes** | after 30 s `core.internal_error`, ends with `sqlite storage get_pages timed out before storage answered"}` | **lives on, later writes work** |
+| the actor has moved, the old owner reads | `core.internal_error`, ends with `disk I/O error"}` | is told to stop, as every later statement and commit fails |
+| the engine's words are lost, or its files are gone | the same | the same |
+| all connections break, at once or for 5 s; the engine is killed and started again | nothing: it waits 28 to 59 s and succeeds | lives on |
+
+So a program can be told that its statement was wrong when only a page did not come, at an actor that goes on. There are two endings to look for, not one.
+
+**Not run:** what our own server saves after such an error; that is read and seen in the stand-in.
+
+## 39. `Context.info()` on the engine
+
+Server efcf504, `lab/info.blood`, `lab/stops.py 'info-*'`, one run each, Linux, engine 3.1.4. The program asks who it is, waits, asks again, and writes down each part of the answer. Compared with the engine's own list of actors and with the key that was asked for.
+
+- **Right for all 11 keys in each of five ways** (14 of 14 where the three keys below were tried too): saved, not saved, with a number, and saved and with a number at another server after a kill during the wait. Keys: 200 parts, several parts, quotes, slashes and commas, an empty part, brackets, line breaks and control characters, other scripts and emoji, words that look like code, spaces; once also no key at all, 1,015 letters, and 250 emoji.
+- These are the numbers of the second run. In the first the test program ran out of its 256 KB of memory when it read the 406 rows of the key of 200 parts back at once; it reads them in pages now.
+- **A server from before it** (432a4ce) answers `wall.not_offered` both times for all 11 keys. That is also the check that the comparison can fail.
+- **The datacenter** is always the empty text, on purpose: it would change under a call that moves.
+
+## 40. A request that hangs, and the end of an actor
+
+Questions 1 and 4 for the design of a limit on how long an answer may take; nothing of that limit is built. Rivet's library without our server (`lab/groups.py 'hang-*' 'end-*'`), engine 3.1.4 with **its default limits** (a server counts as lost after 40 s), Linux, one run each.
+
+**The connection is held for 100 s** (nothing passes, it is not closed). Every request is answered, with an error:
+
+| Request | Answer after | |
+|---|---:|---|
+| a write, a commit, a change of the repeating job | 30 s | `sqlite.remote_indeterminate_result` |
+| a `BEGIN` behind that commit | 29.8 s | `sqlite.closed` |
+| a read of a page | 30 s | `core.internal_error`, see section 38 |
+| a statement behind an open transaction | 58 s at most | `sqlite.transaction_expired` |
+| whatever comes after that | at once | `sqlite.closed` or `sqlite.transaction_closed` |
+
+The actor is told to stop after 37 to 40 s. If only the one request is lost, a write or a commit hears the same after 30 s, and the actor is told to stop at that moment. If the connection comes back after 15 s, the write hears "indeterminate" then.
+
+**The end of an actor is not always reported.** The actor is asked to stop (`rk_actor_ctx_stop_with_error`):
+
+| An action of it is busy for | Told to stop | `RK_EV_ACTOR_ENDED` | A new life at the same server |
+|---|---|---|---|
+| nothing | at once | at once | after 1.1 s |
+| 5 s | at once | when the action ends | 1.2 s later |
+| **40 s, on a healthy connection** | at once | **never** (watched for 65 s) | **after 16.1 s, beside the old action** |
+| 30 s, a write or commit whose request is lost | at once | **never** (145 s) | not looked at |
+| the connection is held | only after 37 to 40 s, or when it comes back | at the same moment, if no action is left | |
+
+Read in the library: 15 s after "stop" it aborts the task that would have sent the event. So nothing may wait for the end of an actor without a limit of its own, and a new life can already be there.
+
+**Not run:** the other five questions (order of requests, 64 slow commits, a full queue of completions, the job deleted and set again, how the pauses between starts grow); the same through our server.
+
+## 41. The stop between two machines, with compiler 0.0.19 and 0.0.23
+
+26 December, engine 3.1.4, `demo/one-line`, the setup of [the timings page](../../demo/TIMINGS.md): A on a Mac under Apple's hypervisor, B with the engine and the driver on Linux behind the process wall (a test wall). One server is killed in the middle of a call of 3,072 saved points, the other goes on. Programs from both compilers in turns, with the same places for the kill. The same native server for both; **it is older than the two fixes of section 37.**
+
+The pause runs from the kill to the first point that the next server saved. Seconds, median (all values):
+
+| Killed, goes on | 0.0.19, with the keeper's notice | 0.0.23, with the notice | 0.0.23, without |
+|---|---|---|---|
+| Mac, Linux | 4.9 (1.8, 3.4, 4.6, 5.3, 7.5, 14.2) | 5.3 (2.7, 3.1, 4.9, 5.8, 7.5, 13.4) | 13.6, 14.4 |
+| Linux, Mac | 6.4 (4.2, 6.2, 6.4, 6.4, 6.9, 7.7) | 5.8 (4.2, 5.6, 5.7, 5.8, 6.8, 8.1) | 14.8, 18.7 |
+
+- **28 of 28 matched:** all 3,072 points, in order, each once; the call was loaded once by the next server. The checker names only the known rule that the outcome of a finished call is not kept.
+- **No difference between the compilers was seen.** The medians differ by 0.4 s one way and by 0.6 s the other way round, the values of one compiler by several seconds.
+- Compared with the earlier runs with 0.0.19 on the timings page (3.6 and 5.3 s with the notice, 15.0 and 17.4 s without): the medians with the notice are higher now, with the old compiler too, so it is not the new one. The ranges overlap. Why was not looked at; both machines had other work.
+- **The notice did not help in 1 of 12 runs of each compiler** (14.2 and 13.4 s), both with the same place for the kill. The earlier runs had 2 of 20.
+- One notice per kill, 68 to 240 ms after the end on Linux and 318 to 382 ms on the Mac; none in the four runs without.
+
+One more run was cut off by a broken connection of the script that started it, and was run again from the start. Without the notice there are two runs each way and none with 0.0.19. These are times of busy machines and no benchmark.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 35 also on one Linux server, 27 to 32, 34 and 35 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 40 also on one Linux server, 27 to 32 and 34 to 40 only there; 41 between the two). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.

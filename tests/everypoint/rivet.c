@@ -668,7 +668,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     if (phase == SEND && answered && !begun)
         begun = 1, start_planned();
     // `pass:N` lets N ms go by once the server asks for nothing more, and the job fires in that time as in Rivet.
-    char beat[] = "_frozen:x", *fired = 0;
+    static char beat[10]; // the server reads the name after this function has returned
+    char *fired = 0;
+    strcpy(beat, "_frozen:x");
     if (phase == SEND && answered && calls && !strncmp(calls, "pass:", 5) && !ops && !sleeping) {
         static long long until;
         long long now = sim_clock(CLOCK_REALTIME) / 1000000, at = 0;

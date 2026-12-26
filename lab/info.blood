@@ -1,0 +1,58 @@
+/// For lab/stops.py `info-*`: a program with Rivet's kit that asks who it is, waits, and asks again. Every answer is a row, one for each part of it.
+/// Takes the place of packages/waiter/waiter.blood; built by lab/compilers.sh.
+namespace waiter
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json)
+pub struct Row { pub call: str, pub turn: i64, pub n: i64, pub text: str }
+
+@derive(std.Json)
+pub struct Rows { pub rows: Vec<Row> }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    /// Asks, waits, asks again.
+    fn who(input: Question) -> u64 fails { rivet.Error };
+    /// Fifty rows at a time: a key of 200 parts makes 406, more than the memory of this program takes at once.
+    fn seen(from: i64) -> Rows fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS seen (id INTEGER PRIMARY KEY, call TEXT NOT NULL, turn INTEGER NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL)"]
+    }
+}
+
+fn row(call: str, turn: i64, n: i64, text: str) needs { rivet.Sql } fails { rivet.Error } {
+    rivet.sql"INSERT INTO seen (call, turn, n, text) VALUES (${call}, ${turn}, ${n}, ${text})".exec()?
+}
+
+/// 0: the id; 1: the name; 2: the datacenter; 3 and on: the parts of the key. Or -1: the error.
+fn look(call: str, turn: i64) needs { rivet.Sql, rivet.Context } fails { rivet.Error } {
+    match try rivet.Context.info() {
+        .Ok(me) => {
+            row(call, turn, 0, me.id)?
+            row(call, turn, 1, me.name)?
+            row(call, turn, 2, me.datacenter)?
+            let n: i64 = 3
+            for part in me.key { row(call, turn, n, part)?; n += 1 }
+        }
+        .Err(e) => row(call, turn, -1, "${e.group}.${e.code} ${e.message}")?,
+    }
+}
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, rivet.Context, std.sys.Clock } {
+    fn who(input: Question) -> u64 fails { rivet.Error } {
+        look(input.text, 1)?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        look(input.text, 2)?
+        2
+    }
+    fn seen(from: i64) -> Rows fails { rivet.Error } {
+        let rows: Vec<Row> = rivet.sql"SELECT call, turn, n, text FROM seen ORDER BY id LIMIT 50 OFFSET ${from}".all()?
+        Rows { rows }
+    }
+}
