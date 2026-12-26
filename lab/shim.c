@@ -30,6 +30,9 @@
 //       rk_cron_every under a name that is the same each time. The server has no such request of its own yet
 //   action lab_every, "EVERY:60000,20000;;": sets the repeating job "beat" (action `lab_fire`) to these periods, one right after the other without
 //       waiting for the answers. Each answer is a line `every_stored`; the caller hears the last one
+//   action lab_sql whose text begins with "SELECT 'r": when it is handed to Rivet and what the server hears are lines `read_asked` and `read_told`. The caller's own answer can be held up elsewhere
+//   action lab_tx, "SQL:...;;commit" (or rollback, or nothing): opens a transaction, runs this statement in it, leaves it open for a second and ends it so, or not at all. One at a time in a server
+//   LAB_READ_WOKE=1     as soon as Rivet has confirmed the lab's write at the start of an actor, read it outside a transaction: `read_told` with the tag "woke"
 //   LAB_JOB_BAD=n:count the n-th request of an actor's start for the server's repeating job, and the ones after it up to `count`, ask for a
 //       period of 1 s instead, which Rivet refuses
 //   LAB_PLANNED=1       makes the two tables that tests/everypoint/planned.c expects, for a server that is built with it
@@ -66,13 +69,17 @@ struct call { uint64_t tx; int64_t due, ended; uint64_t k; struct actor *a; int6
 struct inv { uint64_t inv, reply; struct actor *a; char number[80], args[400]; struct inv *next; };
 struct own { int what; int64_t id, at; uint64_t k, tx, reply, inv, cancel; struct actor *a; struct own *next; };
 enum { O_NONE, O_LOAD, O_WAIT, O_BEGIN, O_WRITE, O_SAVE, O_COMMIT, O_BACK, O_ROW, O_PROOF };
-enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY, W_JOIN };
+enum { W_ACCEPT, W_ROW, W_SQL, W_ARM, W_READ, W_POKE, W_QUIET, W_WOKE, W_END, W_SET, W_REMOVE, W_TABLES, W_STORED, W_ROUND, W_OPEN, W_PUT, W_GET, W_JOB, W_FIRE, W_EVERY, W_JOIN, W_TX, W_TX_SQL, W_TX_END };
 void lab_outcome(uint64_t, char *, size_t);    // lab/peek.c
 static struct actor *actors;
 static struct call *calls;
 static struct inv *invs;
 __attribute__((weak)) _Atomic int lab_posting;    // lab/post.c
 static struct own *owns;
+static uint64_t open_tx;    // of the action lab_tx
+static char *tx_sql, tx_end;    // c, r or 0
+static int64_t tx_end_at;
+static struct actor *tx_actor;
 static int nstarts;
 
 // ---- the history
@@ -293,6 +300,11 @@ enum rk_status lab_serve(RT *rt, uint64_t r, const struct rk_serve_config *c, ui
 static void engine_time(RT *rt) {
     static int64_t next;
     int64_t t = lab_true_ns(CLOCK_MONOTONIC_RAW), ms = 0;
+    if (tx_end_at && t > tx_end_at) {
+        uint64_t o = (uint64_t)own(W_TX_END, tx_actor);
+        tx_end_at = 0;
+        if (tx_end == 'c' ? rk_sql_tx_commit(rt, open_tx, o, 0) : rk_sql_tx_rollback(rt, open_tx, o, 0)) say("lab_failed", 0, 0, 0), abort();
+    }
     uint64_t age = 0;
     if (!registry || t < next || !getenv("LAB_ENGINE_TIME")) return;
     next = t + 500000000;
@@ -610,7 +622,12 @@ static void rows(RT *rt, struct own *o, const rk_completion *c) {
         fprintf(f, "]");
     }
     fclose(f);
-    answer(rt, o, b, n);
+    if (o->id) {
+        char t[1500];
+        esc(t, sizeof t, b, n);
+        say("read_told", o->a, 0, "\"told\":\"%s\"", t);
+    }
+    if (o->reply) answer(rt, o, b, n);
     free(b);
 }
 static void big(RT *rt, struct own *o, const rk_completion *c) {
@@ -682,6 +699,11 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
         say("woke", o->a, 0, "%s", why(c->status, c->error));
         struct call none = {0};
         if (!c->status) reach("woke", o->a, &none);
+        if (!c->status && getenv("LAB_READ_WOKE")) {
+            struct own *n = own(W_SQL, o->a);
+            n->id = 1;
+            rk_sql_execute(rt, o->a->h, S("SELECT 'woke', count(*) FROM _journal"), 0, 0, (uint64_t)n, 0);
+        }
     } else if (o->what == W_END) {
         struct call z = {.id = o->id, .step = step};
         say(c->status ? "end_failed" : "ended", o->a, &z, "%s", why(c->status, c->error));
@@ -723,6 +745,13 @@ static int mine(RT *rt, rk_completion *c, struct own *o) {
     } else if (o->what == W_FIRE) say("fire_done", o->a, 0, "%s", why(c->status, c->error)), answer(rt, o, "fired", 5);
     else if (o->what == W_PUT || o->what == W_GET) big(rt, o, c);
     else if (o->what == W_SQL) rows(rt, o, c);
+    else if (o->what == W_TX && !c->status) {
+        struct own *n = own(W_TX_SQL, o->a);
+        n->reply = o->reply, n->inv = o->inv, n->cancel = o->cancel;
+        open_tx = ((const rk_op_result *)c->payload)->handle;
+        if (rk_sql_tx_execute(rt, open_tx, S(tx_sql), 0, 0, (uint64_t)n, 0)) say("lab_failed", o->a, 0, 0), abort();
+    } else if (o->what == W_TX || o->what == W_TX_SQL) tx_actor = o->a, tx_end_at = !c->status && tx_end ? lab_true_ns(CLOCK_MONOTONIC_RAW) + 1000000000 : 0, say("tx_open", o->a, 0, "%s", why(c->status, c->error)), answer(rt, o, c->status ? "refused" : "open", c->status ? 7 : 4);
+    else if (o->what == W_TX_END) say("tx_ended", o->a, 0, "%s", why(c->status, c->error)), rk_sql_tx_release(rt, open_tx, 0);
     else if (o->what == W_ARM) {
         say(c->status ? "arm_failed" : "arm_confirmed", o->a, 0, "%s", why(c->status, c->error));
         struct call none = {0};
@@ -810,7 +839,12 @@ static int seen(RT *rt, rk_completion *c) {
             if (v->conn) rk_conn_release(rt, v->conn, 0);
             if (starts(v->name, "lab_sql")) {
                 char *q = memmem(p, n, "SQL:", 4), *z = memmem(p, n, ";;", 2);
+                if (q && z && !strncmp(q + 4, "SELECT 'r", 9)) o->id = 1, say("read_asked", a, 0, "\"tag\":\"%.*s\"", (int)strcspn(q + 12, "'"), q + 12);
                 if (!q || !z || rk_sql_execute(rt, a->h, (rk_str){q + 4, z - q - 4}, 0, 0, (uint64_t)o, 0)) answer(rt, o, "null", 4);
+            } else if (starts(v->name, "lab_tx")) {
+                char *q = memmem(p, n, "SQL:", 4), *z = memmem(p, n, ";;", 2);
+                o->what = W_TX, free(tx_sql), tx_sql = q && z ? strndup(q + 4, z - q - 4) : 0, tx_end = z && (z[2] == 'c' || z[2] == 'r') ? z[2] : 0;
+                if (!tx_sql || rk_sql_begin_transaction(rt, a->h, 0, S("lab"), (uint64_t)o, 0)) answer(rt, o, "refused", 7);
             } else if (starts(v->name, "lab_put")) {
                 char *q = memmem(p, n, "PUT:", 4);
                 if (!q || put(rt, a, o, q)) answer(rt, o, "refused", 7);
@@ -884,6 +918,7 @@ enum rk_status lab_cq_wait(RT *rt, uint64_t q, rk_completion *b, size_t cap, uin
         else if (a->known) a->known = 0, asking--, is_safe(rt, a);
     engine_time(rt);
     if ((asking || lab_posting) && (ms > 2 || !ms)) ms = 2;    // an answer to one of the lab's threads is looked for here
+    if (tx_end_at && (ms > 20 || !ms)) ms = 20;
     int s = rk_cq_wait(rt, q, b, cap, ms, n, id, e);
     size_t j = 0;
     for (size_t i = 0; !s && i < *n; i++) if (seen(rt, b + i)) b[j++] = b[i];
