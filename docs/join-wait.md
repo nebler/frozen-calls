@@ -7,7 +7,7 @@ A saved call that writes and then waits makes two commits: the write with the pl
 When a statement has been answered and before its commit, a copy of the call runs on with that answer, as for the shorter ending ([ending.md](ending.md)). The wait goes into this commit only if the copy
 
 1. comes to a wait of more than 100 ms (a shorter one is never saved), and no longer than the server allows,
-2. and on the way asks for nothing but waits of at most 100 ms together.
+2. and on the way asks for nothing but waits of at most 100 ms together. Their time is added to that of the long one. This is allowed because nobody can notice it: short waits are never saved, the program does nothing in between that anybody sees, and if it asked for the time the wait would not be joined.
 
 Then the row gets the memory of the copy, or its frame, with the end of the wait and without an answer: byte for byte the kind of row that the second commit used to write. No reader needs to know of the change, older servers included. After the commit the copy takes the place of the call and rests. The program does not run a second time.
 
@@ -17,7 +17,7 @@ In every other case nothing changes. Whoever asks for the time, sends an event, 
 
 | Place | Before | With a joined wait |
 |---|---|---|
-| `runner/ahead.c` | the copy looks for the end | it may also stop at the wait, and is then kept in `k->rest` |
+| `runner/ahead.c` | the copy looks for the end | it may also stop at the wait, and is then kept in `k->ahead` |
 | `runner/store.c`, `AT_SAVE` | row: place behind the write, with the answer | row: place at the wait, no answer, `due` |
 | `runner/step.c`, `AT_COMMIT` done | `DO_ANSWER`: compute | `DO_SLEEP` |
 | `runner/dispatch.c`, `serve`, request 27 | `AT_SAVE_WAIT`, a commit | not reached for this wait |
@@ -39,7 +39,7 @@ The transaction is the same: begin, statement, row, commit. Only the content of 
 The row has to say when the wait ends before the commit is made, so it counts from before the commit. Two cases:
 
 - **The server lives.** When the commit is confirmed it counts the wait anew from then, as before, and never less than the row says. So nobody sees the next write earlier than today.
-- **The commit was in doubt, or the server died and another one goes on.** Then the time in the row counts. Such a wait can end earlier than before, by as long as that commit took. It is never shorter than what the program asked for, counted from the moment at which it asked: the copy is the program. **To judge: is that A11?** The elapsed time inside the call does not go backwards, and no wait ends before the time in its row.
+- **The commit was in doubt, or the server died and another one goes on.** Then the time in the row counts. Such a wait can end earlier than before, by as long as that commit took. It is never shorter than what the program asked for, counted from the moment at which it asked: the copy is the program. So A11 holds, and the program cannot notice it, because a clock between write and wait prevents the joining. But whoever keeps a distance between two writes, say for a rate limit, gets it shorter by the time the commit took. That is a difference to today ([judged by the cluster team](savings-judged.md)).
 
 ## What it saves
 
@@ -56,7 +56,7 @@ It costs a second copy of the call's memory from the row until the commit is con
 
 ## Calls with a number
 
-Not changed here. They have the same two commits, in `calls/`:
+Not changed here; the calls team decides how `decide.c` learns of the wait. Changing only the row would skip the wait: `decide.c` answers the commit of a write with "run on". They have the same two commits, in `calls/`:
 
 | Place | Now | It would need |
 |---|---|---|

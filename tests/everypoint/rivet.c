@@ -16,6 +16,7 @@
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
 //   cut
 //                  off. "early": it was ready to go while the storage still owed it an answer
+//   COMMIT_MS=n    every commit of a transaction takes n ms
 //   DEAF=1         Rivet never says that serving has ended
 //   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
@@ -542,7 +543,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         }
         if (!bad &&
             (o->what == COMMIT || o->what == BATCH || o->what == RUN && !o->tx && sqlite3_total_changes(db) > wrote))
-            commits++;
+            commits++, clock_ns += o->what == COMMIT ? atol(getenv("COMMIT_MS") ?: "0") * 1000000 : 0;
         if (o->fail == 'a')
             bad = 1, set_err("sqlite", "remote_indeterminate_result", "it may have happened");
         if (o->fail && getenv("CLOSED")) {

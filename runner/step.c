@@ -24,7 +24,8 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
         return e == EV_WRONG ? go_to(DO_SEND, AT_UNDO, failures) : after_failure(AT_READ_BACK, failures);
     case AT_COMMIT: // a commit that reports a failure may have happened
         if (e == EV_DONE)
-            return go_to(saved == ENDS ? DO_END : DO_ANSWER, AT_COMPUTE, 0);
+            return saved == RESTS ? go_to(DO_SLEEP, AT_SLEEP, 0)
+                                  : go_to(saved == ENDS ? DO_END : DO_ANSWER, AT_COMPUTE, 0);
         return after_failure(AT_READ_BACK, failures);
     case AT_SAVE_WAIT: // the same row again is harmless
         return e == EV_DONE ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_SAVE_WAIT, failures);

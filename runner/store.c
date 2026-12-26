@@ -12,21 +12,22 @@
 #include "store.h"
 // The frozen computer as one row in its actor's own database.
 static struct buf blob;
-static rk_status save(struct call *k, int answered) {
+// `c`: its computer, or the copy of it that is at the wait already.
+static rk_status save(struct call *k, const struct comp *c, int answered) {
     struct row r = {k->a->owner,
                     k->id,
                     k->due,
-                    k->c.cpu,
+                    c->cpu,
                     k->clock,
                     k->clock_at,
                     answered,
-                    (char *)k->c.c,
-                    k->c.n,
+                    (char *)c->c,
+                    c->n,
                     k->pend.p,
                     answered ? k->pend.n : 0,
-                    k->c.image,
-                    k->c.frame,
-                    k->c.nframe,
+                    c->image,
+                    c->frame,
+                    c->nframe,
                     .effects = k->effects};
     blob.n = 0;
     room(&blob, row_size(&r));
@@ -111,10 +112,18 @@ enum event store_send(struct call *k, enum place p) {
         raw(&k->pend, ans.p, ans.n);
     } else if (p == AT_UNDO)
         s = rk_sql_tx_rollback(rt, k->tx, (u)k, 0);
-    else if (p == AT_SAVE && (k->ends = set.join_end && k->saved && ends_ahead(k))) // docs/ending.md
-        s = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);
-    else if (p == AT_SAVE || p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
-        s = save(k, p == AT_SAVE ? 1 : p == AT_SAVE_SEND ? 2 : 0);
+    else if (p == AT_SAVE) {
+        int ends = set.join_end && k->saved; // docs/ending.md
+        k->ends = ends || set.join_wait ? look_ahead(k, ends, set.join_wait) : 0;
+        if (k->ends == ENDS)
+            s = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);
+        else if (k->ends == RESTS) { // docs/join-wait.md
+            frozen(k, 1);
+            s = save(k, &k->ahead, 0);
+        } else
+            s = save(k, &k->c, 1);
+    } else if (p == AT_SAVE_WAIT || p == AT_SAVE_SEND)
+        s = save(k, &k->c, p == AT_SAVE_SEND ? 2 : 0);
     else if (p == AT_COMMIT) {
         if (k->plan)
             k->a->planned++;
@@ -181,6 +190,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
         return why;
     }
     wall_drop(&k->c);
+    ahead_drop(k);
     k->id = v[0].integer;
     k->due = v[1].integer;
     k->saved = 1;

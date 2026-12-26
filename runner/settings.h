@@ -22,6 +22,7 @@ struct settings {
     u effects;           // FROZEN_EFFECTS: 1: an event of a saved call has a number and is saved before it is sent
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
     u join_end;          // FROZEN_JOIN_END: 1: a call that ends right after a write ends in the same commit
+    u join_wait;         // FROZEN_JOIN_WAIT: 1: a call that waits right after a write is saved there in the same commit
     u frames;            // FROZEN_FRAMES: 1 if a call is saved as a frame where its program offers one
     u page;              // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };

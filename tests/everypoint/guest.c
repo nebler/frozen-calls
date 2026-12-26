@@ -431,13 +431,16 @@ u cell_call(const char *in, u n, char *out, u cap) {
                 line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
         }
         v = 8;
-    } else if (is(act, alen, "lastplan")) { // the last thing it writes is a call planned for v ms from now
+    } else if (is(act, alen, "lastplan") || is(act, alen, "planwait")) {
+        // the last thing it writes is a call planned for v ms from now. planwait: then it waits, and writes once more
         note("P0", 0);
         o = ask, at = 0;
         num(10), str("later"), num(2), o[at++] = 0x81, o[at++] = 0, num(1), num(v);
         door();
         if (gotnum(0))
             note_error();
+        if (*act == 'p')
+            wait_(200000000), note("P1", 0);
         v = 8;
     } else if (is(act, alen, "badtell")) { // these arguments are no array
         note("before", 0);
@@ -451,11 +454,19 @@ u cell_call(const char *in, u n, char *out, u cap) {
         for (int i = 0; i < 3; i++)
             note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(v * 1000000);
         v = 8;
+    } else if (is(act, alen, "naps")) { // three times a write, a wait of 40 ms and one of v ms
+        for (int i = 0; i < 3; i++)
+            note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(40000000), wait_(v * 1000000);
+        v = 8;
     } else if (is(act, alen, "timed")) { // the same, and the length of its answer says whether v ms went by at the end
         note("round 1", 0), note("round 2", 0);
         u t = ask_clock(23);
         note("round 3", 0), wait_(v * 1000000);
         v = ask_clock(23) - t >= v * 1000000 ? 16 : 24;
+    } else if (is(act, alen, "clocked")) { // it asks for the time between each write and the wait after it
+        for (int i = 0; i < 3; i++)
+            note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), ask_clock(23), wait_(v * 1000000);
+        v = 8;
     } else if (is(act, alen, "event")) { // the last thing it does is an event
         note("round 1", 0), note("round 2", 0), note("round 3", 0), tell(1, 0);
         v = 8;

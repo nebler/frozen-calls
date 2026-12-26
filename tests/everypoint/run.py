@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kills the server at every moment it can be interrupted, starts it again, kills it once more, and checks the database.
 
-usage: run.py [--freeze] [normal|alone|notx|nosave|retry|split|split-notx|frames|frames-notx|order|order-frames|order-frames-notx]...
+usage: run.py [--freeze] [normal|alone|notx|nosave|retry|split|split-notx|frames|frames-notx|order|order-frames|order-frames-notx|waits|order-waits|order-frames-waits|split-waits|frames-waits]...
 Exits with 1 if `normal`, `alone`, `split`, `frames`, `order` or `order-frames` has a wrong story, if a control finds nothing, or if `retry` finds other faults
 than reference.json. When a mode with frames and its twin without them both run, every single story must get the same verdict in both.
 The number of moments is not compared: it changes with every request the server makes.
@@ -13,6 +13,7 @@ STEP=n takes every n-th second kill, WORKERS=n runs n stories at a time.
   retry   a caller that got no answer sends the same order again, as callers do
   split   calls of a function that a compiler has split at its waits, beside one that is not split; saved as memory
   frames  the same calls, but the split ones are saved as frames (docs/frames.md)
+  waits, and any of the others with -waits   a wait after a write is saved in the commit of the write (docs/join-wait.md)
   order, order-frames   the calls of `normal` to an actor written in Blood whose `order` can be a frame while it waits
 """
 import collections, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
@@ -38,6 +39,7 @@ def run(folder, kill, mode, calls, seed):
     env.setdefault("FROZEN_JOIN_END", str(int(mode not in ("alone", "retry"))))
     if mode != "nosave": env["DURABLE"] = "1"
     if mode.endswith("notx"): env["NOTX"] = "1"
+    if mode.endswith("waits"): env["FROZEN_JOIN_WAIT"] = "1"
     if is_split(mode): env["ACTOR"] = "probe"
     if is_split(mode) or is_order(mode): env["FROZEN_FRAMES"] = str(int(with_frames(mode)))
     p = subprocess.run([ROOT + "/build/bin/everypoint", f"{ROOT}/build/images/{image_of(mode)}.elf"], env=env, capture_output=True, text=True, timeout=60)
@@ -158,7 +160,7 @@ def verdict(mode, got, reference):
         if with_frames(mode) != bool(saved["frame"]): return "no call was saved as a frame" if with_frames(mode) else "a frame was saved though nobody asked for it"
         other = STORIES.get(twin(mode)) if with_frames(mode) else None
         if other and other[0] != found: return f"{sum(other[0].get(j) != p for j, p in found.items())} stories end otherwise than with memories"
-    if mode in ("normal", "alone", "split", "frames", "order", "order-frames"): return "stories went wrong" if got["wrong"] else None
+    if mode.removesuffix("-waits") in ("normal", "alone", "waits", "split", "frames", "order", "order-frames"): return "stories went wrong" if got["wrong"] else None
     if not got["wrong"]: return "found nothing, but this mode is broken on purpose" if mode != "retry" else "the known fault is gone: if it is fixed, move retry to the modes that must be clean"
     # Repeating a request is a known fault, not a control. It may not change unnoticed, in either direction.
     known = reference.get("retry") or {}

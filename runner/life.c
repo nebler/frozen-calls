@@ -11,9 +11,12 @@ struct actor **find(u h) {
         a = &(*a)->next;
     return a;
 }
+static long holds(const struct comp *c) {
+    return c->n * 12l + c->len + c->nframe + c->nlate;
+}
 // Counts the memory of a call while it is frozen.
 void frozen(struct call *k, int yes) {
-    long n = yes ? (long)(k->c.n * 12 + k->c.len + k->c.nframe + k->c.nlate + sizeof *k) : 0;
+    long n = yes ? holds(&k->c) + holds(&k->ahead) + (long)sizeof *k : 0;
     count.frozen_bytes += n - k->counted;
     k->a->bytes += n - k->counted;
     k->counted = n;
@@ -82,6 +85,7 @@ void drop(struct call *k) {
     k->a->calls--;
     actor_gone(k->a);
     wall_drop(&k->c);
+    wall_drop(&k->ahead);
     free(k->pend.p);
     free(k->end.p);
     free(k);
