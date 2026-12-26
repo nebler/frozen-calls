@@ -1,0 +1,44 @@
+# A planned call whose time was forgotten
+
+**State: the part in `runner/` is built on this branch. The guard in `calls/` (below) is not. Merge both together.**
+
+## The gap
+
+A planned call is a row in the table of calls. A server starts it by a time that it keeps in memory (`t->first` in `calls/calls.c`). If that time is lost, nothing starts the row while the actor lives: the repeating job asks the table for the earliest row, but it used the answer only to choose its own period. With a mistake planted on purpose, 0 of 4 overdue calls started in 90 s on Rivet's engine, though the job came every 5 s ([RESULTS](../tests/real/RESULTS.md), section 22). We know of no way into that state without a planted mistake. This is a second way to the same goal, for the ways we have not thought of.
+
+## The change
+
+**In `runner/`:**
+
+- `plan_earliest_is` in `plan.c` gets the answer to "which row is the earliest". It now passes the time to `planned_saved`. If the memory has an earlier time or the same one, nothing happens. If the row is due, the table reads all rows that are due and starts them. If not, it gets its timer back.
+- Not for a question that Rivet waits for (`k->reply`): that is a start, which reads the times itself, or the way to sleep.
+- `woken` in `dispatch.c` asks at every beat while planning is switched on (`FROZEN_PLANS=1`), also when another call is open and no plan is known. That is one small read for each beat of such an actor.
+
+So a forgotten row starts at the next beat: at most `FROZEN_WAKE_MS` (15 s) later while a call is open, and `FROZEN_SLOW_WAKE_MS` (10 min) if no call is open and nothing else is known to wait.
+
+**In `calls/`:** one guard, below. `planned_saved` and `planned_look` stay as they are.
+
+## Can a call start twice?
+
+A row keeps its state "planned" until its call has saved something. Until then every read finds it, so two guards are needed.
+
+1. **It is running and has saved nothing yet.** `planned_came` skips a number that is in memory (`kept_find`). This guard is there already. It must stay behind the read and not in front of the question: the earliest row may be one that has to stay as it is, under a key that is not here, and a forgotten one may lie behind it.
+2. **It ended while the read was on its way.** Rivet keeps no order between two requests. The table can be read before the call's first commit, and the answer can come after its last one, when the call has left the memory. The answer then shows a row that waits, and guard 1 finds nothing. **This guard is missing.** The gap is not new: it is there whenever a new plan is due at once while another call starts. Asking at each beat makes it likelier.
+
+What such a second start could do: nothing in the database, because every save names the step from which the call started, an open state and the newest life. But an event could go out twice, and the refused save makes the server give the actor up.
+
+**Guard 2, for the calls team:** count in the table of calls how many commits have taken a row out of the state "planned" (in `committed`, when the row before the commit had `ROW_PLANNED`). `planned_look` remembers the count when it sends the read. If `planned_came` finds another count, it uses nothing of the answer and reads again. This ends, because each repeat needs a planned call that has made progress since. Commits in doubt need nothing: the table is then read anew in a new epoch, and answers of the old one are not used.
+
+An old answer to the *question* for the earliest row needs no guard. It brings only a time, and the rows are read afresh after it.
+
+## Tests
+
+In `tests/calls/run.py later`, against the stand-in:
+
+- `forgotten`: the first answer with rows that are due comes back empty, and everything the server knows about plans is wiped (`FORGET=1` in the stand-in). Both planned calls must start, once, within one period of the job. Red without the change, 16 of 16 stories.
+- `forgotten, one open`: the same beside a call that waits for 200 s.
+- Planted: the answer is not passed on; the job does not ask beside an open call.
+
+Missing, with guard 2: a read of the due rows that is carried out before the first commit of a call and answered after its end. The call must run once, and the server must keep the actor. Planted: the guard taken out.
+
+On the engine: the case of section 22 with the same planted mistake. All 4 calls must start, none twice.

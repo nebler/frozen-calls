@@ -126,6 +126,8 @@ FAULTS = {
     "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
     "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
     "the job gets its usual period whatever waits": ("later", [("runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms")]),
+    "the job does not start a row whose time was forgotten": ("later", [("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")]),
+    "beside an open call the job does not look at the table": ("later", [(R, "(a->plans || set.plans) && a->wake_up", "a->plans && a->wake_up")]),
     "a call with a number cannot plan": ("later", [(R, "if (set.plans && k->kept)", "if (0)")]),
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
