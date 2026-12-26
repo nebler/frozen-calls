@@ -16,7 +16,10 @@ open(f + ".good", "w").write(s); open(f, "w").write(s.replace(a, b))
 Q
     make_ $1; mv "$2.good" "$2"
 }
-plant planted-blind calls/calls.c 't->first = rows && r->sql->cells[1].kind == RK_SQL_INTEGER ? r->sql->cells[1].integer : 0' 't->first = 0'  # a start does not look for calls that are due
+# a start does not look for calls that are due. Since docs/overdue.md the repeating job finds them all the same, so that way is taken out too
+cp runner/plan.c plan.good; python3 -c 'f = "runner/plan.c"; s = open(f).read(); a = "planned_saved(k->a, k->due);"; assert s.count(a) < 2; open(f, "w").write(s.replace(a, ";"))'
+plant planted-blind calls/calls.c 't->first = rows && r->sql->cells[1].kind == RK_SQL_INTEGER ? r->sql->cells[1].integer : 0' 't->first = 0'
+mv plan.good runner/plan.c
 cp calls/calls.c calls.good    # a call starts 0.2 s before its time: the table's clock is ahead when it looks, and its timer
 python3 - <<'Q'
 f = "calls/calls.c"; s = open(f).read(); i = s.index("static void planned_look("); j = s.index("static void planned_came(")
