@@ -118,7 +118,7 @@ async def old(c, saved="1", numbered=False):
 
 
 SPEED = [x.split("=") for x in os.environ.get("LAB_SPEED", "").split(",") if x]    # NAME=server,NAME=server
-async def speed(c, n, rounds=6, seconds=3, saved="1", numbered=False):
+async def speed(c, n, rounds=int(os.environ.get("LAB_ROUNDS", 6)), seconds=3, saved="1", numbered=False):
     """Calls for each second with n callers at once on one actor, each asks again as soon as it has its answer. The servers take turns."""
     if len(SPEED) < 2: return dict(did_not_run="LAB_SPEED names no two servers")
     cases, got = [], {}
@@ -126,7 +126,7 @@ async def speed(c, n, rounds=6, seconds=3, saved="1", numbered=False):
         for name, path in SPEED:
             k = Case(c.folder, c.engine, f"{c.name}-{name}"); k.server = os.path.abspath(path); cases.append(k); got[name] = []; await k.up(DURABLE=saved); await k.totals()
         for i in range(rounds):
-            for (name, _), k in list(zip(SPEED, cases))[::1 if i % 2 else -1]:
+            for (name, _), k in (lambda x: x[i // 2 % len(x):] + x[:i // 2 % len(x)])(list(zip(SPEED, cases)))[::1 if i % 2 else -1]:
                 end, done, bad = time.time() + seconds, 0, 0
                 async def caller(j):
                     nonlocal done, bad
@@ -211,7 +211,9 @@ async def info(c, saved="1", numbered=False, move=False, server=None):
         ids = {}
         for k in use:
             for _ in range(60):
-                got = await on.ask("seen", limit=10, key=key(k)); rows = got.get("rows", []) if isinstance(got, dict) else []; turns = [[x["text"] for x in rows if x["turn"] == t and x["n"] >= 0] for t in (1, 2)]
+                rows = []
+                while isinstance(got := await on.ask("seen", len(rows), limit=10, key=key(k)), dict) and got.get("rows"): rows += got["rows"]
+                turns = [[x["text"] for x in rows if x["turn"] == t and x["n"] >= 0] for t in (1, 2)]
                 if any(x["turn"] == 2 for x in rows) and rows[-1]["n"] in (-1, len(key(k)) + 2): break
                 await asyncio.sleep(1)
             errors.update(x["text"].split(" ")[0] for x in rows if x["n"] < 0)

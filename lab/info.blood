@@ -15,7 +15,8 @@ pub struct Rows { pub rows: Vec<Row> }
 pub shareable service Waiter {
     /// Asks, waits, asks again.
     fn who(input: Question) -> u64 fails { rivet.Error };
-    fn seen() -> Rows fails { rivet.Error };
+    /// Fifty rows at a time: a key of 200 parts makes 406, more than the memory of this program takes at once.
+    fn seen(from: i64) -> Rows fails { rivet.Error };
 }
 
 pub fn config() -> rivet.Config {
@@ -50,8 +51,8 @@ pub layer WaiterLive: Waiter needs { rivet.Sql, rivet.Context, std.sys.Clock } {
         look(input.text, 2)?
         2
     }
-    fn seen() -> Rows fails { rivet.Error } {
-        let rows: Vec<Row> = rivet.sql"SELECT call, turn, n, text FROM seen ORDER BY id".all()?
+    fn seen(from: i64) -> Rows fails { rivet.Error } {
+        let rows: Vec<Row> = rivet.sql"SELECT call, turn, n, text FROM seen ORDER BY id LIMIT 50 OFFSET ${from}".all()?
         Rows { rows }
     }
 }
