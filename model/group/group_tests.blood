@@ -7,14 +7,14 @@
 /// The other call adds one.
 ///
 /// `numbered` a call has a number: its row stays, and all commits of such calls go one at a time (`ticket`). `fresh` it has no row before.
-/// `sees`     an old owner can still read its own old copy.       `swallows` the program goes on after a failed statement, up to 6.
-/// `refuses`  the database refuses this commit every time: a deferred foreign key.   `joins` no event, and the end is in the last commit.
+/// `sees`     an old owner still reads its own old copy, as Rivet's engine lets it inside a group and after a rollback.       `swallows` the program goes on after a failed statement, up to 6.
+/// `refuses`  the database refuses this commit every time, and says so: a deferred foreign key. An old owner hears the same.   `joins` no event, and the end is in the last commit.
 namespace group.tests
 
 @derive(Eq, Copy)
 priv enum Bug {
     None, SavesInside, WaitSavesInside, EventInside, GoesOnAfterAnUndo, UndoIsNotSaved, DoubtIsDone, NeighbourTakesTheTurn, FailureWaitsForItsOwnGroup,
-    FailureInTheGroup, LeavesTheGroupOpen, BeginAsText, ReadOutside, RefusedCommitAgainAndAgain, CountGoesOn,
+    FailureInTheGroup, LeavesTheGroupOpen, BeginAsText, ReadOutside, RefusedCommitAgainAndAgain, RefusalIsNotSaved,
 }
 @derive(Copy)
 priv struct Way { priv numbered: bool, priv fresh: bool, priv sees: bool, priv swallows: bool, priv refuses: bool, priv joins: bool, priv bug: Bug, priv moves: u8, priv losses: u8 }
@@ -118,8 +118,16 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
         .Lands { i } => {
             let x = get(s, i)
             if !(x.at is .Sent) { return .None }
-            if !owns(s, x) { return .Some(gives_up(s, i)) } // refused: another server has the actor
-            if c.refuses && x.p.step == 6 && !x.undone { x = clean(x); x.at = .Doubt; return .Some(put(n, i, x)) }
+            if c.refuses && x.p.step == 6 && !x.undone {
+                x = clean(x)
+                if c.bug is .RefusedCommitAgainAndAgain { x.at = .Doubt; return .Some(put(n, i, x)) }
+                // Certain the first time: nothing is stored. It does not say who owns the actor, so what comes next is a commit that does.
+                x.at = .Runs
+                x.undone = true
+                if c.bug is .RefusalIsNotSaved { x.p = behind(c, x); x.undone = false; n = free(n, x) }
+                return .Some(put(n, i, x))
+            }
+            if !owns(s, x) { return .Some(gives_up(s, i)) } // refused in other words: another server has the actor
             n = free(carried_out(c, s, x), x)
             if is_end(c, x) { return .Some(put(tell(n, i, result(x)), i, idle(x))) }
             x.p = behind(c, x)
@@ -158,10 +166,8 @@ priv fn next(c: Way, s: State, act: Act) -> Option<State> {
             x.at = .Runs
             x.row = true
             if s.place.step >= 7 || x.p.step == 8 { x.p = s.place; x.undone = false; return .Some(put(free(n, x), i, x)) }
-            // It did not happen. Once more from the place before the group; the next time the program hears that its commit was refused,
-            // and the count of failures begins again: it was not the storage.
+            // It did not happen, and nobody said why. Once more from the place before the group.
             x.tries += 1
-            if x.tries >= 2 && x.p.step == 6 && !x.undone && !(c.bug is .RefusedCommitAgainAndAgain) { x.undone = true; x.tries = if c.bug is .CountGoesOn { x.tries } else { 0 }; return .Some(put(n, i, x)) }
             if x.tries >= 4 { n.stopped = true; return .Some(n) }
             x.p = s.place
             x.undone = false
@@ -337,6 +343,7 @@ test "proof: the group is the first thing that a call does, also if an old owner
 test "proof: an old owner may read, with a number" { let c = way(true); c.sees = true; holds(c, "old owner reads") }
 test "proof: the program goes on after a failed statement" { let c = way(false); c.swallows = true; holds(c, "swallowed error") }
 test "proof: the database refuses the commit every time" { let c = way(true); c.refuses = true; holds(c, "refused commit") }
+test "proof: the same in a first group, and an old owner hears it too" { let c = way(false); c.refuses = true; c.fresh = true; c.sees = true; holds(c, "refused first group") }
 test "proof: the call ends in the commit of its group" { let c = way(false); c.joins = true; c.sees = true; holds(c, "end in the group") }
 test "proof: the same with a number" { let c = way(true); c.joins = true; holds(c, "end in the group, with a number") }
 
@@ -360,4 +367,62 @@ test "planted: LeavesTheGroupOpen" { caught(with(.LeavesTheGroupOpen, false), "L
 test "planted: BeginAsText" { caught(with(.BeginAsText, false), "BeginAsText", DIRTY) }
 test "planted: ReadOutside" { caught(with(.ReadOutside, false), "ReadOutside", STUCK) }
 test "planted: RefusedCommitAgainAndAgain" { let c = with(.RefusedCommitAgainAndAgain, false); c.refuses = true; caught(c, "RefusedCommitAgainAndAgain", STOPPED) }
-test "planted: CountGoesOn" { let c = with(.CountGoesOn, false); c.refuses = true; caught(c, "CountGoesOn", STOPPED) }
+test "planted: RefusalIsNotSaved" { let c = with(.RefusalIsNotSaved, false); c.refuses = true; c.fresh = true; c.sees = true; caught(c, "RefusalIsNotSaved", STALE) }
+
+/// How many wait. Rivet lets a number of requests of one actor wait (128; here `ROOM`) and refuses the next one at once. While a group is
+/// open none of them is carried out. The server lets `most` of its calls ask at the same time and keeps the others to itself. A request that must not
+/// stand behind them, the save of an undone group, is sent at once.
+priv const ROOM: u8 = 4
+priv const CALLS: u8 = 7
+@derive(Copy)
+priv struct Crowd { priv most: u8 }
+/// `comes`: calls that are still to come. `held`: in the server's own line. `asks`: with Rivet. `group`: 0 not yet, 1 open, 2 undone and not saved, 3 over.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Line { priv comes: u8, priv held: u8, priv asks: u8, priv done: u8, priv group: u8, priv saves: bool, priv refused: bool }
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Turn { Comes, Asks, Answered, GroupBegins, GroupCommits, GroupIsUndone, UndoneIsSaved, SaveAnswered, Rest }
+priv const TURNS: [Turn; 8] = [Turn.Comes, .Asks, .Answered, .GroupBegins, .GroupCommits, .GroupIsUndone, .UndoneIsSaved, .SaveAnswered]
+priv fn waits(s: Line) -> u8 { s.asks + (if s.saves { 1 } else { 0 }) }
+priv fn turn(c: Crowd, s: Line, t: Turn) -> Option<Line> {
+    let n = s
+    if s.refused { return .None }
+    match t {
+        .Comes => { if s.comes == 0 { return .None }; n.comes -= 1; n.held += 1 },
+        .Asks => { if s.held == 0 || s.asks >= c.most { return .None }; n.held -= 1; if waits(s) >= ROOM { n.refused = true } else { n.asks += 1 } },
+        .Answered => { if s.asks == 0 || s.group == 1 { return .None }; n.asks -= 1; n.done += 1 },
+        .GroupBegins => { if s.asks == 0 || s.group != 0 { return .None }; n.asks -= 1; n.group = 1 }, // its BEGIN had a place, the open group has none
+        .GroupCommits => { if s.group != 1 { return .None }; n.group = 3; n.done += 1 },
+        .GroupIsUndone => { if s.group != 1 { return .None }; n.group = 2 },
+        .UndoneIsSaved => { if s.group != 2 || s.saves { return .None }; if waits(s) >= ROOM { n.refused = true } else { n.saves = true } },
+        .SaveAnswered => { if !s.saves { return .None }; n.saves = false; n.group = 3; n.done += 1 },
+        .Rest => {},
+    }
+    .Some(n)
+}
+priv const FULL: str = "Rivet refused a request because too many wait"
+impl verify.Model<Line, Turn> for Crowd {
+    fn init(c: Self, mut out: Vec<Line>) { out.push(Line { comes: CALLS, held: 0, asks: 0, done: 0, group: 0, saves: false, refused: false }) }
+    fn actions(c: Self, s: Line, mut out: Vec<Turn>) {
+        for t in TURNS { if turn(c, s, t) is .Some(_) { out.push(t) } }
+        if out.len() == 0 { out.push(.Rest) }
+    }
+    fn step(c: Self, s: Line, t: Turn) -> Option<Line> { if t is .Rest { .Some(s) } else { turn(c, s, t) } }
+    fn check(c: Self, s: Line, mut broken: Vec<verify.FailureId>) {
+        if s.refused { broken.push(bad(FULL)); return }
+        let more = false
+        for t in TURNS { if turn(c, s, t) is .Some(_) { more = true } }
+        if !more && s.done != CALLS { broken.push(bad(STUCK)) }
+    }
+}
+test "proof: with a limit below Rivet's nobody is refused behind a group" {
+    let v = verify.spec<Crowd, Line, Turn>(Crowd { most: ROOM - 1 }).try_explore(.{ name: "the line", deadlock: true, max_states: .Some(100_000) }).verdict
+    dbg(match v { .Proved { stats: .Graph { states, edges, depth, .. } } => "the line: $states states, $edges steps, longest story $depth", _ => "the line: not proved" })
+    v.assert_proved()
+}
+priv fn crowded(c: Crowd, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Crowd, Line, Turn>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(100_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("group".clone()), kind: Option.Some(verify.FailureKind.Custom(FULL.clone()))).assert_caught()
+}
+test "planted: EveryCallAsksAtOnce" { crowded(Crowd { most: CALLS }, "EveryCallAsksAtOnce") }
+test "planted: NoRoomForTheSave" { crowded(Crowd { most: ROOM }, "NoRoomForTheSave") }

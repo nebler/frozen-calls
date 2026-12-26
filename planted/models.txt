@@ -192,4 +192,6 @@ group LeavesTheGroupOpen
 group BeginAsText
 group ReadOutside
 group RefusedCommitAgainAndAgain
-group CountGoesOn
+group RefusalIsNotSaved
+group EveryCallAsksAtOnce
+group NoRoomForTheSave
