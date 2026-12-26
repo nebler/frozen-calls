@@ -5,6 +5,7 @@
 //   many N BYTES   N inserts of BYTES in the transaction, up to the first that fails; each says nothing, the end says how many
 //   par N SQL      N statements outside it, sent at once; the end says what they heard
 //   wait MS        cron MS   the repeating job "beat", which writes a row (beats) outside of any transaction        uncron
+//   stop           asks Rivet to end the actor with an error
 //   reply          the caller gets its answer now, not at the end                 die      the process kills itself
 // Every step is a line of JSON on stdout: at (ms, this machine's clock), job, step, what, ms (how long), status, error (group.code), text, rows, changes.
 #include <signal.h>
@@ -78,6 +79,7 @@ static void next(struct job *j) {
         else if (!strncmp(s, "wait ", 5)) { j->until = now() + atoi(s + 5); j->next = resting, resting = j; return; }
         else if (!strcmp(s, "release")) { r = rk_sql_tx_release(rt, j->tx, &e); j->tx = 0; line(j->name, j->step, j->what, j->t, r, e, "", 0); continue; }
         else if (!strcmp(s, "reply")) { answer(j); line(j->name, j->step, j->what, j->t, 0, 0, "", 0); continue; }
+        else if (!strcmp(s, "stop")) { r = rk_actor_ctx_stop_with_error(rt, j->actor, S("asked to stop"), &e); line(j->name, j->step, j->what, j->t, r, e, "", 0); continue; }
         else if (!strcmp(s, "die")) { line(j->name, j->step, j->what, j->t, 0, 0, "", 0); kill(getpid(), SIGKILL); }
         else { line(j->name, j->step, "no such step", j->t, -1, 0, s, 0); continue; }
         if (!r) return;
