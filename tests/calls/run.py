@@ -578,7 +578,7 @@ def m_back():
 
 # One value of a row is damaged so that a query might not find the row, or the write that ends its call might not. `ends`: some of these read as
 # the value that was there, and then the call goes on.
-HIDE = {"owner empty": "owner = x''", "owner cut": "owner = substr(owner, 1, 16)", "owner changed": "owner = CAST(substr(owner, 1, 31) || x'5a' AS BLOB)", "owner of another namespace": "owner = CAST(x'5a' || substr(owner, 2) AS BLOB)",
+HIDE = {"owner empty": "owner = x''", "owner cut": "owner = substr(owner, 1, 16)", "owner changed": "owner = CAST(substr(owner, 1, 31) || CASE substr(owner, 32) WHEN x'5a' THEN x'a5' ELSE x'5a' END AS BLOB)", "owner of another namespace": "owner = CAST(CASE substr(owner, 1, 1) WHEN x'5a' THEN x'a5' ELSE x'5a' END || substr(owner, 2) AS BLOB)",
         "owner a text": "owner = 'abc'", "build empty": "build = ''", "build a blob": "build = x'01'", "input cut": "input = substr(input, 1, 16)", "due 0": "due = 0", "due before": "due = -5", "due far away": "due = due + 4000000000000000000",
         "due a blob": "due = x'01'", "due a text": "due = 'abc'", "step a blob": "step = x'01'", "step a text": "step = 'abc'", "step changed": "step = step + 1", "life a blob": "life = x'01'", "saved a text": "saved = 'abc'",
         "state a blob": "state = x'01'", "state a text": "state = 'abc'", "ended a blob": "ended = x'01'", "number empty": "number = ''", "number a blob": "number = CAST(number AS BLOB)", "number goes on": "number = number || char(0) || 'x'",
