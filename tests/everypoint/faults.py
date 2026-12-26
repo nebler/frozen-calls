@@ -569,13 +569,13 @@ def a_full_queue_is_no_failure(a):
 
 @test
 def many_calls_and_a_stop(a):
-    # Killed, told to leave, or the actor ends in the same process, while calls stand in the server's line and in Rivet's.
+    # Killed, told to leave, or the actor ends in the same process, while calls stand in the server's line and in Rivet's. What was still asked for is answered before the end or after it.
     wrong, jobs = [], []
     for n, room in ((129, 128), (129, 40), (200, 128)):
         a.clean(); a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint", QUEUE=room); m = a.moments()
-        jobs += [(n, room, what, at) for what in ("KILL", "LEAVE", "END") for at in range(1 + n % 7, m, m // 60)]
+        jobs += [(n, room, what, at) for what in ("KILL", "LEAVE", "END", "END late") for at in range(1 + n % 7, m, m // 45)]
     def work(a, job):
-        n, room, what, at = job; env = {"QUEUE": room, what: at}
+        n, room, what, at = job; what, *late = what.split(); env = {"QUEUE": room, what: at, "ENDFIRST": 1 if late else None}
         code = a.run(",".join(["wait:1000"] * n), image="probe", program="everypoint-checked" if what == "END" else "everypoint", **env)
         return crowd(a, f"{n} calls, room for {room}, {what} at {at}", n, code, False, **env)
     print("     ", len(jobs), "stories"); return wrong + in_parts(work, jobs)
