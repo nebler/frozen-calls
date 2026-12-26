@@ -9,6 +9,16 @@ static struct next after_failure(enum place p, int failures) {
     return (struct next){DO_SEND, p, failures + 1, 25 << failures};
 }
 struct next next_step(enum place at, enum event e, int failures, int saved) {
+    if (e == EV_NEVER) {
+        int last = failures + 1 >= MAX_FAILURES;
+        if (at == AT_RECORD && !last)
+            return go_to(DO_RECORD_PLAIN, AT_RECORD, failures + 1);
+        // A transaction may only have ended: the step gets another one, but not for ever.
+        if (at == AT_RECORD || at == AT_BEGIN || at == AT_READ_BACK || at >= AT_SAVE_REFUSED && at <= AT_SAVE_SEND ||
+            at >= AT_STATEMENT && at <= AT_COMMIT && last)
+            return go_to(LET_GO, AT_COMPUTE, failures);
+        e = EV_BROKEN; // nobody's in particular: the start and the job
+    }
     switch (at) {
     case AT_BEGIN: // nothing has happened yet, so it can simply be tried again
         return e == EV_DONE ? go_to(DO_SEND, AT_STATEMENT, failures) : after_failure(AT_BEGIN, failures);

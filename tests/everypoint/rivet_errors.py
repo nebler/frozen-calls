@@ -48,30 +48,30 @@ BAD = "\udcff"  # one byte, 0xff, which is no text
 # Each story returns "wrong" for what the page tells, "right" for what should happen, or anything else with what was seen.
 
 
-@story("wrong")
+@story("right")
 def an_error_text_that_is_not_utf8_after_a_write(a, **env):
     run(a, "cut:1", **env)
     if a.loops and a.stops > 40: return "wrong"
     return "right" if not a.stops and not a.loops and a.told.get("1") not in (None, "answered", "call.unknown", "wall.unknown") else (a.stops, a.told)
 
 
-@story("wrong")
+@story("right")
 def an_error_text_that_is_not_utf8_with_a_number(a): return an_error_text_that_is_not_utf8_after_a_write(a, **NUMBERED)
 
 
-@story("wrong")
+@story("right")
 def an_error_text_that_is_not_utf8_before_any_write(a):
     run(a, "cut0:1")
     return "wrong" if a.hangs and not a.told else "right" if a.told.get("1") not in (None, "answered") and not a.hangs else a.told
 
 
-@story("wrong")
+@story("right")
 def a_number_that_is_not_utf8_and_a_neighbour(a):
     run(a, f"wait:3000,wait:{BAD}1", **NUMBERED)
     return "wrong" if a.told.get("3000") == "call.unknown" else "right" if a.told.get("3000") == "answered" and a.told["\ufffd1"] == "call.bad_number" else a.told
 
 
-@story("wrong")
+@story("right")
 def seven_numbers_that_are_not_utf8(a):
     run(a, ",".join(f"wait:{BAD}{i},quiet:" for i in range(7)), **NUMBERED)
     return "wrong" if a.stops == 1 else "right" if not a.stops else a.stops
@@ -96,7 +96,7 @@ def a_numbered_call_ends_inside_a_begin_sent_as_text(a):
     return "wrong" if a.told.get("#1") == "answered" and not rows else "right" if rows or a.told.get("#1") != "answered" else a.told
 
 
-@story("wrong")
+@story("right")
 def the_storage_asks_for_a_pause_seven_times_with_a_number(a):
     run(a, "wait:300", FAIL="begin:1:slow:7", **NUMBERED)
     first = next(l for l in a.log if l.startswith("heard_at")) if a.stops else ""
@@ -109,13 +109,13 @@ def the_storage_asks_for_a_pause_at_the_first_write(a):
     return "wrong" if a.told["100"] == "wall.not_saved" and not written(a) else "right" if written(a) == ["before", "after"] else a.told
 
 
-@story("wrong")
+@story("right")
 def a_page_that_cannot_be_read_is_the_programs_mistake(a, **env):
     at_the_write(a, "wait:100", 2, "old", **env)
     return "wrong" if a.told["100"] == "answered" and written(a) == ["before"] else "right" if written(a) == ["before", "after"] else (a.told, written(a))
 
 
-@story("wrong")
+@story("right")
 def a_page_that_cannot_be_read_with_a_number(a): return a_page_that_cannot_be_read_is_the_programs_mistake(a, **NUMBERED)
 
 
@@ -125,7 +125,7 @@ def a_transaction_that_always_expires(a):
     return "wrong" if a.loops else "right" if not a.stops else a.stops
 
 
-@story("wrong")
+@story("right")
 def the_engine_refuses_this_server(a):
     run(a, "", REJECTED=1)
     says = "serving 1 actor types" in a.err
@@ -134,7 +134,7 @@ def the_engine_refuses_this_server(a):
 
 @story("wrong")
 def rivet_does_not_let_the_actor_stop(a):
-    run(a, "wait:100,quiet:,wait:200,quiet:,wait:300", FAIL="begin:1:slow:7", NOSTOP=1, **NUMBERED)
+    run(a, "wait:100,quiet:,wait:200,quiet:,wait:300", FAIL="begin:1:before:7", NOSTOP=1, **NUMBERED)
     return "wrong" if set(a.told.values()) == {"call.unknown"} and not a.stops else "right" if a.stops or a.told.get("300") == "answered" else a.told
 
 
@@ -250,6 +250,26 @@ def the_end_of_the_actor_is_not_reported(a, **env):
 
 @story("wrong")
 def the_end_of_the_actor_is_not_reported_with_a_number(a): return the_end_of_the_actor_is_not_reported(a, **NUMBERED)
+
+
+@story("wrong")
+def a_new_life_starts_beside_a_busy_one(a):
+    """No fault: the actor is told to stop, one of its calls may finish for longer than Rivet waits, and the end is never told."""
+    until(a, "the end is not reported", "wait:40000,wait:100000", range(36, 60), at="STOP", FROZEN_FINISH_MS=60000); assert "cut" in a.log
+    if sorted(written(a)) != sorted(ONCE * 2): return written(a)
+    return "wrong" if sum(l.startswith("after_end") and "reply" not in l for l in a.log) > 2 else "right"  # one request may tell the old life that it is over
+
+
+@story("right")
+def a_late_answer_to_a_life_beside_the_new_one(a, **env):
+    """The commit is answered when its call has long gone on in the new life."""
+    until(a, "to an earlier life", "wait:100,wait:100000", range(36, 60), at="STOP", FAIL="commit:1:late", LATE_MS=40000, **env); assert "the end is not reported" in a.log
+    tries = [l for l in a.log if l.startswith("after_end") and "reply" not in l]
+    return "right" if a.code == 0 and sorted(written(a)) == sorted(ONCE * 2) and not tries else (a.code, written(a), tries, a.err[-300:])
+
+
+@story("right")
+def a_late_answer_to_a_life_beside_the_new_one_with_a_number(a): return a_late_answer_to_a_life_beside_the_new_one(a, **NUMBERED)
 
 
 @story("right")

@@ -29,6 +29,7 @@ struct watching {
     uint8_t who[16];
     u start, awake;        // Rivet waits for this reply until the rows are read; holds the actor here while it has rows
     u ticked, slept;       // the last look; Rivet waits for this reply before it ends the actor
+    u job_at;              // when to ask for the job again, or 0
     int job, epoch;        // job: this life has set it, and Rivet has confirmed that
     int sleeping, doubts;  // sleeping: it has asked to sleep since then. doubts: starts in a row without a clear answer
 };
@@ -72,7 +73,7 @@ static void say(struct actor *a, const char *conn, int64_t nr) { // -1: an error
 }
 static void shut(struct actor *a) { // forgets everything in memory. Whoever waits for an answer asks again
     struct watching *w = a->watching;
-    w->epoch++, w->job = 0;
+    w->epoch++, w->job = 0, w->job_at = 0;
     if (w->w) {
         for (struct wish *n = w->w->waiting; n; n = n->next) if (n->conn) say(a, n->conn, -1);
         for (struct wish *n = w->w->replies; n; n = n->next) say(a, n->conn, -1);
@@ -210,8 +211,12 @@ void watching_done(const rk_completion *c) {
         if (w->start) rk_reply_unit(rt, w->start, 0), w->start = 0;
         return;
     case O_JOB:
-        if (!r) { stop(a, "its job cannot be set"); return; }
-        w->job = 1, watch_alarm_set(w->w), pump(a);
+        if (!r) { // the same job again is harmless
+            if (++w->doubts >= 7) stop(a, "its job cannot be set");
+            else w->job_at = now() + (25000000ull << (w->doubts - 1));
+            return;
+        }
+        w->doubts = 0, w->job = 1, watch_alarm_set(w->w), pump(a);
         return;
     case O_KEEP:
         if (!q) watch_unknown(w->w);
@@ -252,6 +257,7 @@ void watching_run(void) {
     if (!w || !w->w || w->start || a->ended || a->stopping || a->leaving) return;
     u t = now();
     a->busy++;
+    if (w->job_at && t >= w->job_at) w->job_at = 0, set_job(a);
     if (!w->w->ready) { // refused until the start is over: then again a moment later
         if (w->job && !w->sleeping) w->sleeping = !rk_actor_ctx_sleep(rt, a->h, 0);
     } else if (t - w->ticked >= TICK_MS * 1000000ull) w->ticked = t, watch_tick(w->w, now_ms(), AGAIN_MS), pump(a);

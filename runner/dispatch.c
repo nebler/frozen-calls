@@ -18,9 +18,11 @@
 #include "../calls/watching.h"
 struct type types[MAX_TYPES];
 int ntypes, durable;
+#define BAD_ERROR "the call failed, and Rivet does not accept the text of its error"
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
-    if (k->reply)
-        rk_reply_error(rt, k->reply, g, c, m, (rk_str){0}, 0);
+    // Refused, the request would stay open and nobody would ever answer it.
+    if (k->reply && rk_reply_error(rt, k->reply, g, c, m, (rk_str){0}, 0) == RK_STATUS_INVALID_ARG)
+        rk_reply_error(rt, k->reply, S("wall"), S("bad_error"), S(BAD_ERROR), (rk_str){0}, 0);
     k->reply = 0;
 }
 static void submit(struct call *k, enum place p);
@@ -61,9 +63,9 @@ static void conclude(struct call *k) {
 }
 static void keep_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     struct buf b = {0}; // the texts may lie in the computer's box
-    txt(&b, g.ptr, g.len);
-    txt(&b, c.ptr, c.len);
-    txt(&b, m.ptr, m.len);
+    utf8_txt(&b, g);    // here and nowhere later, so that the same is saved and told
+    utf8_txt(&b, c);
+    utf8_txt(&b, m);
     free(k->pend.p);
     k->pend = b;
     k->failed = 1;
@@ -73,6 +75,26 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     conclude(k);
 }
 static void step(struct call *k, enum event e, const rk_completion *c);
+// Why the engine does not want this server. An address can hold a password: `http://name:password@host`.
+static void print_reason(const rk_completion *c) {
+    fprintf(stderr, "one: Rivet ended this server: status %d", (int)c->status);
+    if (c->error) {
+        rk_str g = rk_error_group(c->error), d = rk_error_code(c->error), m = rk_error_message(c->error),
+               why = rk_error_metadata_json(c->error);
+        fprintf(stderr, ", %.*s.%.*s: %.*s ", (int)g.len, g.ptr, (int)d.len, d.ptr, (int)m.len, m.ptr);
+        for (size_t i = 0; i < why.len; i++) {
+            fputc(why.ptr[i], stderr);
+            if (i < 2 || memcmp(why.ptr + i - 2, "://", 3))
+                continue;
+            size_t end = i + 1;
+            while (end < why.len && !strchr("@/ \"\\", why.ptr[end]))
+                end++;
+            if (end < why.len && why.ptr[end] == '@')
+                fputs("...", stderr), i = end - 1;
+        }
+    }
+    fputc('\n', stderr);
+}
 static void beat_step(struct call *k, enum event e, const rk_completion *c);
 static int sets_job(enum place p) {
     return p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_SLOWER || p == AT_NO_WAKE_UP || p == AT_BEAT;
@@ -115,7 +137,7 @@ static void submit(struct call *k, enum place p) {
     if (sets_job(p))
         job_unchanged();
     if (k->beat)
-        beat_step(k, e, 0);
+        beat_step(k, e == EV_NEVER ? EV_BROKEN : e, 0);
     else
         step(k, e, 0);
 }
@@ -735,6 +757,19 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         tell_error(k, S("wall"), S("lost"), S("what was saved about this call is gone or damaged"));
         drop(k);
         return;
+    case DO_RECORD_PLAIN:
+        if (k->failed)
+            keep_error(k, S("wall"), S("bad_error"), S(BAD_ERROR));
+        submit(k, AT_RECORD);
+        return;
+    case LET_GO:
+        fprintf(stderr, "one: Rivet does not accept a request of call %llu; it stops here, and what is saved stays\n",
+                k->id);
+        tell_error(k, S("wall"), S("unknown"), S("this server cannot go on with the call: it may still finish"));
+        if (k->saved) // so the job stays, too: the next start tries again
+            leaves(k->a, k->id, 0);
+        drop(k);
+        return;
     case GIVE_UP:
         fprintf(stderr, "one: the storage or the computers keep failing; the actor stops and its saved calls stay\n");
         tell_error(k, S("wall"), S("unknown"), S("this server cannot go on with the call: it may still finish"));
@@ -994,6 +1029,12 @@ static void handle(const rk_completion *c, struct actor *a) {
     }
     if (c->kind == RK_EV_REGISTRY) {
         rk_registry_event e = c->payload ? ((const rk_ev_registry *)c->payload)->event : RK_REGISTRY_SERVE_ENDED;
+        if (c->status || c->error) {
+            print_reason(c);
+            if (e == RK_REGISTRY_READY || e == RK_REGISTRY_SERVE_ENDED)
+                _exit(1); // whoever watches this server must see that it does not work
+            return;
+        }
         if (e == RK_REGISTRY_READY)
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
         if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to

@@ -5,6 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); W = "calls/watching.c"
 FAULTS = {
+    "it gives up at the first job that is not set": ("job", W, "if (++w->doubts >= 7) stop(a, \"its job", "if (++w->doubts >= 1) stop(a, \"its job"),
+    "it asks for its job for ever": ("job", W, "if (++w->doubts >= 7) stop(a, \"its job", "if (0) stop(a, \"its job"),
+    "nobody asks for the job again": ("job", W, "if (w->job_at && t >= w->job_at) w->job_at = 0, set_job(a);", ""),
     "it takes actors as soon as its job is confirmed": ("first", W, "w->job = 1, watch_alarm_set", "w->w->ready = 1, w->job = 1, watch_alarm_set"),
     "it takes actors as soon as its job runs": ("first", W, "if (cbor_is(v->name, WAKE_UP)) {", "if (cbor_is(v->name, WAKE_UP)) { if (w && w->w) w->w->ready = 1;"),
     "that Rivet sends it away counts as proof": ("first", W, "a->stopping || !w->sleeping)", "a->stopping)"),

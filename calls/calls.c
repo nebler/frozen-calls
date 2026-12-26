@@ -103,6 +103,7 @@ struct table {
     int64_t life, epoch, ticket;
     u conns, swept;
     int pumping, closing, doubts, wants_job, cut;
+    int refusals;    // so many requests in a row that the storage did not carry out
     u start;         // Rivet waits for this reply until the rows are read
     uint8_t who[16]; // this start of the actor
     struct kept *kept, *flying; // flying: the call of the commit on its way
@@ -138,6 +139,26 @@ static u op_new(struct actor *a, int what, struct want *w) {
 static void op_refused(u me) { // it was not even submitted
     rk_completion c = {.kind = RK_EV_OP_COMPLETE, .status = RK_STATUS_ERROR, .user_data = me};
     calls_done(&c);
+}
+// Rivet did not even take a request, because too many of this actor's are waiting (docs/many-calls.md). Nothing happened, and nothing is
+// broken: the same request again after a pause, as if it had been on its way all the time. It never counts as a doubt, and there is no
+// limit: a place becomes free whenever a request before it is answered. Inside a transaction this does not happen. The other requests of
+// the table may get lost: they are asked again anyway (O_SWEEP, O_THANKS, NEEDED), or only spare the next life a question (O_KNOWN).
+struct full { struct call timer; struct op_ o; };
+static struct kept full; // tells calls_due whose time it is
+static u longer(int before) { return 25ull << (before < 6 ? before : 6); } // 25 ms to 1.6 s
+// The storage has too much to do, or gave up before it began: this did not happen either, and the same request again is right (docs/rivet-errors.md).
+// If that were wrong, nothing would break: each write names the step it goes on from, so a second one finds no row.
+static int not_done(const rk_completion *c) {
+    if (c->status != RK_STATUS_ERROR || !c->error) return 0;
+    rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
+    return cbor_is(g, "sqlite") ? cbor_is(d, "storage_overloaded") || cbor_is(d, "storage_timeout") || cbor_is(d, "writer_busy") : cbor_is(g, "actor") && cbor_is(d, "overloaded");
+}
+static int put_off(struct op_ o, u pause_ms) {
+    if (o.what == O_LOOK ? o.w->kind == NEEDED : o.epoch != o.a->table->epoch || (o.what != O_LIFE && o.what != O_ROWS && o.what != O_PLANNED && o.what != O_BEGIN && o.what != O_ONE)) return 0;
+    struct full *f = calloc(1, sizeof *f);
+    f->o = o, f->timer.a = o.a, f->timer.kept = &full, f->timer.wake = wallclock() + pause_ms * 1000000, later(&f->timer); // the request still counts as one of the actor's calls
+    return 1;
 }
 static u keep_ns(void) { // how long an answer is kept
     static u ns;
@@ -355,7 +376,7 @@ static rk_status insert(struct table *t, struct actor *a, struct kept *e, struct
     return rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ?, ?, ?, ? WHERE (SELECT life FROM _life) = ? "
                                                                   "AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT (number) DO NOTHING"), x, 7}, {q, v, C_ALL + 1}}, 2, me, 0);
 }
-static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+static rk_status update_once(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
     static const int I[] = {C_STATE, C_BUILD, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_OWNER, C_SEAL};
     rk_sql_value v[18];
     for (int i = 0; i < 14; i++) v[i] = cell(&e->next, I[i]);
@@ -366,6 +387,17 @@ static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, 
                  "seal = ? WHERE number = ? AND (step = ? OR (? AND typeof(step) <> 'integer')) AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step");
     count.saves++, count.saved_bytes += e->next.text[C_PLACE].n;
     return tx ? rk_sql_tx_execute(rt, tx, q, v, 18, me, 0) : rk_sql_execute(rt, a->h, q, v, 18, me, 0);
+}
+static void end_line(struct kept *);
+static void finish_line(struct kept *);
+// Rivet refuses the texts of a failure at once: it would each time, and the call could never end. So it ends without them, and the actor's
+// other calls do not notice. What it wrote before stays. utf8_raw leaves no reason that is known (docs/rivet-errors.md, story 1).
+static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+    rk_status bad = update_once(t, a, e, tx, me);
+    if (bad != RK_STATUS_INVALID_ARG || e->next.n[C_STATE] != ROW_FAILED || a->ended) return bad;
+    put(&e->out[1], "wall", 4), put(&e->out[2], "bad_error", 9), put(&e->out[3], "the call failed, and Rivet does not accept the text of its error", 64); // as in runner/dispatch.c
+    end_line(e), finish_line(e);
+    return update_once(t, a, e, tx, me);
 }
 // The row after the next commit: a step further, nothing waits. The caller fills in the rest and seals it.
 static struct line *after(struct table *t, struct kept *e, int steps) {
@@ -806,6 +838,11 @@ static void end_calls(struct actor *a) {
         else end_unknown(a, w);
     }
 }
+static void reopen(struct actor *a) { // in doubt: the rows say more. From the second doubt in a row on after a pause, or all tries are over before the storage has had a moment
+    struct table *t = a->table;
+    if (t->doubts < 2) opening(a, 1);
+    else t->phase = OPENING, a->calls++, put_off((struct op_){O_LIFE, a, t->epoch, 0}, longer(t->doubts - 2));
+}
 static void pump(struct actor *a) {
     struct table *t = a->table;
     if (!t || t->pumping || !t->d) return;
@@ -877,7 +914,7 @@ static void pump(struct actor *a) {
     if (left || t->closing) {
         if (left == A_EMPTY) for (struct entry *r = t->d->rows; r; r = r->next) count.handed_on += r->mine && !over(r);
         shut(a);
-        if (left == A_REOPEN && !a->stopping && !a->leaving) opening(a, 1);
+        if (left == A_REOPEN && !a->stopping && !a->leaving) reopen(a);
     } else if (t->d)
         for (struct kept *e = t->kept, *n; e; e = n) { // what has ended is in the database; memory is for open calls
             struct entry *r = decide_find(t->d, e->number);
@@ -1001,7 +1038,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
 }
 static void enter(struct actor *a, struct want *w) {
     struct table *t = a->table;
-    if (!t || a->stopping || (a->leaving && t->phase == CLOSED)) { unknown(w); return; }
+    if (!t || a->stopping || a->ended || (a->leaving && t->phase == CLOSED)) { unknown(w); return; }
     snprintf(w->conn, sizeof w->conn, "%llu", (unsigned long long)++t->conns);
     if (t->phase == READY) { begin(a, w); return; }
     want_add(&t->early, w);
@@ -1015,7 +1052,12 @@ static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { /
     if (!cbor_text_at((const uint8_t *)v.ptr, v.len, out)) out->len = 0;
     return 1;
 }
-static int good_number(rk_str s) { return s.len && s.len <= 200 && !memchr(s.ptr, 0, s.len); }
+static int is_text(rk_str s) { // Rivet's library refuses a request with any other, each time (docs/rivet-errors.md)
+    size_t n = 1;
+    for (size_t i = 0; i < s.len && n; i += n) n = utf8_letter((const uint8_t *)s.ptr + i, s.len - i);
+    return n > 0;
+}
+static int good_number(rk_str s) { return s.len && s.len <= 200 && !memchr(s.ptr, 0, s.len) && is_text(s); }
 static void let_go(const rk_completion *c) {
     if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
     if (c->cancel) rk_cancel_token_release(rt, c->cancel, 0);
@@ -1061,7 +1103,7 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
     rk_str child = kind == NEEDED ? call : number;
     if (sealed && (!between || child.len != CHILD || ((kind == SEND || kind == NEEDED) && !(good_number(from) && good_number(call))))) { not_allowed(c); return 1; }
     if (!good_number(number) || later || (between && !sealed)) {
-        reply_marked(c->reply, 0, value, S("call"), S("bad_number"), S("a call number is a text of 1 to 200 bytes that does not begin with ask: or due:; nothing was run"), "bad_number");
+        reply_marked(c->reply, 0, value, S("call"), S("bad_number"), S("a call number is a text (UTF-8) of 1 to 200 bytes that does not begin with ask: or due:; nothing was run"), "bad_number");
         let_go(c);
         return 1;
     }
@@ -1110,9 +1152,7 @@ const char *calls_ask(struct call *k, rk_str bytes) {
     return 0;
 }
 const char *calls_step(struct call *k, u *step) { return *step = k->kept->row.n[C_STEP] + 1, k->kept->number; }
-struct full;
 static void once_more(struct full *);
-static struct kept full;
 void calls_due(struct call *k) {
     if (k->kept == &full) { once_more((struct full *)k); return; }
     if (k == &k->a->table->timer) { planned_look(k->a); return; }
@@ -1137,7 +1177,7 @@ static void take_outcome(struct kept *e, int failed, const struct buf *b) { // a
     e->failed = failed;
     if (!failed) { put(&e->out[0], b->p, b->n); return; }
     struct rd r = {b->p, 0, b->n};
-    for (int i = 1; i < 4; i++) { rk_str s = rt_(&r); put(&e->out[i], s.ptr, s.len); }
+    for (int i = 1; i < 4; i++) { rk_str s = rt_(&r); e->out[i].n = 0, utf8_raw(&e->out[i], s); } // here they leave the program: what is saved and what is told are the same
 }
 void calls_over(struct call *k) {
     struct kept *e = k->kept;
@@ -1189,6 +1229,11 @@ const char *calls_event(struct call *k, rk_str name, rk_str args) { // like a wr
     return 0;
 }
 void calls_written(struct call *k, const rk_completion *c) {
+    if (not_done(c)) { // not even tried: the whole step again
+        struct table *t = k->a->table;
+        leave_tx(k, 1), k->a->calls++, put_off((struct op_){O_BEGIN, k->a, t->epoch, 0}, longer(t->refusals++));
+        return;
+    }
     if (store_event(c, AT_STATEMENT) == EV_BROKEN) { leave_tx(k, 1), failed(k->a); return; } // not the statement's fault
     if (k->plan && !c->status) {
         if (plan_answer(k, c) == EV_BROKEN) { leave_tx(k, 1), failed(k->a); return; }
@@ -1253,7 +1298,7 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     } else committed(a);
 }
 static void again(struct actor *a) { // the start of a life is in doubt. Those who wait stay
-    if (++a->table->doubts < MANY_DOUBTS && !a->ended && !a->stopping) opening(a, 1);
+    if (++a->table->doubts < MANY_DOUBTS && !a->ended && !a->stopping) reopen(a);
     else stop(a, "the storage does not answer");
 }
 // The open rows, and of the planned ones the one that is due last: a damaged time may lie years ahead, and nobody would look at the row
@@ -1264,18 +1309,6 @@ static void read_rows(struct actor *a) {
     u me = op_new(a, O_ROWS, 0);
     if (rk_sql_execute(rt, a->h, S("SELECT " COLS ", child, whom FROM _calls LEFT JOIN _known ON call = number WHERE _calls.rowid IN (SELECT rowid FROM _calls WHERE state NOT IN (1, 2, 3) AND state <> 4 "
                                    "UNION ALL SELECT rowid FROM (SELECT rowid FROM _calls WHERE state = 4 ORDER BY due DESC, number DESC LIMIT 1)) ORDER BY saved, number"), 0, 0, me, 0)) op_refused(me);
-}
-// Rivet did not even take a request, because too many of this actor's are waiting (docs/many-calls.md). Nothing happened, and nothing is
-// broken: the same request again after a pause, as if it had been on its way all the time. It never counts as a doubt, and there is no
-// limit: a place becomes free whenever a request before it is answered. Inside a transaction this does not happen. The other requests of
-// the table may get lost: they are asked again anyway (O_SWEEP, O_THANKS, NEEDED), or only spare the next life a question (O_KNOWN).
-struct full { struct call timer; struct op_ o; };
-static struct kept full; // tells calls_due whose time it is
-static int put_off(struct op_ o) {
-    if (o.what == O_LOOK ? o.w->kind == NEEDED : o.epoch != o.a->table->epoch || (o.what != O_LIFE && o.what != O_ROWS && o.what != O_PLANNED && o.what != O_BEGIN && o.what != O_ONE)) return 0;
-    struct full *f = calloc(1, sizeof *f);
-    f->o = o, f->timer.a = o.a, f->timer.kept = &full, f->timer.wake = wallclock() + 25000000, later(&f->timer); // the request still counts as one of the actor's calls
-    return 1;
 }
 static void once_more(struct full *f) {
     struct op_ o = f->o;
@@ -1293,9 +1326,14 @@ struct actor *calls_actor(u user_data) { return ((struct op_ *)(user_data & ~1ul
 void calls_done(const rk_completion *c) {
     struct op_ *p = (struct op_ *)(c->user_data & ~1ull), o = *p;
     free(p);
-    if (not_taken(c) && put_off(o)) return;
     struct actor *a = o.a;
     struct table *t = a->table;
+    int full_ = not_taken(c);
+    if (!c->status) t->refusals = 0;
+    else if (full_ || not_done(c)) {
+        if ((o.what == O_SAVE || o.what == O_COMMIT) && o.epoch == t->epoch) leave_tx(t->flying->k, o.what == O_SAVE), o.what = O_BEGIN; // the whole step again
+        if (put_off(o, full_ ? 25 : longer(t->refusals++))) return;
+    } else if (o.what == O_PLANNED && o.epoch == t->epoch && ++t->doubts < MANY_DOUBTS && put_off(o, longer(t->doubts - 1))) return; // only a read failed: nothing in memory is wrong
     const rk_op_result *r = c->status ? 0 : c->payload;
     const rk_sql_result *q = !r ? 0 : r->kind == RK_OP_SQL_RESULTS && r->sql_count ? r->sql + r->sql_count - 1 : r->kind == RK_OP_SQL_RESULT ? r->sql : 0;
     int rows = q ? q->row_count : 0;

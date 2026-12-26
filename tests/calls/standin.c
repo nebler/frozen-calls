@@ -10,6 +10,11 @@
 //                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | big (it did not, because it changes more than one commit can hold) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   FULL=n[:ms]   from moment n on, for so many ms (1000), Rivet's queue is full: whatever the table of calls asks outside a transaction is
 //                 not taken, and it hears that at once. LOG: "full" and the beginning of the statement, of a SELECT from its FROM on
+//                 FULL=n:ms:slow   the storage has too much to do instead: it carries out nothing of that, also inside a transaction
+//   LOOKFAIL=n[:times]   from the n-th question for the due rows on, so many (1) fail
+//   NOTEXT=word   a text with this word in it is no text for Rivet: whoever binds it hears INVALID_ARG at once
+//   GONE=n        at moment n Rivet ends the actor without a word before (somebody destroyed it). The server lives on. LOG: after_end, if it still asks for something
+//   JOBFAIL=n     the first n repeating jobs are not set
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
@@ -47,6 +52,8 @@
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
 #define rk_cq_wait base_cq_wait
+#define rk_sql_execute base_sql_execute
+#define rk_sql_tx_execute base_sql_tx_execute
 #define rk_reply_unit base_reply_unit
 #define rk_reply_bytes base_reply_bytes
 #define rk_reply_error base_reply_error
@@ -59,6 +66,8 @@
 #define rk_actor_ctx_broadcast base_broadcast
 #define cbor_text base_cbor_text
 #include "../everypoint/rivet.c"
+#undef rk_sql_execute
+#undef rk_sql_tx_execute
 #undef cbor_text
 #undef test_run
 int test_run(uint64_t c) {
@@ -542,6 +551,13 @@ static int is_watcher(void) { return !strcmp(getenv("ACTOR") ?: "", "_frozen_wat
 static const char *fires(void) { return is_watcher() && phase == REST ? "1" : "known = 1"; }
 static long long next_job(void) { char q[100]; snprintf(q, sizeof q, "SELECT coalesce(min(next), -1) FROM _sim_jobs WHERE %s", fires()); return number(q); }
 
+static int not_a_text(const rk_sql_value *v, size_t n) {
+    const char *w = getenv("NOTEXT");
+    for (size_t i = 0; w && i < n; i++) if (v[i].kind == RK_SQL_TEXT && memmem(v[i].bytes.ptr, v[i].bytes.len, w, strlen(w))) return fprintf(lg, "no text\n"), fflush(lg), 1;
+    return 0;
+}
+rk_status rk_sql_execute(rk_runtime *r, uint64_t a, rk_str q, const rk_sql_value *v, size_t n, uint64_t u, rk_error **e) { return not_a_text(v, n) ? RK_STATUS_INVALID_ARG : base_sql_execute(r, a, q, v, n, u, e); }
+rk_status rk_sql_tx_execute(rk_runtime *r, uint64_t t, rk_str q, const rk_sql_value *v, size_t n, uint64_t u, rk_error **e) { return not_a_text(v, n) ? RK_STATUS_INVALID_ARG : base_sql_tx_execute(r, t, q, v, n, u, e); }
 static void watch_open(void);
 rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     rk_status s = base_runtime_new(w, b, o, e);
@@ -913,17 +929,21 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         going = phase > START ? 1 : 2;
         if (open_tx) sql("ROLLBACK"), open_tx = 0;
     }
+    if (getenv("GONE") && !going && phase == REST && moment >= atol(getenv("GONE"))) {
+        fprintf(lg, "destroyed\n"), fflush(lg), going = 1;
+        if (open_tx) sql("ROLLBACK"), open_tx = 0;
+    }
     if (going) { // what the actor asked for and was not done comes back as an error, then its end, then the server's
         memset(c, 0, sizeof *c), *n = 1;
         static int later_;
-        if (going == 2 && getenv("PLAN") && !later_++) return clock_ns += 40000000000ll, *n = 0, 0; // the server lives on without the actor, past the time of its planned calls
+        if (going == 2 && (getenv("PLAN") || getenv("GONE")) && !later_++) return clock_ns += 40000000000ll, *n = 0, 0; // the server lives on without the actor, past the time of its planned calls
         if (going == 2) goto over;
         c->actor = LIFE + 1;
         struct op *o = ops;
         if (o) {
             ops = o->next, set_err("sqlite", "closed", "the actor has ended");
             c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
-        } else going = 2, c->kind = RK_EV_ACTOR_ENDED;
+        } else going = 2, gone = getenv("GONE") != 0, c->kind = RK_EV_ACTOR_ENDED;
         return 0;
     }
     if (!limit) limit = clock_ns + (atoll(getenv("SETTLE") ?: "0") > 1 ? atoll(getenv("SETTLE")) : 600) * 1000000000ll + atoll(getenv("FOR") ?: "0") * 1000000;
@@ -1028,11 +1048,25 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         static long long full_end;
         if (full_at < 0 && (full_at = atol(getenv("FULL") ?: "0"))) full_end = -1;
         if (full_at && full_end < 0 && moment >= full_at) full_end = clock_ns + atoll(strchr(getenv("FULL"), ':') ? strchr(getenv("FULL"), ':') + 1 : "1000") * 1000000;
-        if ((o->user & 3) == 1 && !o->tx && clock_ns < full_end && !dead) {
+        int slow = getenv("FULL") && strstr(getenv("FULL"), ":slow"), in_tx = slow && o->tx && o->user && o->what != ROLLBACK;
+        if ((((o->user & 3) == 1 && !o->tx) || in_tx) && clock_ns < full_end && !dead) {
             *p = o->next, point();
-            const char *q = o->what == BEGIN ? "BEGIN" : o->what == BATCH ? o->more->sql : o->sql, *f = strncmp(q, "SELECT", 6) ? 0 : strstr(q, "FROM");
+            if (o->what == COMMIT) sql("ROLLBACK"), open_tx = 0;
+            const char *q = o->what == COMMIT ? "COMMIT" : in_tx ? (o->user & 1) ? "the save" : "the statement" : o->what == BEGIN ? "BEGIN" : o->what == BATCH ? o->more->sql : o->sql, *f = strncmp(q, "SELECT", 6) ? 0 : strstr(q, "FROM");
             fprintf(lg, "full %.40s\n", f ? f : q), fflush(lg);
-            set_err("sqlite", "transaction_queue_full", "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            if (slow) set_err("sqlite", "storage_overloaded", "the storage asks for a pause");
+            else set_err("sqlite", "transaction_queue_full", "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
+            return 0;
+        }
+        static int looks, jobs;
+        int look1 = 0, times = 1;
+        if (getenv("LOOKFAIL")) sscanf(getenv("LOOKFAIL"), "%d:%d", &look1, &times);
+        int no_look = look1 && o->what == RUN && strstr(o->sql, "AND due <= max(") && ++looks >= look1 && looks < look1 + times;
+        if (no_look || o->what == JOB && getenv("JOBFAIL") && jobs++ < atoi(getenv("JOBFAIL"))) {
+            *p = o->next, point();
+            fprintf(lg, no_look ? "look failed\n" : "job failed\n"), fflush(lg);
+            set_err(no_look ? "sqlite" : "schedule", no_look ? "remote_unavailable" : "timeout", "not done");
             c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
             return 0;
         }
