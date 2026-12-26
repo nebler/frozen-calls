@@ -57,6 +57,31 @@ Two things to know before switching it on. A change to how frames are checked or
 
 Two more settings came with it, both off by default: `FROZEN_ALARM_STORED=1` waits until the engine has an actor's alarm before the first save (it needs a patch to Rivet's library, `lab/patches/rivet-alarm-stored.patch`; with it no kill at 43 points left a saved call without an alarm), and `FROZEN_EFFECTS=1` gives every broadcast a number that a repeat carries again.
 
+## A shorter end of a saved call (off by default)
+
+A saved call ends by deleting its row, and that takes a commit of its own. With `FROZEN_JOIN_END=1` the deletion goes into the commit of the call's last write. Before that commit a copy of the call runs ahead. If the copy gets to its answer and asks for nothing on the way but waits of at most 100 ms together, the write and the end are saved together. In every other case the call is saved as before. The caller still hears the answer only after the commit and after the waits.
+
+**What it saves:** one commit for each call it applies to. Measured on 2026-12-25 (commit 4f596f3, one build with the setting off and on) with a call of three rounds of "write, wait 1 ms". The caller was a Node program; it, the server and Rivet's engine 3.1.5 shared one processor of a Linux ARM server that also had other work. The calls ran behind the process wall, which is a test wall. Mean times:
+
+| | Off | On | |
+|---|---:|---:|---:|
+| commits for a call | 4 | 3 | |
+| one call at a time | 23.00 ms | 19.87 ms | 13.6% less |
+| 64 calls at a time, each to its own actor | 996.70 ms | 854.46 ms | 14.3% less |
+
+What the setting does not touch (the same call without saving, and with Rivet's own kit) moved by at most 5.6% in the same runs.
+
+**What it rests on:** when the storage does not say whether a commit happened, the server looks for the row; if it is gone, the call has ended. That is right only because a server that has lost an actor to another one cannot read the actor's data any more. We tested this on engines 3.1.4 and 3.1.5, where every such read failed (`tests/real/RESULTS.md` section 27). **Repeat the test for every other version of the engine before you switch the setting on:** `python3 tests/real/run.py 'owner-*' refused` ([docs/rivet-assumptions.md](docs/rivet-assumptions.md), number 2).
+
+**What ran:** on engine 3.1.4, with the server killed around every commit of the call and another one taking over, 78 of 78 runs ended as they should, 41 of them with the setting on (Linux, process wall); 42 of 42 behind Apple's hypervisor on a Mac. A call that plans another one in its last write ran too, on Linux: with the reply to that commit lost, 24 of 24 planned calls started on time, half of them with the setting on; with the server killed before or after the commit, 12 of 12 ran once, at most 11.6 s late (`tests/real/RESULTS.md` section 22).
+
+**What is not covered:**
+
+- A call with exactly one write and no number keeps its second commit. Without it nobody could tell, after a doubtful commit, whether the write happened.
+- A call with a number already ends in the commit of its last write if it answers right after it. If it waits in between, it keeps its extra commit.
+
+[docs/ending.md](docs/ending.md) has the reasons, and [docs/ending-judged.md](docs/ending-judged.md) checks it against what we promise.
+
 ## Calls for later, and a key (new, off by default)
 
 **Planning a call.** With `FROZEN_PLANS=1` (and `DURABLE=1` for calls without a number) a call can plan another call of its own actor. The code is Rivet's own; the function needs `rivet.Schedule`:
