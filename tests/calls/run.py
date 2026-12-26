@@ -1311,6 +1311,10 @@ def m_full(slow=""):
             if hit: found.add("a look at the due rows failed")
             if k2 < 7: quiet(1); bad += ["a caller got no answer"] * (len(s.heard()) != len(first))
             elif hit and "the actor stops" not in s.stderr: bad.append("it asks for ever")
+        elif what == "leaves":  # the storage refuses for longer than Rivet waits for an actor that leaves: it gives up in time, and its callers hear that
+            s.run(first, FULL=f"{k}:600000{slow}", LEAVE=k + k2, **env); look(); log = open(s.f + "/log").read()
+            if "cut\n" in log: bad.append("Rivet cut the actor off")
+            if "left " in log and "full " in log: found.add("told to leave while the storage refuses")
         elif what not in ("fetch", "gone"): s.run(first, k + k2 if what == "stop" else 0, FULL=f"{k}:1000{slow}", **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
         if what in ("live", "cancel"):
             quiet(1)
@@ -1333,7 +1337,7 @@ def m_full(slow=""):
         bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
         planned = [Ask(planned_number("n-" + t, 1), "order", t + " later1") for t in "ac"] if set_ == "planned" else []
         if what == "cancel" and any((l.get("fault") or "").startswith("call.cancelled") for l in s.heard(asks[0].number)): asks = asks[1:]
-        judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave") else known)
+        judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave", "leaves") else known)
         s.moment_names = set(s.moment_names) | found; return bad + judged
     jobs = []
     for x in sets:
@@ -1341,8 +1345,9 @@ def m_full(slow=""):
         jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
     jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
     jobs += [("gone", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
+    if slow: jobs += [("leaves", x, k, j) for x in sets for k in range(1, base[x][0] + 1, 2) for j in (1, 4)]
     if slow: jobs += [("look", "planned", k, j) for k in (1, 2) for j in (1, 2, 6, 1000)]
-    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed"]) * bool(slow)
+    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed", "told to leave while the storage refuses"]) * bool(slow)
 
 
 def m_deploys():

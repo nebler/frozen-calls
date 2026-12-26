@@ -103,7 +103,7 @@ def the_storage_asks_for_a_pause_seven_times_with_a_number(a):
     return "wrong" if a.stops == 1 and first == "heard_at 0" else "right" if not a.stops else (a.stops, first)
 
 
-@story("wrong")
+@story("right")
 def the_storage_asks_for_a_pause_and_the_server_leaves(a):
     """With a number there is no limit on asking again, but the time to leave is one."""
     seen = set()
