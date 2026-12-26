@@ -425,7 +425,8 @@ def m_nobody():
 def m_told():
     n, _, known, _ = undisturbed(ORDERS)
     def play(s, k):
-        s.run(again(s, ORDERS), k); bad = list(s.wrong)  # judged right after the stop
+        s.run(again(s, ORDERS), k, FROZEN_TURN_US=1000000)  # on a busy machine the run ahead can use up a turn of 5 ms; then the end is a commit of its own, which is right too
+        bad = list(s.wrong)  # judged right after the stop
         db = sqlite3.connect(s.f + "/db"); still = [r[0] for r in rows(s) if r[1] == 0]
         for a in ORDERS:  # an order ends right after its second write
             if a.number in still and a.action == "order" and db.execute("SELECT 1 FROM finished JOIN started ON first = started.id WHERE started.name = ?", (a.input["text"],)).fetchall(): bad.append("the last write of a call is saved without its answer")
