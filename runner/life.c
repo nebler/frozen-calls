@@ -34,19 +34,31 @@ void leaves(struct actor *a, u id, u image) {
         a->left = realloc(a->left, (a->room = a->room * 2 + 8) * sizeof *a->left);
     a->left[a->waiting++] = (struct left){id, image};
 }
-// Lets go of the actor itself once it has ended and nothing here uses it.
+// Lets go of an actor that has ended. An answer that Rivet still owes one of its requests may never come, so nothing
+// waits for it but a small rest: Rivet has the address of the request, and an answer that is only late finds the way
+// from there to here.
 void actor_gone(struct actor *a) {
-    if (a->ended && !a->calls && !a->busy) {
+    if (!a->ended || a->busy)
+        return;
+    if (a->h) {
         struct actor **p = find(a->h);
         *p = a->next;
         rk_actor_ctx_release(rt, a->h, 0);
+        a->h = 0;
         free(a->info.p);
         free(a->left);
         free(a->was);
-        free(a->table);
-        free(a->watching);
-        free(a);
+        a->info = (struct buf){0};
+        a->left = a->was = 0;
+        a->waiting = a->room = a->nwas = 0;
     }
+    count.unanswered += a->calls - a->owed;
+    a->owed = a->calls;
+    if (a->calls)
+        return;
+    free(a->table);
+    free(a->watching);
+    free(a);
 }
 struct call *newcall(struct actor *a, u reply) {
     struct call *k = calloc(1, sizeof *k);
@@ -71,27 +83,30 @@ void drop(struct call *k) {
         not_later(k);
     if (k->in_wait)
         not_held_back(k);
-    if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back
-        k->dead = 1;
-        return;
-    }
-    if (k->tx)
-        rk_sql_tx_release(rt, k->tx, 0);
+    // All of this goes now, also if an answer is still to come: it may never come.
+    if (k->tx && (!k->sent || k->a->ended)) // else the transaction is taken back after the answer
+        rk_sql_tx_release(rt, k->tx, 0), k->tx = 0;
     if (k->awake)
         rk_region_end(rt, k->awake, 0);
     if (k->inv)
         rk_actor_ctx_release(rt, k->inv, 0);
     if (k->cancel)
         rk_cancel_token_release(rt, k->cancel, 0);
+    k->awake = k->inv = k->cancel = 0;
+    wall_drop(&k->c);
+    ahead_drop(k);
+    free(k->pend.p);
+    free(k->end.p);
+    k->pend = k->end = (struct buf){0};
+    if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back
+        k->dead = 1;
+        return;
+    }
     *k->me = k->sister;
     if (k->sister)
         k->sister->me = k->me;
     k->a->calls--;
     actor_gone(k->a);
-    wall_drop(&k->c);
-    ahead_drop(k);
-    free(k->pend.p);
-    free(k->end.p);
     free(k);
     count.live--;
 }

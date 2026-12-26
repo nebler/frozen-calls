@@ -2,7 +2,7 @@
 #pragma once
 #include "call.h"
 struct actor **find(u handle);   // where the actor is, or where it belongs
-void actor_gone(struct actor *); // lets go of an actor that has ended, once it has no calls
+void actor_gone(struct actor *); // lets go of an actor that has ended, but for what late answers need
 struct call *newcall(struct actor *, u reply);
 void drop(struct call *);
 void leaves(struct actor *, u id, u image); // a saved call stays in its row, because its program is not here

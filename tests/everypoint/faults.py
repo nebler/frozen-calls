@@ -1072,6 +1072,26 @@ def a_transaction_that_takes_too_long_is_told_to_the_program(a):
 
 
 @test
+def an_actor_that_has_ended_waits_for_no_answer(a):
+    # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
+    # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts those for which none came.
+    def work(a, job):
+        way, env, kind, how = job; wrong = []; hit = 0; woken = way == "woken"
+        if woken: a.run("wait:100", image="probe", KILL=47); saved = open(a.folder + "/db", "rb").read(); assert told(a) == ["before"] and a.rows("SELECT id FROM _frozen"), "not saved at its wait"
+        for end in range(8, 40) if woken else range(32, 54):
+            a.clean()
+            if woken: open(a.folder + "/db", "wb").write(saved)
+            code = a.run("" if woken else "wait:100", image="probe", FAIL=f"{kind}:{how}", END=end, HOURS=2, may_miss=True, **env)
+            late = "late" in how; met = "late answer to an earlier life" in a.log if late else "lost" in a.log and "over" in a.log[a.log.index("lost"):]
+            if not met: continue
+            hit += 1; kept = [l for l in a.log if l.startswith("kept")]; said = [l.split(": ")[2] for l in a.err.splitlines() if "never answered" in l]
+            if code or kept != [f"kept 0 actors 0 regions 0 transactions, lost {int(not late)}"] or told(a) not in ([], ["before", "after"]) or said != ["1"] * (not late): wrong.append(f"{way}, {kind} {how}, end at {end}: exit {code}, {kept}, {said}, wrote {told(a)}, {a.err[-200:]}")
+        return wrong + ([] if hit else [f"{way}, {kind} {how}: never met"])
+    ways = [(way, env, kind) for way, env in SAVING[1:] for kind in ("begin:1", "save:1", "commit:1", "commit:2") if (way, kind) != ("with a number", "save:1")] + [("woken", {}, kind) for kind in ("begin:1", "commit:1")]
+    return in_parts(work, [(*w, how) for w in ways for how in ("never", "late")])
+
+
+@test
 def a_table_that_is_refused_is_asked_for_again(a):
     # The storage did not begin with it: a pause, and the actor starts without another life. If it goes on, or is another failure, the log names it.
     wrong = []

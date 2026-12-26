@@ -2,7 +2,7 @@
 
 26 December 2026, before anything is built. The wish: no request of ours waits for ever for an answer of Rivet's library ([story 6](rivet-errors.md)). After a limit the server acts, although the request may have been carried out, may still be carried out, and may still be answered. Question: what may it do then, so that P1 to P14 and A1 to A22 of the [contract](contract.md) hold?
 
-Labels: **proved** in [model/limit](../model/limit/limit_tests.blood), a small setting: one call with two writes, up to two limits and one lost answer. **Read** in our source at d56521e and in Rivet's library at `cfa0e60`. **Ran** where a source is named. **Inferred**: everything else that is marked so. No limit has been built; a rough patch was tried in a copy, see [the test bed](#for-the-teams-that-build-it).
+Labels: **proved** in [model/limit](../model/limit/limit_tests.blood), a small setting: one call with two writes, up to two limits and one lost answer. **Read** in our source at d56521e and in Rivet's library at `cfa0e60`. **Ran** where a source is named. **Inferred**: everything else that is marked so. No limit has been built, only what an actor leaves behind at its end ([the late answer](#the-late-answer)); a rough patch was tried in a copy, see [the test bed](#for-the-teams-that-build-it).
 
 ## Answer
 
@@ -74,16 +74,16 @@ For calls with a number the new life would do and would spare the start. Not wor
 | It finds | It does |
 |---|---|
 | the call let go, the actor still here | frees the record. A late `BEGIN` that worked is rolled back and its handle released |
-| the actor ended, or a new life of it on this server | frees the record and nothing else. It must not look at the actor: the new life is another one |
+| the actor ended, or a new life of it on this server | frees the record, and with the last one the small rest of its own actor. It must not look at the new life: that is another one |
 | the place among the 64 | given back at the limit already. **Not a second time**, or 65 are let through |
 | a numbered request of an older epoch | ignored, as today |
 | that its request failed | nothing. The next start has read the row |
 
-Most of that exists (read): `drop` marks a call whose request is under way as `dead`, and `completed_one` then rolls back and lets go; `calls/` compares the epoch. Three things do not fit yet:
+Most of that existed (read): `drop` marks a call whose request is under way as `dead`, and `completed_one` then rolls back and lets go; `calls/` compares the epoch. Three things did not fit. **The first two are built, for an actor that has ended;** the limit itself is not:
 
-1. `drop` returns **before** it releases the region that keeps the actor awake, the transaction and the computer. With an answer that never comes they stay for ever. They have to go at the limit.
-2. `actor_gone` waits until no call is left. With a lost answer the actor's memory stays for ever, though it has ended. The record must no longer count as one of the actor's calls and must not point to it.
-3. The record of an answer that never comes is lost memory, some hundred bytes each. That is right: freeing it would let a late answer write into somebody else's memory. Count them in the log.
+1. `drop` returned **before** it released the region that keeps the actor awake, the transaction and the computer. With an answer that never came they stayed for ever. *Now they go at once.* Only the transaction of an actor that goes on still waits for the answer, because it is rolled back then; at the limit it has to go too.
+2. `actor_gone` waited until no call was left. With a lost answer the actor's memory and its handle stayed for ever, though it had ended. *Now the handle and nearly all memory go at its end, and the actor is no longer found under its handle.* A small rest stays, and the record points to it: `calls/` compares the epoch there, so its late answers need no rule of their own. This helps only where the end is reported.
+3. The record of an answer that never comes is lost memory, some hundred bytes each. That is right: freeing it would let a late answer write into somebody else's memory. Count them in the log. *Done for actors that have ended:* the server prints the number when it ends, if there are any.
 
 **After the limit the server must not send a request for this life of the actor any more**, except the stop.
 
@@ -200,7 +200,7 @@ A story that is repaired says "right"; then its note in the file has to change. 
 
 Not written yet, each a test that the repair needs: other calls that go on all the time while one answer is missing (the clock that any answer sets back); 64 `BEGIN`s each just below the limit (the clock from the sending); 100 lost answers and then 64 calls at once with `QUEUE=64`, where "queue full" in the log shows a place that was given back twice. All three can be written with the switches above, but only against a real limit.
 
-**Order of work:** first items 1 and 2 of [the late answer](#the-late-answer), which are right without any limit; then the clock with only the log line; then the stop. The second step shows on real engines whether the clock gives false alarms, before it can hurt anybody.
+**Order of work:** first items 1 and 2 of [the late answer](#the-late-answer), which are right without any limit (done); then the clock with only the log line; then the stop. The second step shows on real engines whether the clock gives false alarms, before it can hurt anybody.
 
 ## What the engine showed
 
