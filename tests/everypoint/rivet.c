@@ -205,7 +205,7 @@ static long expires;
 #define TX(l) ((uint64_t)(l) << 32)
 static long life, fail_n, fail_times, failed_ops, seen;
 static char untold[64]; // the lives whose end the server has not heard of
-static struct { int handle, awake, tx, lost, over; } holds[64]; // what the server still has of each life, its lost answers, and whether its end was told
+static struct { int handle, awake, tx, lost, over, ours; } holds[64] = {[1] = {.handle = 1}}; // what the server still has of each life, its lost answers, whether its end was told, and whether it began here and not in tests/calls/standin.c
 static int overdue; // its time to finish was over before it had finished
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
@@ -634,7 +634,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (phase == START) {
         phase = MIGRATE;
-        c->actor = LIFE + ++life, gone = 0, holds[life].handle = 1;
+        c->actor = LIFE + ++life, gone = 0, holds[life].handle = holds[life].ours = 1;
         must(life < 50, "the actor never stays up");
         c->kind = RK_EV_ACTOR_STARTING, ev_start.name = as_str(actor), c->payload = &ev_start;
         ev_start.actor_id = as_str(getenv("ACTOR_ID") ?: "a1"), ev_start.region = as_str(getenv("REGION") ?: "here");
@@ -1223,7 +1223,7 @@ rk_str rk_error_metadata_json(const rk_error *e) {
 void rk_error_free(rk_error *e) {}
 // One that is still open then expires on Rivet's timeout: here after 1 s.
 rk_status rk_sql_tx_release(rk_runtime *r, uint64_t tx, rk_error **e) {
-    must(holds[tx >> 32].tx-- > 0, "a transaction's handle is given back twice");
+    must(holds[tx >> 32].tx-- > 0 || !holds[tx >> 32].ours, "a transaction's handle is given back twice");
     released = tx, expires = clock_ns + 1000000000;
     return 0;
 }
