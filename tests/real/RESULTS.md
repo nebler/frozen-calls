@@ -894,6 +894,21 @@ In each actor two calls wait, one with a number and one without. One of them is 
 - `damaged-*` on the same server: 6 of 6, and the row that was cut in half now ends with a key as well, 3 of 3.
 - **Found, as they must be:** the server from before the change (5f941e7), where the six cut or longer rows without a number stay open; and a planted server that takes every row of another key for a cut one, which ended the complete row too.
 
+**A damaged value that hides a call or stops its actor** (26 December, `main` **c3258f9**; for comparison 20988bf, the build before the change; the rest as above). `lab/promises.sh c3258f9 5f941e7 20988bf`, then `run.py 'damaged-hid*'`: three runs with a key and three without, and one of each on the older build. Every actor has four calls: the damaged one and three good ones, which are open with a number, open without one, and planned. One value of the table is changed, the server is killed, and the next one gets one request for each actor.
+
+| Damaged value | c3258f9, open call | c3258f9, planned call | 20988bf, after 100 s |
+|---|---|---|---|
+| `number` empty, or a blob | recorded failure, 12 of 12 | the same, 12 of 12 | not ended, and one or two good calls of the actor stood still too |
+| `step` is no number | the same, 6 of 6 | **runs, once,** 6 of 6 | the same as above |
+| `due` is 0 | – | recorded failure, 6 of 6 | not ended, and the good planned call never started |
+| `owner` cut, or its last byte changed | recorded failure, 12 of 12 | the same, 12 of 12 | open: ends as damaged. Planned: not ended, hidden for good; the good calls ended |
+
+- **On c3258f9 all 234 good calls ended once,** every actor took a new call, the server stayed up, and the log names each damaged call. With a damaged `step` or `owner` the caller of an open call hears "failed". What a caller hears after the number itself is damaged was not looked at: that gap is known (`calls/README.md`).
+- **A planned call whose `step` is no number is not reported.** It is read as step 0, which is what it was, so nothing wrong runs.
+- **20988bf is found with and without a key.** With an empty `number`, or an open call whose `step` is no number, the actor took no new call within 10 s either.
+- Actors with nothing damaged, two in every run, are the control: all four calls end, on both builds.
+- In a first round one of the six runs on c3258f9 was red, through the lab: it "changed" the last byte of an `owner` to the value it already had, so the call went on, rightly. Now the lab checks that each value is another one than before. The table is the second round; apart from that run the first one gave the same.
+
 ### Elapsed time (P11)
 
 Two calls, with and without a number, read their own clock and the time of day around eight waits of 1.5 s. Their server is killed, and later the next one too.
