@@ -15,6 +15,7 @@
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
 | `queue.c` | who runs next. Knows no clock |
+| `query.c` | finds what a saved call may not ask of the database connection ("The connection", below) |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |
 | `../calls/` | calls with a number of their caller: one recorded answer for as many requests as you like |
@@ -61,6 +62,35 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 | `wall.unknown` | the storage or the computers keep failing, or this server is stopping. The call may still finish, here or elsewhere |
 | `wall.lost` | what was saved about the call is gone or damaged |
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
+| `wall.use_returning`, `wall.no_transactions`, `wall.no_such_setting` | the program did not handle this error of its own statement: a saved call cannot use it ("The connection", below) |
+
+## The connection
+
+All statements of an actor share one database connection, and so do the server's own: after every statement of a saved call it writes the call's place, in one transaction with the statement. After a stop or a move the connection is new. So a saved call cannot rely on what SQLite keeps for the connection and not in the database. Without saving nothing is refused.
+
+| What | In a saved call | A wrong use |
+|---|---|---|
+| `last_insert_rowid()` | it would be the server's row after a call's first save, or after another call is accepted | **loud**: `wall.use_returning` |
+| `changes()` | it would always be 1 | **loud**, the same |
+| `total_changes()` | it would count the server's writes too | **loud**, the same |
+| These three inside a view or a column's default | not found in the text of the statement that reads it | **silent**, see Known problems in the [README](../README.md) |
+| These three inside a trigger | they speak of the trigger's own statements | works |
+| `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | they would end the server's transaction. A `ROLLBACK` would undo nothing, because the writes before it are saved | **loud**: `wall.no_transactions` |
+| `PRAGMA foreign_keys = ...` | SQLite ignores it inside a transaction. Foreign keys **are enforced** by the library's build settings (`SQLITE_DEFAULT_FOREIGN_KEYS=1`); not yet run on the engine. A saved call cannot change that, it can only read it | **loud**: `wall.no_such_setting` |
+| `PRAGMA defer_foreign_keys = ...` | it would end with that one statement. `DEFERRABLE` in the table does not help either: every statement is checked at its own commit | **loud**, the same |
+| `PRAGMA query_only = ...` | the server could save nothing, and the whole actor would stop | **loud**, the same |
+| Every other `PRAGMA` with a value, also an unknown one | it belongs to the connection, so a stop would lose it. SQLite itself says nothing about a name that it does not know | **loud**, the same |
+| `PRAGMA user_version`, `application_id` with a value | kept in the database | works |
+| `PRAGMA analysis_limit`, `busy_timeout`, `cache_size`, `mmap_size`, `threads` with a value | works. A stop brings back the usual one, which changes only the speed | works |
+| A `PRAGMA` without a value, or one that asks about a table (`table_info(t)`) | | works |
+| `sqlite_sequence`, numbers of `AUTOINCREMENT` | in the database, and no table of the server uses it | works |
+| Temporary tables | not disturbed while the server lives, gone after a stop (inferred) | **loud** when a statement names a table that is gone; **silent** with `CREATE TEMP TABLE IF NOT EXISTS`, see Known problems |
+| Temporary triggers | the same | **silent** after a stop, see Known problems |
+| `VACUUM` | SQLite refuses it inside a transaction (ran in plain SQLite) | **loud**: SQLite's own error |
+| `ATTACH` | Rivet's guarded connections refuse files (read). An attached memory database is gone after a stop | **loud** when a statement names it |
+| A statement left unfinished | cannot happen: Rivet runs each to its end and closes it (read, `execute_single_statement`) | |
+
+`query.c` finds these in the text, because Rivet's C interface does not offer SQLite's own knowledge of a statement. It reads the text as SQLite's tokenizer does. A function is the name with empty brackets behind it, which no text, column or table is, so there are no false hits. `querytest.c` compares it with SQLite's authorizer, which names what a statement calls, sets and ends: 372 statements for the functions, and 1,261 for transactions and every `PRAGMA` of that SQLite but one (`hard_heap_limit`), each in 17 ways of writing it, without a difference. That is the SQLite of macOS; with 3.46.1 on Linux, which knows fewer names, it was 372 and 1,125, also without one.
 
 ## Programs of older builds
 

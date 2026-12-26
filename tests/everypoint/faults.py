@@ -618,6 +618,71 @@ def the_actor_sees_its_own_mistakes_only(a):
     return [] if a.heard == ["ok 1"] and log == ["before", "told sqlite.remote_execution_failed", "after"] else [f"heard {a.heard}, table {log}"]
 
 
+SAVING = (("not saved", dict(DURABLE=None)), ("saved", {}), ("with a number", dict(NUMBERED=1)))
+
+
+@test
+def a_saved_call_may_not_ask_about_the_statement_before(a):
+    # last_insert_rowid() and its like belong to the connection, and saving a call writes on it too: changes() was always 1.
+    # Without saving they are right, and stay as they are. (One of the total is the stand-in's own.)
+    wrong = []
+    for action, before in (("back", []), ("backwards", ["before"])):
+        for f, name in enumerate(("last_insert_rowid", "changes", "total_changes")):
+            for how, env in SAVING:
+                a.clean(); code = a.run(f"{action}:{f}", image="probe", **env); rows = before + ["x", "y", "z"]
+                want = rows + ([f"n {3 if name == 'changes' else len(rows) + (name == 'total_changes')}"] if how == "not saved" else ["told wall.use_returning", f"{name}() does not work in a saved call"[:24]]) + ["after"]
+                if code or not a.heard[0].startswith("ok") or told(a) != want: wrong.append(f"{name}, {how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def the_text_of_a_statement_as_sqlite_reads_it(a):
+    p = subprocess.run([ROOT + "/build/bin/querytest"], capture_output=True, text=True); return p.stdout.splitlines()[:9] + p.stderr.splitlines()[:3] if p.returncode else []
+
+
+@test
+def returning_says_what_a_statement_did(a):
+    # What the error tells the author to use: rows times ten, and the last number in them.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("returns:1", image="probe", **env); got = [w for w in told(a) if w.startswith("rows")]
+        if code or got != ["rows 33", "rows 22", "rows 0", "rows 11", "rows 12"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def what_else_belongs_to_the_connection(a):
+    # Not disturbed by what the server writes in between, and foreign keys are enforced.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("connection:1", image="probe", **env)
+        if code or told(a) != ["auto 4 auto4", "temp 5", "pragma 77 78", "keys 1", "told sqlite.remote_execution_failed"] or a.rows("SELECT a FROM child") != [(1,)]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def a_setting_that_a_saved_call_cannot_have(a):
+    # None is ignored in silence. query_only: the server could save nothing any more, and the whole actor would stop.
+    wrong = []
+    for v, why in enumerate(("PRAGMA foreign_keys cannot be set in a saved call: SQLite ignores it", "PRAGMA defer_foreign_keys cannot be set in a saved call: it would end", "PRAGMA query_only cannot be set in a saved call: the server could not", "PRAGMA recursive_triggers cannot be set in a saved call: it belongs to")):
+        for how, env in SAVING:
+            a.clean(); code = a.run(f"settings:{v},hand:5", image="probe", **env); got = [l for l in told(a) if not l.startswith("H")]
+            if how == "not saved":
+                if v != 2 and got != ["before", "after"]: wrong.append(f"{v}, {how}: {got}")
+            elif code or len(a.heard) != 2 or any(not h.startswith("ok") for h in a.heard) or len(got) != 4 or got[:2] != ["before", "told wall.no_such_setting"] or not got[2].startswith(why) or got[3] != "after": wrong.append(f"{v}, {how}: exit {code}, heard {a.heard}, {got}")
+    return wrong
+
+
+@test
+def a_saved_call_cannot_end_the_transaction_of_the_server(a):
+    # A ROLLBACK that undoes nothing would look like one that worked.
+    wrong = []
+    for how, env in SAVING[1:]:
+        a.clean(); code = a.run("ends:1", image="probe", **env)
+        if code or not a.heard[0].startswith("ok") or told(a) != [x for i in range(5) for x in (f"W{i}", "told wall.no_transactions")] + ["after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
 @test
 def many_impossible_statements(a):
     return [f"durable {d}: exit {c}, heard {a.heard}" for d in (1, None) if (c := a.run("flood:20000", image="probe", DURABLE=d)) or a.heard != ["ok 20000"]]
@@ -1603,6 +1668,8 @@ def a_frame_has_a_seal_too(a):
     for name, row, why, lines in (("unchanged", good, None, SPLIT), ("another total", total, "seal", SPLIT[:2]), ("cut", good[:-50], "length", SPLIT[:2]), ("by somebody with the key", resealed(total), None, SPLIT[:2] + ["S5 = 30"])):
         a.clean(); open(a.folder + "/db", "wb").write(saved); a.rows("UPDATE _frozen SET computer = ?", row); code = a.run(image="split", FROZEN_FRAMES=1, **env)
         if code or told(a) != lines or a.recorded() != ["wall.damaged"] * bool(why) or why and f"call: {why} " not in a.err: wrong.append(f"{name}: exit {code}, {told(a)}, {a.recorded()}")
+    a.clean(); open(a.folder + "/db", "wb").write(saved); other = resealed(good, NEW); a.rows("UPDATE _frozen SET computer = ?", other); code = a.run(image="split", FROZEN_FRAMES=1, **env)
+    if code or told(a) != SPLIT[:2] or a.recorded() or a.rows("SELECT computer FROM _frozen") != [(other,)] or "call: other_key " not in a.err: wrong.append(f"under another key: exit {code}, {told(a)}, {a.recorded()}, {a.err[-200:]}")
     return wrong
 
 

@@ -7,6 +7,7 @@
 #include "images.h"
 #include "life.h"
 #include "plan.h"
+#include "query.h"
 #include "row.h"
 #include "settings.h"
 #include "store.h"
@@ -73,6 +74,13 @@ enum event send_statement(struct call *k) {
     rk_error *e = 0;
     rk_str q = rt_(&r);
     u n = rn(&r);
+    // Saving a call writes on the same connection after each of its statements, and after a stop the connection is new.
+    const char *code;
+    char why[400];
+    if ((k->id || k->kept) && query_refused(q, &code, why)) {
+        deny(S("wall"), (rk_str){code, strlen(code)}, (rk_str){why, strlen(why)});
+        return EV_WRONG;
+    }
     if (n > 999) {
         deny(S("wall"), S("bad_query"), S("too many values"));
         return EV_WRONG;
