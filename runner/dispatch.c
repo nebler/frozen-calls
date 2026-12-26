@@ -291,6 +291,15 @@ static enum served serve(struct call *k) {
     case 21:
         num(&ans, 0);
         return ANSWERED;
+    case 2:
+    case 3:
+    case 4: // rivet.transaction() { ... } begins, commits or rolls back
+        deny(
+            S("wall"), S("no_transactions"),
+            S("rivet.transaction does not work here: the server carries out each statement by itself. Put what belongs "
+              "together into one statement, with RETURNING for its result, or write statements that each leave the "
+              "data right, because the call can end between two of them"));
+        return ANSWERED;
     default:
         deny(S("wall"), S("no_such_door"), S("this server does not offer that yet"));
         return ANSWERED;

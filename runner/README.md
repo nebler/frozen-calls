@@ -64,9 +64,11 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
 | `wall.use_returning`, `wall.no_transactions`, `wall.no_such_setting` | the program did not handle this error of its own statement: a saved call cannot use it ("The connection", below) |
 
+**Who hears the text of an error.** The program hears the code and the whole text, with what to do instead. If the program does not handle the error, the call ends with it. The caller of a call without a number then gets the code, but Rivet replaces the text by "An internal error occurred". With a number the caller gets both, also when it asks again (run on the engine, [RESULTS](../tests/real/RESULTS.md), section 31). So look for the advice in the program, not at the caller.
+
 ## The connection
 
-All statements of an actor share one database connection, and so do the server's own: after every statement of a saved call it writes the call's place, in one transaction with the statement. After a stop or a move the connection is new. So a saved call cannot rely on what SQLite keeps for the connection and not in the database. Without saving nothing is refused.
+All statements of an actor share one database connection, and so do the server's own: after every statement of a saved call it writes the call's place, in one transaction with the statement. After a stop or a move the connection is new. So a saved call cannot rely on what SQLite keeps for the connection and not in the database. Without saving no statement is refused, only the kit's `rivet.transaction`.
 
 | What | In a saved call | A wrong use |
 |---|---|---|
@@ -76,6 +78,7 @@ All statements of an actor share one database connection, and so do the server's
 | These three inside a view or a column's default | not found in the text of the statement that reads it | **silent**, see Known problems in the [README](../README.md) |
 | These three inside a trigger | they speak of the trigger's own statements | works |
 | `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | they would end the server's transaction. A `ROLLBACK` would undo nothing, because the writes before it are saved | **loud**: `wall.no_transactions` |
+| `rivet.transaction() { ... }`, the kit's own way | not offered in any call, **also without saving**: the server carries out each statement by itself. Nothing in the braces runs. Put what belongs together into one statement, with `RETURNING` for its result, or write statements that each leave the data right, because the call can end between two of them | **loud**: `wall.no_transactions` |
 | `PRAGMA foreign_keys = ...` | SQLite ignores it inside a transaction. Foreign keys **are enforced**, for saved, numbered and unsaved calls (confirmed on Rivet's engine; the library is built with `SQLITE_DEFAULT_FOREIGN_KEYS=1`). The program hears only `core.internal_error`, not which rule it broke. A saved call cannot change that, it can only read it | **loud**: `wall.no_such_setting` |
 | `PRAGMA defer_foreign_keys = ...` | it would end with that one statement. `DEFERRABLE` in the table does not help either: every statement is checked at its own commit | **loud**, the same |
 | `PRAGMA query_only = ...` | the server could save nothing, and the whole actor would stop | **loud**, the same |

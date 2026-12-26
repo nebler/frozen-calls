@@ -698,6 +698,16 @@ def a_saved_call_cannot_end_the_transaction_of_the_server(a):
 
 
 @test
+def the_kits_own_transaction_is_refused_by_name(a):
+    # rivet.transaction() { ... } asks to begin before anything else. Refused in every call, also without saving, with what to do instead.
+    wrong = []
+    for how, env in SAVING:
+        a.clean(); code = a.run("transacts:1", image="probe", **env); got = told(a)
+        if code or not a.heard[0].startswith("ok") or got[::3] != ["W2", "W3", "W4", "after"] or got[1::3] != ["told wall.no_transactions"] * 3 or any("one statement" not in w or "RETURNING" not in w for w in got[2::3]): wrong.append(f"{how}: exit {code}, heard {a.heard}, {got}")
+    return wrong
+
+
+@test
 def many_impossible_statements(a):
     return [f"durable {d}: exit {c}, heard {a.heard}" for d in (1, None) if (c := a.run("flood:20000", image="probe", DURABLE=d)) or a.heard != ["ok 20000"]]
 

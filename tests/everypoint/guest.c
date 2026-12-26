@@ -61,6 +61,14 @@ static void note_error(void) {
     memcpy(line + 6 + g, got + 24 + g, c), line[6 + g + c] = 0;
     note(line, 0);
 }
+// The same, and its text up to a point as a second line.
+static void note_reason(void) {
+    static char line[200];
+    u g = gotnum(1), c, m;
+    memcpy(&c, got + 16 + g, 8), memcpy(&m, got + 24 + g + c, 8);
+    memcpy(line, got + 32 + g + c, m < 199 ? m : 199), line[m < 199 ? m : 199] = 0;
+    note_error(), note(line, 0);
+}
 // An event with one argument, and `pad` more bytes in a second one. What it says stands in the first.
 static u tell(u what, u pad) {
     o = ask, at = 0;
@@ -548,11 +556,7 @@ u cell_call(const char *in, u n, char *out, u cap) {
                                             "PRAGMA query_only = ON", "PRAGMA recursive_triggers = ON"};
         note("before", 0);
         if (sql(texts[v % 4])) {
-            static char line[200];
-            u g = gotnum(1), c, m;
-            memcpy(&c, got + 16 + g, 8), memcpy(&m, got + 24 + g + c, 8);
-            memcpy(line, got + 32 + g + c, m < 199 ? m : 199), line[m < 199 ? m : 199] = 0;
-            note_error(), note(line, 0);
+            note_reason();
         }
         note("after", 0);
         v = 8;
@@ -562,6 +566,18 @@ u cell_call(const char *in, u n, char *out, u cap) {
             note_number("W", i);
             if (sql(texts[i]))
                 note_error();
+        }
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen,
+                  "transacts")) { // the doors behind the kit's own rivet.transaction: begin, commit, rollback
+        for (int i = 2; i < 5; i++) {
+            note_number("W", i);
+            o = ask, at = 0;
+            num(i);
+            door();
+            if (gotnum(0))
+                note_reason();
         }
         note("after", 0);
         v = 8;
