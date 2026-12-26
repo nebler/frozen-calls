@@ -232,6 +232,7 @@ FAULTS = {
     "a joined wait counts from before its commit": ("joined", [("runner/ahead.c", "    if (k->due < due)\n        k->due = due;\n", "")]),
     "a copy runs on over the clock": ("joined", [("runner/ahead.c", "        if (c.state != W_DOOR || first != 27 ||", "        if (c.state == W_DOOR && (first == 22 || first == 23)) { static char zero[16]; in = zero, n = sizeof zero; continue; }\n        if (c.state != W_DOOR || first != 27 ||")]),
     "short waits before a joined one are not added up": ("joined", [("runner/ahead.c", "(wait += ns) > SHORT_WAIT", "(wait += ns) > 2 * SHORT_WAIT")]),
+    "the copy of an earlier try is not freed": ("joined", [("runner/ahead.c", "            ahead_drop(k); // of an earlier try, if storage was too busy for the commit\n", "")]),
     "a short wait before a joined one does not count": ("joined", [("runner/ahead.c", "k->rest_ns = wait + ns;", "k->rest_ns = ns;")]),
     "a wait whose row was refused counts as saved": ("joined", [(C, "    e->rests = how == RESTS, e->early = how && how != RESTS;", "    e->rests |= how == RESTS, e->early = how && how != RESTS;")]),
     "a joined wait is saved outside the transaction of the write": ("joined", [(C, "    if (update(t, k->a, e, k->tx, me)) op_refused(me);\n}\nconst char *calls_event", "    if (update(t, k->a, e, e->rests ? 0 : k->tx, me)) op_refused(me);\n}\nconst char *calls_event")]),

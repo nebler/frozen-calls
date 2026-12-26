@@ -33,14 +33,14 @@ Ran: told this way, `decide.c` answers "saved" with `RUN` and the wait with `WAK
 - **Leaving:** if the server leaves during the commit, `decide.c` starts nothing after it (ran), and the next server finds the wait.
 - **A write that plans a call:** `planned_now` is told at the commit, before any of this (read).
 - **Too large for one transaction:** the second try has no transaction and looks for nothing, so the copy has to go there (read).
-- **Storage too busy for the commit:** the whole step is tried again, and the copy of the earlier try is freed first (ran: a count by hand found it kept in 16 of 69 stories before that, and in none after).
+- **Storage too busy for the commit:** the whole step is tried again, and the copy of the earlier try is freed first. The server counts these copies and says at its end how many are left; every story of `run.py` fails if that is not 0.
 - **Events:** their row is saved without a transaction of the program, so nothing is joined (read).
 
 ## Servers from before it
 
 They see an open row with a step two higher, a time and a place at a wait. That is what they write themselves with two commits (ran: an older server goes on at every moment, and ends the wait on time). Unlike the [shorter ending](ending-numbered.md), nobody can hear an answer early, and nothing needs a mark.
 
-One difference stays, as for calls without a number: after a stop, a move or a doubt the wait counts from before the commit. Whoever keeps a distance between two writes gets it shorter by the time of that commit.
+**One difference stays,** as for calls without a number: after a stop, a move or a lost reply the wait counts from before the commit, so it can end earlier, by about the time of that commit, than if it counted from the commit's reply. Whoever keeps a distance between two writes gets it shorter by the time of that commit.
 
 ## Is it worth it?
 
@@ -68,7 +68,16 @@ The case is not narrow: every program that polls, paces itself or tries again af
 | A row that is too large: the program hears the error, and the wait after it is still made | The mark stays |
 | Servers with the setting, without it and an older one in turn | |
 | The row of a call that waits holds no answer | The joined wait is saved with the write's answer |
-| Storage that carries out nothing for a second, from each moment: the write and its wait are tried again together | |
+| Storage that carries out nothing for a second, from each moment: the write and its wait are tried again together, and no copy is left at the end | The copy of the earlier try is not freed |
 | Commits of 60 ms: no wait is shorter than asked, counted from the reply, and the answer comes at the same time as without the setting | The wait counts from before its commit |
 
-With the setting on, two older test modes do not count as green, though no call goes wrong in them. `busy` never meets a separate save of a wait, because there is none any more. One story of `wall` wants nine failures of the wall and gets six, because the call's computer runs fewer times.
+## The older test modes with the setting on
+
+`FROZEN_JOIN_WAIT=1 tests/calls/run.py MODE` plays any mode with it. They mean the same as without it, apart from these:
+
+| Mode | With the setting on |
+|---|---|
+| `joined` | Sets it by itself, and compares with a server that does not have it |
+| `busy`, `full` | A wait right after a write has no save of its own that could be refused. The save without a transaction is then met in the stories `tells`, where an event follows each wait: the event, and the end after it, have no write to go with |
+| `wall` | The computer of a call runs fewer times, because the copy that came to the wait goes on from there. So nine failures of the wall fit only behind six different runs, not eight |
+| `refused` | The commits that hold the three writes have other numbers |

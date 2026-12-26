@@ -57,7 +57,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
            place that names another program, or is damaged, ends its call, also when the image comes late
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
 server without call numbers save its calls. SHARD=i/n does a part of every mode, JOBS=n stories at once (4), SHOW=n stories to print (2)."""
-import collections, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
+import collections, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
@@ -133,6 +133,8 @@ class Story:
             if l.startswith("one: saved call ") and " refused: " in l:
                 call, why = l[16:].split(" refused: ", 1); self.refused.append((call, why))
                 if why.startswith("damaged"): new.insert(woke + 1, dict(writer="server", event="refused_row", server=name, call=call, life=new[woke]["life"], wall_ns=new[woke]["wall_ns"], fault="damaged"))
+        left = re.search(r"one: ended;.*?(?:, (\d+) copies left)?$", self.stderr, re.M)
+        if not stopped and left and (left[1] or "0" * (self.server != SERVER)) != "0" and "a copy of a call was never freed" not in self.wrong: self.wrong.append("a copy of a call was never freed")  # runner/ahead.h: every call has ended or left by then
         self.lines += new; self.end(name, stopped); self.recorded()
         return stopped
 
@@ -719,6 +721,7 @@ def m_leaves():
 
 
 def m_wall():
+    # "rough": with FROZEN_JOIN_WAIT=1 the computer runs fewer times, because the copy that came to a wait goes on from there. Nine failures then fit only behind the first six runs.
     _, _, known, _ = undisturbed(ORDERS); n = first = 2
     while True:
         with tempfile.TemporaryDirectory() as f:
@@ -740,7 +743,7 @@ def m_wall():
         if any(r[1] == 2 for r in rows(s)) or any(l.get("fault") for l in s.heard()): bad.append("a call ended because the wall failed")
         mine = getattr(s, "moment_names", set()); s.run([], SETTLE=1); s.run(again(s, ORDERS), SETTLE=1); bad += s.judge(ORDERS, plain=known); s.moment_names = set(s.moment_names) | mine
         return bad
-    return [(k, t) for k in range(first, n) for t in (1, 3, 100000)] + [(k, "rough") for k in range(first, first + 8)], play, ["left open"]
+    return [(k, t) for k in range(first, n) for t in (1, 3, 100000)] + [(k, "rough") for k in range(first, first + (6 if os.environ.get("FROZEN_JOIN_WAIT") == "1" else 8))], play, ["left open"]
 
 
 def m_sleeps():
@@ -1301,7 +1304,7 @@ def m_busy(): return m_full(":slow")  # the storage asks for a pause, for a seco
 def m_full(slow=""):
     # Rivet takes no more than 128 requests of an actor at a time and refuses the next. Nothing has happened then and nothing is broken, so
     # nobody may notice, however often it is said: here for a second, which is far more often than a storage may fail.
-    sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {})}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
+    sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {}), "tells": (paced("tells"), "careless", dict(FROZEN_EFFECTS=1))}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
     def play(s, what, set_, k, k2=0):
         asks, s.actor, env = sets[set_]; s.held_ns = 10**9 + (1700 if slow else 25) * 10**6; known = base[set_][2]; found = set(); bad = []
         def look():
@@ -1349,12 +1352,13 @@ def m_full(slow=""):
         judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave", "leaves") else known)
         s.moment_names = set(s.moment_names) | found; return bad + judged
     jobs = []
-    for x in sets:
+    n = base["tells"][0]; jobs += [(h, "tells", k, 1 + k % 48) for h in ("live", "leave") for k in range(1, n + 1)]  # an event after each wait: its save, and that of the end, have no write to go with, also with FROZEN_JOIN_WAIT=1
+    for x in ("orders", "planned", "fails"):
         n = base[x][0]
         jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
     jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
     jobs += [("gone", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
-    if slow: jobs += [("leaves", x, k, j) for x in sets for k in range(1, base[x][0] + 1, 2) for j in (1, 4)]
+    if slow: jobs += [("leaves", x, k, j) for x in ("orders", "planned", "fails") for k in range(1, base[x][0] + 1, 2) for j in (1, 4)]
     if slow: jobs += [("look", "planned", k, j) for k in (1, 2) for j in (1, 2, 6, 1000)]
     return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed", "told to leave while the storage refuses"]) * bool(slow)
 

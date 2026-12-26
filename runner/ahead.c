@@ -11,12 +11,14 @@ static void *copy(const void *p, size_t n) {
     return to;
 }
 void ahead_drop(struct call *k) {
+    count.copies -= k->ahead.c != 0;
     wall_drop(&k->ahead);
     memset(&k->ahead, 0, sizeof k->ahead);
 }
 void ahead_joined(struct call *k) {
     wall_drop(&k->c);
     k->c = k->ahead;
+    count.copies--;
     memset(&k->ahead, 0, sizeof k->ahead);
     k->ends = 0;
     k->pend.n = 0;
@@ -64,6 +66,7 @@ int look_ahead(struct call *k, int ends, int rests) {
         if (ns > SHORT_WAIT && ns <= set.max_wait_ns && rests) {
             ahead_drop(k); // of an earlier try, if storage was too busy for the commit
             k->ahead = c;
+            count.copies++;
             k->rest_ns = wait + ns;
             k->due = wallclock() + k->rest_ns;
             count.busy_ns += now() - t;
