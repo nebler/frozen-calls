@@ -124,7 +124,7 @@ FAULTS = {
     "a planned row and its step are two transactions": ("later", [(C, "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n", "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n    if (k->plan && e == EV_DONE) { rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0); }\n")]),
     "a refused plan counts as planned": ("later", [(C, "k->at = AT_STATEMENT, k->plan = 0;", "k->at = AT_STATEMENT;")]),
     "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
-    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first = due;", "t->first = due;")]),
+    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first = due;", "t->first = due;"), ("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")]), # alone it does no harm: the job asks after every plan, and brings the earlier time back
     "the job gets its usual period whatever waits": ("later", [("runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms")]),
     "an old answer starts a planned call again": ("later", [(C, "    if (t->begun != t->asked) { planned_look(a); return; }\n", "")]),
     "a call that is planned while the table is read is forgotten": ("later", [(C, "    t->first = t->added; //", "    t->first = 0; //")]),
