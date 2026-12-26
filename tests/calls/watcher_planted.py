@@ -41,7 +41,7 @@ def one(name):
         open(f"{t}/{file}", "w").write(s.replace(old, new))
         b = subprocess.run(["bash", ROOT + "/calls/build.sh"], env=dict(os.environ, SRC=t, OUT=t + "/server"), capture_output=True, text=True)
         if b.returncode: return name, mode, False, "does not build: " + b.stderr[-300:]
-        r = subprocess.run([sys.executable, ROOT + "/tests/calls/watcher.py", mode], env=dict(os.environ, SERVER=t + "/server", JOBS="1", **({} if mode in ("leaves", "doubt") else {"STEP": "2"})), capture_output=True, text=True)
+        r = subprocess.run([sys.executable, ROOT + "/tests/calls/watcher.py", mode], env=dict(os.environ, SERVER=t + "/server", JOBS="1", **({} if mode in ("leaves", "doubt", "job") else {"STEP": "2"})), capture_output=True, text=True)
         return name, mode, ": RED" in r.stdout, (r.stdout.splitlines() or [r.stderr[-200:]])[min(1, len(r.stdout.splitlines()) - 1)].strip()[:160] if r.stdout else r.stderr[-200:]
 
 
