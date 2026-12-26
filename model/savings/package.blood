@@ -1,0 +1,2 @@
+/// Model 18: two savings of a commit: the wait in the commit of its write, and no save after a read.
+Package { name: "savings", caps: [], deps: [Dep { name: "verify" }] }
