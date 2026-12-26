@@ -176,8 +176,8 @@ FAULTS = {
     # a commit that the database refuses (docs/refused-commit.md)
     "a refused commit counts as a doubt": ("refused", [(C, "if (!r && what == O_COMMIT && commit_refused(c)) {", "if (0) {")]),
     "a doubt counts as a refused commit": ("refused", [(C, "if (!r && what == O_COMMIT && commit_refused(c)) {", "if (!r && what == O_COMMIT) {"), (C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
-    "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, END, n)", "memmem(why.ptr, why.len, END + 0, n - 2)")]),
-    "every internal error is a refusal": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, END, n)", "1")]),
+    "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "memmem(why.ptr, why.len, end, n - 2)")]),
+    "every internal error is a refusal": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "1")]),
     "an error that says refused is believed although the commit happened": ("refused", [(C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "    if (what != O_COMMIT && !rows && e->refused) { committed(a); return; }")]),
     "a commit that happened under such an error makes the actor give up": ("refused", [(C, "    if (what != O_COMMIT && !rows && e->refused) { failed(a); return; }", "")]),
     "a refusal is told before it is saved": ("refused", [(C, "        e->refused = 1, save(k);\n", "        for (struct want *w = t->wants; w; w = w->next) if (w->reply && !strcmp(w->number, e->number)) { rk_reply_error(rt, w->reply, S(\"wall\"), S(\"not_committed\"), S(\"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\"), (rk_str){0}, 0); w->reply = 1; break; }\n        e->refused = 1, save(k);\n")]),
