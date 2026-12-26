@@ -89,7 +89,7 @@ All statements of an actor share one database connection, and so do the server's
 | `ATTACH` | Rivet's guarded connections refuse files (read). An attached memory database is gone after a stop | **loud** when a statement names it |
 | A statement left unfinished | cannot happen: Rivet runs each to its end and closes it (read, `execute_single_statement`) | |
 
-`query.c` finds these in the text, because Rivet's C interface does not offer SQLite's own knowledge of a statement. It reads the text as SQLite's tokenizer does. A function is the name with empty brackets behind it, which no text, column or table is, so there are no false hits. `querytest.c` compares it with SQLite's authorizer, which names what a statement calls, sets and ends: 372 statements for the functions, and 1,278 for transactions and every `PRAGMA` of that SQLite in 17 ways of writing it, without a difference.
+`query.c` finds these in the text, because Rivet's C interface does not offer SQLite's own knowledge of a statement. It reads the text as SQLite's tokenizer does. A function is the name with empty brackets behind it, which no text, column or table is, so there are no false hits. `querytest.c` compares it with SQLite's authorizer, which names what a statement calls, sets and ends: 372 statements for the functions, and 1,261 for transactions and every `PRAGMA` of that SQLite but one (`hard_heap_limit`), each in 17 ways of writing it, without a difference. That is the SQLite of macOS; with 3.46.1 on Linux, which knows fewer names, it was 372 and 1,125, also without one.
 
 ## Programs of older builds
 

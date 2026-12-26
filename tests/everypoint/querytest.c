@@ -86,7 +86,8 @@ static const char *const texts[] = {
     "[",
     "(",
 };
-// Every PRAGMA that this SQLite has, in all these ways: \1 is its name.
+// Every PRAGMA that this SQLite has (but hard_heap_limit: it takes effect at once, and leaves one byte of memory), in
+// all these ways: \1 is its name.
 static const char *const pragmas[] = {"PRAGMA " F,
                                       "PRAGMA main." F,
                                       "pragma \"main\".\"" F "\"",
@@ -139,6 +140,7 @@ static void compare(sqlite3 *db, const char *form, const char *name) {
     called = 0, sets = transaction = 0, *set = 0;
     int bad = sqlite3_prepare_v2(db, sql, n, &s, 0);
     sqlite3_finalize(s);
+    sqlite3_soft_heap_limit64(0); // SQLite has carried out the PRAGMA already
     char *exact = memcpy(malloc(n), sql, n), got[40] = "";
     rk_str q = {exact, n};
     int does = query_sets(q, got), is = query_is_transaction(q);
@@ -155,7 +157,7 @@ static void compare_settings(void) {
     sqlite3_open(":memory:", &db), sqlite3_open(":memory:", &list);
     sqlite3_exec(db, "CREATE TABLE t (a UNIQUE, b)", 0, 0, 0);
     sqlite3_set_authorizer(db, hears, 0);
-    sqlite3_prepare_v2(list, "SELECT name FROM pragma_pragma_list", -1, &s, 0);
+    sqlite3_prepare_v2(list, "SELECT name FROM pragma_pragma_list WHERE name <> 'hard_heap_limit'", -1, &s, 0);
     int names = 0;
     for (; sqlite3_step(s) == SQLITE_ROW; names++)
         for (size_t i = 0; i < sizeof pragmas / sizeof *pragmas; i++)
