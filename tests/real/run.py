@@ -1515,6 +1515,80 @@ def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=Non
     return go
 
 
+# ---- what a saved call may not ask of the connection, and what RETURNING gives instead (runner/README.md, "The connection"), through Rivet's kit: lab/returning.sh
+RETURNING_ = f"{ROOT}/build/lab/servers/returning"
+MODES = {"saved": ("1", False), "numbered": ("1", True), "numbered-only": (None, True), "plain": (None, False)}    # DURABLE, and whether the caller gives a number
+_NO = {**dict.fromkeys(("rowid", "changes", "total"), "wall.use_returning: "), **dict.fromkeys(("begin", "commit", "end", "rollback", "savepoint", "release", "undo", "keep", "point"), "wall.no_transactions: "),
+       **dict.fromkeys(("keys", "defer", "query", "triggers"), "wall.no_such_setting: ")}
+REFUSED = {k: "error " + v for k, v in _NO.items()} | {"version": "77", "read": "1"}
+ALLOWED = dict(rowid="103", changes="3", total="2", undo="4", keep="6", point="4", keys="0", triggers="1", defer="done", version="77", read="1")    # without saving. There were 4 rows, two more are written
+
+
+def _asker(l, saved, numbered):
+    async def ask(k, action, number, kind="", wait=0, limit=40, bare=False):
+        q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-key": f"{l.name}-{k}", "rvt-pool": l.name})
+        args = [{"text": f"#{number}#", "kind": kind, "wait_ms": wait}] + ([{"frozen_call": number, "frozen_reply": "value"}] if numbered and not bare else [])
+        try: b = (await http(l.engine.port, "POST", f"/gateway/waiter/action/{action}?{q}", {"args": args}, limit))[1]
+        except (asyncio.TimeoutError, OSError) as e: return f"nothing: {type(e).__name__}"
+        o = b.get("output") if isinstance(b, dict) else None
+        if isinstance(o, dict) and "frozen_call" in o: o = o.get("value", o)
+        return o["text"] if isinstance(o, dict) and "text" in o else json.dumps(o if o is not None else b)
+    return ask
+
+
+def connection(mode, binary="server", only=None):
+    """Every kind of statement in an actor of its own, once with the error caught and once not. Beside it another call waits, and afterwards the actor takes one more."""
+    saved, numbered = MODES[mode]
+    async def go(l):
+        bad, heard, want = [], {}, ALLOWED if mode == "plain" else REFUSED
+        await Server(l, "A", image=f"{RETURNING_}/returning.elf", binary=f"{RETURNING_}/{binary}", DURABLE=saved).ready()
+        ask, room = _asker(l, saved, numbered), asyncio.Semaphore(6)
+        async def one(kind, action):
+            k = f"{kind}-{action}"
+            async with room:
+                other = asyncio.create_task(ask(k, "order", f"w-{k}", wait=3000)); await asyncio.sleep(1)
+                got = heard[k] = await ask(k, action, f"c-{k}", kind)
+                again = await ask(k, action, f"c-{k}", kind) if numbered else None    # the same number: what is recorded
+                near, later = await other, await ask(k, "order", f"z-{k}")
+                said = [w for w, in await l.sql(k, "SELECT what FROM said ORDER BY id")]; goods = (await l.sql(k, "SELECT COUNT(*) FROM goods"))[0][0]
+            mine, right = [w for w in said if not w.startswith("#")], want[kind]
+            ok = got.startswith(right) if right.startswith("error") else got == right
+            if action == "careful" and not (ok and mine == ["before", got, "after"]): bad.append(f"A8 {k}: heard {got[:150]}, wrote {mine}, wanted {right}")
+            if action == "careless":
+                fails, code = right.startswith("error"), right[6:].split(":")[0].partition(".")[2]
+                if fails and (code not in got or mine != ["before"]) or not fails and (got != right or mine != ["before", "not reached"]): bad.append(f"A8 {k}: heard {got[:150]}, wrote {mine}, wanted {right}")
+            if numbered and again != got: bad.append(f"A7 {k}: the same number again says {again[:150]}")
+            if mode != "plain" and goods != 4: bad.append(f"A8 {k}: {goods} rows after a refused statement")
+            if (near, later) != (f"#w-{k}#", f"#z-{k}#") or sorted(w for w in said if w.startswith("#")) != sorted(f"#{x}-{k}# {y}" for x in "wz" for y in ("before", "after")): bad.append(f"A8 {k}: the calls beside it heard {near} and {later}, wrote {said}")
+        await asyncio.gather(*(one(kind, action) for kind in (only or want) for action in ("careful", "careless")))
+        x = [y for y in l.h.lines() if y["event"] in ("starting", "actor_ended") and y.get("reason") != "sleep"]
+        if len(x) != len(heard): bad.append(f"A8 {len(x)} starts and ends of {len(heard)} actors")
+        kit = await ask("kit", "careful", "c-kit", "kit")
+        l.h.write("facts", heard=heard, transaction_of_the_kit=kit); l.h.write("numbered", accepted=len(heard), bad=bad)
+    go.limit = 170
+    return go
+
+
+def returning(mode, killed=False):
+    """INSERT, UPDATE, DELETE and an upsert with RETURNING, each row as id/name/amount. `killed`: the server dies after the second one, and the next one goes on."""
+    saved, numbered = MODES[mode]
+    async def go(l):
+        bad, ask = [], _asker(l, saved, numbered)
+        new = lambda name: Server(l, name, image=f"{RETURNING_}/returning.elf", binary=f"{RETURNING_}/server", DURABLE=saved).ready()
+        a = await new("A"); right = "insert 101/apple/1 102/pear/2 103/plum/3, update 101/apple/10 102/pear/20, none, delete 102/pear/20, either 103/plum/9"
+        job = asyncio.create_task(ask("k", "returning", "c-k", wait=4000 if killed else 500, limit=60))
+        if killed: await asyncio.sleep(2.5); a.fault("stop"); await new("B")
+        got = await job
+        said = []; end = time.time() + 40
+        while not said and time.time() < end: said = await l.sql("k", "SELECT what FROM said"); await asyncio.sleep(0.5)
+        goods = await l.sql("k", "SELECT id, name, amount FROM goods ORDER BY id")
+        if said != [[right]] or not killed and got != right: bad.append(f"A8 heard {got}, wrote {said}")
+        if killed and numbered and (again := await ask("k", "returning", "c-k", wait=4000)) != right: bad.append(f"A8 the same number again says {again}")
+        if goods != [[100, "first", 0], [101, "apple", 10], [103, "plum", 9]]: bad.append(f"A8 the table: {goods}")
+        l.h.write("facts", heard=got, wrote=said); l.h.write("numbered", accepted=1, bad=bad)
+    return go
+
+
 def foreign(saved, off=False):
     """A call inserts a row that breaks a foreign key. It has to fail, and nothing of it may stay. `off`: the check is switched off on the actor's connection, as a control."""
     async def go(l):
@@ -2994,7 +3068,9 @@ OVERDUE = {**{f"overdue-{w}-{i}": (FAST, timed(**_O | x, binary="forgets"), "pas
     **{f"overdue-late-{how}-{i}": (FAST, answered_late(how), "pass") for how in ("plan", "end") for i in range(3)}, "overdue-planted-late": (FAST, answered_late("plan", "late"), "T"), "overdue-planted-twice": (FAST, answered_late("end", "twice"), "T")}
 FOREIGN = {"foreign-saved": (FAST, foreign(True), "pass"), "foreign-unsaved": (FAST, foreign(False), "pass"), "foreign-planted-saved": (FAST, foreign(True, True), "A8"), "foreign-planted-unsaved": (FAST, foreign(False, True), "A8")}
 FIRST = {f"first-writes-{i}": (FAST, first_writes(), "pass") for i in range(30)}
-ALL = FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+RETURN = {**{f"connection-{m}": (FAST, connection(m), "pass") for m in MODES}, **{f"returning-{m}": (FAST, returning(m), "pass") for m in MODES}, **{f"returning-killed-{m}": (FAST, returning(m, True), "pass") for m in ("saved", "numbered")},
+    **{f"connection-planted-{m}": (FAST, connection(m, "planted-changes", ("changes",)), "A8") for m in ("saved", "numbered")}}
+ALL = RETURN | FIRST | FOREIGN | OVERDUE | READS | LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):

@@ -1,0 +1,147 @@
+/// For lab/returning.sh: what a program hears through Rivet's kit when it asks for something that a saved call cannot have
+/// (runner/README.md, "The connection"), and what RETURNING gives it. Takes the place of packages/waiter/waiter.blood.
+namespace waiter
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub kind: str, pub wait_ms: i64 }
+
+@derive(std.Json)
+pub struct Answer { pub text: str }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    /// A neighbour: one write, a wait, a second write.
+    fn order(input: Question) -> Answer fails { rivet.Error };
+    /// Catches the error, writes down what it heard and goes on.
+    fn careful(input: Question) -> Answer fails { rivet.Error };
+    /// Does not catch it.
+    fn careless(input: Question) -> Answer fails { rivet.Error };
+    fn returning(input: Question) -> Answer fails { rivet.Error };
+}
+
+@derive(std.Json)
+priv struct Row { n: i64 }
+
+@derive(std.Json)
+priv struct Good { id: i64, name: str, amount: i64 }
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS goods (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, amount INTEGER NOT NULL)", rivet.sql"INSERT OR IGNORE INTO goods (id, name, amount) VALUES (100, 'first', 0)", rivet.sql"CREATE TABLE IF NOT EXISTS said (id INTEGER PRIMARY KEY, what TEXT NOT NULL)"]
+    }
+}
+
+fn say(what: str) needs { rivet.Sql } fails { rivet.Error } { rivet.sql"INSERT INTO said (what) VALUES (${what})".exec()? }
+
+fn number(query: rivet.Query) -> str needs { rivet.Sql } fails { rivet.Error } {
+    let row: Row = query.one()?
+    "${row.n}"
+}
+
+fn count() -> str needs { rivet.Sql } fails { rivet.Error } { number(rivet.sql"SELECT COUNT(*) AS n FROM goods")? }
+
+fn stock() needs { rivet.Sql } fails { rivet.Error } { rivet.sql"INSERT INTO goods (name, amount) VALUES ('apple', 1), ('pear', 2), ('plum', 3)".exec()? }
+
+fn two() needs { rivet.Sql } fails { rivet.Error } {
+    rivet.sql"INSERT INTO goods (name, amount) VALUES ('fig', 4)".exec()?
+    rivet.sql"INSERT INTO goods (name, amount) VALUES ('date', 5)".exec()?
+}
+
+/// Right after three rows were written, ids 101 to 103.
+fn try_it(kind: str) -> str needs { rivet.Sql } fails { rivet.Error } {
+    if kind == "rowid" { return number(rivet.sql"SELECT last_insert_rowid() AS n")? }
+    if kind == "changes" { return number(rivet.sql"SELECT changes() AS n")? }
+    if kind == "total" {
+        let before: Row = rivet.sql"SELECT total_changes() AS n".one()?
+        two()?
+        let after: Row = rivet.sql"SELECT total_changes() AS n".one()?
+        return "${after.n - before.n}"
+    }
+    if kind == "begin" { rivet.sql"BEGIN".exec()? }
+    if kind == "commit" { rivet.sql"COMMIT".exec()? }
+    if kind == "end" { rivet.sql"END".exec()? }
+    if kind == "rollback" { rivet.sql"ROLLBACK".exec()? }
+    if kind == "savepoint" { rivet.sql"SAVEPOINT a".exec()? }
+    if kind == "release" { rivet.sql"RELEASE a".exec()? }
+    if kind == "undo" {
+        rivet.sql"BEGIN".exec()?
+        two()?
+        rivet.sql"ROLLBACK".exec()?
+        return count()?
+    }
+    if kind == "keep" {
+        rivet.sql"BEGIN".exec()?
+        two()?
+        rivet.sql"COMMIT".exec()?
+        return count()?
+    }
+    if kind == "point" {
+        rivet.sql"SAVEPOINT a".exec()?
+        two()?
+        rivet.sql"ROLLBACK TO a".exec()?
+        rivet.sql"RELEASE a".exec()?
+        return count()?
+    }
+    if kind == "kit" {
+        rivet.transaction() { two()? }?
+        return count()?
+    }
+    if kind == "keys" {
+        rivet.sql"PRAGMA foreign_keys = OFF".exec()?
+        return number(rivet.sql"SELECT foreign_keys AS n FROM pragma_foreign_keys")?
+    }
+    if kind == "defer" { rivet.sql"PRAGMA defer_foreign_keys = ON".exec()? }
+    if kind == "query" { rivet.sql"PRAGMA query_only = ON".exec()? }
+    if kind == "triggers" {
+        rivet.sql"PRAGMA recursive_triggers = ON".exec()?
+        return number(rivet.sql"SELECT recursive_triggers AS n FROM pragma_recursive_triggers")?
+    }
+    if kind == "version" {
+        rivet.sql"PRAGMA user_version = 77".exec()?
+        return number(rivet.sql"SELECT user_version AS n FROM pragma_user_version")?
+    }
+    if kind == "read" { return number(rivet.sql"SELECT foreign_keys AS n FROM pragma_foreign_keys")? }
+    "done"
+}
+
+fn list(goods: Vec<Good>) -> str {
+    let out = ""
+    for g in goods { out = "$out ${g.id}/${g.name}/${g.amount}" }
+    out
+}
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
+    fn order(input: Question) -> Answer fails { rivet.Error } {
+        say("${input.text} before")?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        say("${input.text} after")?
+        Answer { text: input.text.clone() }
+    }
+    fn careful(input: Question) -> Answer fails { rivet.Error } {
+        say("before")?
+        stock()?
+        let heard = try_it(input.kind) catch { error => "error $error" }
+        say(heard)?
+        say("after")?
+        Answer { text: heard }
+    }
+    fn careless(input: Question) -> Answer fails { rivet.Error } {
+        say("before")?
+        stock()?
+        let heard = try_it(input.kind)?
+        say("not reached")?
+        Answer { text: heard }
+    }
+    fn returning(input: Question) -> Answer fails { rivet.Error } {
+        let inserted: Vec<Good> = rivet.sql"INSERT INTO goods (name, amount) VALUES ('apple', 1), ('pear', 2), ('plum', 3) RETURNING id, name, amount".all()?
+        let updated: Vec<Good> = rivet.sql"UPDATE goods SET amount = amount * 10 WHERE name IN ('apple', 'pear') RETURNING id, name, amount".all()?
+        std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        let nobody: Vec<Good> = rivet.sql"UPDATE goods SET amount = 0 WHERE name = 'nobody' RETURNING id, name, amount".all()?
+        let deleted: Vec<Good> = rivet.sql"DELETE FROM goods WHERE id = ${inserted[1].id} RETURNING id, name, amount".all()?
+        let either: Vec<Good> = rivet.sql"INSERT INTO goods (name, amount) VALUES ('plum', 9) ON CONFLICT (name) DO UPDATE SET amount = excluded.amount RETURNING id, name, amount".all()?
+        let heard = "insert${list(inserted)}, update${list(updated)}, none${list(nobody)}, delete${list(deleted)}, either${list(either)}"
+        say(heard)?
+        Answer { text: heard }
+    }
+}
