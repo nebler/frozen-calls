@@ -205,6 +205,7 @@ MUTANTS = [
     ("a frame waits past another request", "runner/kernel.c", "op != record_op && op >= 21 && op <= 23)", "op != record_op)", [F, "belongs to one"]),
     ("a clock takes the frame along", "runner/kernel.c", "op != record_op && op >= 21 && op <= 23)", "0)", [F, "stop for a frame"]),
     ("a statement is sent again", "runner/kernel.c", "        __asm__ volatile(\"hvc #5\" ::: \"memory\");\n        return mail.len;", "", [F, "stop for a frame"]),
+    ("a wait inside the program ends the program", "runner/kernel.c", "    err = 38; // ENOSYS.", "    _exit(8); // ENOSYS.", [F, "wait inside the program"]),
     ("calls start before the alarm is stored", "runner/dispatch.c", "(a->alarm_stored || !set.alarm_stored)", "1", [F, "has the alarm"]),
     ("an old alarm counts for a new job", "runner/dispatch.c", "a->wake_up = THERE, a->alarm_stored = 0;", "a->wake_up = THERE;", [F, "has the alarm"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
