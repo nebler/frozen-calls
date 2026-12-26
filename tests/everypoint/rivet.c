@@ -19,6 +19,7 @@
 //   DEAF=1         Rivet never says that serving has ended
 //   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
+//   NUMBERED=1     the actions of probe have a number of their caller: their text
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
@@ -470,6 +471,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 char *star = strchr(text, '*');
                 k = star ? atol(star + 1) : strlen(text);
                 memset(args, 'z', k), memcpy(args, text, star ? 0 : k);
+                if (getenv("NUMBERED")) { // [text, {frozen_call: text}]
+                    args[0] = 0x82, k = 1 + cbor_text(args + 1, text), args[k++] = 0xa1;
+                    k += cbor_text(args + k, "frozen_call"), k += cbor_text(args + k, text);
+                }
             } else if (!strcmp(actor, "risky")) {
                 k += cbor_text(args + k, "total"), args[k++] = 10;
                 k += cbor_text(args + k, "people"), args[k++] = atoi(text);
@@ -718,6 +723,7 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     calls = strdup(calls);
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
     must(!sqlite3_open(getenv("DB"), &db) && !sqlite3_open(getenv("DB"), &other), "no DB");
+    must(!sql("PRAGMA foreign_keys = ON"), "no foreign keys"); // Rivet's library is built with them switched on
     sqlite3_exec(db, "PRAGMA synchronous=OFF", 0, 0, 0);
     sqlite3_exec(db,
                  "CREATE TABLE IF NOT EXISTS _job (name TEXT PRIMARY KEY, every_ms, action, at);"

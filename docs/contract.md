@@ -36,6 +36,7 @@
 
 ## 3. What we do not promise
 
+- **The database connection is not part of a call.** What a saved call cannot rely on is refused with an error: `last_insert_rowid()`, `changes()`, `total_changes()`, transactions of its own and most settings. A few uses are not noticed (`runner/README.md`, "The connection").
 - **A whole call is not one transaction.** Other calls of the same actor can run between any two of its requests. Each request alone is *serializable* (as if requests ran one after another).
 - **No undo.** A call that fails after its second write keeps the first two.
 - **Nothing outside the database happens exactly once.** HTTP requests and events may repeat; we hand the outside service a fixed number to recognise repeats. Events to connected clients can also be lost.

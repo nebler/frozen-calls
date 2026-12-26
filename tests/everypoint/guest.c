@@ -464,6 +464,86 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(1), str("shop"), str("sold_out"), str("nothing left");
         return at;
+    } else if (is(act, alen, "back") || is(act, alen, "backwards")) {
+        // three rows, and then what SQLite says about that statement: v chooses the function. backwards: a write before
+        static const char *const ask_back[] = {"INSERT INTO log (what) SELECT 'n ' || last_insert_rowid()",
+                                               "INSERT INTO log (what) SELECT 'n ' || changes()",
+                                               "INSERT INTO log (what) SELECT 'n ' || Total_Changes ( )"};
+        if (alen > 4)
+            note("before", 0);
+        sql("INSERT INTO log (what) VALUES ('x'), ('y'), ('z')");
+        if (sql(ask_back[v % 3])) { // the text of the error, up to the name of the function
+            static char line[60];
+            u g = gotnum(1), c;
+            memcpy(&c, got + 16 + g, 8);
+            memcpy(line, got + 32 + g + c, 24), line[24] = 0;
+            note_error(), note(line, 0);
+        }
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "returns")) { // how many rows each of these gives back, and the last number in them
+        static const char *const texts[] = {
+            "INSERT INTO log (what) VALUES ('x'), ('y'), ('z') RETURNING id",
+            "UPDATE log SET what = what || '!' WHERE what IN ('x', 'y') RETURNING id",
+            "UPDATE log SET what = 'never' WHERE what = 'nobody' RETURNING id",
+            "DELETE FROM log WHERE what = 'x!' RETURNING id",
+            "INSERT INTO log (id, what) VALUES (2, 'n') ON CONFLICT (id) DO UPDATE SET what = "
+            "excluded.what RETURNING id"};
+        for (int i = 0; i < 5; i++) {
+            u bad = sql(texts[i]), rows, last = 0;
+            memcpy(&rows, got + 26, 8); // after one column with a name of two letters
+            if (rows)
+                memcpy(&last, got + 34 + rows * 16 - 8, 8);
+            note_number("rows ", bad ? 99 : rows * 10 + last);
+        }
+        v = 8;
+    } else if (is(act, alen, "connection")) { // what else belongs to a connection, each with a write of ours in between
+        static const char *const texts[] = {
+            "CREATE TABLE IF NOT EXISTS auto (id INTEGER PRIMARY KEY AUTOINCREMENT, a)",
+            "INSERT INTO auto (a) VALUES (1), (2), (3)",
+            "DELETE FROM auto",
+            "INSERT INTO auto (a) VALUES (4)",
+            "INSERT INTO log (what) SELECT 'auto ' || id || ' ' || (SELECT group_concat(name || seq) FROM "
+            "sqlite_sequence) "
+            "FROM auto",
+            "CREATE TEMP TABLE mine (a)",
+            "INSERT INTO mine VALUES (5)",
+            "INSERT INTO log (what) SELECT 'temp ' || a FROM mine",
+            "PRAGMA cache_size = 77",
+            "PRAGMA user_version = 78",
+            "INSERT INTO log (what) SELECT 'pragma ' || cache_size || ' ' || user_version FROM pragma_cache_size, "
+            "pragma_user_version",
+            "CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id))",
+            "INSERT INTO log (what) SELECT 'keys ' || foreign_keys FROM pragma_foreign_keys",
+            "INSERT INTO child VALUES (1000)",
+            "INSERT INTO child VALUES (1)"};
+        for (int i = 0; i < 15; i++)
+            if (sql(texts[i]))
+                note_error();
+        v = 8;
+    } else if (is(act, alen,
+                  "settings")) { // v chooses one that a saved call may not have. Then its reason, up to a point
+        static const char *const texts[] = {"PRAGMA foreign_keys = OFF", "PRAGMA main.defer_foreign_keys(1)",
+                                            "PRAGMA query_only = ON", "PRAGMA recursive_triggers = ON"};
+        note("before", 0);
+        if (sql(texts[v % 4])) {
+            static char line[200];
+            u g = gotnum(1), c, m;
+            memcpy(&c, got + 16 + g, 8), memcpy(&m, got + 24 + g + c, 8);
+            memcpy(line, got + 32 + g + c, m < 199 ? m : 199), line[m < 199 ? m : 199] = 0;
+            note_error(), note(line, 0);
+        }
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "ends")) { // it ends or undoes the server's transaction, or opens one
+        static const char *const texts[] = {"COMMIT", "ROLLBACK", "BEGIN", "SAVEPOINT a", "RELEASE a"};
+        for (int i = 0; i < 5; i++) {
+            note_number("W", i);
+            if (sql(texts[i]))
+                note_error();
+        }
+        note("after", 0);
+        v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);
         v = 8;
