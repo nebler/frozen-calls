@@ -709,6 +709,12 @@ static void heard(void *me, int ok, const uint8_t *p, size_t n) {
     }
     free(b.p), settled(a);
 }
+static void send_commit(struct actor *a, int what, struct want *asker) { // a transaction for the step, or its row alone. asker: who brings a new call
+    struct table *t = a->table;
+    struct kept *e = t->flying;
+    u me = op_new(a, what, asker);
+    if (what == O_BEGIN ? rk_sql_begin_transaction(rt, a->h, 0, S("step"), me, 0) : asker ? insert(t, a, e, asker, me) : update(t, a, e, 0, me)) op_refused(me);
+}
 static void commit(struct actor *a, struct todo *x) {
     struct table *t = a->table;
     struct change *c = &x->c;
@@ -774,9 +780,7 @@ static void commit(struct actor *a, struct todo *x) {
         event_write(&n->text[C_PLACE], number, &e->request, &place), free(place.p);
         finish_line(e), e->event = 0, e->k->pend.n = 0;
     }
-    t->flying = e;
-    u me = op_new(a, c->kind == SAVED && !event ? O_BEGIN : O_ONE, 0);
-    if (c->kind == SAVED && !event ? rk_sql_begin_transaction(rt, a->h, 0, S("step"), me, 0) : c->kind == ACCEPTED ? insert(t, a, e, asker, me) : update(t, a, e, 0, me)) op_refused(me);
+    t->flying = e, send_commit(a, c->kind == SAVED && !event ? O_BEGIN : O_ONE, asker);
 }
 // The event that the row holds goes out whenever the call is taken up from that row: after the commit, and again after a start. What
 // Rivet says to it is what the program gets.
@@ -1107,7 +1111,11 @@ const char *calls_ask(struct call *k, rk_str bytes) {
     return 0;
 }
 const char *calls_step(struct call *k, u *step) { return *step = k->kept->row.n[C_STEP] + 1, k->kept->number; }
+struct full;
+static void once_more(struct full *);
+static struct kept full;
 void calls_due(struct call *k) {
+    if (k->kept == &full) { once_more((struct full *)k); return; }
     if (k == &k->a->table->timer) { planned_look(k->a); return; }
     if (k->at == AT_COMPUTE) { // once more from its saved place, as the same run
         struct buf in = k->kept->in;
@@ -1258,10 +1266,37 @@ static void read_rows(struct actor *a) {
     if (rk_sql_execute(rt, a->h, S("SELECT " COLS ", child, whom FROM _calls LEFT JOIN _known ON call = number WHERE _calls.rowid IN (SELECT rowid FROM _calls WHERE state NOT IN (1, 2, 3) AND state <> 4 "
                                    "UNION ALL SELECT rowid FROM (SELECT rowid FROM _calls WHERE state = 4 ORDER BY due DESC, number DESC LIMIT 1)) ORDER BY saved, number"), 0, 0, me, 0)) op_refused(me);
 }
+// Rivet did not even take a request, because too many of this actor's are waiting (docs/many-calls.md). Nothing happened, and nothing is
+// broken: the same request again after a pause, as if it had been on its way all the time. It never counts as a doubt, and there is no
+// limit: a place becomes free whenever a request before it is answered. Inside a transaction this does not happen. The other requests of
+// the table may get lost: they are asked again anyway (O_SWEEP, O_THANKS, NEEDED), or only spare the next life a question (O_KNOWN).
+struct full { struct call timer; struct op_ o; };
+static struct kept full; // tells calls_due whose time it is
+static int put_off(struct op_ o) {
+    if (o.what == O_LOOK ? o.w->kind == NEEDED : o.epoch != o.a->table->epoch || (o.what != O_LIFE && o.what != O_ROWS && o.what != O_PLANNED && o.what != O_BEGIN && o.what != O_ONE)) return 0;
+    struct full *f = calloc(1, sizeof *f);
+    f->o = o, f->timer.a = o.a, f->timer.kept = &full, f->timer.wake = wallclock() + 25000000, later(&f->timer); // the request still counts as one of the actor's calls
+    return 1;
+}
+static void once_more(struct full *f) {
+    struct op_ o = f->o;
+    struct actor *a = o.a;
+    free(f);
+    if (o.what == O_LOOK) {
+        if (a->ended) unknown(o.w);
+        else enter(a, o.w); // it may be open by now, or the rows are being read again
+    } else if (o.epoch != a->table->epoch) ; // that life of the table is over, and this commit did not happen
+    else if (o.what == O_LIFE) opening(a, 1);
+    else if (o.what == O_ROWS) read_rows(a);
+    else if (o.what == O_PLANNED) a->table->reading = 0, planned_look(a);
+    else send_commit(a, o.what, o.w); // the asker still waits: only this commit's answer sends anybody away
+    a->calls--, actor_gone(a);
+}
 struct actor *calls_actor(u user_data) { return ((struct op_ *)(user_data & ~1ull))->a; }
 void calls_done(const rk_completion *c) {
     struct op_ *p = (struct op_ *)(c->user_data & ~1ull), o = *p;
     free(p);
+    if (not_taken(c) && put_off(o)) return;
     struct actor *a = o.a;
     struct table *t = a->table;
     const rk_op_result *r = c->status ? 0 : c->payload;

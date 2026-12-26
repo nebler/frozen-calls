@@ -11,6 +11,17 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
+    "a full queue counts as a doubt": ("full", [(C, "    if (not_taken(c) && put_off(o)) return;", "")]),
+    "a full queue is asked again, but still counts": ("full", [(C, "if (not_taken(c) && put_off(o))", "if (not_taken(c) && ++o.a->table->doubts < MANY_DOUBTS && put_off(o))")]),
+    "who fetches hears of a full queue": ("full", [(C, "o.what == O_LOOK ? o.w->kind == NEEDED :", "o.what == O_LOOK ||")]),
+    "the due rows are not asked for again": ("full", [(C, " && o.what != O_PLANNED && o.what != O_BEGIN", " && o.what != O_BEGIN")]),
+    "a start with a full queue is a doubt": ("full", [(C, "(o.what != O_LIFE && o.what != O_ROWS", "(o.what != O_ROWS")]),
+    "reading the open rows with a full queue is a doubt": ("full", [(C, "o.what != O_LIFE && o.what != O_ROWS", "o.what != O_LIFE")]),
+    "a put-off write is forgotten": ("full", [(C, "    else send_commit(a, o.what, o.w); // the asker", "    // the asker")]),
+    "a put-off accept is sent as a step": ("full", [(C, "send_commit(a, o.what, o.w); // the asker", "send_commit(a, o.what, 0); // the asker")]),
+    "a put-off write outlives its table": ("full", [(C, "else if (o.epoch != a->table->epoch) ;", "else if (0) ;")]),
+    "a put-off look asks an actor that has ended": ("full", [(C, "        if (a->ended) unknown(o.w);\n        else enter", "        enter")]),
+    "a put-off request does not hold its actor": ("full", [(C, "// the request still counts as one of the actor's calls", "\n    o.a->calls--;"), (C, "asker still waits: only this commit's answer sends anybody away\n    a->calls--, actor_gone(a);", "\n    actor_gone(a);")]),
     "only a server's own image is taken": ("deploys", [(P, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
     "an old call runs in the new image": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),
     "an old call is saved as one of the new image": ("deploys", [(P, " : 0, k->c.image, ", " : 0, 0, ")]),

@@ -8,6 +8,8 @@
 //   SERVER=name   this process in the history        CLOCK=ns  where the clock starts
 //   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
 //                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//   FULL=n[:ms]   from moment n on, for so many ms (1000), Rivet's queue is full: whatever the table of calls asks outside a transaction is
+//                 not taken, and it hears that at once. LOG: "full" and the beginning of the statement, of a SELECT from its FROM on
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
@@ -1021,6 +1023,18 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (held != o) fprintf(lg, "page late\n"), fflush(lg), least = number(getenv("LATER") ? "SELECT count(*) - 1 FROM _calls WHERE state = 4" : "SELECT 0");
             held = o;
             continue;
+        }
+        static long full_at = -1;
+        static long long full_end;
+        if (full_at < 0 && (full_at = atol(getenv("FULL") ?: "0"))) full_end = -1;
+        if (full_at && full_end < 0 && moment >= full_at) full_end = clock_ns + atoll(strchr(getenv("FULL"), ':') ? strchr(getenv("FULL"), ':') + 1 : "1000") * 1000000;
+        if ((o->user & 3) == 1 && !o->tx && clock_ns < full_end && !dead) {
+            *p = o->next, point();
+            const char *q = o->what == BEGIN ? "BEGIN" : o->what == BATCH ? o->more->sql : o->sql, *f = strncmp(q, "SELECT", 6) ? 0 : strstr(q, "FROM");
+            fprintf(lg, "full %.40s\n", f ? f : q), fflush(lg);
+            set_err("sqlite", "transaction_queue_full", "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
+            return 0;
         }
         *p = o->next;
         if (getenv("PAGELATE") && o->what == NOJOB && !o->v[1].integer && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "gone while open\n"), fflush(lg);

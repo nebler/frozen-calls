@@ -45,6 +45,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   refused  a write that the database refuses at its commit (a child without a parent, DEFERRABLE INITIALLY DEFERRED): the program hears it at
            once, and once. If it ends the call, that is the outcome under its number; other calls go on, and the actor does not stop. Stopped
            at every moment and once more in the restart, every commit in doubt, cancelled at every moment
+  full     Rivet's queue is full for a second, from every moment on: running, stopped, leaving, cancelled; nobody may notice
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
@@ -201,6 +202,7 @@ class Story:
         db.close()
         return out
 
+    held_ns = 0  # so long a save may be held up after the program asked for its wait
     loose = ()  # numbers that only this test knows: the server was not told them
     used = ()  # numbers whose first request surely arrived before any with another input
 
@@ -217,7 +219,7 @@ class Story:
         for ev, call, step, life, build, ih, vh, fault, ns, due, el, eff, kind, to in q("SELECT event, call, step, life, build, input_hash, value_hash, fault, wall_ns, due_ns, elapsed_ns, effect, kind, dest FROM _sim_journal ORDER BY pos"):
             rec.add("journal", ev, call=call, step=step, life=life, build=build, input_hash=ih, value_hash=vh, fault=word(fault), wall_ns=ns, due_ns=due, elapsed_ns=el, effect=eff, kind=kind if ev == "effect" else None, to=at["actor"] if kind == "schedule" else to, **at)
             # Another image (IMAGE) can commit something that no trigger of the stand-in knows: that looks like a wait until 0.
-            if ev == "waiting" and (due or not os.environ.get("IMAGE")) and due - ns < WAIT: out.append("a wait is shorter than the program asked for")
+            if ev == "waiting" and (due or not os.environ.get("IMAGE")) and due - ns < WAIT - self.held_ns: out.append("a wait is shorter than the program asked for")
         h = short; rows = []
         for num, state, ans, g, c, m, build in q("SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
             rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
@@ -1245,6 +1247,47 @@ def m_refused():
     return jobs, play, ["a commit was refused", "an old owner's commit was refused", "a stop between commit and reply"]
 
 
+FULL_AT = {"BEGIN": "a write found the queue full", "INSERT INTO _life": "a start found the queue full", "INSERT INTO _calls": "a new call found the queue full",
+           "UPDATE _calls SET state = ?": "a step without a transaction found the queue full", "FROM _calls LEFT JOIN": "the open rows found the queue full",
+           "FROM _calls WHERE state = 4": "the due rows found the queue full", "FROM _calls WHERE number": "somebody who fetches found the queue full"}
+def m_full():
+    # Rivet takes no more than 128 requests of an actor at a time and refuses the next. Nothing has happened then and nothing is broken, so
+    # nobody may notice, however often it is said: here for a second, which is far more often than a storage may fail.
+    sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {})}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
+    def play(s, what, set_, k, k2=0):
+        asks, s.actor, env = sets[set_]; s.held_ns = 10**9 + 25 * 10**6; known = base[set_][2]; found = set(); bad = []
+        def look():
+            for l in open(s.f + "/log"):
+                found.update(w for q, w in FULL_AT.items() if l.startswith("full " + q))
+        def quiet(n):
+            db = sqlite3.connect(s.f + "/db"); life = db.execute("SELECT life FROM _life").fetchall(); db.close()
+            if life != [(n,)]: bad.append("the actor's calls began a new life")
+            if "the actor stops" in s.stderr: bad.append("the actor stopped")
+            if any(l.get("fault") == "unknown" for l in s.heard()): bad.append("a caller heard that nobody knows")
+        first = again(s, asks)
+        if what == "cancel": first.append(s.send(asks[0], k + 1, "cancel"))
+        s.run(first, k + k2 if what == "stop" else 0, FULL=k, **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
+        if what in ("live", "cancel"):
+            quiet(1)
+            if len(s.heard()) != len(first): bad.append("a caller got no answer")
+        if what in ("live", "leave"):  # those who fetch, at a start whose queue is full
+            seen = len(s.heard()); s.run([s.send(a, 0, h) for a in asks for h in ("attach", "peek")] + [s.send(asks[0], 0, "cancel")] * (what == "live"), FULL=f"{k2}:1000", SETTLE=1, **env); look()
+            if what == "live" and len(s.heard()) != seen + 2 * len(asks) + 1 or {l["call"] for l in s.heard()[seen:]} != {a.number for a in asks}: bad.append("somebody who fetches got no answer")  # "running" is not written down
+            if what == "live": quiet(2)
+        elif what == "stop": s.run(again(s, asks), FULL="1:1000", **env); look(); bad += ["the actor stopped"] * ("the actor stops" in s.stderr)
+        s.run([], SETTLE=1, **env); s.run(again(s, asks), SETTLE=1, **env)
+        bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
+        planned = [Ask(planned_number("n-" + t, 1), "order", t + " later1") for t in "ac"] if set_ == "planned" else []
+        if what == "cancel" and any((l.get("fault") or "").startswith("call.cancelled") for l in s.heard(asks[0].number)): asks = asks[1:]
+        judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave") else known)
+        s.moment_names = set(s.moment_names) | found; return bad + judged
+    jobs = []
+    for x in sets:
+        n = base[x][0]
+        jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
+    return jobs, play, list(FULL_AT.values())
+
+
 def m_deploys():
     n, _, known, _ = undisturbed(ORDERS); other = os.environ.get("OTHER", ROOT + "/build/images/calls-other.elf"); new = Ask("n-new", "order", "new")
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.image = other; s.run([s.send(new)], SETTLE=1); theirs = int(sqlite3.connect(f + "/db").execute("SELECT build FROM _calls").fetchone()[0], 16)
@@ -1320,7 +1363,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, full=m_full, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):
