@@ -868,6 +868,17 @@ In each actor two calls wait, one with a number and one without. One of them is 
 - **A gap between the text and the code:** `docs/contract.md` says that a damaged call ends as a recorded failure. A sealed row without a number that is cut short does not. What then stands at its end names no key that the server has, so `runner/row.c` takes it for a row of another key. Nothing wrong runs, but nobody ends that call either.
 - **Planted:** a server that believes every sum and seal runs damaged calls on, with and without a key.
 
+**A column cut to nothing** (26 December, `main` **95a2359**, the rest as above; `lab/promises.sh 95a2359 5f941e7`, then `run.py 'damaged-*'`, two rounds of six runs). In the open line of a call with a number, `owner` or `build` is emptied. The other damage of the table was done again in the same runs, with the same outcome.
+
+| | 95a2359, without a key | 95a2359, with a key | 5f941e7, before the fix, without a key | 5f941e7, with a key |
+|---|---|---|---|---|
+| `owner` emptied | recorded failure, 6 of 6 | the same, 6 of 6 | recorded, but its caller heard "refused" | **the server ended with signal 11** |
+| `build` emptied | recorded failure, 6 of 6 | the same, 6 of 6 | never ended: SQLite refused the record (`NOT NULL constraint failed: _calls.build`), again and again | the same error, until the server was dead |
+
+- With the fix the server stayed up in all 12 runs, the callers heard "failed", and the good calls beside them ended once.
+- **The scenario would have caught both faults:** `damaged-before-key` and `damaged-before-nokey` run against 5f941e7 and must be found. Each verdict comes from one run. In an earlier run with a key the scenario waited for an answer of the dead server until its time was up, and gave no verdict; now it watches for the end of the server.
+- That it is `owner` which kills the server is what the calls team found on the stand-in; here both columns were emptied in the same run.
+
 ### Elapsed time (P11)
 
 Two calls, with and without a number, read their own clock and the time of day around eight waits of 1.5 s. Their server is killed, and later the next one too.
