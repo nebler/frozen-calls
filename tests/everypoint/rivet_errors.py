@@ -104,6 +104,16 @@ def the_storage_asks_for_a_pause_seven_times_with_a_number(a):
 
 
 @story("wrong")
+def the_storage_asks_for_a_pause_and_the_server_leaves(a):
+    """With a number there is no limit on asking again, but the time to leave is one."""
+    seen = set()
+    for n in range(37, 62, 5):
+        a.clean(); run(a, "wait:100,wait:200", FAIL="begin:1:slow:400", LEAVE=n, **NUMBERED)
+        seen.add("cut" if "cut" in a.log else "left" if a.code == 0 and any(l.startswith("left") for l in a.log) else a.code)
+    return "wrong" if "cut" in seen else "right" if seen == {"left"} else seen
+
+
+@story("wrong")
 def the_storage_asks_for_a_pause_at_the_first_write(a):
     at_the_write(a, "wait:100", 1, "slow")
     return "wrong" if a.told["100"] == "wall.not_saved" and not written(a) else "right" if written(a) == ["before", "after"] else a.told

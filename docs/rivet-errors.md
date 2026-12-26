@@ -34,6 +34,8 @@ Left out, because they are known and described elsewhere: the foreign key at com
 
 `storage_overloaded`, `storage_timeout`, `writer_busy` and `actor.overloaded` say that a request was not carried out. The table of numbered calls (`not_done` in `calls/calls.c`) sends the same request again after a pause: 25 ms, doubled each time up to 1.6 s, until something is answered. Inside a transaction the whole step begins again: roll back, pause, `BEGIN`, the program's statement, the save, the commit. It is no doubt: nobody hears "unknown", nothing is read again, and it never stops the actor. There is no limit, because a new start would meet the same storage; a caller gives up by its own time, and the call stays.
 
+**One place where the missing limit hurts: a server that leaves.** If the storage still refuses when the time to finish (`FROZEN_FINISH_MS`) is over, the actor goes on asking until Rivet cuts it off after 15 s; its callers hear nothing from us, and the end of such an actor is never reported on the engine ([answer-limit-judged.md](answer-limit-judged.md#what-the-engine-showed)). Before, it left in order. Ran: `the storage asks for a pause and the server leaves`. Repair, tried as a rough patch: once the table is `cut`, `not_done` is a doubt like any other.
+
 If one of these codes were wrong and the request had been carried out after all, nothing would run twice: each write names the step it goes on from, so a repeated one finds no row, and then the rows are read again.
 
 A doubt still counts, seven in a row, but from the second in a row on there is a pause before the rows are read again. Before, all seven could pass within a millisecond.
