@@ -1,0 +1,70 @@
+/// For the scenarios `kitjoin-*`: an ordinary program with Rivet's kit under FROZEN_JOIN_WAIT=1 (docs/join-wait.md). Its typed statements
+/// come one after the other with waits between them, in a loop, through functions, and with something in the way of the joining.
+/// Takes the place of packages/waiter/waiter.blood; built by lab/compilers.sh.
+namespace waiter
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json)
+pub struct Answer { pub text: str }
+
+@derive(std.Json, rivet.Event)
+@rivet.Event(name: "packed")
+pub struct Packed { pub item: str, pub n: i64 }
+
+@derive(rivet.Actor)
+pub shareable service Waiter {
+    fn order(input: Question) -> Answer fails { rivet.Error };
+}
+
+@derive(std.Json)
+priv struct Line { n: i64, item: str, sum: i64 }
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        // `at`: when the statement ran, by the clock of the machine that ran it. The program does not see it.
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS lines (n INTEGER PRIMARY KEY, name TEXT NOT NULL, item TEXT NOT NULL, sum INTEGER NOT NULL, at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)))"]
+    }
+}
+
+fn put(name: str, item: str, sum: i64) -> Line needs { rivet.Sql } fails { rivet.Error } {
+    rivet.sql"INSERT INTO lines (name, item, sum) VALUES (${name}, ${item}, ${sum}) RETURNING n, item, sum".one()?
+}
+
+fn rest(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+pub layer WaiterLive: Waiter needs { rivet.Sql, rivet.Events, std.sys.Clock } {
+    fn order(input: Question) -> Answer fails { rivet.Error } {
+        let story: Vec<str> = []
+        let sum: i64 = 0
+        for i in 0..3 {
+            // Joined: nothing between the write and the wait but the program's own work.
+            let line = put(input.text, "part $i", sum)?
+            sum += line.n * 10
+            story.push("${line.item}=$sum")
+            rest(input.wait_ms)
+        }
+        // Not joined: an event goes out first.
+        let packed = put(input.text, "packed", sum)?
+        rivet.Events.broadcast(Packed { item: packed.item, n: packed.n })?
+        rest(input.wait_ms)
+        // Not joined: the program asks for the time first.
+        let weighed = put(input.text, "weighed", sum + 1)?
+        let before = std.sys.Clock.now()
+        rest(input.wait_ms)
+        let passed = std.sys.Clock.now() - before
+        story.push(if passed >= input.wait_ms.cast_unsigned() * 1_000_000 { "waited" } else { "too short" })
+        // Joined: a short wait on the way to the long one.
+        let sent = put(input.text, "sent", weighed.sum + sent_after(input.text))?
+        rest(50)
+        rest(input.wait_ms)
+        let text = ""
+        for s in story { text = "$text $s," }
+        let last = put(input.text, text, sent.sum)?
+        Answer { text: "$text ${last.n} lines" }
+    }
+}
+
+fn sent_after(text: str) -> i64 { text.len().cast_signed() }
