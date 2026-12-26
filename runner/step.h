@@ -10,6 +10,7 @@ enum place {
     AT_SAVE,      // the call's new place in the code, in the same transaction
     AT_COMMIT,
     AT_SAVE_REFUSED,  // the database refused that commit: the call's place with the error as its answer
+    AT_READ,          // a statement that only reads, without a transaction and without a save
     AT_SAVE_WAIT,     // the call's place, before a wait
     AT_SAVE_SEND,     // the call's place and a request that leaves the actor, before that is sent
     AT_SLEEP,         // until its time

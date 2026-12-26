@@ -100,6 +100,16 @@ static void note_info(void) {
     line[to] = 0;
     note(line, 0);
 }
+// A number that the database knows: one row of one column.
+static u count_(const char *q) {
+    u v = -1ull;
+    if (sql(q))
+        note_error();
+    else
+        memcpy(&v, got + 41, 8);
+    return v;
+}
+#define LINES "SELECT count(*) AS n FROM log"
 // An event with one argument, and `pad` more bytes in a second one. What it says stands in the first.
 static u tell(u what, u pad) {
     o = ask, at = 0;
@@ -724,6 +734,28 @@ u cell_call(const char *in, u n, char *out, u cap) {
         note_info();
         wait_(v * 1000000);
         note_info();
+        v = 8;
+    } else if (is(act, alen, "looks")) { // three times: it reads how many lines there are, writes that, and waits v ms
+        for (int i = 0; i < 3; i++)
+            note_number("saw ", count_(LINES)), wait_(v * 1000000);
+        v = 8;
+    } else if (is(act, alen, "browses")) { // reads v times, and answers with that many bytes if all said the same
+        u first = count_(LINES), same = 1;
+        for (u i = 1; i < v; i++)
+            same &= count_(LINES) == first;
+        v = same ? v : 8;
+    } else if (is(act, alen, "cries")) { // an event that says what was read
+        note("before", 0);
+        tell(count_(LINES), 0);
+        wait_(200000000);
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "misreads")) { // reads what is not there, v times, and goes on
+        note("before", 0);
+        for (u i = 0; i < v; i++)
+            if (!sql("SELECT a FROM nowhere"))
+                note("read it", 0);
+        note_error();
         v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);

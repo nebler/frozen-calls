@@ -63,6 +63,9 @@ struct call {
     // held: read from its row, continued when its actor has started
     u plan;            // when the call starts that this step plans; 0: it plans none
     u effects;         // how many numbered requests it has sent, or is about to send
+    int reads;         // plain reads since its last save (docs/skip-reads.md)
+    u read_since;      // the first of them was then, by the clock that nobody sets
+    u read_step;       // with a number: the step that they follow
     int sending;       // its row says that the last of them is to be sent: `pend` holds it
     struct kept *kept; // a call of the table of calls (calls/)
     int planning;      // it waits for the repeating job, and then plans a call

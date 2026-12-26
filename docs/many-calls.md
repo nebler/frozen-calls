@@ -6,7 +6,7 @@ Rivet lets 128 requests of one actor to its database wait, and refuses the next 
 
 Read in Rivet's library (`actor/sqlite/tx.rs`): a statement outside a transaction holds a place from the moment it is asked until it is answered. A `BEGIN` holds one until the transaction is open. An open transaction holds none, and its own statements and its commit need none.
 
-So these requests of a call count: the `BEGIN` of a step, the statement of a call that is not saved, the save before a wait or an event, the save of a refused commit, reading the row back, and the end.
+So these requests of a call count: the `BEGIN` of a step, the statement of a call that is not saved, a plain read that is not saved ([skip-reads.md](skip-reads.md)), the save before a wait or an event, the save of a refused commit, reading the row back, and the end.
 
 ## The server's own line
 
