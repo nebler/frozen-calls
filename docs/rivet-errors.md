@@ -113,7 +113,7 @@ Proposals; nothing in `runner/` or `calls/` was changed. Those marked ✓ were t
 | 7, 9 | Make "definitely not done" a kind of its own (`storage_overloaded`, `storage_timeout`, `actor.overloaded`, `writer_busy`): the same request again after a pause, nobody hears "unknown". In `calls/` a pause between two doubts in any case | `store_event`; `failed`, `again` |
 | 8 | After `transaction_expired` following the program's own statement, tell the program that it took too long, instead of repeating it | `store_event`, `next_step` |
 | 5 | Refuse `BEGIN`, `COMMIT`, `SAVEPOINT` and the like as statements also without `DURABLE`, at least while numbers are in use | `send_statement` |
-| 6 | A limit for how long an answer may take, above Rivet's 60 s; then the actor stops, because nobody knows. It also covers causes that we have not found | one place for all requests |
+| 6 | A limit for how long an answer may take, above Rivet's 60 s; then the actor stops, because nobody knows. It also covers causes that we have not found. Judged in [answer-limit-judged.md](answer-limit-judged.md) | one place for all requests |
 | 10 ✓ | If the event has an error, print it and leave with an exit code that is not 0 | the event of the registry in `handle` |
 | 11 to 14 | Try again instead of giving up at the first refusal | the places named above |
 

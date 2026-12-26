@@ -1,0 +1,189 @@
+# A limit on how long Rivet's answer may take, judged against the contract
+
+26 December 2026, before anything is built. The wish: no request of ours waits for ever for an answer of Rivet's library ([story 6](rivet-errors.md)). After a limit the server acts, although the request may have been carried out, may still be carried out, and may still be answered. Question: what may it do then, so that P1 to P14 and A1 to A22 of the [contract](contract.md) hold?
+
+Labels: **proved** in [model/limit](../model/limit/limit_tests.blood), a small setting: one call with two writes, up to two limits and one lost answer. **Read** in our source at d56521e and in Rivet's library at `cfa0e60`. **Ran** where a source is named. **Inferred**: everything else that is marked so. Nothing here was built or run as a limit.
+
+## Answer
+
+**One rule for every request to the database and to the repeating job: at the limit the actor stops, and its next start reads what is true.** It is the only choice that is safe for every kind of request, in whatever order Rivet carries them out (proved), and it needs one piece of code instead of eight. Its price is a start of the actor, for something nobody has seen on the engine yet.
+
+Six things have to be right:
+
+- **a. The clock does not count from the sending.** A `BEGIN` may rightly stand behind 63 others for minutes. It counts from the last answer to a request that stood *before* it ([below](#the-clock)).
+- **b. The limit is 120 s**, and never below Rivet's limit for a transaction plus 30 s.
+- **c. Nobody is told "failed".** The callers hear "unknown", the program hears nothing: its computer is let go, and it goes on from its saved place after the start.
+- **d. A late answer changes nothing** except that it frees what was kept for it.
+- **e. What the request held is given back at the limit**, not at the answer: the place among the 64, the computer, the region that keeps the actor awake. The small record itself has to stay, because Rivet still has its address.
+- **f. The stop itself needs a limit**, because its end is also only an answer.
+
+Today's behaviour, no limit, breaks P1 and A1 (planted `NoLimit`; ran in the stand-in, story 6).
+
+## What the server could do instead
+
+| At the limit | Safe for | Breaks elsewhere | How we know |
+|---|---|---|---|
+| **Stop the actor** | everything | nothing; rests on Rivet closing the old database handle, and on the engine refusing old commits ([rivet-assumptions.md](rivet-assumptions.md), rows 1 and 2) | proved, with and without a number |
+| A new life of the number table, as `failed` does after a doubt | calls with a number: each of their changes names its step and its life, so a late one changes nothing | calls without a number: their row is simply replaced, there is no guard | proved, in any order |
+| The same request again | calls with a number, for the same reason | without a number: **the write is there twice**, P3, A3 | proved; planted `WriteAgain` |
+| The save of a wait again (no write in it) | without a number only if Rivet keeps the order of requests | otherwise the old place arrives last and lies over a newer one: the call repeats steps, **P3, P4, A3, A4** | proved with order; planted `SaveAgainOutOfOrder` |
+| Read the row, then go on | the same condition | the read overtakes the write, the call writes again: **P3, A3** | proved with order; planted `ReadOvertakesTheWrite` |
+| Tell the program that the statement failed | nothing | the write is there or still comes: **P7, A7**, and P3 for what the program does next | planted `TellsFailed` |
+| End the one call | reads for a caller | the call was accepted and has no outcome: **P1, A1**. Recording a failure is a write too, and stands in the same silent queue | inferred |
+
+Rivet promises no order between two requests, and once it was seen otherwise: of 20 pairs of job changes one was carried out the other way round ([RESULTS](../tests/real/RESULTS.md) §15). So the choices that need the order are out.
+
+For calls with a number the new life would do and would spare the start. Not worth it at first: the step from doubt to new life is itself a request that can stay without an answer, so the stop is needed anyway.
+
+## Each kind of request
+
+"Now" is what the request may have done when the limit comes.
+
+| Request | Now | At the limit | The caller hears | The program |
+|---|---|---|---|---|
+| **Begin** | Nothing of ours is written. If only the answer is lost, Rivet holds the transaction open until its own 60 s are over, and everybody behind it hears `transaction_expired` (read) | stop. (Asking again would be safe here: nothing was written. An exception of its own is not worth it) | unknown | goes on from its place |
+| **Statement inside our transaction** | Written in the open transaction at most; that can no longer commit without us | stop | unknown | runs the step again |
+| **Statement without a transaction** (a call that has saved nothing) | **Written or not, and no row says which** | stop. Never again, never "failed" | unknown. The call is over; that is what "unknown" is for | ends |
+| **Commit, save of a place** | Done, not done, or done later | stop | unknown | goes on from whichever place is in the row |
+| **Accept, end of a numbered call** | the same | stop | unknown; the same number again hears the recorded outcome | the same |
+| **Change of the repeating job** | the same, and **a late `DELETE` can hit the job of the next call** | stop, before any new call relies on a job. Without it a call is open and nothing wakes its actor: P1, A1 (planted `LateDeleteAfterANewJob`) | unknown | the same |
+| **Event** | sent, or lost: Rivet never tells | nothing to limit: the function returns at once. The save before it is a commit like any other | | |
+| **Request to another actor** | accepted there or not; the receiver knows the number | nothing new: 15 s or 60 s for each attempt, then the same number again until the call's deadline (read, `calls/post.c`) | | |
+| **Fetching an answer**, a look at a number | only a read | tell this caller "unknown" at once, then stop like the rest | unknown | not touched |
+| **Cancel** | recorded or not | stop | unknown, never "cancelled" | |
+| **Thanks, sweeping, looking for planned calls** | done or not, both harmless | stop too. Harmless as data, but the waiting request keeps the actor from sleeping and from leaving (read: `a->calls`) | nobody waits | |
+| **Rollback** | the transaction ends by itself after 60 s | we do not wait for most. Where we do: stop | | |
+| **The start** (tables, `_life`, rows) | anything; all of it can be repeated | leave it to Rivet, which gives up a start after 30 s (read). `stop` is refused at that time (`actor.starting`) | Rivet's error | not started |
+
+## The stories
+
+**Asked again (P3).** A call without a number adds one to a counter and saves. The commit is done, its answer is lost. The server sends the group again: two are there. With a number the second one finds another step in the row and changes nothing.
+
+**The read that was faster (P3).** The commit is slow and the limit comes. The server reads the row: the old place, so "it was not done". It sends the write again. Now both are carried out.
+
+**The old place that came last (P3, P4).** A call waits, and the save of the wait gets no answer. The server saves it again, hears "done", goes on and writes. Then the first save arrives and puts the row back to the wait. After the next stop the call writes a second time.
+
+**"Failed" that was not (P7).** The program hears an error for its `INSERT`, and tells the caller "not ordered". The order is there.
+
+**The late `DELETE` (P1).** The last call has ended, and its job is being deleted: no answer. A new call comes and sets the job; that is answered, and the call starts. Now the `DELETE` is carried out. The server stops, and nobody wakes the actor. Stopping helps because the new life sets its own job *after* the handle of the old one is closed.
+
+**The answer from the life before (P3).** The save of a wait gets no answer, and the actor stops. The new life reads the row, which has that save, and sends the next write. The write is done. Now the late answer to the *save* arrives and is taken for the answer to the write: the call believes that it stands right behind the wait, and writes again (planted `LateAnswerCounts`).
+
+## The late answer
+
+| It finds | It does |
+|---|---|
+| the call let go, the actor still here | frees the record. A late `BEGIN` that worked is rolled back and its handle released |
+| the actor ended, or a new life of it on this server | frees the record and nothing else. It must not look at the actor: the new life is another one |
+| the place among the 64 | given back at the limit already. **Not a second time**, or 65 are let through |
+| a numbered request of an older epoch | ignored, as today |
+| that its request failed | nothing. The next start has read the row |
+
+Most of that exists (read): `drop` marks a call whose request is under way as `dead`, and `completed_one` then rolls back and lets go; `calls/` compares the epoch. Three things do not fit yet:
+
+1. `drop` returns **before** it releases the region that keeps the actor awake, the transaction and the computer. With an answer that never comes they stay for ever. They have to go at the limit.
+2. `actor_gone` waits until no call is left. With a lost answer the actor's memory stays for ever, though it has ended. The record must no longer count as one of the actor's calls and must not point to it.
+3. The record of an answer that never comes is lost memory, some hundred bytes each. That is right: freeing it would let a late answer write into somebody else's memory. Count them in the log.
+
+**After the limit the server must not send a request for this life of the actor any more**, except the stop.
+
+## The clock
+
+Rivet serves an actor's transactions one after the other, first come first served, and a `BEGIN` has **no time limit while it waits** (read). We let 64 of them ask at once. If each takes 3 s, the last one waits for more than three minutes and nothing is wrong.
+
+| The clock of a request starts again at | Result |
+|---|---|
+| nothing (it counts from the sending) | stops healthy actors when they are busy (planted `ClockFromTheSending`) |
+| any answer | the lost answer is never noticed as long as others get theirs (planted `AnyAnswerSetsItBack`) |
+| **an answer to a request that stood before it** | no false alarm as long as each single request is faster than the limit, and a lost answer is noticed one limit after its turn (both proved, up to four waiting) |
+
+"Before it" means: sent earlier. Every answer inside a transaction counts for all whose request was sent after that transaction's `BEGIN`. In code: each request gets a number when it is sent, a transaction keeps the number of its `BEGIN`, and an answer with number *n* sets back the clock of every waiting request with a number above *n*.
+
+**Changes of the job are the exception.** One change consists of several statements, and each of them queues anew, also behind requests that were sent later (read). For them take the age since the sending and a limit of 300 s. That is a choice, not a measurement; a false alarm costs one start.
+
+Checking once a second is enough. The clock must be the one that nobody sets. After a pause of the whole process (a laptop that slept) all limits seem to be over at once: when the server notices that its own beat was late by more than a few seconds, it should start all clocks again (inferred).
+
+## The value
+
+| Rivet's limits, all read unless noted | |
+|---|---|
+| one request to the engine (a page, a commit) | 30 s, then an **error**, not silence |
+| a transaction, from its `BEGIN` | 60 s. An operation that is running then is finished first, so up to about 90 s |
+| waiting for the turn | none |
+| an action | 60 s by default; then the caller hears `action_timed_out` and the call goes on |
+| the engine gives up a server | 40 s without a sign of life, and about 5 s more |
+| a start | 30 s |
+| a stop | 15 s for the actor to finish, then it is torn down; 5 s to close the database |
+
+- **120 s** = 60 s for a transaction in front whose answer was lost, 30 s for a commit still running at that moment, 30 s in reserve. If the limit for a transaction is raised, ours has to follow: it is that limit plus 60 s.
+- **Below 90 s it would stop healthy actors**: a request behind a transaction that just reaches Rivet's own limit has to wait that long.
+- **A healthy but busy engine:** statements waited 28 to 59 s through a broken connection and then worked (ran, by the engine team, 3.1.4). That is below the limit and above every limit of 30 s that looks tempting.
+- **An engine that is away gives errors, not silence.** After 30 s each request hears `storage_timeout`, and today's tries begin. So the new limit should not fire for all actors at once in an outage. Inferred from the 30 s.
+- **One statement can rightly take longer:** each page it reads has its own 30 s, and there is no limit for the whole. Outside a transaction a statement that reads thousands of pages from a slow engine could reach 120 s. It would be stopped, run again and be stopped again. Such a call is far beyond the action's time, but its actor starts again and again. So the log line must name the request and its age.
+- **Callers rarely see the limit.** With the default of 60 s for an action they have heard Rivet's own error before. The limit is for the calls that go on without a caller, and for those behind them.
+- **A server that leaves** has less time than 120 s. When its time to finish is over, whatever has no answer is treated as if its limit had come. That is allowed: a limit that comes too early is safe at every moment (proved). Without it the lost answer keeps the actor here until the whole server ends at `FROZEN_LEAVE_MS` (read), against the spirit of A17.
+
+## The stop, and when it is not answered
+
+1. Tell all who wait at this actor "unknown". Take no new requests.
+2. `rk_actor_ctx_stop_with_error`. **Look at what it says**: with `actor.starting`, ask again after a second (story 11).
+3. Rivet reports the end of the actor. That is a completion too. If one was lost because the queue was full, this one can be lost as well, although a tenth of the queue is kept for such messages (read).
+4. If no end is reported within **60 s** (15 + 5 s and a reserve), let go of the actor here: no request of it is served, its records stay, a new life may begin beside it. Print it. Do not end the process: other actors are well. Inferred, and the weakest point of this page, see question 1.
+
+If this happens at several actors within minutes, Rivet's library is the likely cause and only a new process helps. The server should then say so in one clear line. Whether it should leave by itself is a decision for later, with a real case at hand.
+
+## Each promise and assertion
+
+| | With "stop the actor" |
+|---|---|
+| P1, A1 | Hold, and only now: a lost answer no longer blocks (proved). Later by the limit and one start. A request that is lost *every time* would stop the actor without end, as every failure of the storage does |
+| P2, A2 | Hold: the outcome is in the row, and the start reads it (proved: no call ends twice) |
+| P3, P4, A3, A4 | Hold (proved), on Rivet's closed handle and the engine's refusal |
+| P5, A5 | Hold: nothing is told at the limit except "unknown" |
+| P6, A6 | Hold for numbers. Nothing changes without one |
+| P7, A7 | Hold. Also for a call that had saved nothing: its write may be there, and "unknown" says so |
+| P8, A8 | The limit is no failure of the call and is not recorded as one. **The neighbours feel it**: their callers hear "unknown", their calls go on. Without the limit they stood still |
+| P9, A9 | As before: the engine refuses the old life |
+| P10, A10, A20, A22 | Hold: a request to the outside was saved before with its number, and is sent again with it |
+| P11, A11 | Hold: a wait can become longer, never shorter |
+| P12, P13, A12, A13, A18, A19, A21 | Not touched: the next start asks the same questions as any other |
+| P14, A14 | Not touched. A damaged row is found by an answer, not by silence |
+| A15, A16 | Hold only if a late answer writes nothing about an actor that has ended |
+| A17 | Holds if the time to leave also ends the waiting, see above. Today it rests on the end of the whole server |
+
+## For the teams that build it
+
+**Settings:** `FROZEN_ANSWER_MS`, 120,000 by default, at least 90,000 outside of tests. The other two times (300 s for the job, 60 s for the stop) need no setting, but tests have to be able to shorten all three.
+
+**One place for all requests.** Runner and `calls/` hand every request to the library with an address. A small header in front of it (number, time, kind, actor, "given up") is enough for the clock, for the late answer and for the log.
+
+**The log line:** the actor, the kind, the age, how many requests stand before it, how many have been given up since the server started.
+
+**Tests, each with the fault that has to turn it red:**
+
+| Test in the stand-in | Must turn red |
+|---|---|
+| `FAIL=kind:n:never` for each kind of the table, with and without a number: the call ends, the data is there once | no limit |
+| the same with other calls going on all the time | the clock that any answer sets back |
+| 64 `BEGIN`s, each just below the limit: nobody is stopped | the clock from the sending |
+| an answer that comes after the limit; after the stop; after the next start | a late answer that counts |
+| the same 100 times, then 64 calls at once: 64 ask, not 65 and not 63 | a place given back twice or never |
+| the `DELETE` of the job late, a new call meanwhile | going on without the stop |
+| the end of the actor is not reported | no limit for the stop |
+| a server that leaves while an answer is missing | leaving that waits for it |
+
+The stand-in has `never` (carried out, no answer). It lacks **late** (`FAIL=kind:n:late:ms`), **not carried out until later**, and an actor whose end is not reported. I can add these three, they are in `tests/everypoint/rivet.c`.
+
+**Order of work:** first items 1 and 2 of [the late answer](#the-late-answer), which are right without any limit; then the clock with only the log line; then the stop. The second step shows on real engines whether the clock gives false alarms, before it can hurt anybody.
+
+## Questions for the engine team
+
+1. A statement hangs (the connection to the engine is held, not closed) and we ask for `stop_with_error`. When does the end of the actor come, does the answer to the hanging statement come before or after it, or never?
+2. Can a request that was sent later be carried out before an earlier one of the same actor: two statements without a transaction, and a `BEGIN` against a statement?
+3. 64 calls of an actor at once, commits slowed to 1 s: how long does the last `BEGIN` wait, and does the clock above stay quiet? The same through a connection that breaks for 30 s.
+4. The connection is held for 100 s and then goes on: does every request get an answer, and after how long at most? The text above expects errors after about 30 s.
+5. A server that does not drain its queue of 4,096 completions for a while: which completions are missing afterwards? Is the end of the actor among them?
+6. Job `DELETE` and `SET` directly after each other, 1,000 times, with a stop in between: is the job always there after the next start?
+7. After `stop_with_error`, how long until the actor runs again, the first time and the tenth time in a row? Read: pauses of 1 s that grow to 30 s.
+
+An answer other than expected changes this: to 1, the second limit; to 4, the 120 s; to 6, the rule for the job. The answer to 2 can only make more allowed, never less.
