@@ -1155,6 +1155,61 @@ The stranded calls' job had been confirmed 2.0 to 3.2 s before the kill, so unde
 - **"As the wait ends"** is the first request after the wait, not the timer itself. A wait with no write after it ends in the call's end; that is the kill before a commit or before the answer.
 - Not run: Apple's hypervisor, numbered calls that join (not built), and the kit's own programs with this setting.
 
+## 33. A server and programs built with Blood 0.0.23
+
+**The same verdicts as with Blood 0.0.19 in every scenario that was run. A call saved by the one build goes on under the other, in both directions, if the old program's image is in `FROZEN_IMAGES`. Without that image it stays as it is, byte for byte, the log names it, and it ends once when the first build is back.** The saved row of a waiting order is 240 to 300 bytes (4 to 5 %) larger.
+
+**What the compiler can change here:** only the program inside the computer. The server is C and Rivet's library, the same source with both. The guest of `timed-*`, `last-plan-*`, `damaged-*` and `cut-*` is C too, so those runs say something about the changed guest kernel and nothing about Blood.
+
+**Ran:** 26 December, engine 3.1.4 with `node_lost_threshold` 7 s. 0.0.19: server and programs of 448ee70. 0.0.23: b4fd216. Built with `lab/compilers.sh old 448ee70`, `new b4fd216`, `variants`. Linux, ARM64, the process wall (a test wall), 8 to 12 scenarios at a time; a part of it on a Mac behind Apple's hypervisor, 5 at a time.
+
+| Scenarios, programs built with 0.0.23 | Linux | Apple's hypervisor |
+|---|---:|---:|
+| `cross-*`: a deploy from one compiler to the other | 34 | 18 |
+| `ending-*`: kill points of a plain saved call, both endings | 76 | 20 |
+| `joinwait-*`: kill points of the joined wait, moves, old owners, plans beside it | 213 | 8 |
+| `numbered-*`, `wake-*`, `takeover-*`, `owner-*`, `route` | 30 | 4 |
+| `connection-*`, `returning-*` | 12 | 2 |
+| `effects-*`: events with numbers | 30 | |
+| guest in C: `timed-*`, `last-plan-*`, `damaged-*`, `cut-*` | 153 | |
+
+- **Every one has the verdict it should have,** 548 on Linux and 52 on the Mac, among them the planted mistakes and controls. In some, the kill comes before anything is saved, so there is nothing to judge: 8 of `joinwait-*`, 6 of `timed-*`, and `effects-before-commit1` in most of its runs.
+- **Four entries were not right at the first run, none because of the compiler.** `joinwait-00-before-commit9`: the server needed 25 s to start among 12 scenarios, so the ninth commit, where the kill was to come, was not reached within the test's 30 s; it was working normally, and two reruns pass. `ending-planted-early` passed, with both compilers: since the joined wait a variable in `runner/ahead.c` has another name, and the planted line did nothing. `lab/ending.sh` plants it again, and it is found. `effects-*` ran first with an image that has no saved requests (the counter it needs is in `waiter.elf`). `effects-before-commit1` read a row that was never written, with both compilers.
+
+### A deploy across the compilers
+
+Four actors, each with a call that waits 15 s; its server is killed, the next one is of the other build. Three runs of each on Linux, one on the Mac, in both directions.
+
+| | Calls without a number | With a number of the caller |
+|---|---|---|
+| old image kept | all went on in the old program and ended once | the same |
+| old image missing | rows unchanged after 25 s, a new call of the same actor was served; ended once when the first build came back | rows unchanged; ended once when the first build came back |
+| the log then says | `refused a saved call: other_build (number …)`, once for each call. The number is the row's | `saved call o-k1 refused: build …, this server runs …` |
+
+`cross-deploy-*` does the same while callers keep calling, with three servers one after the other (0.0.19, 0.0.23, 0.0.19, and the reverse), told to leave or killed: 8 of 8 on each machine. **Control:** `cross-alone*`, without the old images, strands calls and is found.
+
+### What differs from 0.0.19
+
+| | 0.0.19 | 0.0.23 |
+|---|---:|---:|
+| saved row of a waiting order, Linux | 5,840 bytes | 6,080 bytes |
+| the same, on the Mac | 5,780 bytes | 6,080 bytes |
+| image of the waiter, Linux | 662,432 bytes | 698,568 bytes |
+| image of the waiter, Mac | 685,712 bytes | 722,456 bytes |
+| warnings while building the programs | 0 | 0 |
+
+The kinds of lines in the servers' logs are the same. The time from a kill to the next start is the same (engine and threshold decide it, 13 to 20 s). Speed was not measured.
+
+### Not run
+
+- **Frames** (`*-frame-*`, `frames-*`): they need a private adapter and a patched compiler, which exist for 0.0.19 only.
+- `server-stored*` and `joinwait-*-stored-*` (a patched library of Rivet), `damaged-before*`, `damaged-hiding*` and `cut-before` (servers from before those rules), the 20 minute waits, `joinwait-*-early-*` (the known gap of section 32 under load). None of them depends on the compiler, except that they run the same programs.
+- A deploy between two machines, and an engine with more than one node.
+
+### Several builds with one compiler cache
+
+`lab/bloodcache.sh`: four checkouts on one Mac build the waiter at the same time with one `FROZEN_BLOOD_CACHE`, three rounds, with an empty cache, an edited source, the old source again, and after two builds were killed on the way. 48 results compared with a build on its own: 48 the same bytes. Not tried: clearing the cache while others build.
+
 ## Limits
 
-One Mac, one engine process, one clock (sections 21 to 32 also on one Linux server, 27 to 32 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
+One Mac, one engine process, one clock (sections 21 to 33 also on one Linux server, 27 to 32 only there). A handful of repeats per scenario: enough to see what happens, not how rarely something else does.
