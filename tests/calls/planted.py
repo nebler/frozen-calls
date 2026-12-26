@@ -176,6 +176,10 @@ FAULTS = {
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 # The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.
+# The job starts a row whose time was forgotten (docs/overdue.md), so a mistake in the first way only makes calls late. These take the second way out
+# as well, or the test could not tell whether the first one works.
+ONE_WAY = ("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")
+for name in ("a start does not look for planned rows", "a planned row that is due at 0 counts as none", "a planned row and its step are two transactions"): FAULTS[name][1].append(ONE_WAY)
 NAMED = {
     "judged: a new number on resume": ("a new number on resume", "A22"),
     "judged: a saved event is not sent again after a start": ("a saved event is not sent again after a start", "A22"),
