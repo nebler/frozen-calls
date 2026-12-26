@@ -114,7 +114,7 @@ static const char *esc(const char *s) { // one text field; quotes and control ch
     static int at;
     char *o = out[at++ & 3];
     int i = 0;
-    for (; s && s[i] && i < 399; i++) o[i] = s[i] < 32 || s[i] == '"' || s[i] == '\\' ? '?' : s[i];
+    for (; s && s[i] && i < 399; i++) o[i] = (uint8_t)s[i] < 32 || s[i] == '"' || s[i] == '\\' ? '?' : s[i];
     o[i] = 0;
     return o;
 }
