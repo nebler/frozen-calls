@@ -38,6 +38,7 @@
 //   PROBE=n       at moment n the page of the waiting rows is asked, as somebody does who wants to remove the job
 //   PHANTOM=n:ms  from moment n on the table is told once of a row in so many ms that nobody has written
 //   FORGET=1      the first answer to the question for the rows that are due comes back empty, and the server forgets that anything is planned: its memory has lost the row
+//   ANSWERLATE=n:end | n:ms  the n-th answer with rows that are due is read at once and comes late: when one of its calls has ended, or after so many ms. LOG: answer late
 //   EARLY=1       the earliest waiting row is asked for before the table of calls has begun its start. LOG: early NUMBER | early none
 //   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
 //   TURNDOWN=n    the statement that writes the n-th planned row fails: the database says no to it
@@ -992,6 +993,21 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         }
         if (fire(c)) return 0;
     }
+    // Rivet keeps no order between two requests, so an answer can be older than what the server has heard since.
+    static struct { int on, seen; rk_completion c; rk_op_result out; rk_sql_result res; long long until; } old;
+    if (old.on && !dead) {
+        int go = clock_ns >= old.until;
+        for (size_t r = 0; r < old.res.row_count && strstr(getenv("ANSWERLATE"), ":end"); r++) {
+            char q[300];
+            snprintf(q, sizeof q, "SELECT count(*) FROM _calls WHERE state IN (1, 2) AND number = '%.*s'", (int)old.res.cells[r * old.res.column_count].bytes.len, old.res.cells[r * old.res.column_count].bytes.ptr);
+            go |= !open_tx && !ops && number(q) > 0;
+        }
+        if (go) {
+            old.on = 0, *c = old.c, old.out.sql = &old.res, c->payload = &old.out;
+            fprintf(lg, "answer late\n"), fflush(lg);
+            return 0;
+        }
+    }
     for (struct op **p = &ops; *p; p = &(*p)->next) {
         struct op *o = *p;
         if (open_tx && o->tx != open_tx) continue;
@@ -1030,7 +1046,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (bad && strstr(o->sql, "INTO nowhere")) wrong = 1, bad = 0; // the program's own mistake, made on purpose
             if (!strncmp(o->sql, "CREATE", 6)) watch();
             static int forgot;
-            if (!bad && !forgot && getenv("FORGET") && strstr(o->sql, "WHERE state = 4 AND owner = ? AND due <= max(") && res.row_count && awake_actor()) forgot = 1, res.row_count = 0, awake_actor()->plans = 0, awake_actor()->earliest = 0, fprintf(lg, "forgot\n"), fflush(lg);
+            if (!bad && !forgot && getenv("FORGET") && strstr(o->sql, "AND due <= max(") && res.row_count && awake_actor()) forgot = 1, res.row_count = 0, awake_actor()->plans = 0, awake_actor()->earliest = 0, fprintf(lg, "forgot\n"), fflush(lg);
             if (!bad && mine(o)) { point(); if (commit) lines(0), told_all(); *n = 0; return 0; }
             if (!bad) loaded();
             if (!bad && o->tx && of_actor(o)) { rk_op_result r1 = out; rk_sql_result r2 = res; plan(o), out = r1, res = r2; }
@@ -1051,6 +1067,15 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = fail ? 0 : &out;
         if (fail) set_err("sqlite", dead ? "closed" : "remote_indeterminate_result", "the stand-in lost the reply"), c->status = RK_STATUS_ERROR, c->error = &err;
         if (wrong && !fail) set_err("sqlite", "remote_execution_failed", "no such table: nowhere"), c->payload = 0, c->status = RK_STATUS_ERROR, c->error = &err;
+        if (getenv("ANSWERLATE") && !fail && !wrong && o->what == RUN && strstr(o->sql, "AND due <= max(") && res.row_count && ++old.seen == atoi(getenv("ANSWERLATE"))) {
+            size_t n_ = res.row_count * res.column_count;
+            rk_sql_value *v = malloc(n_ * sizeof *v);
+            for (size_t i = 0; i < n_; i++) v[i] = res.cells[i], v[i].bytes.ptr = v[i].bytes.len ? memcpy(malloc(v[i].bytes.len), v[i].bytes.ptr, v[i].bytes.len) : 0;
+            old.on = 1, old.c = *c, old.out = out, old.res = res, old.res.cells = v;
+            old.until = clock_ns + (strstr(getenv("ANSWERLATE"), ":end") ? 5000 : atoll(strchr(getenv("ANSWERLATE"), ':') + 1)) * 1000000;
+            *n = 0;
+            return 0;
+        }
         if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }
