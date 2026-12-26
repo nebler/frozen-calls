@@ -7,5 +7,8 @@ const char *query_asks_back(rk_str sql);
 int query_sets(rk_str sql, char name[40]);
 // Whether it begins, ends or undoes a transaction.
 int query_is_transaction(rk_str sql);
+// Whether it is one statement that only reads, and whose answer depends on nothing but what is committed. When in
+// doubt: no. Then the call is saved after it as after a write.
+int query_only_reads(rk_str sql);
 // Whether a saved call may not send it. Then `code` and `why` are what its author hears.
 int query_refused(rk_str sql, const char **code, char why[400]);

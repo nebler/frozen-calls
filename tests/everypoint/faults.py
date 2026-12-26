@@ -419,6 +419,148 @@ def the_budget_of_a_call(a):
     return wrong
 
 
+READS = dict(FROZEN_SKIP_READS=1, FROZEN_EFFECTS=1)
+SAW = ["saw 0", "saw 1", "saw 2"]
+
+
+@test
+def the_budget_of_a_read(a):
+    # Counted, not timed (docs/skip-reads.md). `looks`: three times a read and a write. `browses:n`: only n reads.
+    # The first read of a call is saved. After 64 more, or after a second, one is saved again. An end after a read that was not saved has its own commit.
+    wrong = []; cpu = dict(FROZEN_CPU_MS=100000)
+    for name, call, budget, env in (("as it is", "looks:1", (6, 24), {}), ("reads not saved", "looks:1", (4, 18), READS), ("the same, interrupted all the time", "looks:1", (4, 18), dict(READS, SLICE=1)),
+                                    ("only reads", "browses:20", (20, 80), {}), ("only reads, not saved", "browses:20", (2, 24), READS), ("many reads", "browses:200", (5, 213), dict(READS, **cpu)),
+                                    ("reads that fail", "misreads:20", (2, 28), READS), ("without saving", "browses:20", (0, 20), dict(READS, DURABLE=None))):
+        got = cost(a, call, **env)
+        if got != budget: wrong.append(f"{name}: {got[0]} commits and {got[1]} requests, the budget is {budget[0]} and {budget[1]}")
+    def saves(ms): a.clean(); a.run("browses:20", image="probe", READ_MS=ms, **READS); return int(next(l for l in a.log if l.startswith("committed")).split()[1])
+    more = saves(300) - saves(0) # of 300 ms each: the 1st is saved, then the 6th, the 11th and the 16th
+    return wrong + ([f"slow reads: {more} more commits, not 3"] if more != 3 else [])
+
+
+@test
+def a_call_that_reads_is_stopped_at_every_moment(a):
+    # What it writes is what it read, and each line is there once, whether the read was saved or is made again.
+    ways = [dict(READS, **more) for more in ({}, dict(NUMBERED=1), dict(FROZEN_JOIN_WAIT=1), dict(FROZEN_FRAMES=1))]
+    def work(a, job):
+        env, kill = job; a.clean(); code = a.run("looks:150", image="probe", KILL=kill, program="everypoint", **env)
+        first = kill; again = 0
+        while code == 137 and again < 3: again += 1; code = a.run(image="probe", KILL=first // again if again < 3 else 0, program="everypoint", **env)
+        got = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+        return [] if not code and got in ([], SAW) and not a.recorded() else [f"{env}, stopped at {kill}: exit {code}, {got}, {a.recorded()} {a.err[-200:]}"]
+    jobs = []
+    for env in ways:
+        a.clean(); code = a.run("looks:150", image="probe", **env)
+        if code or told(a) != SAW: return [f"{env}: exit {code}, {told(a)}"]
+        jobs += [(env, k) for k in range(1, a.moments() + 1)]
+    return in_parts(work, jobs)
+
+
+@test
+def an_event_after_a_read_says_the_same_every_time(a):
+    # Between two lives somebody else writes a line, so a read that is made again hears another number. No event may leave twice with two.
+    wrong = []; twice = 0
+    for kill in range(1, 120):
+        a.clean(); code = a.run("cries:1", image="probe", KILL=kill, **READS)
+        if code == 137 and a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'"): a.rows("INSERT INTO log (what) VALUES ('of another call')")
+        if code == 137: code = a.run(image="probe", **READS)
+        out = sent(a); twice += len(out) > 1
+        if code or len(set(out)) > 1: wrong.append(f"stopped at {kill}: exit {code}, events {[(w, n) for w, n, _ in out]}")
+    return wrong + ([] if twice else ["no event was ever sent twice"])
+
+
+@test
+def a_call_that_only_reads_comes_to_its_end(a):
+    # Every server that takes it up lives only for a part of its reads. It gets on because it is saved now and then.
+    wrong = []
+    for env in (READS, dict(READS, NUMBERED=1)):
+        a.clean(); code = a.run("browses:400", image="probe", KILL=330, FROZEN_CPU_MS=100000, **env); lives = 1
+        while code == 137 and lives < 12: lives += 1; code = a.run(image="probe", KILL=330, FROZEN_CPU_MS=100000, **env)
+        if code or lives < 3: wrong.append(f"{env}: after {lives} lives: exit {code}")
+    return wrong
+
+
+@test
+def a_call_that_reads_is_saved_again_while_its_actor_leaves(a):
+    # So that the next server does not begin its reads again. The control: the same call on a server that stays.
+    # A read is one request, with a save four, and each request is two moments.
+    a.run("browses:60", image="probe", **READS); stays = a.moments()
+    a.clean(); code = a.run("browses:60", image="probe", LEAVE=60, **READS); ms, bad = left(a); leaves = a.moments()
+    return [] if not code and not bad and leaves > stays + 120 else [f"exit {code}, {bad}: {stays} moments when it stays, {leaves} when it leaves"]
+
+
+@test
+def a_read_that_the_storage_does_not_answer(a):
+    # The call goes on from its row, and its caller gets the answer. Whatever else fails is as it was: a call without a row hears that nothing
+    # was written, one with a number that nobody knows. If no read is ever answered again, the actor stops and the call stays.
+    wrong = []
+    for env, unknown in ((READS, "wall.not_saved"), (dict(READS, NUMBERED=1), "call.unknown")):
+        reads = 0
+        for how in ("refuse", "before", "after"):
+            for n in range(6, 16):
+                for times in (1, 3):
+                    a.clean(); code = a.run("looks:1", image="probe", FAIL=f"statement:{n}:{how}:{times}", may_miss=True, **env); got = told(a)
+                    failed = next((l for l in a.log if l.startswith("fault")), ""); read = failed.startswith("fault SELECT count") and (n > 6 or "NUMBERED" in env); reads += read
+                    fine = got == SAW and a.heard == ["ok 1"] or not read and a.heard == [f"error 1 {unknown}"] and got in ([], SAW)
+                    if code or not fine: wrong.append(f"{env}, {how} {n}, {times} times: exit {code}, {got}, heard {a.heard}, {failed[:40]}")
+        if reads < 12: wrong.append(f"{env}: only {reads} reads failed")
+        a.clean(); a.run("browses:20", image="probe", FAIL="statement:9:before:0", **env); heard = a.heard # the stand-in gives up in the end
+        if len(heard) != 1 or not heard[0].endswith(".unknown"): wrong.append(f"{env}, no answer any more: heard {heard}")
+        left_ = len(a.rows("SELECT 1 FROM _calls WHERE state NOT IN (1, 2, 3)" if "NUMBERED" in env else "SELECT 1 FROM _frozen")); code = a.run(image="probe", **env)
+        if left_ != 1 or code or a.recorded(): wrong.append(f"{env}, later: {left_} calls were left, exit {code}, {a.recorded()}")
+    return wrong
+
+
+@test
+def reads_and_a_full_queue(a):
+    # Reads stand in the server's line like other requests, and one that Rivet's full queue refuses is sent again: every call gets its answer.
+    # The server has at most 64 on their way, so room for 70 is enough. With a number only one call of an actor computes at a time.
+    def work(a, job):
+        n, room, call, env = job; a.clean(); code = a.run(",".join([call] * n), image="probe", program="everypoint", FROZEN_CPU_MS=100000, **{"QUEUE": room, **READS, **env}); full = a.log.count("queue full"); v = call.split(":")[1]
+        wrong = [] if code == 0 and a.heard == [f"ok {v}"] * n and "the actor stops" not in a.err and not a.rows("SELECT 1 FROM _frozen") else [f"{n} {call}, room for {room} {env}: exit {code}, heard {dict(collections.Counter(a.heard))}, {a.err[-200:]}"]
+        return wrong + ([f"{n} {call}, room for {room} {env}: refused {full} times"] if bool(full) != (room < 64) else [])
+    return in_parts(work, [(n, room, call, env) for n, room, call in ((200, 70, "browses:200"), (200, 70, "looks:1000"), (129, 40, "browses:20"), (100, 5, "browses:20"), (100, 1, "browses:20")) for env in ({}, JOINED)])
+
+
+@test
+def a_read_that_is_not_even_taken(a):
+    # Rivet's queue is full, one time or thirty: more than the seven failures that stop an actor. The same read is asked again, and the call never goes back to its row.
+    def work(a, job):
+        n, times, env = job; a.clean(); code = a.run("browses:40", image="probe", FAIL=f"read:{n}:queue:{times}", **{**READS, **env}); hit = sum(l.startswith("fault SELECT count") for l in a.log)
+        return [] if not code and a.heard == ["ok 40"] and hit == times and "one: a " not in a.err and "the actor stops" not in a.err and not a.recorded() else [f"{env}, read {n}, {times} times: exit {code}, heard {a.heard}, {hit} refused, {a.err[-200:]}"]
+    return in_parts(work, [(n, times, env) for n in range(1, 39, 4) for times in (1, 30) for env in ({}, dict(NUMBERED=1))])
+
+
+@test
+def a_call_that_reads_when_its_server_leaves_or_its_actor_ends(a):
+    # At every moment, with a number and without, also while a read waits for a place in Rivet's queue: each line is there once, and says what was read.
+    ways = [dict(READS, **more) for more in ({}, dict(NUMBERED=1), dict(NUMBERED=1, FAIL="read:2:queue:3"))]
+    def work(a, job):
+        env, what, at = job; a.clean(); where = f"{env}, {what} at {at}"; code = a.run("looks:150", image="probe", may_miss=True, **{**env, what: at, "FROZEN_FINISH_MS": 300 if at % 2 else None}); first = a.heard
+        rest = {k: v for k, v in env.items() if k != "FAIL"}; again = a.run(image="probe", **rest); got = told(a) if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") else []
+        left_ = [t for t, q in (("_frozen", "SELECT 1 FROM _frozen"), ("_calls", "SELECT 1 FROM _calls WHERE state NOT IN (1, 2, 3)")) if a.rows("SELECT 1 FROM sqlite_master WHERE name = '%s'" % t) and a.rows(q)]
+        return [] if not code and not again and got in ([], SAW) and not left_ and not a.recorded() and (got or "ok 150" not in first) else [f"{where}: exit {code} and {again}, heard {first}, {got}, open in {left_}, {a.recorded()} {a.err[-200:]}"]
+    jobs = []
+    for env in ways:
+        a.clean(); code = a.run("looks:150", image="probe", **env)
+        if code or told(a) != SAW: return [f"{env}: exit {code}, {told(a)}"]
+        jobs += [(env, what, k) for what in ("LEAVE", "END") for k in range(1, a.moments() + 1)]
+    print("     ", len(jobs), "stories"); return in_parts(work, jobs)
+
+
+@test
+def many_impossible_reads(a):
+    # Refused at once, 20000 times: that must not make the server's stack grow.
+    a.run("flood:20000", image="probe", NUMBERED=1, FROZEN_CPU_MS=100000, **READS)
+    return [] if a.heard == ["ok 20000"] else [f"heard {a.heard}, {a.err[-200:]}"]
+
+
+@test
+def reads_are_only_left_out_with_numbered_events(a):
+    code = a.run("looks:1", image="probe", FROZEN_SKIP_READS=1)
+    return [] if code == 1 and "FROZEN_EFFECTS=1" in a.err else [f"exit {code}, {a.err[-200:]}"]
+
+
 def after_the_end(a, where, code, kills=False, lines=ROUNDS, **env):
     """Three writes whose end may be in the commit of the last: all or a beginning is there, and after a restart all, or nothing."""
     if code not in (0, 137 if kills else 0): return [f"{where}: the server ended with {code}: {a.err[-200:]}"]

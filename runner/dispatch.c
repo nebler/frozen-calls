@@ -10,6 +10,7 @@
 #include "images.h"
 #include "life.h"
 #include "plan.h"
+#include "query.h"
 #include "queue.h"
 #include "settings.h"
 #include "store.h"
@@ -74,6 +75,7 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
 }
 static void step(struct call *k, enum event e, const rk_completion *c);
 static void beat_step(struct call *k, enum event e, const rk_completion *c);
+static void read_failed(struct call *k);
 static int sets_job(enum place p) {
     return p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_SLOWER || p == AT_NO_WAKE_UP || p == AT_BEAT;
 }
@@ -83,7 +85,7 @@ static int sets_job(enum place p) {
 enum { MOST_ASKING = 64 };
 // Whether a request at this place is one of them. Inside a transaction they are not.
 static int asks(struct call *k, enum place p) {
-    return !k->tx && (p == AT_DIRECT || p == AT_BEGIN || p == AT_SAVE_REFUSED || p == AT_SAVE_WAIT ||
+    return !k->tx && (p == AT_DIRECT || p == AT_READ || p == AT_BEGIN || p == AT_SAVE_REFUSED || p == AT_SAVE_WAIT ||
                       p == AT_SAVE_SEND || p == AT_READ_BACK || p == AT_RECORD);
 }
 static void job_unchanged(void) {
@@ -116,6 +118,8 @@ static void submit(struct call *k, enum place p) {
         job_unchanged();
     if (k->beat)
         beat_step(k, e, 0);
+    else if (p == AT_READ && e == EV_BROKEN)
+        read_failed(k);
     else
         step(k, e, 0);
 }
@@ -230,6 +234,31 @@ static const char *not_offered(u door) {
     }
     return 0;
 }
+// Whether the call may go on after this statement without a save: it only reads, and a server that takes the call up
+// can read again, because nobody has heard of the first answer (docs/skip-reads.md).
+static int skips_save(struct call *k) {
+    struct rd r = {k->c.box, 8, k->c.len};
+    u step = 0;
+    if (!set.skip_reads || k->a->leaving || !k->kept && !k->saved || !query_only_reads(rt_(&r)))
+        return 0;
+    if (k->kept)
+        calls_step(k, &step);
+    if (step != k->read_step)
+        k->read_step = step, k->reads = 0;
+    if (!k->reads)
+        k->read_since = now();
+    if (k->reads >= MOST_READS || now() - k->read_since >= READS_NS)
+        return 0;
+    k->reads++;
+    return 1;
+}
+// The storage did not answer a read. What the call has saved is still right, so it goes on from there.
+static void read_failed(struct call *k) {
+    if (k->kept)
+        calls_broken(k);
+    else
+        step(k, EV_BROKEN, 0);
+}
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {
     struct rd r = {k->c.box, 0, k->c.len};
@@ -240,7 +269,21 @@ static enum served serve(struct call *k) {
     num(&ans, 0);
     switch (op) {
     case 26:
-        if (k->kept) {
+        if (skips_save(k)) {
+            if (k->a->asking >= MOST_ASKING) {
+                submit(k, AT_READ);
+                return WAITING;
+            }
+            enum event sent = send_statement(k);
+            if (sent == EV_WRONG) // answered here: an actor that repeats it must not make this stack grow
+                return ANSWERED;
+            k->at = AT_READ;
+            frozen(k, 1);
+            if (sent == EV_DONE)
+                k->sent = k->asking = 1, k->a->asking++;
+            else
+                read_failed(k);
+        } else if (k->kept) {
             frozen(k, 1);
             calls_write(k);
         } else if (k->id)
@@ -644,7 +687,7 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
     struct actor *a = k->a;
     if (e == EV_DONE &&
         (k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || k->at == AT_SAVE_WAIT || k->at == AT_SAVE_SEND))
-        k->saved = 1;
+        k->saved = 1, k->reads = 0;
     // After a commit in doubt it is planned, or will be again. With the end in that commit there is no row to read.
     if (e == EV_DONE && (k->at == AT_COMMIT || k->at == AT_READ_BACK) || k->at == AT_READ_BACK && x.act == DO_END)
         planned_now(k);
@@ -769,7 +812,7 @@ static void completed_one(struct call *k, const rk_completion *c) {
         migrate(k);
         return;
     }
-    if (k->kept) {
+    if (k->kept && k->at != AT_READ) {
         calls_written(k, c);
         return;
     }
@@ -777,14 +820,18 @@ static void completed_one(struct call *k, const rk_completion *c) {
         wait_until(k, wallclock() + 25000000, 1);
         return;
     }
-    enum event e = store_event(c, k->at);
+    enum event e = store_event(c, k->at == AT_READ ? AT_STATEMENT : k->at);
+    if (k->at == AT_READ && e == EV_BROKEN) {
+        read_failed(k);
+        return;
+    }
     if (k->beat) {
         beat_step(k, e, c);
         return;
     }
     if (k->at == AT_BEGIN && !c->status)
         k->tx = o->handle;
-    if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_SAVE && e == EV_WRONG) {
+    if (k->at == AT_STATEMENT || k->at == AT_DIRECT || k->at == AT_READ || k->at == AT_SAVE && e == EV_WRONG) {
         if (read_answer(c) && e == EV_DONE)
             e = EV_WRONG; // it does not fit
         k->pend.n = 0;
@@ -1019,6 +1066,11 @@ void event(const rk_completion *c) {
         settled(a);
 }
 static void run_due(struct call *k) {
+    if (k->kept && k->at == AT_READ && k->again) { // Rivet's queue was full
+        k->again = 0;
+        submit(k, AT_READ);
+        return;
+    }
     if (k->kept) {
         calls_due(k);
         return;

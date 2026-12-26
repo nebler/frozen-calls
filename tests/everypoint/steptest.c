@@ -23,8 +23,13 @@ int main(void) {
                     MUST(!(send && n.place == AT_COMMIT) || p == AT_SAVE && e == EV_DONE, "a commit without the save");
                     MUST(!(send && n.place == AT_SAVE) || p == AT_STATEMENT && e == EV_DONE,
                          "a save without the statement");
-                    MUST(n.act != DO_ANSWER ||
-                             e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_REFUSED || p == AT_UNDO ||
+                    MUST(p != AT_READ || n.act == (e != EV_BROKEN         ? DO_ANSWER
+                                                   : f + 1 < MAX_FAILURES ? DO_SEND
+                                                                          : GIVE_UP) &&
+                                             (!send || n.place == AT_READ_BACK),
+                         "a read without an answer is not read again from the row");
+                    MUST(n.act != DO_ANSWER || p == AT_READ && e == EV_WRONG ||
+                             e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_REFUSED || p == AT_UNDO || p == AT_READ ||
                                               p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED),
                          "the actor hears of a step that is not settled");
                     MUST((send && n.place == AT_SAVE_REFUSED) ==

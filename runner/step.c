@@ -35,6 +35,8 @@ struct next next_step(enum place at, enum event e, int failures, int saved) {
         return e == EV_DONE ? go_to(DO_SEND_OUT, AT_COMPUTE, 0) : after_failure(AT_SAVE_SEND, failures);
     case AT_SAVE_REFUSED: // the program hears it only when it is saved. The same row again is harmless
         return e == EV_DONE ? go_to(DO_ANSWER, AT_COMPUTE, 0) : after_failure(AT_SAVE_REFUSED, failures);
+    case AT_READ: // after a failure the call reads again, from its row. Nothing is saved, so failures are not forgotten
+        return e == EV_BROKEN ? after_failure(AT_READ_BACK, failures) : go_to(DO_ANSWER, AT_COMPUTE, failures);
     case AT_READ_BACK:
         if (e == EV_DONE)
             return go_to(DO_CONTINUE, AT_COMPUTE, failures);

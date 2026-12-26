@@ -113,7 +113,7 @@ enum event store_send(struct call *k, enum place p) {
     rk_sql_value id = {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id};
     if (p == AT_BEGIN)
         s = rk_sql_begin_transaction(rt, k->inv ? k->inv : k->a->h, 0, S("step"), (u)k, 0);
-    else if (p == AT_STATEMENT || p == AT_DIRECT) {
+    else if (p == AT_STATEMENT || p == AT_DIRECT || p == AT_READ) {
         k->plan = 0;
         e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);
         k->pend.n = 0;
@@ -239,6 +239,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->clock = r.clock;
     k->effects = r.effects;
     k->planning = 0;
+    k->reads = 0;
     k->sending = r.answered == 2;
     k->clock_at = r.clock_at;
     k->clock_up = 0;

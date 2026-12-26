@@ -97,6 +97,12 @@ One call at a time hardly gets faster: 475.04 ms without it, 471.82 ms with it.
 
 **What changes for waits:** while the server lives, no wait is shorter than asked, counted from the confirmation of the write; after a kill, a move or a lost reply it can end earlier than that, by at most what saving the place and the commit took (6 to 432 ms in our runs on engine 3.1.4, up to 804 ms on a slow connection, `tests/real/RESULTS.md` section 32). **Leave the setting off if a full interval after a confirmed write matters**, for example for a rate limit. [docs/join-wait.md](docs/join-wait.md) has the rule and the reasons.
 
+## A read without a commit (off by default)
+
+A saved call is saved after every statement, also after one that only reads. With `FROZEN_SKIP_READS=1` a plain `SELECT` costs no commit: what was read is saved with the next write, wait, event or end. If the server stops before that, the call reads again, and may read something newer. Nobody has heard of the first answer by then. It needs `FROZEN_EFFECTS=1`, so that no event leaves on a read that was not saved.
+
+The first statement of a call without a number is still saved, and so is one read after every 64, or after a second, so that a call that only reads gets on. On Rivet's engine, 64 calls at a time that read, write and wait three times took 1093 ms instead of 1342 and 5.4 commits instead of 7.5 each (with `FROZEN_JOIN_WAIT=1`; Linux, process wall, one CPU, shared machine); one call alone gained 7 ms of 484. [docs/skip-reads.md](docs/skip-reads.md) has the rule and the reasons.
+
 ## Calls for later, and a key (new, off by default)
 
 **Planning a call.** With `FROZEN_PLANS=1` (and `DURABLE=1` for calls without a number) a call can plan another call of its own actor. The code is Rivet's own; the function needs `rivet.Schedule`:
