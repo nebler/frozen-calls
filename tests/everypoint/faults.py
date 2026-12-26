@@ -614,12 +614,12 @@ def a_joined_end_and_a_failing_storage(a):
         return after_the_end(a, f"request {n} {how} {times}, closed {closed}", code)
     wrong = in_parts(work, [(n, how, closed, times) for n in range(1, 24) for how, closed in (("refuse", None), ("before", None), ("after", None), ("before", 1), ("after", 1)) for times in (1, 6)])
     for n in (1, 2, 3):  # the doubt itself: the storage works again at once, so the caller hears the true end
-        for how in ("before", "after"):
-            a.clean(); a.run("rounds:5", image="probe", FAIL=f"commit:{n}:{how}")
-            if told(a) != ROUNDS * (n > 1 or how == "after") or (n > 1 or how == "after") != (a.heard == ["ok 5"]): wrong.append(f"commit {n} {how}: heard {a.heard}, wrote {told(a)}")
-    for how in ("before", "after"):  # a call with one write has no row before, so nothing would say whether that commit happened
-        a.clean(); a.run("waits:5", image="probe", FAIL=f"commit:1:{how}"); wrote = told(a)
-        if a.heard != (["ok 5"] if how == "after" else ["error 5 wall.not_saved"]) or wrote != ["after"] * (how == "after"): wrong.append(f"one write, commit {how}: heard {a.heard}, wrote {wrote}")
+        for how, times in (("before", 1), ("before", 2), ("after", 1)):  # with nothing saved yet its step is tried twice
+            a.clean(); a.run("rounds:5", image="probe", FAIL=f"commit:{n}:{how}:{times}"); there = n > 1 or how == "after" or times == 1
+            if told(a) != ROUNDS * there or there != (a.heard == ["ok 5"]): wrong.append(f"commit {n} {how} {times}: heard {a.heard}, wrote {told(a)}")
+    for how, times in (("before", 1), ("before", 2), ("after", 1)):  # a call with one write has no row before, so nothing would say whether that commit happened
+        a.clean(); a.run("waits:5", image="probe", FAIL=f"commit:1:{how}:{times}"); wrote = told(a); there = times == 1
+        if a.heard != (["ok 5"] if there else ["error 5 wall.not_saved"]) or wrote != ["after"] * there: wrong.append(f"one write, commit {how} {times}: heard {a.heard}, wrote {wrote}")
     return wrong
 
 
@@ -804,8 +804,8 @@ def a_failed_commit_that_names_nothing(a):
     wrong = []
     for env in ({}, JOINED, dict(ACTOR_KEY='x: FOREIGN KEY constraint failed"}')):
         for n in (1, 2, 3):
-            for how, times in (("old", 1), ("old", 3), ("disk", 1), ("disk", 3)):
-                a.clean(); code = a.run("swallow:7", image="probe", FAIL=f"commit:{n}:{how}:{times}", **env); there = n > 1 or how == "disk"
+            for how, times in (("old", 1), ("old", 3), ("disk", 1), ("disk", 3)):  # with nothing saved yet its step is tried twice
+                a.clean(); code = a.run("swallow:7", image="probe", FAIL=f"commit:{n}:{how}:{times}", **env); there = n > 1 or how == "disk" or times == 1
                 if code or a.heard != ["ok 7" if there else "error 7 wall.not_saved"] or told(a) != ["one", "two", "three"] * there or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"commit {n} {how} {times} {env}: exit {code}, heard {a.heard}, wrote {told(a)}")
     return wrong
 
@@ -831,13 +831,13 @@ def a_joined_wait_and_a_failing_storage(a):
         return after_the_end(a, f"request {n} {how} {times}, closed {closed}", code, **JOINED)
     wrong = in_parts(work, [(n, how, closed, times) for n in range(1, 24) for how, closed in (("refuse", None), ("before", None), ("after", None), ("before", 1), ("after", 1)) for times in (1, 6)])
     for n in (1, 2, 3):
-        for how in ("before", "after"):
-            a.clean(); a.run("rounds:150", image="probe", FAIL=f"commit:{n}:{how}", **JOINED); there = n > 1 or how == "after"
-            if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"commit {n} {how}: heard {a.heard}, wrote {told(a)}")
-    for how in ("refuse", "before", "after"):  # its row fails: the copy at the wait must not become the call
+        for how, times in (("before", 1), ("before", 2), ("after", 1)):  # with nothing saved yet its step is tried twice
+            a.clean(); a.run("rounds:150", image="probe", FAIL=f"commit:{n}:{how}:{times}", **JOINED); there = n > 1 or how == "after" or times == 1
+            if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"commit {n} {how} {times}: heard {a.heard}, wrote {told(a)}")
+    for how, times in [(h, t) for h in ("refuse", "before", "after") for t in (1, 2)]:  # its row fails: the copy at the wait must not become the call
         for n in (1, 2, 3):
-            a.clean(); a.run("rounds:150", image="probe", FAIL=f"save:{n}:{how}", **JOINED); there = n > 1
-            if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"]: wrong.append(f"row {n} {how}: heard {a.heard}, wrote {told(a)}")
+            a.clean(); a.run("rounds:150", image="probe", FAIL=f"save:{n}:{how}:{times}", **JOINED); there = n > 1 or times == 1
+            if told(a) != ROUNDS * there or a.heard != ["ok 150" if there else "error 150 wall.not_saved"]: wrong.append(f"row {n} {how} {times}: heard {a.heard}, wrote {told(a)}")
     return wrong
 
 
@@ -977,12 +977,15 @@ def a_setting_that_a_saved_call_cannot_have(a):
 
 
 @test
-def a_saved_call_cannot_end_the_transaction_of_the_server(a):
-    # A ROLLBACK that undoes nothing would look like one that worked.
+def a_call_cannot_begin_or_end_a_transaction(a):
+    # In a saved call a ROLLBACK that undoes nothing would look like one that worked. Without saving, what other calls write would land in the
+    # transaction, also the end of one with a number: its caller has the answer, and after a rollback nobody knows the number.
     wrong = []
-    for how, env in SAVING[1:]:
+    for how, env in SAVING:
         a.clean(); code = a.run("ends:1", image="probe", **env)
         if code or not a.heard[0].startswith("ok") or told(a) != [x for i in range(5) for x in (f"W{i}", "told wall.no_transactions")] + ["after"]: wrong.append(f"{how}: exit {code}, heard {a.heard}, {told(a)}")
+    a.clean(); code = a.run("hold:900,early0:#1", image="probe", NUMBERED="some", DURABLE=None)
+    if code or len(a.rows("SELECT 1 FROM _calls WHERE number = '#1' AND state IN (1, 2)")) != 1: wrong.append(f"beside a call with a number: exit {code}, heard {a.heard}, {told(a)}")
     return wrong
 
 
@@ -1017,7 +1020,7 @@ def a_refused_commit_stops_nobody(a):
 
 @test
 def a_commit_that_failed_in_another_way_stays_a_doubt(a):
-    # What the engine says when another server has the actor, when nobody knows, and when the transaction took too long. None of it says
+    # What the engine says when another server has the actor, and when nobody knows. None of it says
     # that the database refused the commit, whatever the name of the actor is: callers choose its key, and the error quotes it. The server
     # reads its row, and every line is there once. A server that searches the text for the refusal instead of comparing its end is caught here.
     refusal = "FOREIGN KEY constraint failed"
@@ -1030,7 +1033,47 @@ def a_commit_that_failed_in_another_way_stays_a_doubt(a):
             lines = told(a); nothing = a.heard and a.heard[0].endswith("wall.not_saved") and not lines
             if code or lines not in (["one", "two", "three"], []) or (not lines and n > 1 and way == "saved"): wrong.append(f"key {key}, {way}, commit {n} {how}: exit {code}, {lines}, {a.err[-200:]}")
         return wrong + ([f"{way}: only {n} commits"] if n < 3 else [])
-    return in_parts(work, [(key, how, way) for key in (None, refusal, f': {refusal}"}}', ", so it only runs while the database's in-use pages fit under this limit\"}") for how in ("old", "disk", "expired", "before", "after") for way in SAVING[1:]])
+    return in_parts(work, [(key, how, way) for key in (None, refusal, f': {refusal}"}}', ", so it only runs while the database's in-use pages fit under this limit\"}") for how in ("old", "disk", "before", "after") for way in SAVING[1:]])
+
+
+@test
+def a_transaction_that_takes_too_long_is_told_to_the_program(a):
+    # Rivet ends it after 60 s and keeps nothing of it. The same step again would take as long, so the program hears it instead: once, for this
+    # write alone, also when no transaction ever ends in time. Nobody stops, and the neighbour is not disturbed.
+    def work(a, job):
+        kind, times, (way, env) = job; wrong = []; hit = mine = 0
+        for n in range(1, 40):
+            a.clean(); code = a.run("swallow:1,hand:5", image="probe", FAIL=f"{kind}:{n}:expired:{times}", FROZEN_JOIN_END=0, may_miss=True, **env)
+            faults = [l for l in a.log if l.startswith("fault")]; lines = [l for l in told(a) if not l.startswith("H")]; late = [l for l in lines if l.startswith("told")]
+            if not faults: break
+            if kind == "statement" and "INTO log" not in faults[0]: continue  # one of the server's own
+            hit += 1
+            # The words of the engine itself where only the table of numbers looks at the answer.
+            if code or "stopped" in a.log or sorted(a.heard) != ["ok 1", "ok 5"] or set(late) - {"told wall.not_committed", "told sqlite.transaction_expired"}: wrong.append(f"{way}, {kind} {n} {times}: exit {code}, heard {a.heard}, {lines}, {a.err[-200:]}")
+            elif times and len(late) > 1: wrong.append(f"{way}, {kind} {n}: told {len(late)} times, {lines}")
+            elif times and len(lines) != 3: wrong.append(f"{way}, {kind} {n} {times}: {lines}")
+            mine += len(late) > 0 or not times  # the others hit the neighbour; if all are refused, so are the lines that would tell of it
+        return wrong + ([] if hit > 2 and mine > 2 else [f"{way}, {kind} {times}: only {mine} of {hit} times"])
+    wrong = in_parts(work, [(kind, times, way) for way in SAVING[1:] for kind in ("statement", "save", "commit") for times in (1, 0) if way[0] == "saved" or kind == "commit" and times])
+    a.clean(); a.run("wait:100", image="probe"); want = told(a)
+    for n in range(1, 4):  # a begin only waited behind another one that was too long: that is no fault of this call
+        a.clean(); code = a.run("wait:100", image="probe", FAIL=f"begin:{n}:expired", may_miss=True)
+        if code or a.heard != ["ok 100"] or told(a) != want: wrong.append(f"begin {n}: exit {code}, heard {a.heard}, {told(a)}")
+    return wrong
+
+
+@test
+def a_table_that_is_refused_is_asked_for_again(a):
+    # The storage did not begin with it: a pause, and the actor starts without another life. If it goes on, or is another failure, the log names it.
+    wrong = []
+    for n in (1, 3, 5):
+        for times in (1, 3):
+            a.clean(); code = a.run("wait:100", image="probe", FAIL=f"table:{n}:slow:{times}")
+            if code or a.heard != ["ok 100"] or "failed" in a.err: wrong.append(f"table {n}, {times} times: exit {code}, heard {a.heard}, {a.err[-300:]}")
+    for how, code_ in (("slow:7", "storage_overloaded"), ("before:1", "remote_unavailable")):
+        a.clean(); a.run("wait:100", image="probe", FAIL=f"table:1:{how}")
+        if a.err.count("the actor cannot start: its table or migration number 1 failed (" + code_) != 1 or a.heard != ["ok 100"]: wrong.append(f"{how}: heard {a.heard}, {a.err[-300:]}")
+    return wrong
 
 
 @test
@@ -2257,8 +2300,8 @@ def a_request_that_rivet_never_accepts_ends_one_call(a):
                     lost = [h for h in a.heard if h.endswith("wall.unknown")]; none = [h for h in a.heard if h.endswith("wall.not_saved")]; left = len(a.rows("SELECT 1 FROM _frozen")); hit[kind] += 1; hit["seven"] += times > 1 and len(lost)
                     fine = sum(h.startswith("ok") for h in a.heard)
                     if code or any("stopped" in l for l in a.log) or fine + len(lost) + len(none) != 2 or len(lost) > 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, {a.err[-300:]}")
-                    # Nothing of a call was saved yet: it hears that, after one failure as after any other.
-                    elif none and not (kind != "delete" and inside and n <= 2): wrong.append(f"{where}: heard {a.heard}")
+                    # Nothing of a call was saved yet: it hears that, but only after a second try.
+                    elif none and not (times > 1 and kind != "delete" and inside and n <= 2): wrong.append(f"{where}: heard {a.heard}")
                     elif times == 1 and bool(lost) == inside: wrong.append(f"{where}: heard {a.heard}")
                     elif left > len(lost) or left and not a.rows("SELECT 1 FROM _job"): wrong.append(f"{where}: {left} saved calls, jobs {a.rows('SELECT 1 FROM _job')}")
     a.clean(); code = a.run("wait:300,pass:20000,pass:20000", image="probe", FAIL="begin:2:invalid")  # the job fires afterwards, and stays for the saved call
@@ -2288,7 +2331,7 @@ def a_page_that_cannot_be_read_is_not_the_programs_mistake(a):
                 a.clean(); code = a.run("wait:100", image="probe", FAIL=f"statement:{n}:{how}", may_miss=True, **env); where = f"{how} {env} statement {n}"
                 if not any(l.startswith("fault") for l in a.log): break
                 hit += any(l.startswith("fault") and "INTO log" in l for l in a.log)
-                first = a.heard == ["error 100 call.unknown" if env else "error 100 wall.not_saved"] and not told(a)  # its first statement: nothing is there, and it hears nothing false
+                first = env and a.heard == ["error 100 call.unknown"] and not told(a)  # its first statement: nothing is there, and it hears nothing false
                 if code or not first and told(a) != want or not env and not first and a.heard != ["ok 100"]: wrong.append(f"{where}: exit {code}, heard {a.heard}, wrote {told(a)}")
             if hit < 2: wrong.append(f"{how} {env}: only {hit} statements of the program were hit")
     a.clean(); a.run("badsql:1", image="probe", PLAIN=1); want = told(a)

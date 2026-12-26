@@ -696,8 +696,10 @@ static void ask_wake_up(struct call *k) {
 }
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
-    if (k->ends && (k->at == AT_SAVE && e != EV_DONE || k->at == AT_COMMIT && e == EV_WRONG)) {
-        // not in a commit that may have happened
+    if (k->ends && (k->at == AT_SAVE && e != EV_DONE || k->at == AT_COMMIT && e == EV_WRONG ||
+                    k->at == AT_READ_BACK && e == EV_NO_ROW && k->ends == RESTS)) {
+        // Not in a commit that may have happened. Read back and not there: its step begins again with a copy of its
+        // own.
         if (k->ends == RESTS) // it does not wait: a server that finds its next row is not to come only then
             k->due = wallclock();
         k->ends = 0;
@@ -840,6 +842,13 @@ static void completed_one(struct call *k, const rk_completion *c) {
     }
     if (k->mig != ~0ull) {
         if (c->status) {
+            if ((not_tried(c) || not_taken(c)) && ++k->failures < MAX_FAILURES) {
+                wait_until(k, wallclock() + (25ull << (k->failures - 1)) * 1000000, 1);
+                return;
+            }
+            rk_str d = c->error ? rk_error_code(c->error) : S("unknown");
+            fprintf(stderr, "one: the actor cannot start: its table or migration number %llu failed (%.*s)\n",
+                    k->mig + 1, (int)d.len, d.ptr);
             fail(k, S("sql"), S("migration"), S("a migration failed"));
             return;
         }
@@ -856,7 +865,7 @@ static void completed_one(struct call *k, const rk_completion *c) {
         return;
     }
     enum event e = store_event(c, k->at == AT_READ ? AT_STATEMENT : k->at);
-    if (k->at == AT_READ && e == EV_BROKEN) {
+    if (k->at == AT_READ && (e == EV_BROKEN || e == EV_EXPIRED)) { // expired: the one that it waited behind
         read_failed(k);
         return;
     }
@@ -872,7 +881,7 @@ static void completed_one(struct call *k, const rk_completion *c) {
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
     }
-    if (k->at == AT_COMMIT && e == EV_WRONG) {
+    if (k->at == AT_COMMIT && e == EV_WRONG || e == EV_EXPIRED) {
         const char *why = commit_refused(c);
         deny(S("wall"), S("not_committed"), (rk_str){why, strlen(why)});
         k->pend.n = 0;
@@ -1114,6 +1123,10 @@ static void run_due(struct call *k) {
     }
     if (k->kept) {
         calls_due(k);
+        return;
+    }
+    if (k->mig != ~0ull) { // a table that was not even tried
+        migrate(k);
         return;
     }
     if (k->again) {

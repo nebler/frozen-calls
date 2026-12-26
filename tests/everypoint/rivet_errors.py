@@ -89,7 +89,7 @@ def the_answer_about_the_job_is_lost(a):
     return "wrong" if a.hangs and not a.told else "right" if len(a.told) == 3 else a.told
 
 
-@story("wrong")
+@story("right")
 def a_numbered_call_ends_inside_a_begin_sent_as_text(a):
     run(a, "hold:900,early0:#1", NUMBERED="some", DURABLE=None)
     rows = a.rows("SELECT count(*) FROM _calls WHERE number = '#1' AND state IN (1, 2)")[0][0]
@@ -113,7 +113,7 @@ def the_storage_asks_for_a_pause_and_the_server_leaves(a):
     return "wrong" if "cut" in seen else "right" if seen == {"left"} else seen
 
 
-@story("wrong")
+@story("right")
 def the_storage_asks_for_a_pause_at_the_first_write(a):
     at_the_write(a, "wait:100", 1, "slow")
     return "wrong" if a.told["100"] == "wall.not_saved" and not written(a) else "right" if written(a) == ["before", "after"] else a.told
@@ -129,7 +129,7 @@ def a_page_that_cannot_be_read_is_the_programs_mistake(a, **env):
 def a_page_that_cannot_be_read_with_a_number(a): return a_page_that_cannot_be_read_is_the_programs_mistake(a, **NUMBERED)
 
 
-@story("wrong")
+@story("right")
 def a_transaction_that_always_expires(a):
     run(a, "wait:100", FAIL="commit:2:expired:0", FROZEN_JOIN_END=0)
     return "wrong" if a.loops else "right" if not a.stops else a.stops
@@ -148,7 +148,7 @@ def rivet_does_not_let_the_actor_stop(a):
     return "wrong" if set(a.told.values()) == {"call.unknown"} and not a.stops else "right" if a.stops or a.told.get("300") == "answered" else a.told
 
 
-@story("wrong")
+@story("right")
 def one_refused_table_ends_the_start(a):
     run(a, "wait:100", FAIL="table:1:slow")
     return "wrong" if "a migration failed" in a.err else "right"
