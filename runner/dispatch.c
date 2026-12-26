@@ -1073,8 +1073,8 @@ static void handle(const rk_completion *c, struct actor *a) {
         if (e == RK_REGISTRY_READY)
             fprintf(stderr, "one: serving %d actor types with one thread\n", ntypes);
         if (e == RK_REGISTRY_SERVE_ENDED) { // all actors have left. SHUTDOWN_DONE only means that they were told to
-            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts, %llu copies left, %llu actors counted wrong\n",
-                    count.handed_on, count.starts, count.copies, count.uneven);
+            fprintf(stderr, "one: ended; %llu calls handed on, %llu actor starts, %llu actors counted wrong, %llu copies left\n",
+                    count.handed_on, count.starts, count.uneven, count.copies);
             _exit(0);
         }
         return;

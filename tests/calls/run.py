@@ -135,9 +135,9 @@ class Story:
             if l.startswith("one: saved call ") and " refused: " in l:
                 call, why = l[16:].split(" refused: ", 1); self.refused.append((call, why))
                 if why.startswith("damaged"): new.insert(woke + 1, dict(writer="server", event="refused_row", server=name, call=call, life=new[woke]["life"], wall_ns=new[woke]["wall_ns"], fault="damaged"))
-        left = re.search(r"one: ended;.*?(?:, (\d+) copies left, (\d+) actors counted wrong)?$", self.stderr, re.M)
-        if not stopped and left and (left[1] or "0" * (self.server != SERVER)) != "0" and "a copy of a call was never freed" not in self.wrong: self.wrong.append("a copy of a call was never freed")  # runner/ahead.h: every call has ended or left by then
-        if left and left[2] not in (None, "0"): self.wrong.append("what an actor holds is not 0 at its end")  # a->bytes, for FROZEN_ACTOR_BYTES
+        left = re.search(r"one: ended;.*?(?:, (\d+) actors counted wrong, (\d+) copies left)?$", self.stderr, re.M)
+        if not stopped and left and (left[2] or "0" * (self.server != SERVER)) != "0" and "a copy of a call was never freed" not in self.wrong: self.wrong.append("a copy of a call was never freed")  # runner/ahead.h: every call has ended or left by then
+        if left and left[1] not in (None, "0"): self.wrong.append("what an actor holds is not 0 at its end")  # a->bytes, for FROZEN_ACTOR_BYTES
         self.lines += new; self.end(name, stopped); self.recorded()
         return stopped
 
@@ -1435,9 +1435,9 @@ def m_inputs():
     def play(s, what, k=0):
         found = set(); bad = []; said = lambda w: open(s.f + "/log").read().count("told " + w); FULL_ = "wall.too_much_memory"
         if what == "fill":
-            s.run(again(s, asks), SETTLE=900, **HOLDS); no = said(FULL_); took = len(rows(s)); found.add("the actor held too much")
+            s.run(again(s, asks) + [s.send(a, "+60000") for a in late], SETTLE=900, **HOLDS); no = sum(l.get("fault") == "busy" for a in asks for l in s.heard(a.number)); took = len([r for r in rows(s) if r[0].startswith("n-")]); found.add("the actor held too much")
             if not 3 <= took <= 5 or took + no != 10: bad.append(f"{took} of 10 were taken and {no} refused")
-            s.run(again(s, late), SETTLE=900, **HOLDS); bad += ["what has ended still counts"] * bool(said(FULL_))
+            bad += ["what has ended still counts"] * (said(FULL_) != no)  # they come to the same server, when nothing is open any more
             bad += s.judge([a for a in asks if a.number in {r[0] for r in rows(s)}] + late); s.moment_names = set(s.moment_names) | found; return bad
         if what == "known":  # the full actor takes the same number again, tells an outcome and takes a cancel
             s.run([s.send(small)], SETTLE=1, **HOLDS); s.run(again(s, asks) + [s.send(small, "+1", "attach"), s.send(asks[0], "+1"), s.send(asks[0], "+1", "attach"), s.send(asks[1], "+1", "peek"), s.send(asks[1], "+2", "cancel")], SETTLE=900, **HOLDS)
