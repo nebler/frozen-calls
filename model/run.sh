@@ -29,7 +29,7 @@ fi
 list=; [ "${1:-}" != --list ] || { list=1; shift; }
 [ $# -gt 0 ] || set -- "handover:only our life" "handover:only the storage" "handover:short notice" handover:planted \
     table:proof table:planted "handover:planned move" "handover:same machine" "handover:refused only" "handover:reply is lost" "handover:a machine that hangs" first:proof first:planted \
-    sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted images:slow images:proof images:planted tables:proof tables:planted wake:proof wake:planted store:proof store:planted frames:proof frames:planted seal:proof seal:planted effects:proof effects:planted notice:proof notice:planted due:proof due:planted later:proof later:planted ending:proof ending:planted savings:proof savings:planted
+    sleep:proof sleep:planted between:proof between:planted deploy:proof deploy:planted images:slow images:proof images:planted tables:proof tables:planted wake:proof wake:planted store:proof store:planted frames:proof frames:planted seal:proof seal:planted effects:proof effects:planted notice:proof notice:planted due:proof due:planted later:proof later:planted ending:proof ending:planted savings:proof savings:planted group:proof group:planted
 [ -z "$list" ] || { printf '%s\n' "$@"; exit; }
 if [ -n "${BLOOD_VERIFY:-}" ] && [ -e pkg/verify ] && ! diff -qr -x .blood "$BLOOD_VERIFY" pkg/verify >/dev/null; then
     echo "model/pkg/verify differs from BLOOD_VERIFY. Move the old copy aside before running the models." >&2
