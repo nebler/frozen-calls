@@ -49,12 +49,15 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   full     Rivet's queue is full for a second, from every moment on: running, stopped, leaving, cancelled; nobody may notice
   crowd    many wait for one long call or fetch answers at once: others get in, a cancel too, nobody waits longer than an action may take
   busy     the same with a storage that asks for a pause, also inside a transaction; and a look at the due planned calls that fails
+  joined   FROZEN_JOIN_WAIT=1 (docs/join-wait-numbered.md): a wait right after a write is in the commit of that write. Fewer commits, and
+           else nothing changes: stopped at every moment and once more in the restart, every commit in doubt, cancelled at every moment, a
+           row that is too large, servers with and without the setting and an older one (OLDER) in turn, and commits that take long
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
 server without call numbers save its calls. SHARD=i/n does a part of every mode, JOBS=n stories at once (4), SHOW=n stories to print (2)."""
-import collections, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
+import collections, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
@@ -115,8 +118,9 @@ class Story:
         e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, MALLOC_PERTURB_="1", **{k: str(v) for k, v in dict(dict(FROZEN_KEY=KEY), **env).items() if v is not None})
         # Every server is another machine: its clock that only goes forward has started later than the one before.
         if "DURABLE" not in env: e.pop("DURABLE", None)
+        for name_ in [k for k, v in env.items() if v is None]: e.pop(name_, None)
         if os.environ.get("TODAY"): e["DURABLE"] = "1"
-        p = subprocess.run([self.server, self.image], env=e, capture_output=True, text=True, timeout=60)
+        p = subprocess.run([self.server, self.image], env=e, capture_output=True, text=True, timeout=120)
         if p.returncode not in (0, 137): raise RuntimeError(f"exit {p.returncode} {p.stderr[-600:]}")
         self.stderr = p.stderr; stopped = p.returncode == 137
         new = [json.loads(l) for l in open(hist)]
@@ -129,6 +133,8 @@ class Story:
             if l.startswith("one: saved call ") and " refused: " in l:
                 call, why = l[16:].split(" refused: ", 1); self.refused.append((call, why))
                 if why.startswith("damaged"): new.insert(woke + 1, dict(writer="server", event="refused_row", server=name, call=call, life=new[woke]["life"], wall_ns=new[woke]["wall_ns"], fault="damaged"))
+        left = re.search(r"one: ended;.*?(?:, (\d+) copies left)?$", self.stderr, re.M)
+        if not stopped and left and (left[1] or "0" * (self.server != SERVER)) != "0" and "a copy of a call was never freed" not in self.wrong: self.wrong.append("a copy of a call was never freed")  # runner/ahead.h: every call has ended or left by then
         self.lines += new; self.end(name, stopped); self.recorded()
         return stopped
 
@@ -186,6 +192,9 @@ class Story:
             if a.action == "remind" and "done" in has:
                 n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 if n and n != [0, 1]: out.append("a call that plans wrote twice, or stopped halfway")
+            if a.action == "pace" and "done" in has:
+                n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
+                if n and n != [0, 1, 2]: out.append("a call of three rounds wrote twice, or stopped halfway")
             if a.action == "cry" and "done" in has:
                 n = [x for x, in q("SELECT step FROM done WHERE name = ? ORDER BY id", t)]
                 if n != [0, 1] and (n != [0] or "refused" not in str(ran_why.get(a.number))): out.append("a call that makes events did not write twice, or wrote again")
@@ -259,7 +268,7 @@ class Mode:
 def undisturbed(asks, actor="waiter", **env):
     """One run without faults: how many moments and commits it has, and what each call saved."""
     with tempfile.TemporaryDirectory() as f:
-        s = Story(f, actor); s.run([s.send(a) for a in asks], SETTLE=1, **env); n, commits = s.moments(), int(s.log["commits"]); s.used = ()
+        s = Story(f, actor); s.run([s.send(a) for a in asks], **dict(dict(SETTLE=1), **env)); n, commits = s.moments(), int(s.log["commits"]); s.used = ()
         bad = s.judge(asks); known = {}
         if hasattr(s, "record"):
             for l in s.record[1]:
@@ -712,6 +721,7 @@ def m_leaves():
 
 
 def m_wall():
+    # "rough": with FROZEN_JOIN_WAIT=1 the computer runs fewer times, because the copy that came to a wait goes on from there. Nine failures then fit only behind the first six runs.
     _, _, known, _ = undisturbed(ORDERS); n = first = 2
     while True:
         with tempfile.TemporaryDirectory() as f:
@@ -733,7 +743,7 @@ def m_wall():
         if any(r[1] == 2 for r in rows(s)) or any(l.get("fault") for l in s.heard()): bad.append("a call ended because the wall failed")
         mine = getattr(s, "moment_names", set()); s.run([], SETTLE=1); s.run(again(s, ORDERS), SETTLE=1); bad += s.judge(ORDERS, plain=known); s.moment_names = set(s.moment_names) | mine
         return bad
-    return [(k, t) for k in range(first, n) for t in (1, 3, 100000)] + [(k, "rough") for k in range(first, first + 8)], play, ["left open"]
+    return [(k, t) for k in range(first, n) for t in (1, 3, 100000)] + [(k, "rough") for k in range(first, first + (6 if os.environ.get("FROZEN_JOIN_WAIT") == "1" else 8))], play, ["left open"]
 
 
 def m_sleeps():
@@ -1220,7 +1230,7 @@ def m_refused():
         if what == "big":  # refused for its size: the program hears that reason, and not the other
             x = Ask("n-x", "work", "x", after=3, how="fine"); s.actor = "careless"; s.run([s.send(x)], LOSE=f"{k}:big", SETTLE=1); hit = "refused\n" in open(s.f + "/log").read(); bad = []
             s.run([s.send(x)], SETTLE=1); said = {l.get("fault") for l in s.heard() if l.get("fault") != "unknown"}; db = sqlite3.connect(s.f + "/db"); wrote = [i for i, in db.execute("SELECT step FROM done ORDER BY id")]; db.close()
-            at = {4: 0, 6: 1, 7: 2}.get(k)  # its three writes. The others are a start, the accept or the save of a wait: no transaction of a write, so a doubt
+            at = ({4: 0, 5: 1, 6: 2} if os.environ.get("FROZEN_JOIN_WAIT") == "1" else {4: 0, 6: 1, 7: 2}).get(k)  # its three writes. The others are a start, the accept or the save of a wait: no transaction of a write, so a doubt
             if said != {None if at is None else TOO_BIG}: bad.append(f"the caller heard {sorted(map(str, said))}")
             if wrote != list(range(3 if at is None else at)): bad.append(f"it wrote {wrote}")
             s.moment_names = {"a commit was refused for its size"} if hit else (); return bad + s.wrong
@@ -1294,7 +1304,7 @@ def m_busy(): return m_full(":slow")  # the storage asks for a pause, for a seco
 def m_full(slow=""):
     # Rivet takes no more than 128 requests of an actor at a time and refuses the next. Nothing has happened then and nothing is broken, so
     # nobody may notice, however often it is said: here for a second, which is far more often than a storage may fail.
-    sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {})}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
+    sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {}), "tells": (paced("tells"), "careless", dict(FROZEN_EFFECTS=1))}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
     def play(s, what, set_, k, k2=0):
         asks, s.actor, env = sets[set_]; s.held_ns = 10**9 + (1700 if slow else 25) * 10**6; known = base[set_][2]; found = set(); bad = []
         def look():
@@ -1342,12 +1352,13 @@ def m_full(slow=""):
         judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave", "leaves") else known)
         s.moment_names = set(s.moment_names) | found; return bad + judged
     jobs = []
-    for x in sets:
+    n = base["tells"][0]; jobs += [(h, "tells", k, 1 + k % 48) for h in ("live", "leave") for k in range(1, n + 1)]  # an event after each wait: its save, and that of the end, have no write to go with, also with FROZEN_JOIN_WAIT=1
+    for x in ("orders", "planned", "fails"):
         n = base[x][0]
         jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
     jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
     jobs += [("gone", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
-    if slow: jobs += [("leaves", x, k, j) for x in sets for k in range(1, base[x][0] + 1, 2) for j in (1, 4)]
+    if slow: jobs += [("leaves", x, k, j) for x in ("orders", "planned", "fails") for k in range(1, base[x][0] + 1, 2) for j in (1, 4)]
     if slow: jobs += [("look", "planned", k, j) for k in (1, 2) for j in (1, 2, 6, 1000)]
     return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed", "told to leave while the storage refuses"]) * bool(slow)
 
@@ -1403,6 +1414,91 @@ def m_crowd():
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.run(crowd(s, 30) + [s.send(new, "+335000")], SETTLE=900, **few); n = s.moments()
     return ([("later",), ("cancel",), ("cancels",), ("many",), ("early",), ("looks", 8), ("looks", 40)] + [("closes", k) for k in range(1, 6)] + [("held", k) for k in range(8, 40)] + [(w, k) for i, w in enumerate(("stop", "leave", "gone")) for k in range(1 + i, n + 1, 3)], play,
             ["the actor was full", "somebody was let go", "a full actor was asked to cancel", "many cancels", "too many at one call", "many fetched at once", "the time was over before the row was written", "the table closed while many stood in line"])
+
+
+# Three rounds of a write and a wait (`pace` in careless.blood). saves: so many commits fewer with the setting on.
+PACE = {"clock": (0, 0), "steady": (0, 3), "tells": (0, 3), "plans": (0, 3), "naps 40": (40, 3), "naps 41": (41, 0), "cries": (0, 0)}
+JOINS = dict(FROZEN_JOIN_WAIT=1, FROZEN_EFFECTS=1, FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1); APART = dict(JOINS, FROZEN_JOIN_WAIT=None)
+def paced(how): return [Ask(f"n-{t}", "pace", t, after=PACE[how][0], how=how.split()[0]) for t in "ab"]
+
+
+def m_joined():
+    how_long = {}; known = {}; waits = lambda how: 3 * (150 + (60 + PACE[how][0] if "naps" in how else 0))
+    for how in PACE:
+        asks = paced(how); n, c1, _, worse = undisturbed(asks, "careless", SETTLE=3600, **JOINS); m, c0, known[how], bad = undisturbed(asks, "careless", SETTLE=3600, **APART); how_long[how] = (max(n, m), c0, c1, bad + worse, n)
+        if bad + worse: break  # wrong with nothing in its way: the other stories would say no more, and may each take a minute
+    def numbers(s, asks, how):
+        """The numbers of events and planned calls follow from the step: they must be those of a server that does not join."""
+        db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall(); bad = []
+        sent = collections.Counter(n for n, in q("SELECT number FROM _sim_events")); step = {"tells": (3, 6, 9), "cries": (2, 5, 8)}.get(how, ()); want = {event_number(a.number, x) for a in asks for x in step}
+        if set(sent) != want: bad.append("an event has another number than without the setting")
+        plans = {r[0] for r in rows(s) if r[0].startswith("due:")}
+        if plans != {planned_number(a.number, x) for a in asks for x in ((2, 5, 8) if how == "plans" else ())}: bad.append("a planned call has another number than without the setting")
+        db.close(); return bad
+    def in_time(s):
+        """While the server lives, a wait counts from the reply to its commit. Otherwise from what the row says (A11 of history/check.py)."""
+        told = {(l["call"], l["step"]): l["wall_ns"] for l in s.lines if l["writer"] == "server" and l["event"] == "waiting"}; db = sqlite3.connect(s.f + "/db"); last = {}; bad = []
+        for ev, call, step, life, ns in db.execute("SELECT CASE WHEN event = 'waiting' AND due_ns = 0 THEN 'refused' ELSE event END, call, step, life, wall_ns FROM _sim_journal WHERE parent_call IS NULL AND kind IS NULL ORDER BY pos"):
+            a = last.get(call)
+            if a and a[0] == "waiting" and a[2] == life and (call, a[1]) in told and ev != "ended" and ns < told[call, a[1]] + WAIT and not call.startswith("due:"): bad.append("a wait ended early, counted from the reply to its commit")
+            last[call] = (ev, step, life)
+        db.close(); return bad
+    def done(s, asks, how, cancelled=()):
+        """Nobody visits, then everybody asks again."""
+        s.run([], SETTLE=3600, **JOINS); bad = ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
+        s.run(again(s, asks), SETTLE=3600, **JOINS); mine = getattr(s, "moment_names", set()); on = [a for a in asks if a.number not in cancelled]; db = sqlite3.connect(s.f + "/db")
+        for a in asks:
+            wrote = [x for x, in db.execute("SELECT step FROM done WHERE name = ? ORDER BY id", (a.input["text"],))]
+            if a in on and wrote != [0, 1, 2]: bad.append(f"it wrote {wrote}")
+            if a not in on and wrote != [0, 1, 2][:len(wrote)]: bad.append(f"a cancelled call wrote {wrote}")
+        db.close()
+        for a in on:
+            if {l.get("fault") for l in s.heard(a.number) if l.get("fault") not in history.TURNED_AWAY} != {None}: bad.append("a caller did not hear the answer")
+        if how == "plans": on = on + [Ask(planned_number(a.number, x), "work", f"{a.input['text']} later {i}", after=3, how="fine") for a in on for i, x in enumerate((2, 5, 8))]
+        if not cancelled: bad += numbers(s, asks, how) + s.judge(on, plain=known[how])
+        s.moment_names = set(getattr(s, "moment_names", ())) | mine
+        return bad + in_time(s) + s.wrong
+    def play(s, what, how, k, k2=0):
+        asks = paced(how); s.actor = "careless"; s.used = (); s.moment_names = set(); first = again(s, asks)
+        if what == "budget":
+            _, c0, c1, bad, _ = how_long[how]; return bad + ([] if c0 - c1 == 2 * PACE[how][1] else [f"{c0} commits without the setting and {c1} with it, the budget is {2 * PACE[how][1]} fewer"])
+        if what == "slow commits":  # each takes 60 ms: with one call at a time, the caller hears the answer at the same time with and without the setting
+            took = []
+            for on in (APART, JOINS):
+                with tempfile.TemporaryDirectory() as f: t = Story(f, "careless"); t.run([t.send(asks[0])], SETTLE=3600, COMMIT_MS=60, **on); took.append((t.heard()[0]["wall_ns"] - START) // 10**6); early = in_time(t)
+            return early + ([f"an answer after {took[0]} ms without the setting, after {took[1]} with it"] if abs(took[0] - took[1]) > 10 or took[1] < waits(how) + 180 else [])
+        if what == "large":  # the write is undone, the program hears that, and waits all the same. The writes that worked stay
+            s.run(first[:1], SETTLE=3600, LARGE=k, **JOINS); db = sqlite3.connect(s.f + "/db"); wrote = [x for x, in db.execute("SELECT step FROM done ORDER BY id")]; waited = db.execute("SELECT count(*) FROM _sim_journal WHERE event = 'waiting' AND due_ns > 0").fetchone()[0]; db.close()
+            s.moment_names = {"a row that was too large"} if "large\n" in open(s.f + "/log").read() else set()
+            return s.wrong + in_time(s) + [f"row {k} was too large: it wrote {wrote} and waited {waited} times"] * (wrote != [x for x in (0, 1, 2) if x != k - 1] or waited != 3) + ["the caller heard an error"] * any(l.get("fault") for l in s.heard())
+        if what == "cancel":  # at every moment, also between the commit of a write and its wait
+            s.run(first + [s.send(asks[0], k, "cancel")], k2, SETTLE=3600, **JOINS); ended = [l.get("fault") for l in s.heard("n-a")]; r = {x[0]: x for x in rows(s)}.get("n-a")
+            if any((f or "").startswith("call.cancelled") for f in ended) and (not r or r[1] != 2): s.wrong.append("a cancel that was told is not recorded")
+            if not k2 and len(ended) != 2: s.wrong.append("somebody got no answer to a cancel")
+            s.run([s.send(asks[0], 0, "cancel")], **JOINS); r = {x[0]: x for x in rows(s)}["n-a"]
+            if r[1] == 2 and r[2] > 1: s.moment_names = {"cancelled after a write"}
+            return done(s, asks, how, ("n-a",) if r[1] == 2 else ()) + ["a call is still open after it was cancelled"] * (r[1] in (0, 4))
+        if what in ("lost", "refused", "lostdead", "refuseddead"): s.run(first, LOSE=f"{k}:{what}", **JOINS)
+        elif what == "leave": s.run(first, LEAVE=k, **JOINS)
+        elif what == "busy storage": s.run(first, FULL=f"{k}:1000:slow", **JOINS)  # nothing is carried out for a second, not even a commit: the write and its wait are tried again together
+        elif what == "sleep": s.run(first, SLEEP=k, **JOINS)
+        else: s.run(first, k, **(APART if what == "off, on" else JOINS))
+        due = {r[0]: r[2] for r in rows(s, "number, state, due") if r[1] == 0 and r[2]}
+        if due: s.moment_names.add("stopped while a call waits")
+        s.wrong += ["a call that waits is saved with an answer"] * any(r[1] == 0 and r[2] and r[3][64] for r in rows(s, "number, state, due, place"))  # `answered` of runner/row.c: the wait has not ended
+        if what == "stop" and k2: s.run([], k2, **JOINS)
+        if what == "on, off": s.run([], k2, **APART)
+        if what == "older": s.server = OLDER; s.run([], k2, **{k: v for k, v in JOINS.items() if k != "FROZEN_JOIN_WAIT"}); s.server = SERVER; s.moment_names.add("an older server went on")
+        return done(s, asks, how)
+    if how_long[how][3]: return [("budget", how, 0)], play, []
+    ends = lambda how: range(1, how_long[how][0] + 1); jobs = [("budget", how, 0) for how in PACE] + [("slow commits", how, 0) for how in PACE] + [("large", "steady", k) for k in (1, 2, 3)]
+    for how in PACE:
+        dense = how in ("steady", "tells"); jobs += [("stop", how, k) for k in ends(how)] + [("stop", how, k, j) for k in list(ends(how))[8::1 if dense else 5] for j in range(1 + k % STEP, 60, STEP)]
+        jobs += [(h, how, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, how_long[how][2] + 1)]
+        if not dense: continue
+        jobs += [(h, how, k) for h in ("leave", "sleep", "busy storage", "off, on", "on, off") for k in ends(how)] + ([("older", how, k, j) for k in ends(how) for j in (0, 1 + k % 40)] if os.path.exists(OLDER) else [])
+        jobs += [("cancel", how, k) for k in range(1, how_long[how][4] + 1)] + [("cancel", how, k, j) for k in list(ends(how))[::3] for j in range(k + 1, k + 8, 2)]
+    return jobs, play, ["stopped while a call waits", "a stop between commit and reply", "a row that was too large", "cancelled after a write"] + ["an older server went on"] * os.path.exists(OLDER)
 
 
 def m_deploys():
@@ -1480,7 +1576,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, crowd=m_crowd, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, crowd=m_crowd, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames, joined=m_joined)
 
 
 def main(name):

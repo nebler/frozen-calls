@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ahead.h"
 #include "images.h"
 #include "place.h"
 #include "row.h"
@@ -47,10 +48,12 @@ const char *place_check(struct actor *a, const struct buf *build, const struct b
 int place_unknown(const struct buf *place) {
     return place->n >= 48 && !memcmp(place->p, "FRZN", 4) && !row_image(place->p, place->n);
 }
-void place_save(struct call *k, int64_t step, int64_t due, int answered, struct buf *out) {
-    struct row r = {k->a->owner, step, due, k->c.cpu, k->clock, k->clock_at, answered, (char *)k->c.c, k->c.n, k->pend.p, answered ? k->pend.n : 0, k->c.image, k->c.frame, k->c.nframe};
+static void save(struct call *k, const struct comp *c, int64_t step, int64_t due, int answered, struct buf *out) {
+    struct row r = {k->a->owner, step, due, c->cpu, k->clock, k->clock_at, answered, (char *)c->c, c->n, k->pend.p, answered ? k->pend.n : 0, c->image, c->frame, c->nframe};
     out->n = 0, room(out, row_size(&r)), row_write(&r, out->p), out->n = row_size(&r);
 }
+void place_save(struct call *k, int64_t step, int64_t due, int answered, struct buf *out) { save(k, &k->c, step, due, answered, out); }
+void place_save_ahead(struct call *k, int64_t step, struct buf *out) { save(k, &k->ahead, step, k->due, 0, out); }
 void place_resume(struct call *k, const struct buf *place, int64_t step, int64_t due, struct buf *in) {
     struct row r;
     if (look(k->a, place, step, due, &r)) return; // does not happen: it was checked when the table was read
@@ -61,18 +64,4 @@ void place_resume(struct call *k, const struct buf *place, int64_t step, int64_t
     if (r.answered) raw(in, r.answer, r.len);
     else num(in, 0);
 }
-int place_ahead(struct call *k, struct buf *out) {
-    struct comp c = k->c;
-    c.c = copy(k->c.c, c.n * sizeof(struct chg)), c.cap = c.n, c.box = c.late = 0, c.len = c.nlate = 0;
-    if (c.frame) c.frame = copy(k->c.frame, c.nframe);
-    wall_step(&c, k->pend.p, k->pend.n);
-    int ends = 0;
-    if (c.state == W_DONE && c.len >= 8 && c.cpu <= set.cpu_ns) {
-        struct rd r = {c.box, 0, c.len};
-        ends = rn(&r) ? 2 : 1;
-        if (ends == 2) raw(out, c.box + 8, c.len - 8);
-        else { rk_str s = rt_(&r); raw(out, s.ptr, s.len); }
-    }
-    wall_drop(&c);
-    return ends;
-}
+int place_ahead(struct call *k) { return look_ahead(k, AT_ONCE, set.join_wait); }

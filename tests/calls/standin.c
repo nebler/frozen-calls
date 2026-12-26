@@ -49,6 +49,8 @@
 //   EARLY=1       the earliest waiting row is asked for before the table of calls has begun its start. LOG: early NUMBER | early none
 //   UNPLAN=n[:i]  at the first moment from n on with a planned row, the i-th planned row is cancelled. LOG: unplanned 1 | 0
 //   TURNDOWN=n    the statement that writes the n-th planned row fails: the database says no to it
+//   COMMIT_MS=n   every commit of a transaction takes n ms
+//   LARGE=n       the n-th row that is saved in a transaction makes it too large: Rivet refuses it. LOG: large
 //   NOJOBS=1      a control: repeating jobs are confirmed and then forgotten
 #define test_run base_test_run
 #define rk_cq_wait base_cq_wait
@@ -208,6 +210,8 @@ static const char *triggers[] = {
     "INSERT INTO _sim_journal (event, call, parent_call, step, life, build, input_hash, wall_ns, due_ns) SELECT 'outgoing', " CHILD_OF("NEW") ", NEW.number, " NEXT ", NEW.life, NEW.build, sim_asked(NEW.place), sim_now(), CASE WHEN NEW.due > 0 THEN NEW.due END WHERE " ASKS("NEW") "; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, wall_ns, elapsed_ns) SELECT 'saved', NEW.number, " NEXT ", NEW.life, NEW.build, value_hash, sim_now(), NULL FROM _sim_data WHERE call IS NULL; "
     "UPDATE _sim_data SET call = NEW.number, step = " NEXT " - 1 WHERE call IS NULL; "
+    "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns, elapsed_ns, due_ns) SELECT 'waiting', NEW.number, " NEXT ", NEW.life, NEW.build, sim_now(), NULL, NEW.due " // the wait after that write, in one commit with it
+    "WHERE NEW.state = 0 AND NEW.due > 0 AND NOT " ASKS("NEW") " AND (SELECT event || call FROM _sim_journal ORDER BY pos DESC LIMIT 1) = 'saved' || NEW.number; "
     "INSERT INTO _sim_journal (event, call, step, life, build, value_hash, fault, wall_ns, elapsed_ns) " ENDED " WHERE NEW.state IN (1, 2) AND OLD.state <> NEW.state AND NOT (OLD.state = 4 AND " NEVER "); "
     "INSERT INTO _sim_journal (event, call, step, life, build, wall_ns) SELECT 'forgotten', NEW.number, " NEXT ", (SELECT life FROM _life), NEW.build, sim_now() WHERE NEW.state = 3 AND OLD.state <> 4; END",
     "_calls", "CREATE TEMP TRIGGER sim_plan AFTER INSERT ON _calls WHEN NEW.state = 4 AND NOT sim_plays() BEGIN INSERT INTO _sim_data (value_hash) SELECT sim_hash('planned ' || NEW.number); END",
@@ -1084,10 +1088,13 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (strstr(how_lost, "dead")) dead = 1;
         }
         static int turned;
+        static int rows_;
+        int large = o->what == RUN && o->tx && getenv("LARGE") && !strncmp(o->sql, "UPDATE _calls SET state = ?", 27) && ++rows_ == atoi(getenv("LARGE"));
+        if (o->what == COMMIT) clock_ns += atol(getenv("COMMIT_MS") ?: "0") * 1000000;
         int no = o->what == RUN && o->tx && !strncmp(o->sql, "INSERT INTO _calls", 18) && getenv("TURNDOWN") && ++turned == atoi(getenv("TURNDOWN"));
         if (o->what == ROLLBACK && !open_tx) fail = 1; // its transaction is over already
         if (o->what == COMMIT && !dead) lines("try");
-        if (no) ;
+        if (no || large) ;
         else if (fail == 1) {
             if (o->what == COMMIT) lines("save_unknown"), bad = sql("ROLLBACK");
             else if (open_tx) bad = sql("ROLLBACK");
@@ -1136,6 +1143,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: disk I/O error\"}", IN_KEY);
         if (fail == 1 && commit && !strcmp(how_lost, "big")) fprintf(lg, "refused\n"), fflush(lg), set_err("core", "internal_error", "An internal error occurred"),
             snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: the write changes more than fits into one transaction, so it only runs while the database's in-use pages fit under this limit\"}", IN_KEY);
+        if (large) fprintf(lg, "large\n"), fflush(lg), set_err("sqlite", "transaction_too_large", "the stand-in says that it is too large"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }

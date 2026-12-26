@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include "ahead.h"
 #include "life.h"
 #include "queue.h"
 #include "../calls/calls.h"
@@ -88,7 +89,7 @@ void drop(struct call *k) {
     k->a->calls--;
     actor_gone(k->a);
     wall_drop(&k->c);
-    wall_drop(&k->ahead);
+    ahead_drop(k);
     free(k->pend.p);
     free(k->end.p);
     free(k);
