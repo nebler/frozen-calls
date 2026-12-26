@@ -62,6 +62,7 @@ int look_ahead(struct call *k, int ends, int rests) {
             break;
         u ns = rn(&r);
         if (ns > SHORT_WAIT && ns <= set.max_wait_ns && rests) {
+            ahead_drop(k); // of an earlier try, if storage was too busy for the commit
             k->ahead = c;
             k->rest_ns = wait + ns;
             k->due = wallclock() + k->rest_ns;

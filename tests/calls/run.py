@@ -1475,6 +1475,7 @@ def m_joined():
             return done(s, asks, how, ("n-a",) if r[1] == 2 else ()) + ["a call is still open after it was cancelled"] * (r[1] in (0, 4))
         if what in ("lost", "refused", "lostdead", "refuseddead"): s.run(first, LOSE=f"{k}:{what}", **JOINS)
         elif what == "leave": s.run(first, LEAVE=k, **JOINS)
+        elif what == "busy storage": s.run(first, FULL=f"{k}:1000:slow", **JOINS)  # nothing is carried out for a second, not even a commit: the write and its wait are tried again together
         elif what == "sleep": s.run(first, SLEEP=k, **JOINS)
         else: s.run(first, k, **(APART if what == "off, on" else JOINS))
         due = {r[0]: r[2] for r in rows(s, "number, state, due") if r[1] == 0 and r[2]}
@@ -1488,7 +1489,7 @@ def m_joined():
         dense = how in ("steady", "tells"); jobs += [("stop", how, k) for k in ends(how)] + [("stop", how, k, j) for k in list(ends(how))[8::1 if dense else 5] for j in range(1 + k % STEP, 60, STEP)]
         jobs += [(h, how, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, how_long[how][2] + 1)]
         if not dense: continue
-        jobs += [(h, how, k) for h in ("leave", "sleep", "off, on", "on, off") for k in ends(how)] + ([("older", how, k, j) for k in ends(how) for j in (0, 1 + k % 40)] if os.path.exists(OLDER) else [])
+        jobs += [(h, how, k) for h in ("leave", "sleep", "busy storage", "off, on", "on, off") for k in ends(how)] + ([("older", how, k, j) for k in ends(how) for j in (0, 1 + k % 40)] if os.path.exists(OLDER) else [])
         jobs += [("cancel", how, k) for k in range(1, how_long[how][4] + 1)] + [("cancel", how, k, j) for k in list(ends(how))[::3] for j in range(k + 1, k + 8, 2)]
     return jobs, play, ["stopped while a call waits", "a stop between commit and reply", "a row that was too large", "cancelled after a write"] + ["an older server went on"] * os.path.exists(OLDER)
 

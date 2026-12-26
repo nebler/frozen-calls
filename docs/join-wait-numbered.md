@@ -33,6 +33,7 @@ Ran: told this way, `decide.c` answers "saved" with `RUN` and the wait with `WAK
 - **Leaving:** if the server leaves during the commit, `decide.c` starts nothing after it (ran), and the next server finds the wait.
 - **A write that plans a call:** `planned_now` is told at the commit, before any of this (read).
 - **Too large for one transaction:** the second try has no transaction and looks for nothing, so the copy has to go there (read).
+- **Storage too busy for the commit:** the whole step is tried again, and the copy of the earlier try is freed first (ran: a count by hand found it kept in 16 of 69 stories before that, and in none after).
 - **Events:** their row is saved without a transaction of the program, so nothing is joined (read).
 
 ## Servers from before it
@@ -66,4 +67,5 @@ The case is not narrow: every program that polls, paces itself or tries again af
 | 60 and 60 ms before the wait: not joined; 60 and 40: joined, and the times add up | The short waits are not added |
 | A row that is too large: the program hears the error, and the wait after it is still made | The mark stays |
 | Servers with the setting, without it and an older one in turn | |
+| Storage that carries out nothing for a second, from each moment: the write and its wait are tried again together | |
 | Commits of 60 ms: no wait is shorter than asked, counted from the reply, and the answer comes at the same time as without the setting | The wait counts from before its commit |
