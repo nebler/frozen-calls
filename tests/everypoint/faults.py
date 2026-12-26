@@ -2069,6 +2069,63 @@ def the_key_can_be_replaced(a):
 
 
 @test
+def an_error_text_that_is_no_text(a):
+    # Rivet refuses a text that is not UTF-8. The program's failure is recorded and told all the same, once, with U+FFFD for each byte that is no letter.
+    def mended(b):
+        out = ""
+        while b:
+            for k in range(1, 5):
+                try: c = b[:k].decode()
+                except UnicodeDecodeError: continue
+                break
+            else: c, k = "\ufffd", 1
+            out += c; b = b[k:]
+        return out
+    edges = [b"\xc3\xa9", b"\xc2\x80", b"\xc1\xbf", b"\xdf\xbf", b"\xe0\xa0\x80", b"\xe0\x9f\xbf", b"\xed\x9f\xbf", b"\xed\xa0\x80", b"\xed\xbf\xbf", b"\xee\x80\x80", b"\xef\xbf\xbf", b"\xf0\x90\x80\x80", b"\xf0\x8f\xbf\xbf", b"\xf4\x8f\xbf\xbf", b"\xf4\x90\x80\x80", b"\xf7\xbf\xbf\xbf", b"\xf8\x88\x80\x80\x80", b"\xff", b"\x80", b"\xe2\x82", b"\xf0\x9f\x98"]
+    pick = random.Random(1); some = [0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc2, 0xdf, 0xe0, 0xe1, 0xed, 0xef, 0xf0, 0xf1, 0xf4, 0xff]
+    texts = [(e + b"......")[:6] for e in edges] + [bytes(pick.choice(some) for _ in range(6)) for _ in range(200)]; wrong = []
+    for i in range(0, len(texts), 20):
+        part = texts[i:i + 20]; a.clean(); code = a.run(",".join(f"bytes:{int.from_bytes(t, 'little')}" for t in part), image="probe")
+        got = sorted(m for m, in a.rows("SELECT message FROM _frozen_failed")); want = sorted(mended(b"<" + t + b">") for t in part)
+        if code or got != want or len(a.heard) != len(part) or any(not h.startswith("error") or not h.endswith(" shop.sold_out") for h in a.heard): wrong.append(f"exit {code}, {[(g, w) for g, w in zip(got, want) if g != w][:3]}, {a.heard[:2]}, {a.err[-200:]}")
+    for call, env in (("cut:1", dict(FROZEN_JOIN_END=0)), ("cut0:1", {}), ("cut0:1", dict(DURABLE=None))):
+        a.clean(); code = a.run(call, image="probe", **env)
+        if code or a.heard != ["error 1 shop.sold_out"] or "stopped" in a.log: wrong.append(f"{call} {env}: exit {code}, {a.heard}, {a.err[-200:]}")
+    a.clean(); a.run("cutcode:1", image="probe")
+    if a.recorded() != ["shop.sold\ufffd"]: wrong.append(f"a code that is cut: {a.recorded()}")
+    for n in range(4):  # the record holds 199 bytes of the code, and no half letter
+        a.clean(); code = a.run(f"longcode:{n}", image="probe"); whole = "shop." + "x" * n + "\u20ac" * 80
+        if code or a.recorded() != [whole.encode()[:199].decode(errors="ignore")] or len(a.heard) != 1: wrong.append(f"a long code {n}: exit {code}, {a.recorded()}, {a.err[-200:]}")
+    return wrong
+
+
+@test
+def a_page_that_cannot_be_read_is_not_the_programs_mistake(a):
+    # "disk I/O error" at a statement: the storage's failure, so it is asked again and the program hears nothing of it. Only the end of the reason tells.
+    wrong = []; a.run("wait:100", image="probe"); want = told(a); n = hit = 0
+    for n in range(1, 60):
+        a.clean(); code = a.run("wait:100", image="probe", FAIL=f"statement:{n}:old", may_miss=True)
+        if not any(l.startswith("fault") for l in a.log): break
+        hit += any(l.startswith("fault") and "INTO log" in l for l in a.log)
+        first = a.heard == ["error 100 wall.not_saved"] and not told(a)  # its first statement: nothing is there, and it hears that
+        if code or not first and (a.heard != ["ok 100"] or told(a) != want): wrong.append(f"statement {n}: exit {code}, heard {a.heard}, wrote {told(a)}")
+    if hit < 2: wrong.append(f"only {hit} statements of the program were hit")
+    a.clean(); a.run("badsql:1", image="probe", PLAIN=1); want = told(a)
+    a.clean(); code = a.run("badsql:1", image="probe", PLAIN=1, ACTOR_KEY='x: disk I/O error"}')  # callers choose the key, and it stands in the reason
+    if code or told(a) != want or "told core.internal_error" not in want: wrong.append(f"a key with these words: exit {code}, wrote {told(a)}, not {want}")
+    return wrong
+
+
+@test
+def a_server_that_the_engine_refuses_says_so(a):
+    code = a.run(REJECTED="no such namespace at http://name:secret@host/x and https://host/a@b"); wrong = []
+    if code != 1: wrong.append(f"exit {code}")
+    if "serving" in a.err: wrong.append("it says that it serves")
+    if "core.internal_error" not in a.err or "no such namespace at http://...@host/x and https://host/a@b" not in a.err or "secret" in a.err: wrong.append(a.err[-400:])
+    return wrong
+
+
+@test
 def a_key_that_cannot_be_used(a):
     wrong = []; good = key(OLD)
     for bad in (good[:-1], good + "0", good.upper(), good + ",", key(OLD, OLD), "0" * 64, key(*(bytes([i]) * 32 for i in range(1, 6)))):

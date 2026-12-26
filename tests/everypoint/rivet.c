@@ -17,7 +17,8 @@
 //                  expired: not done, it took too long
 //                  These are for any request (docs/rivet-errors.md): slow: not done, the storage has too much to do and
 //                  names a pause. never: done, but the answer is lost, as when Rivet's queue of answers is full
-//   REJECTED=1     the engine refuses this server when it registers
+//   PLAIN=1        a mistake in a statement has no name of its own, as with a database beside the server
+//   REJECTED=x     the engine refuses this server when it registers, for the reason x
 //   NOSTOP=n       the first n times Rivet does not let the actor stop itself: it says that the start is not over
 //   QUEUE=n        how many requests outside a transaction may wait (128, as in Rivet)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
@@ -138,6 +139,12 @@ static void set_plain_err(const char *why) {
              getenv("ACTOR_ID") ?: "a1", key, why == TOO_MUCH ? "" : "failed to step sqlite execute statement: ", why,
              backtraces ? "\\n\\nStack backtrace:\\n   0: anyhow::error::from" : "");
 }
+static void set_mistake(void) { // a statement of the program that SQLite does not accept
+    if (getenv("PLAIN"))
+        set_plain_err(sqlite3_errmsg(db));
+    else
+        set_err("sqlite", "remote_execution_failed", sqlite3_errmsg(db));
+}
 static void set_doubt(void) {
     set_err("sqlite", "remote_indeterminate_result", "it may have happened");
     snprintf(err.why, sizeof err.why, "{\"operation\":\"commit\"}");
@@ -152,7 +159,7 @@ struct op {
     rk_sql_value *v;
     long life;
     rk_sql_result *early; // with EARLY: the answer as it was when the question came
-    long since; // when it was asked for
+    long since;           // when it was asked for
     int fail; // 0, or the first letter of how: 'a' and 'd' are done and reported as failed, the others are not done
     struct op *more, *next; // more: the other statements of a batch
 };
@@ -237,7 +244,11 @@ static void watch_tables(void) { // some of them are not there yet: then the nex
 static int is_text(const void *t, size_t n) {
     const uint8_t *p = t;
     for (size_t i = 0; i < n;) {
-        int more = p[i] < 0x80 ? 0 : p[i] >= 0xc2 && p[i] < 0xe0 ? 1 : p[i] >> 4 == 14 ? 2 : p[i] >= 0xf0 && p[i] < 0xf5 ? 3 : -1;
+        int more = p[i] < 0x80                   ? 0
+                   : p[i] >= 0xc2 && p[i] < 0xe0 ? 1
+                   : p[i] >> 4 == 14             ? 2
+                   : p[i] >= 0xf0 && p[i] < 0xf5 ? 3
+                                                 : -1;
         uint32_t c = more < 1 ? p[i] : p[i] & 0x3f >> more;
         if (more < 0 || more >= n - i)
             return 0;
@@ -276,7 +287,8 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
         fflush(lg);
         return RK_STATUS_INVALID_ARG;
     }
-    o->since = clock_ns, o->what = what, o->tx = tx, o->user = user, o->sql = dup_(q.ptr, q.len), o->len = q.len, o->n = n;
+    o->since = clock_ns, o->what = what, o->tx = tx, o->user = user, o->sql = dup_(q.ptr, q.len), o->len = q.len,
+    o->n = n;
     o->v = calloc(n + 1, sizeof *v);
     for (size_t i = 0; i < n; i++) {
         o->v[i] = v[i];
@@ -325,7 +337,7 @@ static int execute(struct op *o) {
     }
     sqlite3_stmt *s;
     if (sqlite3_prepare_v2(db, o->sql, o->len, &s, 0)) {
-        set_err("sqlite", "remote_execution_failed", sqlite3_errmsg(db));
+        set_mistake();
         return 1;
     }
     for (size_t i = 0; i < o->n; i++) {
@@ -377,7 +389,7 @@ static int execute(struct op *o) {
     res = (rk_sql_result){.columns = names, .column_count = cols, .cells = cells, .row_count = rows};
     out.kind = RK_OP_SQL_RESULT, out.sql = &res;
     if (r != SQLITE_DONE)
-        set_err("sqlite", "remote_execution_failed", sqlite3_errmsg(db));
+        set_mistake();
     return r != SQLITE_DONE;
 }
 static int sql(const char *q) {
@@ -506,7 +518,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         ev_reg.event = rejected++ ? RK_REGISTRY_SERVE_ENDED : RK_REGISTRY_READY;
         if (phase == READY) {
             set_err("core", "internal_error", "An internal error occurred");
-            snprintf(err.why, sizeof err.why, "{\"error\":\"the engine refused this server\"}");
+            snprintf(err.why, sizeof err.why, "{\"error\":\"the engine refused this server: %s\"}", getenv("REJECTED"));
             c->status = RK_STATUS_ERROR, c->error = &err;
         }
         return 0;
@@ -635,8 +647,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         struct op *o = *p;
         if (open_tx && o->tx != open_tx)
             continue;
-        // A BEGIN that an actor sent as text: Rivet's own transactions wait for its end, for 60 s. Everything else goes on
-        // inside it.
+        // A BEGIN that an actor sent as text: Rivet's own transactions wait for its end, for 60 s. Everything else goes
+        // on inside it.
         int held = o->what == BEGIN && !open_tx && !sqlite3_get_autocommit(db);
         if (held && clock_ns - o->since < 60000000000)
             continue;
@@ -666,7 +678,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (o->fail == 'o')
                 set_plain_err("disk I/O error");
             else if (o->fail == 's')
-                set_err("sqlite", "storage_overloaded", "SQLite storage refused the request before running it; retry after 100 ms");
+                set_err("sqlite", "storage_overloaded",
+                        "SQLite storage refused the request before running it; retry after 100 ms");
             else if (o->fail == 'e')
                 set_err("sqlite", "transaction_expired", "SQLite transaction expired.");
             else if (o->fail == 'b' && o->what == COMMIT && !closed)

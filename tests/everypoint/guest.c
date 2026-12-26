@@ -381,6 +381,24 @@ u cell_call(const char *in, u n, char *out, u cap) {
         o = out, at = 0;
         num(1), str("shop"), str("sold_out"), str("no more caf\xc3");
         return at;
+    } else if (is(act, alen, "bytes")) { // fails with a text of the bytes of v, whatever they are, between two letters
+        note("before", 0);
+        o = out, at = 0;
+        num(1), str("shop"), str("sold_out"), num(8), o[at++] = '<', memcpy(o + at, &v, 6), at += 6, o[at++] = '>';
+        return at;
+    } else if (is(act, alen, "longcode")) { // a code of v small letters and 80 of three bytes each
+        note("before", 0);
+        o = out, at = 0;
+        num(1), str("shop"), num(v + 240), memset(o + at, 'x', v), at += v;
+        for (int i = 0; i < 80; i++)
+            memcpy(o + at, "\xe2\x82\xac", 3), at += 3;
+        str("nothing left");
+        return at;
+    } else if (is(act, alen, "cutcode")) { // a code that ends inside a letter; the length behind it, 150, would fit
+        note("before", 0);
+        o = out, at = 0;
+        num(1), str("shop"), str("sold\xc3"), num(150), memset(o + at, 'm', 150), at += 150;
+        return at;
     } else if (is(act, alen, "hold")) { // a transaction by hand, taken back after v ms
         sql("BEGIN");
         note("held", 0);

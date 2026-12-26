@@ -47,7 +47,7 @@ BAD = "\udcff"  # one byte, 0xff, which is no text
 # Each story returns "wrong" for what the page tells, "right" for what should happen, or anything else with what was seen.
 
 
-@story("wrong")
+@story("right")
 def an_error_text_that_is_not_utf8_after_a_write(a, **env):
     run(a, "cut:1", **env)
     if a.loops and a.stops > 40: return "wrong"
@@ -58,7 +58,7 @@ def an_error_text_that_is_not_utf8_after_a_write(a, **env):
 def an_error_text_that_is_not_utf8_with_a_number(a): return an_error_text_that_is_not_utf8_after_a_write(a, **NUMBERED)
 
 
-@story("wrong")
+@story("right")
 def an_error_text_that_is_not_utf8_before_any_write(a):
     run(a, "cut0:1")
     return "wrong" if a.hangs and not a.told else "right" if a.told.get("1") not in (None, "answered") and not a.hangs else a.told
@@ -108,13 +108,13 @@ def the_storage_asks_for_a_pause_at_the_first_write(a):
     return "wrong" if a.told["100"] == "wall.not_saved" and not written(a) else "right" if written(a) == ["before", "after"] else a.told
 
 
-@story("wrong")
+@story("right")
 def a_page_that_cannot_be_read_is_the_programs_mistake(a, **env):
     at_the_write(a, "wait:100", 2, "old", **env)
     return "wrong" if a.told["100"] == "answered" and written(a) == ["before"] else "right" if written(a) == ["before", "after"] else (a.told, written(a))
 
 
-@story("wrong")
+@story("right")
 def a_page_that_cannot_be_read_with_a_number(a): return a_page_that_cannot_be_read_is_the_programs_mistake(a, **NUMBERED)
 
 
@@ -124,7 +124,7 @@ def a_transaction_that_always_expires(a):
     return "wrong" if a.loops else "right" if not a.stops else a.stops
 
 
-@story("wrong")
+@story("right")
 def the_engine_refuses_this_server(a):
     run(a, "", REJECTED=1)
     says = "serving 1 actor types" in a.err

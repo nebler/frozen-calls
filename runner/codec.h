@@ -11,6 +11,9 @@ void room(struct buf *b, size_t n);
 void raw(struct buf *b, const void *d, size_t n);
 void num(struct buf *b, u v);
 void txt(struct buf *b, const void *d, size_t n);
+// The same for a text that goes to Rivet, which refuses one that is not UTF-8: each byte that belongs to no letter
+// becomes U+FFFD.
+void utf8_txt(struct buf *b, rk_str s);
 // Reads what a computer wrote. Past the end every number is 0 and every text is empty.
 struct rd {
     const char *p;

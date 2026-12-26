@@ -51,11 +51,15 @@ static rk_status record(struct call *k) {
         return rk_sql_execute(rt, k->a->h, GONE, &id, 1, (u)k, 0);
     struct rd r = {k->pend.p, 0, k->pend.n};
     rk_str g = rt_(&r), c = rt_(&r), m = rt_(&r);
-    char code[200];
+    char code[200 + 3]; // at most 199 bytes, and the rest of a letter that is cut there
     snprintf(code, sizeof code, "%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
+    size_t n = strlen(code);
+    if (n > 199)
+        for (n = 199; (code[n] & 0xc0) == 0x80;)
+            n--;
     rk_sql_value v[4] = {id,
                          {.kind = RK_SQL_INTEGER, .integer = (int64_t)wallclock()},
-                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)code, strlen(code)}},
+                         {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)code, n}},
                          {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)m.ptr, m.len}}};
     rk_sql_statement s[2] = {
         {S("INSERT INTO _frozen_failed (id, at, code, message) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"), v, 4},
@@ -165,6 +169,16 @@ int not_taken(const rk_completion *c) {
     return c->status == RK_STATUS_ERROR && c->error && IS(rk_error_group(c->error), "sqlite") &&
            IS(rk_error_code(c->error), "transaction_queue_full");
 }
+static int ends_with(rk_str s, const char *end) {
+    size_t n = strlen(end);
+    return s.len >= n && !memcmp(s.ptr + s.len - n, end, n);
+}
+// SQLite could not read or write a page: the storage's failure, though Rivet has no code of its own for it. As in
+// commit_refused only the end counts: the actor's key stands in this text, and callers choose that.
+static int page_failed(const rk_completion *c) {
+    return IS(rk_error_group(c->error), "core") && IS(rk_error_code(c->error), "internal_error") &&
+           ends_with(rk_error_metadata_json(c->error), ": disk I/O error\"}");
+}
 // What the storage says about a request, sorted into the statement's own mistakes and failures of the storage. An error
 // this list does not know counts as the statement's: undoing it then shows whether the storage still works.
 enum event store_event(const rk_completion *c, enum place at) {
@@ -177,8 +191,9 @@ enum event store_event(const rk_completion *c, enum place at) {
         return commit_refused(c) ? EV_WRONG : EV_BROKEN;
     int too_large = IS(g, "sqlite") && IS(d, "transaction_too_large");
     if (at == AT_STATEMENT)
-        return IS(g, "actor") || IS(g, "sqlite") && !too_large && !IS(d, "remote_execution_failed") &&
-                                     !IS(d, "invalid_bind_parameter")
+        return page_failed(c) || IS(g, "actor") ||
+                       IS(g, "sqlite") && !too_large && !IS(d, "remote_execution_failed") &&
+                           !IS(d, "invalid_bind_parameter")
                    ? EV_BROKEN
                    : EV_WRONG;
     return at == AT_SAVE && too_large ? EV_WRONG : EV_BROKEN;
@@ -200,12 +215,9 @@ const char *commit_refused(const rk_completion *c) {
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error), why = rk_error_metadata_json(c->error);
     if (!IS(g, "core") || !IS(d, "internal_error"))
         return 0;
-    for (int i = 0; i < 2; i++) {
-        const char *end = known[i].end;
-        size_t n = strlen(end);
-        if (why.len >= n && !memcmp(why.ptr + why.len - n, end, n))
+    for (int i = 0; i < 2; i++)
+        if (ends_with(why, known[i].end))
             return known[i].says;
-    }
     return 0;
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
