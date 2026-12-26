@@ -15,6 +15,10 @@
 //                  These are for a commit and say what the engine says (tests/real/RESULTS.md). In all of them nobody
 //                  knows for sure: old: not done, another server has the actor. disk: done, with the same words.
 //                  expired: not done, it took too long
+//                  These are for any request (docs/rivet-errors.md): slow: not done, the storage has too much to do and
+//                  names a pause. never: done, but the answer is lost, as when Rivet's queue of answers is full
+//   REJECTED=1     the engine refuses this server when it registers
+//   NOSTOP=n       the first n times Rivet does not let the actor stop itself: it says that the start is not over
 //   QUEUE=n        how many requests outside a transaction may wait (128, as in Rivet)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
@@ -26,7 +30,8 @@
 //   DEAF=1         Rivet never says that serving has ended
 //   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
-//   NUMBERED=1     the actions of probe have a number of their caller: their text
+//   NUMBERED=1     the actions of probe have a number of their caller: their text. NUMBERED=some: only those that begin
+//                  with #
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
@@ -147,6 +152,7 @@ struct op {
     rk_sql_value *v;
     long life;
     rk_sql_result *early; // with EARLY: the answer as it was when the question came
+    long since; // when it was asked for
     int fail; // 0, or the first letter of how: 'a' and 'd' are done and reported as failed, the others are not done
     struct op *more, *next; // more: the other statements of a batch
 };
@@ -227,8 +233,40 @@ static void watch_tables(void) { // some of them are not there yet: then the nex
     for (int i = 0; getenv("STORY") && i < 5; i++)
         sqlite3_exec(db, t[i], 0, 0, 0);
 }
+// Rivet's library takes only texts that are UTF-8. Anything else is refused at once.
+static int is_text(const void *t, size_t n) {
+    const uint8_t *p = t;
+    for (size_t i = 0; i < n;) {
+        int more = p[i] < 0x80 ? 0 : p[i] >= 0xc2 && p[i] < 0xe0 ? 1 : p[i] >> 4 == 14 ? 2 : p[i] >= 0xf0 && p[i] < 0xf5 ? 3 : -1;
+        uint32_t c = more < 1 ? p[i] : p[i] & 0x3f >> more;
+        if (more < 0 || more >= n - i)
+            return 0;
+        for (int k = 1; k <= more; k++) {
+            if (p[i + k] >> 6 != 2)
+                return 0;
+            c = c << 6 | p[i + k] & 63;
+        }
+        if (more == 2 && (c < 0x800 || c >> 11 == 27) || more == 3 && (c < 0x10000 || c > 0x10ffff))
+            return 0;
+        i += more + 1;
+    }
+    return 1;
+}
+static int good_texts(rk_str q, const rk_sql_value *v, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (v[i].kind == RK_SQL_TEXT && !is_text(v[i].bytes.ptr, v[i].bytes.len))
+            return 0;
+    return is_text(q.ptr, q.len);
+}
+static rk_status no_text(void) {
+    fprintf(lg, "not UTF-8\n"), fflush(lg);
+    set_err("core", "internal_error", "An internal error occurred");
+    return RK_STATUS_INVALID_ARG;
+}
 // Takes a request. Returns the status of a request that is refused at once.
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
+    if (!good_texts(q, v, n))
+        return no_text();
     struct op *o = calloc(1, sizeof *o), **e = &ops;
     o->life = tx ? tx >> 32 : ctx - LIFE;
     if (ending) // the end is on its way, but the server has not heard of it yet
@@ -238,7 +276,7 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
         fflush(lg);
         return RK_STATUS_INVALID_ARG;
     }
-    o->what = what, o->tx = tx, o->user = user, o->sql = dup_(q.ptr, q.len), o->len = q.len, o->n = n;
+    o->since = clock_ns, o->what = what, o->tx = tx, o->user = user, o->sql = dup_(q.ptr, q.len), o->len = q.len, o->n = n;
     o->v = calloc(n + 1, sizeof *v);
     for (size_t i = 0; i < n; i++) {
         o->v[i] = v[i];
@@ -462,8 +500,15 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         return 0;
     }
     if (phase == READY) {
-        phase = START;
-        c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_READY, c->payload = &ev_reg;
+        static int rejected; // both waits hear it, the one for the start first
+        phase = getenv("REJECTED") ? READY : START;
+        c->kind = RK_EV_REGISTRY, c->payload = &ev_reg;
+        ev_reg.event = rejected++ ? RK_REGISTRY_SERVE_ENDED : RK_REGISTRY_READY;
+        if (phase == READY) {
+            set_err("core", "internal_error", "An internal error occurred");
+            snprintf(err.why, sizeof err.why, "{\"error\":\"the engine refused this server\"}");
+            c->status = RK_STATUS_ERROR, c->error = &err;
+        }
         return 0;
     }
     if (phase == START) {
@@ -546,7 +591,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 char *star = strchr(text, '*');
                 k = star ? atol(star + 1) : strlen(text);
                 memset(args, 'z', k), memcpy(args, text, star ? 0 : k);
-                if (getenv("NUMBERED")) { // [text, {frozen_call: text}]
+                char *some = getenv("NUMBERED");
+                if (some && (strcmp(some, "some") || *text == '#')) { // [text, {frozen_call: text}]
                     args[0] = 0x82, k = 1 + cbor_text(args + 1, text), args[k++] = 0xa1;
                     k += cbor_text(args + k, "frozen_call"), k += cbor_text(args + k, text);
                 }
@@ -589,6 +635,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         struct op *o = *p;
         if (open_tx && o->tx != open_tx)
             continue;
+        // A BEGIN that an actor sent as text: Rivet's own transactions wait for its end, for 60 s. Everything else goes on
+        // inside it.
+        int held = o->what == BEGIN && !open_tx && !sqlite3_get_autocommit(db);
+        if (held && clock_ns - o->since < 60000000000)
+            continue;
         // Rivet gives two changes of the job no order if the second is sent before the first is answered. With SWAP the
         // later one is carried out first.
         for (struct op **q = &o->next; is_job(o) && *q; q = &(*q)->next)
@@ -605,7 +656,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         int bad = 0;
         long wrote = sqlite3_total_changes(db);
         requests++;
-        if (closed || o->tx && o->tx != open_tx || o->fail && !strchr("ad", o->fail)) {
+        if (closed || o->tx && o->tx != open_tx || o->fail && !strchr("adn", o->fail)) {
             bad = 1;
             set_err("sqlite",
                     !closed && o->fail == 'l' ? "transaction_too_large"
@@ -614,6 +665,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                     "not done");
             if (o->fail == 'o')
                 set_plain_err("disk I/O error");
+            else if (o->fail == 's')
+                set_err("sqlite", "storage_overloaded", "SQLite storage refused the request before running it; retry after 100 ms");
             else if (o->fail == 'e')
                 set_err("sqlite", "transaction_expired", "SQLite transaction expired.");
             else if (o->fail == 'b' && o->what == COMMIT && !closed)
@@ -635,6 +688,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
                 bad = execute(i);
             if (finish(!bad))
                 bad = 1;
+        } else if (held) {
+            bad = 1, set_err("sqlite", "manual_transaction_open", "Waited 60000 ms for a manual SQLite transaction");
         } else if (o->what == BEGIN) {
             bad = sql("BEGIN IMMEDIATE"), pages_before = pages();
             if (!bad && !o->fail) // when only the answer is lost, the transaction ends by itself
@@ -650,6 +705,10 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             commits++, clock_ns += o->what == COMMIT ? atol(getenv("COMMIT_MS") ?: "0") * 1000000 : 0;
         if (o->fail == 'a')
             bad = 1, set_doubt();
+        if (o->fail == 'n') {
+            point(), *n = 0;
+            return 0;
+        }
         if (o->fail == 'd')
             bad = 1, set_plain_err("disk I/O error");
         if (o->fail && getenv("CLOSED")) {
@@ -721,6 +780,8 @@ rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
     fprintf(stderr, "error reply: %.*s.%.*s %.*s\n", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
     char why[200];
+    if (!is_text(g.ptr, g.len) || !is_text(c.ptr, c.len) || !is_text(m.ptr, m.len)) // and the caller waits on
+        return no_text();
     snprintf(why, sizeof why, "%.*s.%.*s", (int)g.len, g.ptr, (int)c.len, c.ptr);
     return told(reply, "error", why);
 }
@@ -743,6 +804,9 @@ rk_status rk_sql_tx_rollback(rk_runtime *r, uint64_t tx, uint64_t u, rk_error **
 }
 rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement *s, size_t count, uint64_t u,
                                rk_error **e) {
+    for (size_t i = 0; i < count; i++) // Rivet reads all of them before it takes any
+        if (!good_texts(s[i].sql, s[i].params, s[i].param_count))
+            return no_text();
     rk_status st = push(BATCH, a, 0, (rk_str){"batch", 5}, 0, 0, u);
     if (st)
         return st;
@@ -800,6 +864,12 @@ rk_status rk_actor_ctx_sleep(rk_runtime *r, uint64_t a, rk_error **e) {
     return 0;
 } // only the watcher of calls/ asks for it, and it is not here
 rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_error **e) {
+    static int asked;
+    if (asked++ < atol(getenv("NOSTOP") ?: "0")) {
+        fprintf(lg, "stop refused\n"), fflush(lg);
+        set_err("actor", "starting", "Actor is starting.");
+        return RK_STATUS_ERROR;
+    }
     fprintf(lg, "stopped\n");
     fflush(lg);
     must_end = 1;
@@ -921,6 +991,10 @@ void rk_buffer_free(rk_buffer *b) {
 // Every attempt is a line in DB.sent: the name and the arguments in hexadecimal. The server can die before and after
 // it.
 rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b, rk_error **e) {
+    if (!is_text(n.ptr, n.len)) {
+        *e = &err;
+        return no_text();
+    }
     char path[1000];
     snprintf(path, sizeof path, "%s.sent", getenv("DB"));
     story("sending", n.ptr, n.len, b.ptr, b.len);
