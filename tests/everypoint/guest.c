@@ -593,13 +593,13 @@ u cell_call(const char *in, u n, char *out, u cap) {
         }
         note("after", 0);
         v = 8;
-    } else if (is(act, alen, "orphan") || is(act, alen, "orphans")) {
+    } else if (is(act, alen, "adopt") || is(act, alen, "adopts")) {
         // A child without its parent, which SQLite notices only at the commit. Then a wait of v ms, the parent, and the
-        // child again. orphans: the child is the last thing it does, and the answer says whether it was refused
+        // child again. adopts: the child is the last thing it does, and the answer says whether it was refused
         note("before", 0);
         sql("CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)");
         u bad = sql("INSERT INTO child VALUES (1000)");
-        if (alen > 6) {
+        if (alen > 5) {
             if (v)
                 wait_(v * 1000000);
             o = out, at = 0;
@@ -626,6 +626,21 @@ u cell_call(const char *in, u n, char *out, u cap) {
         for (u i = 0; i < v; i++)
             bad += sql("INSERT INTO child VALUES (3000)");
         note_number("refused ", bad);
+        v = 8;
+    } else if (is(act, alen,
+                  "orphan")) { // the database refuses the commit: a child without its parent, looked at only then
+        // v = 0: that is the first thing the call does, and the table is there
+        if (v && (note("before", 0) ||
+                  sql("CREATE TABLE IF NOT EXISTS orphan (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)")) ||
+            sql("INSERT INTO orphan VALUES (1000)"))
+            note_error();
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "undoes")) { // a statement that fails and ends the server's transaction with it
+        note("before", 0);
+        if (sql("INSERT OR ROLLBACK INTO log (id, what) VALUES (1, 'taken')"))
+            note_error();
+        note("after", 0);
         v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);

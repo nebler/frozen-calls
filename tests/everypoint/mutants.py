@@ -2,7 +2,7 @@
 """Puts each mistake back that was once fixed, or plants a new one, and checks that a test notices.
 
 usage: mutants.py [NAME]...     Exits with 1 if a mistake is not noticed, or if its place in the code is gone.
-Each one is built in a copy of this checkout. WORKERS=n (default 3) copies at a time.
+Each one is built in a copy of this checkout, on a Mac or on Linux for ARM64 (after tools/server/everypoint.sh). WORKERS=n (default 3) copies at a time.
 """
 import os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -124,6 +124,8 @@ MUTANTS = [
     ("a refused commit counts as a doubt", "runner/store.c", "constraint failed\\\"}\"", "constraint broken\\\"}\"", [F, "always refused"]),
     ("an old owner's failed commit counts as refused", "runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, END, n)", "1", [F, "names nothing"]),
     ("the reason of a failed commit is searched in the whole text", "runner/store.c", "!memcmp(why.ptr + why.len - n, END, n)", "memmem(why.ptr, why.len, END, n)", [F, "names nothing"]),
+    ("a refusal is searched for in the whole text, in another key", "runner/store.c", "!memcmp(why.ptr + why.len - n, END, n)", "memmem(why.ptr, why.len, END, n)", [F, "stays a doubt"]),
+    ("Rust may put a backtrace behind the words of a refusal", "runner/server.c", "    setenv(\"RUST_LIB_BACKTRACE\", \"0\", 1);", "", [F, "stops nobody"]),
     ("the program hears of a refused commit before that is saved", "runner/step.c", "return go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "return go_to(DO_ANSWER, AT_COMPUTE, 0);", [F, "leaves only when"]),
     ("failures before a refusal count", "runner/step.c", "go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "go_to(DO_SEND, AT_SAVE_REFUSED, failures);", [F, "decisions"]),
     ("a refused commit is told as done", "runner/dispatch.c", "    if (k->at == AT_COMMIT && e == EV_WRONG) {", "    if (0) {", [F, "always refused"]),
@@ -222,6 +224,8 @@ MUTANTS = [
     ("a wait inside the program ends the program", "runner/kernel.c", "    err = 38; // ENOSYS.", "    _exit(8); // ENOSYS.", [F, "wait inside the program"]),
     ("calls start before the alarm is stored", "runner/dispatch.c", "(a->alarm_stored || !set.alarm_stored)", "1", [F, "has the alarm"]),
     ("an old alarm counts for a new job", "runner/dispatch.c", "a->wake_up = THERE, a->alarm_stored = 0;", "a->wake_up = THERE;", [F, "has the alarm"]),
+    ("a refused commit leaves its transaction open", "tests/everypoint/rivet.c", "if ((bad || !commit) && ", "if (!commit && ", [F, "refused commit is taken back"]),
+    ("a transaction that is over cannot be taken back", "tests/everypoint/rivet.c", "(bad || !commit) && !sqlite3_get_autocommit(db)", "bad || !commit", [F, "ends the transaction itself"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "            n = k->sister;\n            drop(k);", "            n = k->sister;", [F, "ends here"]),
 ]
 
@@ -233,11 +237,15 @@ def one(m):
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
+        build = [t + "/tests/everypoint/build.sh"]
+        if sys.platform == "linux":
+            for d in ("tools/server", "tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+            build = [t + "/tools/server/everypoint.sh", t + "/build/obj/waiter.a"]
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False
         open(f"{t}/{file}", "w").write(s.replace(old, new))
         env = dict(os.environ, KIT=KIT, WORKERS="2", STEP="27")
-        b = subprocess.run([t + "/tests/everypoint/build.sh"], env=env, capture_output=True, text=True)
+        b = subprocess.run(build, env=env, capture_output=True, text=True)
         if b.returncode: print(f"BAD {name}: does not build\n{b.stderr[-500:]}"); return False
         p = subprocess.run([sys.executable, f"{t}/{how[0]}", *how[1:]], env=env, capture_output=True, text=True)
         if "\n0 of 0 passed" in "\n" + p.stdout: print(f"--  {name}: skipped: no frame program"); return None
