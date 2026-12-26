@@ -19,3 +19,6 @@ struct rd {
 u rn(struct rd *r);
 rk_str rt_(struct rd *r);
 rk_str S(const char *s);
+// The parts of an actor's key, one text after the other, from the JSON array in which Rivet hands it out. Says how
+// many.
+u key_parts(rk_str json, struct buf *out);
