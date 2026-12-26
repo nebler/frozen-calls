@@ -1,6 +1,6 @@
 # A wait and the write before it in one commit
 
-A saved call that writes and then waits makes two commits: the write with the place behind it, and then the place at the wait. Nothing happens between the two that anybody but the call could notice. With `FROZEN_JOIN_WAIT=1` the write's commit holds the place at the wait, and the second commit is not made. This page is about calls without a number of their caller (`runner/`); the last section says what calls with a number would need.
+A saved call that writes and then waits makes two commits: the write with the place behind it, and then the place at the wait. Nothing happens between the two that anybody but the call could notice. With `FROZEN_JOIN_WAIT=1` the write's commit holds the place at the wait, and the second commit is not made. This page is about calls without a number of their caller (`runner/`). For calls with a number see [join-wait-numbered.md](join-wait-numbered.md).
 
 ## The rule
 
@@ -69,12 +69,4 @@ It costs a second copy of the call's memory from the row until the commit is con
 
 ## Calls with a number
 
-Not changed here; the calls team decides how `decide.c` learns of the wait. Changing only the row would skip the wait: `decide.c` answers the commit of a write with "run on". They have the same two commits, in `calls/`:
-
-| Place | Now | It would need |
-|---|---|---|
-| `place_ahead` in `calls/place.c` | knows an end only, and runs for one turn | the wait as a third result, with the copy |
-| `save` in `calls/calls.c` | `after(t, e, 1)`, `due` 0, `place_save` with the answer | `due` set, `place_save` of the copy without an answer |
-| `committed` | the answer goes into `e->in` | already right for a row with `due`; the copy has to take the place of `e->k`'s computer |
-| `on_committed` in `calls/decide.c` | after `SAVED` the call is `OPEN` and starts | with a `due` it is `WAITING`, and `A_WAKE_AT` is asked for |
-| the step in the row | a write and a wait are two steps | one step. The numbers of requests to others and of events come from the step, so both servers of a move have to count alike: they do, because the step is read from the row |
+The same setting does the same for them: [join-wait-numbered.md](join-wait-numbered.md). The table of calls counts a write and a wait as two steps, also when they are one commit, and `decide.c` hears of them one after the other.

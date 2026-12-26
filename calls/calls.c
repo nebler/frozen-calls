@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ahead.h"
 #include "answer.h"
 #include "calls.h"
 #include "cbor.h"
@@ -75,7 +76,8 @@ struct kept { // a call in memory
     char child[CHILD + 1]; // the number of its request, as the row had it when it was read
     struct buf to;         // and whom it asks
     const char *stays; // its row cannot be judged here: of a kind that this server does not know, or under another key (calls/README.md). And why
-    int early;         // its end was committed together with its last write
+    int early;         // its end is in the commit of its last write, also one on its way
+    int rests;         // the wait after its last write is in that commit
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
     struct buf request;      // what its computer asks of another actor, or the event that it makes, until that is saved
@@ -822,6 +824,7 @@ static void commit(struct actor *a, struct todo *x) {
             on_committed(t->d, x->n, 0);
             return;
         }
+        e->rests = 0; // cancelled before it began to wait: this end is not there yet
         if (!strcmp(c->fault ? c->fault : "", DAMAGED_FAULT)) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "damaged", 7), put(&e->out[3], "the saved call was damaged; its earlier writes stay", 51);
         if (!strcmp(c->fault ? c->fault : "", CANCELLED_FAULT)) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "cancelled", 9), put(&e->out[3], "somebody cancelled this call; its earlier writes stay", 53);
         struct line *n = after(t, e, 1);
@@ -831,6 +834,11 @@ static void commit(struct actor *a, struct todo *x) {
         }
         end_line(e), finish_line(e);
     } else if (c->kind == WAIT) {
+        if (e->rests) { // it is in the database since the last write
+            e->rests = 0;
+            on_committed(t->d, x->n, e->k->due);
+            return;
+        }
         struct line *n = after(t, e, 1);
         n->n[C_DUE] = e->k->due;
         place_save(e->k, n->n[C_STEP], n->n[C_DUE], 0, &n->text[C_PLACE]);
@@ -877,7 +885,7 @@ static void send_event(struct actor *a, struct kept *e) {
 static void end_unknown(struct actor *, struct want *);
 // A call can only be ended when no commit is on its way: that commit may be its end. If the end is in the
 // database already, together with the last write, and decide.c does not know it yet (`early`), commit() writes nothing and the callers
-// hear that end.
+// hear that end. If it is the wait that is there already (`rests`), the call is ended like any other that waits.
 static void end_calls(struct actor *a) {
     struct table *t = a->table;
     for (struct want **l = &t->ends, *w; !t->d->over && (w = *l);) {
@@ -905,6 +913,7 @@ static void pump(struct actor *a) {
         switch (x->what) {
         case A_COMMIT: commit(a, x); break;
         case A_RUN: {
+            if (e->rests) { e->run = x->n, on_effect(t->d, e->number, e->run, (struct change){WAIT, .payload = "p"}); break; } // its computer is at the wait already
             struct call *k = computer(a, e);
             send_event(a, e);
             struct buf in = e->in;
@@ -1259,13 +1268,11 @@ void calls_over(struct call *k) {
     on_effect(a->table->d, e->number, e->run, k->failed ? (struct change){END, .fault = "f"} : (struct change){END, .value = "v"});
     pump(a);
 }
-// Does the call end right after this write? Then its outcome belongs into the same transaction. A copy of the computer runs
-// on for one turn. If it has not ended then, the copy is thrown away and the call goes on after the commit.
-static int ends_here(struct call *k, struct kept *e) {
-    struct buf b = {0};
-    int how = place_ahead(k, &b);
-    if (how) take_outcome(e, how == 2, &b);
-    free(b.p);
+// Does the call end right after this write, or come to a wait that has to be saved? Then its outcome, or its place at the wait, belongs into the
+// same transaction. A copy of the computer runs on for one turn. If it does neither, the copy is thrown away and the call goes on after the commit.
+static int goes_to(struct call *k, struct kept *e) {
+    int how = place_ahead(k);
+    if (how == ENDS || how == FAILS) take_outcome(e, how == FAILS, &k->end);
     return how;
 }
 static void leave_tx(struct call *k, int undo) {
@@ -1284,9 +1291,11 @@ static void save(struct call *k) { // the statement was answered, in `ans`: the 
     struct kept *e = k->kept;
     struct table *t = k->a->table;
     k->pend.n = 0, raw(&k->pend, ans.p, ans.n);
-    e->early = k->tx && ends_here(k, e);
-    struct line *n = after(t, e, e->early ? 2 : 1);
+    int how = k->tx ? goes_to(k, e) : 0;
+    e->rests = how == RESTS, e->early = how && how != RESTS;
+    struct line *n = after(t, e, how ? 2 : 1); // decide.c hears of both steps, one after the other
     if (e->early) end_line(e);
+    else if (e->rests) n->n[C_DUE] = k->due, place_save_ahead(k, n->n[C_STEP], &n->text[C_PLACE]);
     else place_save(k, n->n[C_STEP], n->n[C_DUE], 1, &n->text[C_PLACE]);
     finish_line(e);
     u me = op_new(k->a, k->tx ? O_SAVE : O_ONE, 0); // a statement that failed is a step too: the program gets the same error again after a stop
@@ -1330,9 +1339,10 @@ static void committed(struct actor *a) {
     struct line l = e->row;
     e->row = e->next, e->next = l, e->broken = 0, t->flying = 0, t->doubts = 0;
     if (l.n[C_STATE] == ROW_PLANNED) t->begun++;
+    if (e->rests) ahead_joined(e->k);
     if (e->k && !e->row.n[C_DUE]) put(&e->in, e->k->pend.p, e->k->pend.n);
     else if (e->k) e->in.n = 0, num(&e->in, 0);
-    on_committed(t->d, t->ticket, e->row.n[C_DUE]), pump(a);
+    on_committed(t->d, t->ticket, e->rests ? 0 : e->row.n[C_DUE]), pump(a); // it hears of the wait when it has it saved
 }
 static void written(struct actor *a, int what, const rk_completion *c, const rk_op_result *r, const rk_sql_result *q) { // q: what its last statement returned
     int rows = q ? q->row_count : 0;
@@ -1352,12 +1362,12 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     const char *why = !r && what == O_COMMIT ? commit_refused(c) : 0;
     if (why) {
         deny(S("wall"), S("not_committed"), S(why));
-        save(k);
+        ahead_drop(k), save(k);
         return;
     }
     if (!r) {
         if (what != O_SAVE || store_event(c, AT_SAVE) != EV_WRONG) { failed(a); return; }
-        e->early = 0, read_answer(c), save(k); // the transaction is too large: the program hears it like any wrong statement
+        ahead_drop(k), read_answer(c), save(k); // the transaction is too large: the program hears it like any wrong statement
         return;
     }
     if (what != O_COMMIT && !rows) { t->flying = 0, on_fenced(t->d, t->ticket), pump(a); return; }
