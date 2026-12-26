@@ -1,0 +1,293 @@
+/// Two savings of a commit, judged before they are built (docs/savings-judged.md):
+///   `joins`  the commit of a write also holds the place at the wait that follows it,
+///   `skips`  a plain SELECT is not saved. After a stop the call reads again,
+/// and with them `ends`: the end of a call is in the commit of its last write (docs/ending.md).
+///
+/// One call, two servers, another call that changes the data between any two steps. The actor can move at any moment, also while the old owner
+/// goes on; a server can stop; any reply of a commit can be lost, and any commit can fail to happen without its server knowing.
+/// The call:  0 read v   1 write v   2 wait   3 read w   4 save an event with w   5 send it   6 write w   7 end with the answer w
+/// `reads`: the call only does 3 and 7, and has no row before.
+///
+/// `numbered` its row stays and holds the answer. `effects` an event is saved before it is sent (FROZEN_EFFECTS=1).
+/// `sees`     an old owner can still read: the database as it is now, or its own old copy.
+/// `rows`     a call without a row saves its first read, as today.
+namespace savings.tests
+
+@derive(Eq, Copy)
+priv enum Bug { None, WaitForgotten, DoubtIsDone, WriteTakenForARead, TellsBeforeTheCommit }
+@derive(Copy)
+priv struct Way { priv joins: bool, priv skips: bool, priv ends: bool, priv numbered: bool, priv effects: bool, priv sees: bool, priv rows: bool, priv reads: bool, priv spacing: bool, priv bug: Bug, priv moves: u8, priv losses: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv enum At { Off, Runs, Sent, Doubt, Idle }
+/// A place: the step that comes next, the variables, and until when the call waits before it.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Place { priv step: u8, priv v: u8, priv w: u8, priv due: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Server { priv at: At, priv life: u8, priv row: bool, priv p: Place }
+/// `row`: 0 none, 1 open, 2 ended. `wrote`, `again`: how often the two writes are in the database, with which value. `event`: the value that was sent.
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv row: u8, priv place: Place, priv wrote: u8, priv value: u8, priv again: u8, priv value2: u8, priv end: u8, priv ended: u8,
+    priv event: u8, priv two_events: bool, priv heard: u8, priv unknown: bool, priv stale: bool, priv early: bool, priv close: bool,
+    priv life: u8, priv owner: u8, priv data: u8, priv clock: u8, priv written_at: u8, priv a: Server, priv b: Server, priv moves: u8, priv losses: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Start { i: u8 }, Step { i: u8 }, StepOnOldCopy { i: u8 }, Lands { i: u8 }, ReplyLost { i: u8 }, NotSent { i: u8 }, ReadBack { i: u8 }, Stop { i: u8 }, Move, Other, Tick, Nothing }
+
+priv fn get(s: State, i: u8) -> Server { if i == 0 { s.a } else { s.b } }
+priv fn put(s: State, i: u8, x: Server) -> State { let n = s; if i == 0 { n.a = x } else { n.b = x }; n }
+priv fn owns(s: State, x: Server) -> bool { x.life != 0 && x.life == s.owner }
+/// The caller is connected to server 0 and hears one thing.
+priv fn tell(s: State, i: u8, v: u8) -> State { let n = s; if i == 0 && s.heard == 0 && !s.unknown { n.heard = v }; n }
+priv fn leaves(s: State, i: u8) -> State {
+    let n = s
+    if i == 0 && s.heard == 0 { n.unknown = true }
+    n
+}
+priv fn idle(x: Server) -> Server { Server { at: .Idle, life: x.life, row: false, p: Place { step: 0, v: 0, w: 0, due: 0 } } }
+/// The commit that this server has sent: which step it carries out, and the place behind it.
+priv fn is_end(c: Way, x: Server) -> bool { x.p.step == 7 || (x.p.step == 6 && c.ends && x.row) }
+priv fn carried_out(c: Way, s: State, x: Server) -> State {
+    let n = s
+    let p = x.p
+    if is_end(c, x) && s.row != 1 { return s }
+    if x.p.step == 1 { n.wrote += 1; n.value = p.v; n.written_at = s.clock }
+    if x.p.step == 6 { n.again += 1; n.value2 = p.w }
+    if is_end(c, x) {
+        n.end = p.w
+        n.ended += 1
+        n.row = if c.numbered { 2 } else { 0 }
+        n.place = Place { step: 8, v: 0, w: 0, due: 0 }
+        return n
+    }
+    n.row = 1
+    n.place = behind(c, p)
+    n
+}
+priv fn behind(c: Way, p: Place) -> Place {
+    let n = p
+    // `due` was set when the commit was sent. With `joins` the write's commit is already at the wait.
+    if p.step == 1 && c.joins { n.step = 3; return n }
+    if p.step == 2 { n.step = 3; return n }
+    if c.reads { n.step = 7; return n }
+    n.step += 1
+    n.due = 0
+    n
+}
+
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Start { i } => {
+            let x = get(s, i)
+            if s.owner != 0 || !(x.at is .Off || x.at is .Idle) { return .None }
+            n.life += 1
+            n.owner = n.life
+            let first = c.reads && i == 0 && s.life == 0
+            x = Server { at: .Runs, life: n.life, row: s.row == 1, p: s.place }
+            if !(s.row == 1 || first) { x = idle(x) }
+            .Some(put(n, i, x))
+        },
+        .Step { i } => step(c, s, i, s.data, owns(s, get(s, i))),
+        .StepOnOldCopy { i } => {
+            let x = get(s, i)
+            if owns(s, x) || !(x.p.step == 0 || x.p.step == 3) { return .None }
+            step(c, s, i, 1, false)
+        },
+        .Lands { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) { return .None }
+            // Refused: another server has the actor. This one gives up and says "unknown".
+            if !owns(s, x) { return .Some(put(leaves(n, i), i, idle(x))) }
+            n = carried_out(c, s, x)
+            if is_end(c, x) { return .Some(put(tell(n, i, x.p.w), i, idle(x))) }
+            x.at = .Runs
+            x.row = true
+            x.p = behind(c, x.p)
+            // While this server lives, the wait counts from the reply and not from the sending. The row says the earlier time.
+            if get(s, i).p.step == 1 && c.joins && x.p.due < s.clock + 1 { x.p.due = s.clock + 1 }
+            .Some(put(n, i, x))
+        },
+        .ReplyLost { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) || s.losses == 0 || !owns(s, x) { return .None }
+            n = carried_out(c, s, x)
+            n.losses -= 1
+            x.at = .Doubt
+            .Some(put(n, i, x))
+        },
+        .NotSent { i } => {
+            let x = get(s, i)
+            if !(x.at is .Sent) || s.losses == 0 { return .None }
+            n.losses -= 1
+            x.at = .Doubt
+            .Some(put(n, i, x))
+        },
+        .ReadBack { i } => {
+            let x = get(s, i)
+            if !(x.at is .Doubt) { return .None }
+            if c.bug is .DoubtIsDone && !is_end(c, x) { x.at = .Runs; x.p = behind(c, x.p); return .Some(put(n, i, x)) }
+            // An end of its own is simply sent again: to delete a row twice is harmless (`AT_RECORD`).
+            if x.p.step == 7 && !c.numbered { x.at = .Sent; return .Some(put(n, i, x)) }
+            if !owns(s, x) && !c.sees { return .Some(put(leaves(n, i), i, idle(x))) }
+            if s.row == 2 { return .Some(put(tell(n, i, s.end), i, idle(x))) }
+            // No row: with the end in that commit it happened. Without, nothing was ever saved, and the caller hears that.
+            if s.row == 0 { return .Some(put(if is_end(c, x) { tell(n, i, x.p.w) } else { leaves(n, i) }, i, idle(x))) }
+            x.at = .Runs
+            x.row = true
+            x.p = s.place
+            .Some(put(n, i, x))
+        },
+        .Stop { i } => {
+            let x = get(s, i)
+            if x.at is .Off || s.moves == 0 { return .None }
+            n = leaves(n, i)
+            n.moves -= 1
+            if owns(s, x) { n.owner = 0 }
+            .Some(put(n, i, Server { at: .Off, life: 0, row: false, p: idle(x).p }))
+        },
+        .Move => { if s.owner == 0 || s.moves == 0 { return .None }; n.moves -= 1; n.owner = 0; .Some(n) },
+        .Other => { if s.data == 3 { return .None }; n.data += 1; .Some(n) },
+        .Tick => {
+            let waits = s.place.due > s.clock || s.a.p.due > s.clock || s.b.p.due > s.clock
+            if !waits { return .None }
+            n.clock += 1
+            .Some(n)
+        },
+        .Nothing => .Some(s),
+    }
+}
+priv fn step(c: Way, s: State, i: u8, seen: u8, own: bool) -> Option<State> {
+    let n = s
+    let x = get(s, i)
+    if !(x.at is .Runs) { return .None }
+    let p = x.p
+    let reads = p.step == 0 || p.step == 3
+    if reads && !own && !c.sees { return .Some(put(leaves(n, i), i, idle(x))) } // the engine does not answer an old owner
+    if p.due > s.clock {
+        if !(c.bug is .WaitForgotten) { return .None }
+        n.early = true
+    }
+    if p.step == 3 && p.due != 0 && s.written_at + 1 > s.clock { n.close = true }
+    if reads {
+        if p.step == 0 { x.p.v = seen } else { x.p.w = seen; x.p.due = 0 }
+        if c.skips && (x.row || !c.rows) {
+            // Not saved: on to the next step.
+            x.p.step = if c.reads { 7 } else { p.step + 1 }
+            return .Some(put(n, i, x))
+        }
+        x.at = .Sent
+        return .Some(put(n, i, x))
+    }
+    if p.step == 5 || (p.step == 4 && !c.effects) {
+        if s.event != 0 && s.event != p.w { n.two_events = true }
+        n.event = p.w
+        x.p.step = 6
+        return .Some(put(n, i, x))
+    }
+    if p.step == 7 && !x.row { // nothing was ever written: its caller hears the end without a commit
+        if p.w != s.data && !owns(s, x) { n.stale = true }
+        n.end = p.w
+        n.ended = 1
+        return .Some(put(tell(n, i, p.w), i, idle(x)))
+    }
+    if p.step == 1 && c.bug is .WriteTakenForARead { // it changes the data, and no place is saved with it
+        if !own { return .Some(put(leaves(n, i), i, idle(x))) }
+        n.wrote += 1
+        n.value = p.v
+        x.p.step = 2
+        return .Some(put(n, i, x))
+    }
+    if p.step == 2 || (p.step == 1 && c.joins) { x.p.due = s.clock + 1 }
+    if c.bug is .TellsBeforeTheCommit && is_end(c, x) { n = tell(n, i, p.w) }
+    x.at = .Sent
+    .Some(put(n, i, x))
+}
+
+priv const ALL: [Act; 17] = [
+    Act.Start { i: 0 }, .Start { i: 1 }, .Step { i: 0 }, .Step { i: 1 }, .StepOnOldCopy { i: 0 }, .StepOnOldCopy { i: 1 }, .Lands { i: 0 }, .Lands { i: 1 },
+    .ReplyLost { i: 0 }, .ReplyLost { i: 1 }, .NotSent { i: 0 }, .NotSent { i: 1 }, .ReadBack { i: 0 }, .ReadBack { i: 1 }, .Move, .Other, .Tick,
+]
+priv const TWICE: str = "a write is there twice"
+priv const HALF: str = "the saved place and the write do not belong together"
+priv const MIXED: str = "what was written, sent and answered comes from two different reads"
+priv const TWO_EVENTS: str = "one event was sent with two contents"
+priv const UNTRUE: str = "the caller heard an answer that is not the recorded one"
+priv const STALE: str = "a server that had lost the actor answered from old data"
+priv const EARLY: str = "a wait ended early"
+priv const CLOSE: str = "the wait was shorter than the time since the write"
+priv const STRANDED: str = "the call never ends"
+priv fn acts(c: Way, s: State, mut out: Vec<Act>) {
+    for a in ALL { if next(c, s, a) is .Some(_) { out.push(a) } }
+    for a in [Act.Stop { i: 0 }, .Stop { i: 1 }] { if next(c, s, a) is .Some(_) { out.push(a) } }
+    if out.len() == 0 { out.push(.Nothing) }
+}
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("savings", verify.FailureKind.Custom(what.clone())) }
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        let off = Server { at: .Off, life: 0, row: false, p: Place { step: 0, v: 0, w: 0, due: 0 } }
+        out.push(State {
+            row: if c.reads { 0 } else { 1 }, place: Place { step: if c.reads { 3 } else { 0 }, v: 0, w: 0, due: 0 }, wrote: 0, value: 0, again: 0, value2: 0, end: 0, ended: 0,
+            event: 0, two_events: false, heard: 0, unknown: false, stale: false, early: false, close: false,
+            life: 0, owner: 0, data: 1, clock: 0, written_at: 0, a: off, b: off, moves: c.moves, losses: c.losses,
+        })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) { acts(c, s, mut out) }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrote > 1 || s.again > 1 || s.ended > 1 { broken.push(bad(TWICE)) }
+        if s.row == 1 && !c.reads {
+            let after = s.place.step >= 2
+            if after != (s.wrote > 0) || (after && s.value != s.place.v) { broken.push(bad(HALF)) }
+        }
+        if s.end != 0 && !c.reads && (s.wrote != 1 || s.again != 1 || s.value2 != s.end || s.event != s.end) { broken.push(bad(MIXED)) }
+        if s.two_events { broken.push(bad(TWO_EVENTS)) }
+        if s.heard != 0 && s.heard != s.end { broken.push(bad(UNTRUE)) }
+        if s.stale { broken.push(bad(STALE)) }
+        if s.early { broken.push(bad(EARLY)) }
+        if s.close && c.spacing { broken.push(bad(CLOSE)) }
+        // Every story is finite, so a call that never ends stands in a last state.
+        if s.row == 1 {
+            let out: Vec<Act> = []
+            acts(c, s, mut out)
+            if out.len() == 1 { if out[0] is .Nothing { broken.push(bad(STRANDED)) } }
+        }
+    }
+}
+/// Without a number, on an engine that lets no old owner read, and none of the savings.
+priv fn way(joins: bool, skips: bool, ends: bool) -> Way {
+    Way { joins, skips, ends, numbered: false, effects: true, sees: false, rows: true, reads: false, spacing: false, bug: .None, moves: 2, losses: 2 }
+}
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    v.assert_proved()
+}
+test "proof: none of them, and events that are not saved" { let c = way(false, false, false); c.effects = false; c.spacing = true; holds(c, "as today") }
+test "proof: the wait in the commit of the write" { holds(way(true, false, false), "joined wait") }
+test "proof: a read is not saved" { holds(way(false, true, false), "read not saved") }
+test "proof: all three" { holds(way(true, true, true), "all three") }
+test "proof: all three with a number, also if an old owner may read" { let c = way(true, true, true); c.numbered = true; c.sees = true; holds(c, "all three, with a number") }
+/// The shorter ending rests on "no old owner reads". The other two do not add to that.
+test "proof: the two without the shorter ending, also if an old owner may read" { let c = way(true, true, false); c.sees = true; holds(c, "the two, old owner reads") }
+test "proof: a call that only reads saves its first read" { let c = way(true, true, true); c.reads = true; c.sees = true; holds(c, "only reads") }
+test "proof: while its server lives a joined wait counts from the write" { let c = way(true, true, true); c.spacing = true; c.moves = 0; c.losses = 0; holds(c, "the wait after the write") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(4_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("savings".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+priv fn with(b: Bug) -> Way { let c = way(true, true, true); c.bug = b; c }
+test "planted: DoubtIsDone" { caught(with(.DoubtIsDone), "DoubtIsDone", HALF) }
+test "planted: WaitForgotten" { caught(with(.WaitForgotten), "WaitForgotten", EARLY) }
+test "planted: WriteTakenForARead" { caught(with(.WriteTakenForARead), "WriteTakenForARead", HALF) }
+test "planted: TellsBeforeTheCommit" { caught(with(.TellsBeforeTheCommit), "TellsBeforeTheCommit", UNTRUE) }
+/// What a safe version has to leave out. Each is the shortest story against the plain idea.
+test "planted: EventFromAnUnsavedRead" { let c = way(false, true, false); c.effects = false; caught(c, "EventFromAnUnsavedRead", TWO_EVENTS) }
+test "planted: OldOwnerAnswersARead" { let c = way(false, true, false); c.reads = true; c.rows = false; c.sees = true; caught(c, "OldOwnerAnswersARead", STALE) }
+test "planted: JoinedWaitIsShorterAfterAStop" { let c = way(true, false, false); c.spacing = true; caught(c, "JoinedWaitIsShorterAfterAStop", CLOSE) }
