@@ -1030,6 +1030,23 @@ def m_sealed():
                     if os.path.exists(s.f + f): os.remove(s.f + f)
                 shutil.move(s.f + "/keep", s.f + "/db")
             s.moment_names = {"changed"}; return bad + s.wrong
+        if how == "cut":  # one text or blob of an open call is cut short, to nothing, to its half or by its last byte: the call ends as damaged, whoever asks hears that, and its neighbours go on
+            env = dict(FROZEN_KEY=None) if x else {}; s.run(again(s, ORDERS), k, **env); hit = next((r for r in everything(s) if r[3] == 0 and r[4] > 0), None)
+            if not hit: return ["no open call to cut"]
+            for i, v in enumerate(hit):
+                name = (COLUMNS + ", seal").split(", ")[i]
+                if i == 0 or not isinstance(v, (bytes, str)) or not v: continue
+                for size in sorted({0, len(v) // 2, len(v) - 1}) if name != "seal" else [0]:  # a seal of another length is a kind that is not known
+                    shutil.copy(s.f + "/db", s.f + "/keep"); db = sqlite3.connect(s.f + "/db"); db.execute(f"UPDATE _calls SET {name} = ? WHERE number = ?", (v[:size], hit[0])); db.commit(); db.close(); at = len(s.lines)
+                    try: s.run([s.send(names[hit[0]])], SETTLE=1, **env)
+                    except RuntimeError as e: bad.append(f"the server died of a row whose {name} is cut to {size} bytes: {str(e)[:8]}")
+                    else:
+                        if {r[0]: (r[3], r[9]) for r in everything(s)} != {r[0]: (2, "damaged") if r[0] == hit[0] else (1, None) for r in everything(s)}: bad.append(f"a cut row is not recorded as damaged, or a neighbour did not end ({name}, {size})")
+                        if [(l.get("fault") or "")[:12] for l in s.lines[at:] if l["event"] == "heard" and l["call"] == hit[0]] != ["call.damaged"]: bad.append(f"its caller does not hear that it was damaged ({name}, {size})")
+                    for f in ("/db-wal", "/db-shm"):
+                        if os.path.exists(s.f + f): os.remove(s.f + f)
+                    shutil.move(s.f + "/keep", s.f + "/db")
+            s.moment_names = {"cut"}; return bad
         if how == "moved":  # a good row under another number, or of another actor
             s.run(again(s, ORDERS), k, **(dict(ACTOR_ID="else") if x == "actor" else dict(NAMESPACE="else") if x == "namespace" else {})); open_ = [r for r in everything(s) if r[3] == 0 and r[4] > 0]
             if not open_: return s.wrong
@@ -1092,7 +1109,7 @@ def m_sealed():
     middle = next(k for k in range(n // 4, n) if _open_at(k))
     return ([(h, k) for h in ("other key", "no key", "no seal") for k in range(1, n + 1, 2)] + [("other key", k, j) for k in range(2, n + 1, 16) for j in range(3, 40, 9)] + [("switched on", k, j) for k in range(1, n + 1, 5) for j in range(1 + k % 7, 60, 14)]
             + [("rotated", k, (o, j)) for o in ("in order", "too early") for k in range(1, n + 1, 5) for j in range(1 + k % 7, 60, 14)] + [("moved", k, x) for x in ("number", "actor", "namespace") for k in range(1, n + 1, 9)]
-            + [("resealed", k, x) for x in ("first key", "second key", "as a row") for k in range(1, n + 1, 9)] + [("planned", 0)] + [("planned", k) for k in range(1, n + 60, 9)] + [("changed", middle, x) for x in range(12)]), play, ["planned", "other key", "no key", "no seal", "switched on", "rotated", "moved", "resealed", "changed"]
+            + [("resealed", k, x) for x in ("first key", "second key", "as a row") for k in range(1, n + 1, 9)] + [("planned", 0)] + [("planned", k) for k in range(1, n + 60, 9)] + [("changed", middle, x) for x in range(12)] + [("cut", middle, x) for x in (0, 1)]), play, ["cut", "planned", "other key", "no key", "no seal", "switched on", "rotated", "moved", "resealed", "changed"]
 
 
 def _open_at(k):

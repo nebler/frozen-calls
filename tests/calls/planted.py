@@ -129,6 +129,8 @@ FAULTS = {
     "a call with a number cannot plan": ("later", [(R, "if (set.plans && k->kept)", "if (0)")]),
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
+    "a damaged line keeps its owner": ("sealed", [(C, "            put(&n->text[C_OWNER], &a->owner, 32);\n", "")]),
+    "a damaged line keeps its build": ("sealed", [(C, "            if (n->text[C_BUILD].n != 16) put(&n->text[C_BUILD], place_build(), 16);\n", "")]),
     "a row is sealed as something else": ("sealed", [(C, "seal_make(&row_keys, SEAL_CALL,", "seal_make(&row_keys, SEAL_ROW,"), (C, "seal_check(&row_keys, SEAL_CALL,", "seal_check(&row_keys, SEAL_ROW,")]),
     "the log does not say that the key is missing": ("sealed", [(C, '". No FROZEN_KEY is set here"', '""')]),
     "a wrong seal counts": ("sealed", [(C, "        return v == SEAL_GOOD;", "        return v != SEAL_OTHER_KEY;")]),
