@@ -145,7 +145,7 @@ async def burst(c, n, rounds=5, delay=0, saved="1", watch=100):
     """n callers at once on one actor, each asks once and waits a second in between; round after round, the servers in turns."""
     from commits import counters
     if len(SPEED) < 2: return dict(did_not_run="LAB_SPEED names no two servers")
-    records = lambda: counters(c.engine.port).get("depot_log_shard_disk_frames_total", 0)
+    records = lambda: sum(v for k, v in counters(c.engine.port).items() if k.startswith("depot_log_shard_disk_frames_total"))
     cases, got = [], {}
     try:
         for name, path in SPEED:
