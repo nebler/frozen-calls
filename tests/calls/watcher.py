@@ -37,7 +37,7 @@ class Pool:
                 o.write("\t".join([str(when), "raw", whom, str(i), action, args.hex(), x if isinstance(x, str) else "-"]) + "\n")
         open(self.f + "/log", "w").close()
         e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=self.f + "/hist", SERVER=f"s{self.n}", CLOCK=str(self.clock), ACTOR="_frozen_watcher", FROZEN_WATCHER="1", FROZEN_KEY=KEY, WATCHER="ok", **{k: str(v) for k, v in env.items()})
-        p = subprocess.run([SERVER, IMAGE], env=e, capture_output=True, text=True, timeout=20); self.log = open(self.f + "/log").read()
+        p = subprocess.run([SERVER, IMAGE], env=e, capture_output=True, text=True, timeout=60); self.log = open(self.f + "/log").read()
         if p.returncode not in (0, 137): self.bad.append((p.stderr.strip().splitlines() or ["?"])[-1][:200])
         for l in re.findall(r" at (\d+)", self.log): self.clock = max(self.clock, int(l) * 10**6)
         self.clock += 10**9; return p.returncode == 137

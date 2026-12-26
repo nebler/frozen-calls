@@ -149,7 +149,10 @@ static struct kept full; // tells calls_due whose time it is
 static u longer(int before) { return 25ull << (before < 6 ? before : 6); } // 25 ms to 1.6 s
 // The storage has too much to do, or gave up before it began: this did not happen either, and the same request again is right (docs/rivet-errors.md).
 // If that were wrong, nothing would break: each write names the step it goes on from, so a second one finds no row.
-static int not_done(const rk_completion *c) {
+// An actor that has to leave does not wait for that any longer than for its calls: then it is a doubt like any other, and after a few of
+// them the actor stops by itself. Otherwise Rivet would cut it off, and nobody would hear anything.
+static int not_done(struct actor *a, const rk_completion *c) {
+    if (a->leaving && now() - a->leaving >= set.finish_ns) return 0;
     if (c->status != RK_STATUS_ERROR || !c->error) return 0;
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error);
     return cbor_is(g, "sqlite") ? cbor_is(d, "storage_overloaded") || cbor_is(d, "storage_timeout") || cbor_is(d, "writer_busy") : cbor_is(g, "actor") && cbor_is(d, "overloaded");
@@ -1229,7 +1232,7 @@ const char *calls_event(struct call *k, rk_str name, rk_str args) { // like a wr
     return 0;
 }
 void calls_written(struct call *k, const rk_completion *c) {
-    if (not_done(c)) { // not even tried: the whole step again
+    if (not_done(k->a, c)) { // not even tried: the whole step again
         struct table *t = k->a->table;
         leave_tx(k, 1), k->a->calls++, put_off((struct op_){O_BEGIN, k->a, t->epoch, 0}, longer(t->refusals++));
         return;
@@ -1330,7 +1333,7 @@ void calls_done(const rk_completion *c) {
     struct table *t = a->table;
     int full_ = not_taken(c);
     if (!c->status) t->refusals = 0;
-    else if (full_ || not_done(c)) {
+    else if (full_ || not_done(a, c)) {
         if ((o.what == O_SAVE || o.what == O_COMMIT) && o.epoch == t->epoch) leave_tx(t->flying->k, o.what == O_SAVE), o.what = O_BEGIN; // the whole step again
         if (put_off(o, full_ ? 25 : longer(t->refusals++))) return;
     } else if (o.what == O_PLANNED && o.epoch == t->epoch && ++t->doubts < MANY_DOUBTS && put_off(o, longer(t->doubts - 1))) return; // only a read failed: nothing in memory is wrong

@@ -72,6 +72,8 @@ No promise depends on these; they decide how long a call takes. Numbers: §21.
 ## What we must not rest on
 
 - **The order of two requests to the library.** Sent without waiting for the first answer, the second can be carried out first: §15, 1 of 20 settings of a job. Read: `rivetkit-rust/packages/rivetkit-ffi/src/schedule.rs`, `rk_cron_every` hands each request to a task of its own.
+- **That the end of an actor is reported.** If an action of it is still open 15 s after it was told to stop, `RK_EV_ACTOR_ENDED` never comes, and a new life can start at the same server beside it: §40, on a healthy connection too. Read: at that deadline the library aborts the task that sends the event (`rivetkit-core/src/actor/task.rs`, `rivetkit-ffi/src/registry.rs`).
+- **That `core.internal_error` means a mistake in the statement.** One lost request for a page gives it too, after 30 s, at an actor that goes on: §38.
 
 ## Not known
 

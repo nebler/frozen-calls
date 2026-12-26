@@ -1,0 +1,296 @@
+/// A request that is not answered, judged before a limit is built (docs/answer-limit-judged.md).
+///
+/// One saved call: 0 write and save   1 save   2 write and save   3 end   4 over. Each is one request to Rivet's library, and carried out whole or not at all.
+/// A request can be carried out late, and its answer can come late or never. The server gives up waiting at any moment (`Limit`): it cannot
+/// know whether the request was carried out, is still to come, or is lost.
+///
+/// `at_limit`  what the server does then.   `order`: the library carries out an actor's requests in the order in which they were sent. Rivet does not promise that.
+/// `guarded`   a request says from which place and in which life it was made, and changes nothing otherwise (calls with a number, calls/). Without: the row is simply replaced.
+namespace limit.tests
+
+@derive(Eq, Copy)
+priv enum AtLimit { Never, Again, AgainOnlySaves, ReadsRow, NewLife, StopsActor, TellsFailed }
+@derive(Copy)
+priv struct Way { priv at_limit: AtLimit, priv order: bool, priv guarded: bool, priv late_counts: bool, priv limits: u8, priv losses: u8 }
+@derive(Eq, Ord, Hash, Copy)
+priv enum At { Runs, Waits, Reads, Told }
+/// `mine`: the server still waits for this one. `ok`: it changed something.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Req { priv used: bool, priv mine: bool, priv from: u8, priv life: u8, priv done: bool, priv ok: bool }
+/// `x`, `y`: how often the two writes are there. `p`: where the call is in the server's memory. `failed`: the step that the program was told has failed, + 1.
+@derive(Eq, Ord, Hash, Copy)
+priv struct State {
+    priv place: u8, priv x: u8, priv y: u8, priv ended: u8, priv life: u8, priv at: At, priv p: u8, priv my_life: u8, priv failed: u8,
+    priv a: Req, priv b: Req, priv c: Req, priv d: Req, priv limits: u8, priv losses: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Act { Send, CarriedOut { j: u8 }, Answer { j: u8 }, AnswerLost { j: u8 }, Limit, RowIsRead, Nothing }
+
+priv fn none() -> Req { Req { used: false, mine: false, from: 0, life: 0, done: false, ok: false } }
+priv fn get(s: State, j: u8) -> Req { if j == 0 { s.a } else if j == 1 { s.b } else if j == 2 { s.c } else { s.d } }
+priv fn put(s: State, j: u8, r: Req) -> State { let n = s; if j == 0 { n.a = r } else if j == 1 { n.b = r } else if j == 2 { n.c = r } else { n.d = r }; n }
+/// They stand in the order in which they were sent.
+priv fn gone(s: State, j: u8) -> State {
+    let n = s
+    if j == 0 { n.a = s.b }
+    if j <= 1 { n.b = s.c }
+    if j <= 2 { n.c = s.d }
+    n.d = none()
+    n
+}
+priv fn count(s: State) -> u8 { if !s.a.used { 0 } else if !s.b.used { 1 } else if !s.c.used { 2 } else if !s.d.used { 3 } else { 4 } }
+priv fn waited_for(s: State) -> bool { s.a.mine || s.b.mine || s.c.mine || s.d.mine }
+priv fn nobody_waits(s: State) -> State { let n = s; n.a.mine = false; n.b.mine = false; n.c.mine = false; n.d.mine = false; n }
+priv fn open_before(s: State, j: u8) -> bool { (j > 0 && s.a.used && !s.a.done) || (j > 1 && s.b.used && !s.b.done) || (j > 2 && s.c.used && !s.c.done) || (j > 3 && s.d.used && !s.d.done) }
+/// The server knows the row again.
+priv fn from_row(s: State) -> State { let n = s; n.p = s.place; n.at = if s.place == 4 { .Told } else { .Runs }; n }
+priv fn send(s: State, from: u8, life: u8) -> Option<State> {
+    let k = count(s)
+    if k == 4 { return .None }
+    let n = put(s, k, Req { used: true, mine: true, from, life, done: false, ok: false })
+    n.at = .Waits
+    .Some(n)
+}
+priv fn carried_out(c: Way, s: State, j: u8) -> State {
+    let r = get(s, j)
+    let n = s
+    r.done = true
+    r.ok = !c.guarded || (s.place == r.from && s.life == r.life)
+    if r.ok {
+        if r.from == 0 { n.x += 1 }
+        if r.from == 2 { n.y += 1 }
+        if r.from == 3 && s.place != 4 { n.ended += 1 }
+        n.place = r.from + 1
+    }
+    put(n, j, r)
+}
+priv fn next(c: Way, s: State, act: Act) -> Option<State> {
+    let n = s
+    match act {
+        .Send => { if !(s.at is .Runs) { return .None }; send(s, s.p, s.my_life) },
+        .CarriedOut { j } => {
+            let r = get(s, j)
+            if !r.used || r.done || (c.order && open_before(s, j)) { return .None }
+            .Some(carried_out(c, s, j))
+        },
+        .Answer { j } => {
+            let r = get(s, j)
+            if !r.used || !r.done { return .None }
+            n = gone(n, j)
+            if !r.mine {
+                if c.late_counts && s.at is .Waits && r.ok { n = nobody_waits(n); n.p = r.from + 1; n.at = if n.p == 4 { .Told } else { .Runs } }
+                return .Some(n)
+            }
+            if !r.ok { return .Some(from_row(n)) }
+            n.p = r.from + 1
+            n.at = if n.p == 4 { .Told } else { .Runs }
+            .Some(n)
+        },
+        .AnswerLost { j } => {
+            let r = get(s, j)
+            if !r.used || !r.done || s.losses == 0 { return .None }
+            n = gone(n, j)
+            n.losses -= 1
+            .Some(n)
+        },
+        // Too early costs one of `limits`: a healthy storage that is slow. If the answer is really gone there is always a limit.
+        .Limit => {
+            if !(s.at is .Waits) || c.at_limit is .Never { return .None }
+            if waited_for(s) { if s.limits == 0 { return .None }; n.limits -= 1 }
+            n = nobody_waits(n)
+            match c.at_limit {
+                .Again => send(n, s.p, s.my_life),
+                .AgainOnlySaves => { if s.p == 1 || s.p == 3 { return send(n, s.p, s.my_life) }; .Some(stopped(n)) },
+                .ReadsRow => { n.at = .Reads; .Some(n) },
+                // Calls with a number: the row of the life goes up, and what was sent before finds another life.
+                .NewLife => { n.life += 1; n.my_life = n.life; .Some(from_row(n)) },
+                .StopsActor => .Some(stopped(n)),
+                .TellsFailed => { if s.p != 0 && s.p != 2 { return .Some(stopped(n)) }; n.failed = s.p + 1; n.p += 1; n.at = .Runs; .Some(n) },
+                .Never => .None,
+            }
+        },
+        .RowIsRead => { if !(s.at is .Reads) || (c.order && open_before(s, 4)) { return .None }; .Some(from_row(n)) },
+        .Nothing => .Some(s),
+    }
+}
+/// The actor stops and starts again. The database handle of the life before is closed: what was sent through it and is not carried out yet never will be.
+/// This rests on Rivet (docs/rivet-assumptions.md, rows 1 and 2).
+priv fn stopped(s: State) -> State {
+    let n = s
+    let j: u8 = 4
+    while j > 0 { j -= 1; let r = get(n, j); if r.used && !r.done { n = gone(n, j) } }
+    from_row(n)
+}
+
+priv const ACTS: [Act; 15] = [Act.Send, .CarriedOut { j: 0 }, .CarriedOut { j: 1 }, .CarriedOut { j: 2 }, .CarriedOut { j: 3 }, .Answer { j: 0 }, .Answer { j: 1 }, .Answer { j: 2 }, .Answer { j: 3 },
+    .AnswerLost { j: 0 }, .AnswerLost { j: 1 }, .AnswerLost { j: 2 }, .AnswerLost { j: 3 }, .Limit, .RowIsRead]
+priv const TWICE: str = "a write is there twice"
+priv const APART: str = "the saved place and the writes do not belong together"
+priv const AGAIN: str = "a call that has ended goes on or ended twice"
+priv const UNTRUE: str = "the program was told that a write failed, and it is there"
+priv const STUCK: str = "somebody waits for ever"
+priv fn bad(what: str) -> verify.FailureId { verify.FailureId.invariant("limit", verify.FailureKind.Custom(what.clone())) }
+priv fn acts(c: Way, s: State, mut out: Vec<Act>) {
+    for a in ACTS { if next(c, s, a) is .Some(_) { out.push(a) } }
+    if out.len() == 0 { out.push(.Nothing) }
+}
+impl verify.Model<State, Act> for Way {
+    fn init(c: Self, mut out: Vec<State>) {
+        out.push(State { place: 0, x: 0, y: 0, ended: 0, life: 1, at: .Runs, p: 0, my_life: 1, failed: 0, a: none(), b: none(), c: none(), d: none(), limits: c.limits, losses: c.losses })
+    }
+    fn actions(c: Self, s: State, mut out: Vec<Act>) { acts(c, s, mut out) }
+    fn step(c: Self, s: State, a: Act) -> Option<State> { next(c, s, a) }
+    fn check(c: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if (s.failed == 1 && s.x > 0) || (s.failed == 3 && s.y > 0) { broken.push(bad(UNTRUE)) }
+        if s.x > 1 || s.y > 1 { broken.push(bad(TWICE)) }
+        if s.failed == 0 && s.x < 2 && s.y < 2 && ((s.x == 1) != (s.place >= 1) || (s.y == 1) != (s.place >= 3)) { broken.push(bad(APART)) }
+        if s.ended > 1 || (s.ended == 1 && s.place != 4) || (s.at is .Told && s.ended == 0) { broken.push(bad(AGAIN)) }
+        if !(s.at is .Told) {
+            let out: Vec<Act> = []
+            acts(c, s, mut out)
+            if out.len() == 1 { if out[0] is .Nothing { broken.push(bad(STUCK)) } }
+        }
+    }
+}
+priv fn way(at_limit: AtLimit, order: bool, guarded: bool) -> Way { Way { at_limit, order, guarded, late_counts: false, limits: 2, losses: 1 } }
+priv fn holds(c: Way, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(2_000_000) }).verdict
+    dbg(match v {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth",
+        .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line },
+        _ => "$name: not proved",
+    })
+    v.assert_proved()
+}
+test "proof: the actor stops, whatever the order is" { holds(way(.StopsActor, false, false), "stops, without a number") }
+test "proof: the actor stops, calls with a number" { holds(way(.StopsActor, false, true), "stops, with a number") }
+test "proof: with a number a new life is enough, whatever the order is" { holds(way(.NewLife, false, true), "new life") }
+test "proof: without a number reading the row is enough only if the library keeps the order" { holds(way(.ReadsRow, true, false), "reads the row, in order") }
+test "proof: with a number the same request again changes nothing twice" { holds(way(.Again, false, true), "again, with a number") }
+test "proof: the row of a wait may be sent again if the library keeps the order" { holds(way(.AgainOnlySaves, true, false), "saves again, in order") }
+
+priv fn caught(c: Way, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Way, State, Act>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(2_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("limit".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+test "planted: NoLimit" { caught(way(.Never, true, false), "NoLimit", STUCK) }
+test "planted: WriteAgain" { caught(way(.Again, true, false), "WriteAgain", TWICE) }
+test "planted: SaveAgainOutOfOrder" { caught(way(.AgainOnlySaves, false, false), "SaveAgainOutOfOrder", APART) }
+test "planted: ReadOvertakesTheWrite" { caught(way(.ReadsRow, false, false), "ReadOvertakesTheWrite", TWICE) }
+test "planted: TellsFailed" { caught(way(.TellsFailed, true, false), "TellsFailed", UNTRUE) }
+test "planted: LateAnswerCounts" { let c = way(.StopsActor, false, false); c.late_counts = true; caught(c, "LateAnswerCounts", TWICE) }
+
+/// The repeating job. The last call has ended and its job is being deleted; a new call comes, which may start only when a job is there. `del`, `set`: 0 not sent, 1 on its way, 2 over.
+/// Rivet gives each change of a job to a task of its own, so the later one can be first.
+@derive(Copy)
+priv struct Jobs { priv stops: bool }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Job { priv there: bool, priv del: u8, priv set: u8, priv limit: bool, priv starts: bool }
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Change { Deleted, LimitOfTheDelete, NewJobIsSent, NewJobIsThere, CallStarts, Rest }
+priv const CHANGES: [Change; 5] = [Change.Deleted, .LimitOfTheDelete, .NewJobIsSent, .NewJobIsThere, .CallStarts]
+priv fn change(c: Jobs, s: Job, a: Change) -> Option<Job> {
+    let n = s
+    match a {
+        .Deleted => { if s.del != 1 { return .None }; n.del = 2; n.there = false },
+        .LimitOfTheDelete => { if s.limit { return .None }; n.limit = true; if c.stops { n.del = 2 } },
+        .NewJobIsSent => { if s.set != 0 || !(s.del == 2 || s.limit) { return .None }; n.set = 1 },
+        .NewJobIsThere => { if s.set != 1 { return .None }; n.set = 2; n.there = true },
+        .CallStarts => { if s.set != 2 || s.starts { return .None }; n.starts = true },
+        .Rest => {},
+    }
+    .Some(n)
+}
+priv const NO_JOB: str = "a call is open and nothing will wake its actor"
+impl verify.Model<Job, Change> for Jobs {
+    fn init(c: Self, mut out: Vec<Job>) { out.push(Job { there: true, del: 1, set: 0, limit: false, starts: false }) }
+    fn actions(c: Self, s: Job, mut out: Vec<Change>) {
+        for a in CHANGES { if change(c, s, a) is .Some(_) { out.push(a) } }
+        if out.len() == 0 { out.push(.Rest) }
+    }
+    fn step(c: Self, s: Job, a: Change) -> Option<Job> { change(c, s, a) }
+    fn check(c: Self, s: Job, mut broken: Vec<verify.FailureId>) { if s.starts && !s.there { broken.push(bad(NO_JOB)) } }
+}
+test "proof: the actor stops when a change of the job is not answered" {
+    let v = verify.spec<Jobs, Job, Change>(Jobs { stops: true }).try_explore(.{ name: "the job", deadlock: true, max_states: .Some(10_000) }).verdict
+    dbg(match v { .Proved { stats: .Graph { states, edges, depth, .. } } => "the job: $states states, $edges steps, longest story $depth", _ => "the job: not proved" })
+    v.assert_proved()
+}
+test "planted: LateDeleteAfterANewJob" {
+    let v = verify.spec<Jobs, Job, Change>(Jobs { stops: false }).try_explore(.{ name: "LateDeleteAfterANewJob", deadlock: true, max_states: .Some(10_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "LateDeleteAfterANewJob: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "LateDeleteAfterANewJob: survived" })
+    verify.breaks("LateDeleteAfterANewJob", v, op: Option.Some("limit".clone()), kind: Option.Some(verify.FailureKind.Custom(NO_JOB.clone()))).assert_caught()
+}
+
+/// The clock. An actor's requests are carried out one after the other, each for at most `SLOW` ticks, and at most four wait with Rivet. The answer to `lost` never comes (0: all come).
+/// What sets the clock of a request that waits back to 0: nothing, any answer, or only the answer to one that was sent before it.
+@derive(Eq, Copy)
+priv enum Rule { SinceSent, SinceAnyAnswer, SinceOneAhead }
+@derive(Copy)
+priv struct Clock { priv rule: Rule, priv lost: u8 }
+priv const LAST: u8 = 9
+priv const SLOW: u8 = 2
+priv const LIMIT: u8 = 3
+/// `sent`, `over`: how many. `busy`: ticks that the first of them has taken. `a` to `d`: the clocks of the up to four after `over`. `missing`: the clock of the lost one, `long`: ticks since it was carried out.
+@derive(Eq, Ord, Hash, Copy)
+priv struct Times { priv sent: u8, priv over: u8, priv busy: u8, priv a: u8, priv b: u8, priv c: u8, priv d: u8, priv is_missing: bool, priv missing: u8, priv long: u8, priv found: bool }
+@derive(Eq, Ord, Hash, Copy, std.Show)
+priv enum Beat { Tick, Sends, IsOver, Rest }
+priv fn waiting(s: Times) -> u8 { s.sent - s.over }
+priv fn older(x: u8, yes: bool) -> u8 { if yes && x < 100 { x + 1 } else { x } }
+priv fn beat(c: Clock, s: Times, b: Beat) -> Option<Times> {
+    let n = s
+    if s.found { return .None }
+    match b {
+        .Tick => {
+            let w = waiting(s)
+            if (w == 0 && !s.is_missing) || (w > 0 && s.busy == SLOW) { return .None }
+            if w > 0 { n.busy += 1 }
+            n.a = older(s.a, w > 0); n.b = older(s.b, w > 1); n.c = older(s.c, w > 2); n.d = older(s.d, w > 3)
+            if s.is_missing { n.missing += 1; n.long += 1; if n.missing >= LIMIT { n.found = true } }
+        },
+        .Sends => { if s.sent == LAST || waiting(s) == 4 { return .None }; n.sent += 1 },
+        .IsOver => {
+            if waiting(s) == 0 || s.busy == 0 { return .None }
+            n.over += 1
+            n.busy = 0
+            n.a = s.b; n.b = s.c; n.c = s.d; n.d = 0
+            if n.over == c.lost { n.is_missing = true; n.missing = s.a }
+            else {
+                if !(c.rule is .SinceSent) { n.a = 0; n.b = 0; n.c = 0 }
+                if c.rule is .SinceAnyAnswer { n.missing = 0 }
+            }
+        },
+        .Rest => {},
+    }
+    .Some(n)
+}
+priv const FALSE_ALARM: str = "a request of a healthy storage was given up"
+priv const TOO_LONG: str = "an answer is missing and nobody notices in time"
+impl verify.Model<Times, Beat> for Clock {
+    fn init(c: Self, mut out: Vec<Times>) { out.push(Times { sent: 0, over: 0, busy: 0, a: 0, b: 0, c: 0, d: 0, is_missing: false, missing: 0, long: 0, found: false }) }
+    fn actions(c: Self, s: Times, mut out: Vec<Beat>) {
+        for b in [Beat.Tick, .Sends, .IsOver] { if beat(c, s, b) is .Some(_) { out.push(b) } }
+        if out.len() == 0 { out.push(.Rest) }
+    }
+    fn step(c: Self, s: Times, b: Beat) -> Option<Times> { if b is .Rest { .Some(s) } else { beat(c, s, b) } }
+    fn check(c: Self, s: Times, mut broken: Vec<verify.FailureId>) {
+        if !s.is_missing && !s.found && (s.a >= LIMIT || s.b >= LIMIT || s.c >= LIMIT || s.d >= LIMIT) { broken.push(bad(FALSE_ALARM)) }
+        if s.long > LIMIT { broken.push(bad(TOO_LONG)) }
+    }
+}
+priv fn keeps_time(c: Clock, name: str) needs { std.test.Asserts } {
+    let v = verify.spec<Clock, Times, Beat>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(1_000_000) }).verdict
+    dbg(match v { .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: $states states, $edges steps, longest story $depth", .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail:"; for x in steps { line = "$line $x" }; line }, _ => "$name: not proved" })
+    v.assert_proved()
+}
+test "proof: a clock that only answers ahead set back, all answers come" { keeps_time(Clock { rule: .SinceOneAhead, lost: 0 }, "clock, healthy") }
+test "proof: the same clock, one answer is lost" { keeps_time(Clock { rule: .SinceOneAhead, lost: 2 }, "clock, one lost") }
+priv fn wrong_clock(c: Clock, name: str, what: str) needs { std.test.Asserts } {
+    let v = verify.spec<Clock, Times, Beat>(c).try_explore(.{ name: name.clone(), deadlock: true, max_states: .Some(1_000_000) }).verdict
+    dbg(match v { .Violated { detail, witness: .Trace { steps, .. }, .. } => { let line = "$name: $detail after ${steps.len()} steps:"; for x in steps { line = "$line $x" }; line }, _ => "$name: survived" })
+    verify.breaks(name, v, op: Option.Some("limit".clone()), kind: Option.Some(verify.FailureKind.Custom(what.clone()))).assert_caught()
+}
+test "planted: ClockFromTheSending" { wrong_clock(Clock { rule: .SinceSent, lost: 0 }, "ClockFromTheSending", FALSE_ALARM) }
+test "planted: AnyAnswerSetsItBack" { wrong_clock(Clock { rule: .SinceAnyAnswer, lost: 2 }, "AnyAnswerSetsItBack", TOO_LONG) }

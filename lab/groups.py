@@ -3,13 +3,14 @@
 usage: LAB_GROUPS=server lab/groups.py [NAME]...      the cases below, * works; LAB_PORT, RIVET_ENGINE, LAB_ROOM (cases at once, 4)
 Each case has its own pool, actor and server process; the engine is shared. It prints every step with what the server heard, and nothing here is a verdict. Notes in build/lab/runs/groups-*
 """
-import asyncio, fnmatch, json, os, signal, statistics, subprocess, sys, time, urllib.parse
+import collections, asyncio, fnmatch, json, os, signal, statistics, subprocess, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lab
 
 GROUPS = os.path.abspath(os.environ.get("LAB_GROUPS", lab.ROOT + "/build/lab/groups"))
 MiB = 1 << 20
 row = lambda n: f"INSERT INTO rows VALUES ({n})"
+ONE = f"INSERT INTO big WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM a WHERE n < 140) SELECT randomblob({MiB}) FROM a"    # one statement of 140 MiB
 ROWS = "r SELECT group_concat(n, ' ') FROM rows"
 
 
@@ -55,6 +56,9 @@ class Case:
         self.ask(job, *steps, key=key)
         if not await s.until(limit, job=job, what="end"): self.say(f"{job}: did not end in {limit} s")
         if not quiet: self.out += s.story(job)
+    async def until_there(self, s, limit=60):    # the actor is at this server
+        t = time.time()
+        while time.time() - t < limit and not s.lines(job="hello", what="end"): self.ask("hello", "wait 1"); await asyncio.sleep(2)
     async def look(self, s, job="then", key="k"): await self.do(s, job, ROWS, "begin 0", "x " + row(900 + self.n), "commit", ROWS, key=key); self.n += 1    # does the actor go on?
     def down(self):
         for t in self.asked: t.cancel()
@@ -166,6 +170,8 @@ CASES = {
     "3-over-commit": (steps, "begin 0", "x " + row(1), f"many 140 {MiB}", "x SELECT count(*) FROM big", "commit", "rollback", ROWS, "r SELECT count(*) FROM big"),
     "3-over-rollback": (steps, "begin 0", "x " + row(1), f"many 140 {MiB}", "rollback", ROWS, "r SELECT count(*) FROM big"),
     "3-over-small": (steps, "begin 0", "x " + row(1), "many 9000 16000", "x SELECT count(*) FROM big", "commit", "rollback", ROWS, "r SELECT count(*) FROM big"),
+    "3-over-one": (steps, "begin 0", "x " + row(1), "x " + ONE, "commit", ROWS, "r SELECT count(*) FROM big"),
+    "3-over-alone": (steps, "r " + ONE, "r SELECT count(*) FROM big"),
     "3-under": (steps, "begin 0", "x " + row(1), f"many 100 {MiB}", "commit", ROWS, "r SELECT count(*) FROM big"),
     "4-limit-statement": (limit, "x " + row(2), "commit"), "4-limit-commit": (limit, "commit"), "4-limit-rollback": (limit, "rollback"), "4-limit-release": (limit, "release"), "4-edge": (edge,),
     "5-1s-100": (crowd, 1000, 100), "5-1s-200": (crowd, 1000, 200), "5-3s-200": (crowd, 3000, 200),
@@ -178,12 +184,92 @@ CASES = {
 }
 
 
+READ = "SELECT count(*), sum(length(hex(body))) FROM big"    # 8 MB, and none of it is in the memory of a server that has just started
+async def page(c, how, way="r", wait=0):
+    """A statement reads pages from the engine, and that fails in the middle. What does it hear?"""
+    a = await c.server("a"); await c.do(a, "fill", "begin 0", "many 400 20000", "commit", quiet=True); a.p.kill(); a.p.wait(); await asyncio.sleep(wait)
+    if how in ("gone", "blink"): c.engine.restart(); await c.engine.healthy()
+    b = await c.server("b", delay=0.02, wire=True); tx = way == "x"
+    await c.until_there(b)
+    c.ask("b", *(["begin 0", "x " + row(1)] if tx else []), "wait 1500", f"{way} {READ}", *(["wait 3000"] if how == "blink" else []), f"{way} " + row(2), *(["commit", "rollback"] if tx else []), ROWS); objects = c.engine.folder + "/depot/objects"
+    if how == "old":
+        await asyncio.sleep(1); b.p.send_signal(signal.SIGSTOP); n = await c.server("n"); t = time.time()
+        try:
+            while time.time() - t < 60 and not n.lines(job="new", what="end"): c.ask("new", "r " + row(50), ROWS); await asyncio.sleep(3)
+            c.say(f"the actor is at the new owner after {time.time() - t:.0f} s")
+        finally: b.p.send_signal(signal.SIGCONT)
+    elif how in ("gone", "blink"): os.rename(objects, objects + "-away"); os.makedirs(objects)
+    await b.until(30, job="b", what="wait 1500"); await asyncio.sleep(0.15)
+    if how in ("snap", "cut"):
+        if how == "cut": c.wire.cut()
+        for t in list(c.wire.tasks): t.cancel()
+        if how == "cut": await asyncio.sleep(5); c.wire.heal()
+    elif how == "mute": c.wire.mute = True; await b.until(45, job="b", what=f"{way} {READ}"); c.wire.mute = False; [t.cancel() for t in list(c.wire.tasks)]
+    elif how == "engine": c.engine.p.kill(); c.engine.p.wait(); c.engine.restart(); await c.engine.healthy()
+    if how == "blink": await b.until(60, job="b", what=f"{way} {READ}")    # back as soon as the statement has failed
+    else: ended = await b.until(100, job="b", what="end")
+    if how in ("gone", "blink"): os.rmdir(objects) if not os.listdir(objects) else os.rename(objects, objects + "-new"); os.rename(objects + "-away", objects)
+    if how == "blink": ended = await b.until(40, job="b", what="end")
+    c.out += b.story("b"); c.say("" if ended else "b: did not end in 100 s", "the actor:", [(x["what"], round(x["at"] - b.lines(job="b", what="wait 1500")[0]["at"])) for x in b.lines(job="actor")], "ms after the read began")
+    await c.do(n if how == "old" else b, "then", "r " + READ, ROWS, limit=30)
+
+CASES |= {f"page-{n}{'-inside' * (w == 'x')}": (page, n, w) + ((15,) if n in ("gone", "blink") else ()) for n in ("read", "snap", "cut", "mute", "old", "engine", "gone", "blink") for w in "rx"}    # -engine, -gone and -blink hurt the engine: run each alone
+
+
+
+async def hang(c, what, stop=False, hold=100, lost=False):
+    """The connection to the engine is held (nothing passes, nobody is told, it is not closed) while a request is under way; or only that one request is `lost` and all else passes. When is it answered?
+    `stop`: 3 s later the actor is asked to end. When does its end come, and what about the answer? LAB_LOST=default: the engine's own limits, 40 s, instead of our short ones."""
+    if what == "read":
+        a = await c.server("a"); await c.do(a, "fill", "begin 0", "many 100 20000", "commit", quiet=True); a.p.kill(); a.p.wait()
+    port = c.engine.port; c.wire = await lab.Wire().start(c, port, frames=lost); b = Server(c, "b", c.wire.port); c.servers.append(b); await b.ready(); await c.until_there(b, 100)
+    first = [] if what in ("read", "write", "cron") else ["begin 0", "x " + row(1)]
+    one = {"read": "r " + READ, "write": "r " + row(2), "commit": "commit", "inside": "x " + row(3), "begin": "commit", "cron": "cron 5000"}[what]
+    if what == "cron": await c.do(b, "before", "cron 6000", quiet=True)
+    _, x = await lab.http(port, "GET", "/actors?" + urllib.parse.urlencode(dict(namespace="default", name="groups", key=f"{c.name}-k"))); me = x["actors"][0]["actor_id"].encode()
+    c.ask("h", *first, "wait 2000", one, ROWS); await b.until(20, job="h", step=len(first)) if first else await asyncio.sleep(0.5)
+    if what == "begin": c.ask("behind", "wait 2200", "begin 0", "x " + row(4), "commit")
+    if stop: c.ask("s", "wait 5000", "stop"); c.ask("after-stop", "wait 7000", "r " + row(5))
+    else: c.ask("at-35", "wait 35000", "r " + row(6)); c.ask("at-70", "wait 70000", "r " + row(7))
+    await asyncio.sleep(1.2); t = time.time() * 1000
+    if lost: c.wire.catch = lambda body: me in body
+    else: c.wire.cut()
+    jobs = ["h"] + ["behind"] * (what == "begin") + (["s", "after-stop"] if stop else ["at-35", "at-70"]); end = time.time() + hold + 45; healed = False
+    while time.time() < end and not (all(b.lines(job=j, what="end") for j in jobs) and (not stop or b.lines(job="actor", what="has ended")) and healed):
+        await asyncio.sleep(0.2)
+        if not healed and time.time() * 1000 - t > hold * 1000: healed = True; c.wire.heal()
+        if lost and not stop and all(b.lines(job=j, what="end") for j in jobs): break
+    c.say(f"seconds after {'the request was lost' if lost else f'the connection was held, for {hold} s'}")
+    for x in sorted((x for x in b.lines() if x["at"] > t and x["job"] in jobs + ["actor", "server"] and not x["what"].startswith("wait") and x["what"] != "end"), key=lambda x: x["at"]):
+        c.say(f"{(x['at'] - t) / 1000:7.1f}  {x['job']:10} {x['what'][:52]:52} waited {x['ms'] / 1000:5.1f} s  {(x['error'] or 'status ' + str(x['status'])) + ' ' + x['more'][-90:] if x['status'] else 'ok'} {x['rows'][:60]}")
+    c.say("never ended:", [j for j in jobs if not b.lines(job=j, what="end")]); 
+    if not healed: c.wire.heal()
+    c.say("at this server the actor", [(x["what"], round((x["at"] - t) / 1000, 1)) for x in b.lines(job="actor")]); b.p.kill(); b.p.wait(); n = await c.server("n"); await c.until_there(n); await c.do(n, "then", ROWS, limit=20)    # the truth
+
+
+CASES |= {f"hang-{w}": (hang, w) for w in ("read", "write", "commit", "inside", "begin", "cron")} | {f"hang-{w}-stop": (hang, w, True) for w in ("read", "write", "commit", "inside", "begin", "cron")}
+async def end(c, busy, after=25):
+    """The actor is asked to end, everything is well, and an action of it is busy for so many ms. Does Rivet say that the actor has ended? When does it serve again?"""
+    s = await c.server(); await c.do(s, "warm", ROWS, quiet=True)
+    if busy: c.ask("busy", f"wait {busy}", ROWS); await asyncio.sleep(0.5)
+    c.ask("s", "stop"); await s.until(10, job="s", what="stop"); t = s.lines(job="s", what="stop")[0]["at"]; i = 0
+    while time.time() * 1000 - t < busy + 1000 * after: i += 1; c.ask(f"new-{i}", "r " + row(i)); await asyncio.sleep(2)
+    for x in s.lines():
+        if x["at"] >= t and (x["job"] in ("actor", "busy") and x["what"] != "end"): c.say(f"{(x['at'] - t) / 1000:7.1f}  {x['job']:8} {x['what'][:40]:40} {x['error'] or 'ok'}")
+    new = [x for x in s.lines() if x["job"].startswith("new-") and x["what"].startswith("r ")]; c.say("new calls ran at", [round((x["at"] - t) / 1000, 1) for x in new if not x["status"]][:4], "...; refused:", dict(collections.Counter(x["error"] for x in new if x["status"])))
+    c.say("starts", len(s.lines(job="actor", what="starts")), "ends", len(s.lines(job="actor", what="has ended")))
+
+
+CASES |= {"end-idle": (end, 0), "end-busy-5s": (end, 5000), "end-busy-40s": (end, 40000)}
+CASES |= {f"hang-{w}-lost{'-stop' * st}": (hang, w, st, 100, True) for w in ("read", "write", "commit") for st in (False, True)} | {"hang-write-stop-15s": (hang, "write", True, 15), "hang-write-15s": (hang, "write", False, 15)}
+
+
 async def main():
     names = [n for n in CASES if any(fnmatch.fnmatch(n, a) for a in sys.argv[1:] or ["*"])]
     if not names: sys.exit("no such case")
     folder = f"{lab.ROOT}/build/lab/runs/groups-{time.strftime('%m%dT%H%M%S')}-{os.getpid()}"; os.makedirs(folder)
     print("notes in", folder, "engine", lab.sha(lab.ENGINE), "server", lab.sha(GROUPS), flush=True)
-    e = lab.Engine(folder, int(os.environ.get("LAB_PORT", 27430)), node_lost_threshold=7000, actor_stop_threshold=7000); await e.start()
+    e = lab.Engine(folder, int(os.environ.get("LAB_PORT", 27430)), **({} if os.environ.get("LAB_LOST") == "default" else dict(node_lost_threshold=7000, actor_stop_threshold=7000))); await e.start()
     room, bad = asyncio.Semaphore(int(os.environ.get("LAB_ROOM", 4))), 0
     async def one(n):
         nonlocal bad
