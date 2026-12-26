@@ -155,7 +155,8 @@ FAULTS = {
     "the sweep forgets answers that are not known": ("unknown", [(C, "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND \" JUDGED)", "AND number NOT GLOB '\" ASKED \"*' AND (SELECT life FROM _life) = ? AND (? + length(?) >= 0)\")")]),
     "a row that is not known is not named": ("unknown", [(C, "        if (e->stays) told_stays(e);\n        else if (r.state", "        if (e->stays) ;\n        else if (r.state")]),
     "a place that cannot be judged counts as a missing image": ("unknown", [(C, 'strcmp(why, "other_build") ? why : 0', "0")]),
-    "a seal of another length counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
+    "a seal that is too short for any kind stays": ("sealed", [(C, "l->text[C_SEAL].n > SEAL_BYTES)", "l->text[C_SEAL].n && l->text[C_SEAL].n != 32 && l->text[C_SEAL].n != SEAL_BYTES)")]),
+    "a longer seal counts as damaged": ("unknown", [(C, 'return "kind_of_seal";', "return 0;")]),
     "another form of a place is not noticed": ("unknown", [(C, ' && place_unknown(&place)) e->stays = "place", built = 0;', ") ;"), (C, 'e->stays = !strcmp(why, "format") ? "place" : strcmp(why, "other_build") ? why : 0, built', "built")]),
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }

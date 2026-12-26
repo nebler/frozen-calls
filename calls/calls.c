@@ -245,10 +245,10 @@ static void line_read(struct line *l, const rk_sql_value *v) {
 }
 // What of a row this server does not know: another one wrote it, so nobody may end, change or run it here, or say what is in it. State
 // and seal come before the sum, whose rule may be another one too. Whoever changes what a column means, or what the sum covers, must
-// take a new state or another length of the seal. A row without a seal is no kind: it is damaged.
+// take a new state or a longer seal. A shorter one than 40 bytes, but the plain sum of 32, is no kind and never will be: it is damaged.
 static const char *line_unknown(struct line *l) {
     if (l->n[C_STATE] < ROW_OPEN || l->n[C_STATE] > ROW_PLANNED) return "state";
-    if (l->n[C_STATE] != ROW_FORGOTTEN && l->text[C_SEAL].n && l->text[C_SEAL].n != 32 && l->text[C_SEAL].n != SEAL_BYTES) return "kind_of_seal";
+    if (l->n[C_STATE] != ROW_FORGOTTEN && l->text[C_SEAL].n > SEAL_BYTES) return "kind_of_seal";
     return 0;
 }
 // Whether the seal is right. `stays`: this server cannot judge it, and why. Then nobody may change the row or hear what it says.

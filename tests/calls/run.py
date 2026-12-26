@@ -544,8 +544,9 @@ def m_unknown():
         s.clock += 9 * DAY; s.run([s.send(own, 0, "peek")], **key); look("after the time that answers are kept")
         s.moment_names = {f"{kind}, {which}"}
         return bad + s.wrong
-    KINDS = ["state 5", "state -1", "state 9 and seal 40", "seal 40", "seal 33", "seal 31", "place", "place under another key"]
-    return [(k, kind, which) for kind in KINDS for which in ("open", "ended") if (not kind.startswith("place") or which == "open") for k in range(1, n + 1, 2)], play, [f"{kind}, open" for kind in KINDS] + ["seal 40, ended", "state 5, ended"]
+    KINDS = ["state 5", "state -1", "state 9 and seal 40", "seal 40", "seal 41", "seal 64", "seal 39", "seal 33", "seal 31", "place", "place under another key"]
+    short = ("seal 39", "seal 33", "seal 31")  # too short for any kind: an open call ends as damaged (`sealed`, "cut"). One that has ended stays, because it may not get another outcome
+    return [(k, kind, which) for kind in KINDS for which in ("open", "ended") if (which == "open" if kind.startswith("place") else which == "ended" or kind not in short) for k in range(1, n + 1, 2)], play, [f"{kind}, open" for kind in KINDS if kind not in short] + [f"{kind}, ended" for kind in ("seal 40", "seal 41", "state 5", *short)]
 
 
 OLDER = os.environ.get("OLDER", ROOT + "/build/bin/calls-older")
@@ -1036,8 +1037,8 @@ def m_sealed():
             for i, v in enumerate(hit):
                 name = (COLUMNS + ", seal").split(", ")[i]
                 if i == 0 or not isinstance(v, (bytes, str)) or not v: continue
-                for size in sorted({0, len(v) // 2, len(v) - 1}) if name != "seal" else [0]:  # a seal of another length is a kind that is not known
-                    shutil.copy(s.f + "/db", s.f + "/keep"); db = sqlite3.connect(s.f + "/db"); db.execute(f"UPDATE _calls SET {name} = ? WHERE number = ?", (v[:size], hit[0])); db.commit(); db.close(); at = len(s.lines)
+                for size in sorted({0, len(v) // 2, len(v) - 1}) if name != "seal" else [0, 1, 20, 31, 33, 39]:  # no kind of seal has fewer than 40 bytes, but the plain sum of 32: docs/seal.md
+                    shutil.copy(s.f + "/db", s.f + "/keep"); db = sqlite3.connect(s.f + "/db"); db.execute(f"UPDATE _calls SET {name} = ? WHERE number = ?", ((v + bytes(40))[:size] if name == "seal" else v[:size], hit[0])); db.commit(); db.close(); at = len(s.lines)
                     try: s.run([s.send(names[hit[0]])], SETTLE=1, **env)
                     except RuntimeError as e: bad.append(f"the server died of a row whose {name} is cut to {size} bytes: {str(e)[:8]}")
                     else:
