@@ -105,7 +105,7 @@ static char *dup_(const void *p, size_t n) {
     return d;
 }
 struct rk_error {
-    char g[32], c[48], m[500], x[1200]; // x: its metadata, as JSON
+    char g[32], c[48], m[500], why[1200]; // why: its metadata, as JSON (tests/calls/standin.c writes it too)
 };
 static rk_error err;
 // What Rivet's library says when a commit changes too many pages. Read from the engine by others (3.1.4 and 3.1.5).
@@ -116,7 +116,7 @@ static const char TOO_MUCH[] =
 static int backtraces; // Rust's error library puts one behind the text of an error, if the environment asks for it
 static void set_err(const char *g, const char *c, const char *m) {
     snprintf(err.g, sizeof err.g, "%s", g), snprintf(err.c, sizeof err.c, "%s", c);
-    snprintf(err.m, sizeof err.m, "%s", m), err.x[0] = 0;
+    snprintf(err.m, sizeof err.m, "%s", m), err.why[0] = 0;
 }
 // An error without a name of its own, as Rivet's C interface hands it on: only the metadata says what it was, behind
 // the actor.
@@ -128,13 +128,13 @@ static void set_plain_err(const char *why) {
             key[n++] = '\\';
     key[n] = 0;
     set_err("core", "internal_error", "An internal error occurred");
-    snprintf(err.x, sizeof err.x, "{\"error\":\"actor %s generation 1 key %s\\n\\nCaused by:\\n    %s%s%s\"}",
+    snprintf(err.why, sizeof err.why, "{\"error\":\"actor %s generation 1 key %s\\n\\nCaused by:\\n    %s%s%s\"}",
              getenv("ACTOR_ID") ?: "a1", key, why == TOO_MUCH ? "" : "failed to step sqlite execute statement: ", why,
              backtraces ? "\\n\\nStack backtrace:\\n   0: anyhow::error::from" : "");
 }
 static void set_doubt(void) {
     set_err("sqlite", "remote_indeterminate_result", "it may have happened");
-    snprintf(err.x, sizeof err.x, "{\"operation\":\"commit\"}");
+    snprintf(err.why, sizeof err.why, "{\"operation\":\"commit\"}");
 }
 // Requests to the database, worked off one at a time. An open transaction keeps the others waiting.
 enum { RUN, BEGIN, COMMIT, ROLLBACK, BATCH };
@@ -369,7 +369,7 @@ static int finish(int commit) {
         must(!sql("ROLLBACK"), "a transaction cannot be taken back");
     }
     if (bad)
-        set_plain_err(why), fprintf(lg, "metadata %s\n", err.x), fflush(lg);
+        set_plain_err(why), fprintf(lg, "metadata %s\n", err.why), fflush(lg);
     return bad;
 }
 // What the actor's life looks like: it starts, moves its tables forward, wakes, and gets its calls.
@@ -953,7 +953,7 @@ rk_str rk_error_message(const rk_error *e) {
     return (rk_str){e->m, strlen(e->m)};
 }
 rk_str rk_error_metadata_json(const rk_error *e) {
-    return (rk_str){e->x, strlen(e->x)};
+    return (rk_str){e->why, strlen(e->why)};
 }
 void rk_error_free(rk_error *e) {}
 // One that is still open then expires on Rivet's timeout: here after 1 s.
