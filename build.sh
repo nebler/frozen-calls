@@ -48,6 +48,10 @@ clang -O3 -mcpu=native -w $(cat runner/server.files) -Irunner -I"$KIT/rivet/nati
     -o "$BIN/server" 2> build/logs/build-server.log || { cat build/logs/build-server.log; exit 1; }
 sign "$BIN/server"
 
+# An actor that reaches for what the wall does not offer, for tests/everypoint
+KIT=$KIT quiet nosy tests/everypoint/nosy.sh
+KIT=$KIT quiet nosy-planted tests/everypoint/nosy.sh planted
+
 # The same server against a stand-in for Rivet, to stop it at every moment (tests/everypoint)
 KIT=$KIT/rivet/native tests/everypoint/build.sh
 echo "done"

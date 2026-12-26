@@ -64,9 +64,11 @@ The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.ou
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
 | `wall.use_returning`, `wall.no_transactions`, `wall.no_such_setting` | the program did not handle this error of its own statement: a saved call cannot use it ("The connection", below) |
 
+**Who hears the text of an error.** The program hears the code and the whole text, with what to do instead. If the program does not handle the error, the call ends with it. The caller of a call without a number then gets the code, but Rivet replaces the text by "An internal error occurred". With a number the caller gets both, also when it asks again (run on the engine, [RESULTS](../tests/real/RESULTS.md), section 31). So look for the advice in the program, not at the caller.
+
 ## The connection
 
-All statements of an actor share one database connection, and so do the server's own: after every statement of a saved call it writes the call's place, in one transaction with the statement. After a stop or a move the connection is new. So a saved call cannot rely on what SQLite keeps for the connection and not in the database. Without saving nothing is refused.
+All statements of an actor share one database connection, and so do the server's own: after every statement of a saved call it writes the call's place, in one transaction with the statement. After a stop or a move the connection is new. So a saved call cannot rely on what SQLite keeps for the connection and not in the database. Without saving no statement is refused, only the kit's `rivet.transaction`.
 
 | What | In a saved call | A wrong use |
 |---|---|---|
@@ -76,6 +78,7 @@ All statements of an actor share one database connection, and so do the server's
 | These three inside a view or a column's default | not found in the text of the statement that reads it | **silent**, see Known problems in the [README](../README.md) |
 | These three inside a trigger | they speak of the trigger's own statements | works |
 | `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | they would end the server's transaction. A `ROLLBACK` would undo nothing, because the writes before it are saved | **loud**: `wall.no_transactions` |
+| `rivet.transaction() { ... }`, the kit's own way | not offered in any call, **also without saving**: the server carries out each statement by itself. Nothing in the braces runs. Put what belongs together into one statement, with `RETURNING` for its result, or write statements that each leave the data right, because the call can end between two of them | **loud**: `wall.no_transactions` |
 | `PRAGMA foreign_keys = ...` | SQLite ignores it inside a transaction. Foreign keys **are enforced**, for saved, numbered and unsaved calls (confirmed on Rivet's engine; the library is built with `SQLITE_DEFAULT_FOREIGN_KEYS=1`). The program hears only `core.internal_error`, not which rule it broke. A saved call cannot change that, it can only read it | **loud**: `wall.no_such_setting` |
 | `PRAGMA defer_foreign_keys = ...` | it would end with that one statement. `DEFERRABLE` in the table does not help either: every statement is checked at its own commit | **loud**, the same |
 | `PRAGMA query_only = ...` | the server could save nothing, and the whole actor would stop | **loud**, the same |
@@ -91,6 +94,33 @@ All statements of an actor share one database connection, and so do the server's
 | A statement left unfinished | cannot happen: Rivet runs each to its end and closes it (read, `execute_single_statement`) | |
 
 `query.c` finds these in the text, because Rivet's C interface does not offer SQLite's own knowledge of a statement. It reads the text as SQLite's tokenizer does. A function is the name with empty brackets behind it, which no text, column or table is, so there are no false hits. `querytest.c` compares it with SQLite's authorizer, which names what a statement calls, sets and ends: 372 statements for the functions, and 1,261 for transactions and every `PRAGMA` of that SQLite but one (`hard_heap_limit`), each in 17 ways of writing it, without a difference. That is the SQLite of macOS; with 3.46.1 on Linux, which knows fewer names, it was 372 and 1,125, also without one.
+
+## What a program can reach
+
+Every part of Rivet's kit that an actor can call, and what it does in here. A refusal is an error that the program hears, with what to do instead. Read in the kit at the commit of `setup.sh`; what is refused or has no effect is tested with an actor in Blood (`tests/everypoint/nosy.sh`, `faults.py "of the kit"`).
+
+| In the kit | In here |
+|---|---|
+| `rivet.sql"..."` with `exec`, `all`, `one` | works, within the limits of "The connection" |
+| `rivet.transaction() { ... }` | refused: `wall.no_transactions` |
+| `Events.broadcast` | works. With `FROZEN_EFFECTS=1` an event has a number, so that a client can drop a second one |
+| `Clock.sleep`, `Clock.now`, `Clock.wall` | work. A wait is saved |
+| `at(key).action(...)`, asking another actor | works behind a setting: `FROZEN_ASKS=1` and a key, and only from a call with a number. Otherwise refused: `wall.not_offered`. So are `with_params` and `with_input` |
+| `after`, `at_time`: a call for later | works behind a setting: `FROZEN_PLANS=1`, from a saved call or one with a number. Otherwise refused: `wall.no_plans` |
+| `background`: a call that starts now, beside this one | the same as `after(0)`. Unlike in the kit it is saved |
+| `every`, `cron`: a repeating call | refused: `wall.not_offered`. Without `FROZEN_PLANS=1`: `wall.no_plans` |
+| `Schedule.list`, `cancel`, `repeating`, `stop` | refused: `wall.not_offered` |
+| `Connections`, `Conn`: the actor's own clients | refused: `wall.not_offered` |
+| `Context.info`: the actor's key and id | refused: `wall.not_offered` |
+| `Context.sleep`, `keep_awake`, `destroy` | refused: `wall.not_offered` |
+| `Context.allow_sleep` | **has no effect.** In the kit it cannot fail, and it only gives back what `keep_awake` gave, which is refused |
+| `Context.cancelled` | **always false**, also in a call with a number that somebody has cancelled with `_cancel`. Such a call is ended by the server, whatever the program asks |
+| `Response.stream` | refused: `wall.not_offered` |
+| `ActorRef.create_new`, `resolve`, `gateway_url`, `websocket_url`, `connect`, `events`, `fetch`, `fetch_stream`, `ClientSocket.open` | refused: `wall.not_offered` |
+| `connection_state`, `connection_error`, `disconnect` of another actor | have no effect: there is never a connection |
+| `Sockets`, the actor's WebSockets | not there: a program that needs it does not compile for in here |
+
+**What to do when you deploy this.** A newer server alone gives the errors for the actor's own doors. The ones about other actors and `Response.stream` are part of the program (`packages/inside`), so rebuild the programs: until then `create_new`, `connect` and `events` still do nothing, in silence. A rebuilt program is a new build. With `FROZEN_IMAGES`, a folder that all servers see, it continues the calls of older ones on their own images. Without it, or when the image is missing, the call stays saved, as the next section says.
 
 ## Programs of older builds
 

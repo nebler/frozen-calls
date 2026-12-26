@@ -192,6 +192,16 @@ pub layer ActorsRaw: rivet.Actors needs { Door } {
         let r = ask(28, out)?
         to_json(decode_cbor(r.blob()))
     }
+
+    // The kit's own answers to these are for tests: some do nothing, in silence.
+    fn create(actor: rivet.ActorRef) -> rivet.ActorRef fails { rivet.Error } { fail not_offered("ActorRef.create_new", "a call with `at(key)` creates the actor if it is not there") }
+    fn resolve(actor: rivet.ActorRef) -> str fails { rivet.Error } { fail not_offered("ActorRef.resolve", "name the actor by its key") }
+    fn url(actor: rivet.ActorRef, path: str, websocket: bool) -> str fails { rivet.Error } { fail not_offered("the address of an actor", "call its actions") }
+    fn connect(actor: rivet.ActorRef) -> rivet.ActorRef fails { rivet.Error } { fail not_offered("a connection to another actor", "call its actions without `connect`") }
+    fn subscribe(actor: rivet.ActorRef, event: str) fails { rivet.Error } { fail not_offered("listening to another actor's events", "call its actions") }
+    fn fetch(actor: rivet.ActorRef, request: rivet.Request) -> rivet.Response fails { rivet.Error } { fail not_offered("HTTP to another actor", "call its actions") }
+    fn open_response(actor: rivet.ActorRef, request: rivet.Request) -> (rivet.Response, u64) fails { rivet.Error } { fail not_offered("HTTP to another actor", "call its actions") }
+    fn open_socket(actor: rivet.ActorRef, path: str) -> rivet.ActorRef fails { rivet.Error } { fail not_offered("a WebSocket to another actor", "call its actions") }
 }
 
 pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleRaw, ActorsRaw, ContextDoor, ClockDoor }

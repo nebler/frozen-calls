@@ -1,0 +1,50 @@
+/// Reaches for everything of Rivet's kit that a program behind the wall cannot have, and writes down what it hears.
+namespace nosy
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json, rivet.Event)
+pub struct Seen { pub n: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Nosy {
+    fn pry(input: Question) -> u64 fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config { migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, what TEXT NOT NULL)"] }
+}
+
+/// Writes "NAME: nothing" if it went through, or "NAME: GROUP.CODE TEXT".
+fn heard<T>(name: str, result: std.Result<T, rivet.Error>) needs { rivet.Sql } fails { rivet.Error } {
+    let line = match result {
+        .Ok(_) => "$name: nothing",
+        .Err(e) => "$name: ${e.group}.${e.code} ${e.message}",
+    }
+    rivet.sql"INSERT INTO log (what) VALUES (${line})".exec()?
+}
+
+pub layer NosyLive: Nosy needs { rivet.Sql, rivet.Actors, rivet.Schedule, rivet.Connections, rivet.Context } {
+    fn pry(input: Question) -> u64 fails { rivet.Error } {
+        let other = rivet.ActorRef.new("nosy", "other")
+        heard("create_new", try other.create_new())?
+        heard("resolve", try other.resolve())?
+        heard("gateway_url", try other.gateway_url("/"))?
+        heard("connect", try rivet.Actors.connect(other))?
+        heard("events", try other.events<Seen>())?
+        heard("fetch", try rivet.Actors.fetch(other, rivet.Request.get("/")))?
+        heard("fetch_stream", try other.fetch_stream(rivet.Request.get("/")))?
+        heard("socket", try rivet.ClientSocket.open(other, "/"))?
+        heard("stream", try rivet.Response.stream(200, []))?
+        heard("transaction", try rivet.transaction(|| -> () { rivet.sql"INSERT INTO log (what) VALUES ('inside')".exec()? }))?
+        heard("info", try rivet.Context.info())?
+        heard("connections", try rivet.Connections.list())?
+        heard("plans", try rivet.Schedule.list())?
+        // These two cannot fail in the kit. They stay harmless.
+        rivet.Context.allow_sleep(1)
+        let line = "cancelled: ${rivet.Context.cancelled()}"
+        rivet.sql"INSERT INTO log (what) VALUES (${line})".exec()?
+        8
+    }
+}
