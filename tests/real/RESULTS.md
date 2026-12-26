@@ -1255,7 +1255,7 @@ It does not end by itself. After the parent came, the call went on and ended, no
 | after the time limit | `sqlite.transaction_expired` | `{"timeout_ms":2000}` | no |
 | in doubt: the request was lost, or the answer | `sqlite.remote_indeterminate_result` | `{"operation":"commit"}` | no; yes |
 
-`rk_error_message` says "An internal error occurred" for the first four. So a refusal can be told from a doubt, by the end of that text and by nothing else. The text holds the actor's key as well, which callers choose: compare the end, do not search. After a refusal Rivet has rolled back, and the actor goes on. After a doubt its database is closed. **An old owner hears the same refusal**, because SQLite decides it on the server. So it proves that nothing was stored, not that the server still owns the actor: save it before anyone hears of it (d).
+`rk_error_message` says "An internal error occurred" for the first four. So a refusal can be told from a doubt, by the end of that text and by nothing else. The text holds the actor's key as well, which callers choose: compare the end, do not search. With `RUST_BACKTRACE=1` or `RUST_LIB_BACKTRACE=1` in the server's environment a backtrace follows (`\n\nStack backtrace:\n   0: …`) and the end no longer matches; `RUST_LIB_BACKTRACE=0` beside `RUST_BACKTRACE=1` brings the short text back. After a refusal Rivet has rolled back, and the actor goes on. After a doubt its database is closed. **An old owner hears the same refusal**, because SQLite decides it on the server. So it proves that nothing was stored, not that the server still owns the actor: save it before anyone hears of it (d).
 
 ### 5. More than 128 at once: a mistake of today's server
 

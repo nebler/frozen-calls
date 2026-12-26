@@ -53,8 +53,8 @@ class Case:
         for w in self.wires: w.close()
 
 
-async def orphan(c, action, saved="1", numbered=False, watch=35):
-    await c.up(DURABLE=saved)
+async def orphan(c, action, saved="1", numbered=False, watch=35, **env):
+    await c.up(DURABLE=saved, **env)
     await c.totals()
     beside = asyncio.create_task(c.ask("order", dict(text="beside", wait_ms=8000), "beside" if numbered else None, 90)); await asyncio.sleep(1)
     asked = asyncio.create_task(c.ask(action, dict(text="x", wait_ms=0), "x" if numbered else None, 90))
@@ -138,6 +138,7 @@ async def doors(c, image="nosy", numbered=False, saved="1", **more):
 
 
 CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"), first=dict(action="first"), **{"first-number": dict(action="first", numbered=True)}, number=dict(action="orphan", numbered=True), unsaved=dict(action="orphan", saved=None), strict=dict(action="strict")).items()},
+    "orphan-row-backtrace": (orphan, dict(action="orphan", RUST_BACKTRACE="1")), "orphan-number-backtrace": (orphan, dict(action="orphan", numbered=True, RUST_BACKTRACE="1")),    # then Rivet's text about the refusal ends with a backtrace
     "orphan-old": (old, {}), "orphan-old-number": (old, dict(numbered=True)), "orphan-old-unsaved": (old, dict(saved=None)),
     **{f"queue-{n}": (queue, a) for n, a in {"100": dict(n=100), "200": dict(n=200), "1000": dict(n=1000), "100-cut3": dict(n=100, cut=3), "200-cut1": dict(n=200, cut=1), "200-cut3": dict(n=200, cut=3), "100-far": dict(n=100, delay=25), "129-far": dict(n=129, delay=25), "200-far": dict(n=200, delay=25),
         "200-far-number": dict(n=200, delay=25, numbered=True), "200-cut3-number": dict(n=200, cut=3, numbered=True), "200-far-unsaved": dict(n=200, delay=25, saved=None), "129": dict(n=129), "1000-far": dict(n=1000, delay=25, watch=280),
