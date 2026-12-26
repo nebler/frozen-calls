@@ -42,6 +42,6 @@ What another request of the same actor inside an open transaction hears is not r
 
 `tests/everypoint/faults.py`, against a stand-in that refuses the 129th request as Rivet does: `many calls at once` (100, 129, 200 and 1,000 calls, saved and not, with commits of 25 ms), `a full queue is no failure` (room for 40, 5 and 1), `many calls and a stop` (killed, told to leave, or the actor ends, with calls in both lines). `queuetest` checks the line alone. Six planted mistakes.
 
-`tests/calls/run.py full`, for calls with a number: the queue is full for a second, 40 refusals in a row, from every moment on. With calls that wait, fail or plan others; undisturbed, stopped, told to leave with much and with little time, cancelled; and once more at the next start, where others fetch the answers. In an undisturbed run the actor's calls keep their life, everybody hears an answer and nobody "unknown". Before this change the actor stopped. Eleven planted mistakes.
+`tests/calls/run.py full`, for calls with a number: the queue is full for a second, 40 refusals in a row, from every moment on. With calls that wait, fail or plan others; undisturbed, stopped, told to leave with much and with little time, cancelled; and once more at the next start, where others fetch the answers. In an undisturbed run the actor's calls keep their life, everybody hears an answer and nobody "unknown". Before this change the actor stopped. Ten planted mistakes.
 
 The server with this change has not run on Rivet's engine yet.

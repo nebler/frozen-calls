@@ -20,7 +20,6 @@ FAULTS = {
     "a put-off write is forgotten": ("full", [(C, "    else send_commit(a, o.what, o.w); // the asker", "    // the asker")]),
     "a put-off accept is sent as a step": ("full", [(C, "send_commit(a, o.what, o.w); // the asker", "send_commit(a, o.what, 0); // the asker")]),
     "a put-off write outlives its table": ("full", [(C, "else if (o.epoch != a->table->epoch) ;", "else if (0) ;")]),
-    "a put-off look asks an actor that has ended": ("full", [(C, "        if (a->ended) unknown(o.w);\n        else enter", "        enter")]),
     "a put-off request does not hold its actor": ("full", [(C, "// the request still counts as one of the actor's calls", "\n    o.a->calls--;"), (C, "asker still waits: only this commit's answer sends anybody away\n    a->calls--, actor_gone(a);", "\n    actor_gone(a);")]),
     "only a server's own image is taken": ("deploys", [(P, "return strcmp(b, again) ? 0 : images_get(id);", "return strcmp(b, again) || id != wall_image ? 0 : images_get(id);")]),
     "an old call runs in the new image": ("deploys", [(C, "    place_program(k, &e->row.text[C_BUILD]);", "    ;")]),

@@ -1276,7 +1276,7 @@ def m_full():
             if any(l.get("fault") == "unknown" for l in s.heard()): bad.append("a caller heard that nobody knows")
         first = again(s, asks)
         if what == "cancel": first.append(s.send(asks[0], k + 1, "cancel"))
-        s.run(first, k + k2 if what == "stop" else 0, FULL=k, **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
+        if what != "fetch": s.run(first, k + k2 if what == "stop" else 0, FULL=k, **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
         if what in ("live", "cancel"):
             quiet(1)
             if len(s.heard()) != len(first): bad.append("a caller got no answer")
@@ -1284,6 +1284,11 @@ def m_full():
             seen = len(s.heard()); s.run([s.send(a, 0, h) for a in asks for h in ("attach", "peek")] + [s.send(asks[0], 0, "cancel")] * (what == "live"), FULL=f"{k2}:1000", SETTLE=1, **env); look()
             if what == "live" and len(s.heard()) != seen + 2 * len(asks) + 1 or {l["call"] for l in s.heard()[seen:]} != {a.number for a in asks}: bad.append("somebody who fetches got no answer")  # "running" is not written down
             if what == "live": quiet(2)
+        elif what == "fetch":  # somebody fetches an answer from an actor that is told to leave meanwhile: the answer, or at once that it is not known
+            s.run(again(s, asks), SETTLE=1); seen = len(s.lines); s.run([s.send(a, 0, "attach") for a in asks], FULL=k2, LEAVE=k2 + k, GRACE=300, PLAN="400"); look()
+            new = [l["event"] for l in s.lines[seen:] if l["writer"] == "driver"]; unknown = open(s.f + "/log").read().count("told call.unknown")
+            if new.count("heard") + unknown != new.count("sent"): bad.append("somebody who fetches got no answer")
+            if unknown: found.add("told to leave while somebody fetches")
         elif what == "stop": s.run(again(s, asks), FULL="1:1000", **env); look(); bad += ["the actor stopped"] * ("the actor stops" in s.stderr)
         s.run([], SETTLE=1, **env); s.run(again(s, asks), SETTLE=1, **env)
         bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
@@ -1295,7 +1300,8 @@ def m_full():
     for x in sets:
         n = base[x][0]
         jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
-    return jobs, play, list(FULL_AT.values())
+    jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
+    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches"]
 
 
 def m_deploys():

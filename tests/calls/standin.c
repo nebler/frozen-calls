@@ -1122,6 +1122,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     long long w = next_visit();
     if (w >= 0 && w * 1000000 - 1800000000000000000ll < to) to = w * 1000000 - 1800000000000000000ll;
     for (struct mail *l = letters; l; l = l->next) if (l->at < to) to = l->at;
+    if (told_at && !going && clock_ns <= grace_end && to > grace_end) to = grace_end + 1; // Rivet cuts off then, also while the server waits to ask again
 
     clock_ns = to > clock_ns ? to : clock_ns + 1000000;
     if (dead && clock_ns > awake_at + 3000000000ll) goto over; // the database is closed for good: the server gives up

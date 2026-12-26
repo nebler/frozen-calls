@@ -1281,10 +1281,8 @@ static void once_more(struct full *f) {
     struct op_ o = f->o;
     struct actor *a = o.a;
     free(f);
-    if (o.what == O_LOOK) {
-        if (a->ended) unknown(o.w);
-        else enter(a, o.w); // it may be open by now, or the rows are being read again
-    } else if (o.epoch != a->table->epoch) ; // that life of the table is over, and this commit did not happen
+    if (o.what == O_LOOK) enter(a, o.w); // it may be open by now, or the rows are being read again, or the actor has ended
+    else if (o.epoch != a->table->epoch) ; // that life of the table is over, and this commit did not happen
     else if (o.what == O_LIFE) opening(a, 1);
     else if (o.what == O_ROWS) read_rows(a);
     else if (o.what == O_PLANNED) a->table->reading = 0, planned_look(a);

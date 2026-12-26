@@ -74,7 +74,7 @@ class Gate(unittest.TestCase):
             time.sleep(0.3)
             p.terminate()
             p.terminate()
-            text += p.communicate(timeout=20)[0]
+            text += p.communicate(timeout=45)[0]  # it takes less than a second; a busy machine took more than 20
         self.assertEqual(p.returncode, 1)
         self.assertRegex(text, "FAILED +slow .*still ran")
         self.assertRegex(text, "RED: .*Not run: later")
