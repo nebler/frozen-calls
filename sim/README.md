@@ -14,6 +14,8 @@ planted/gate.py --models                               # every planted mistake m
 ./check.sh                                             # all of this and the models, in short form; --full for the night
 ```
 
+Two parts of the gate, `build-calls` and `build-everypoint`, build the servers against their stand-ins for Rivet (`sim/build_check.py`). They need Rivet's C header at `build/include/rivetkit.h`, or the kit where `setup.sh` puts it. Run `tools/server/header.sh` once in each checkout. Without the header, a compiler or SQLite's library these parts are skipped, and the gate says NOT COMPLETE. No other part needs the header.
+
 | Scenario | What happens |
 |---|---|
 | `leaving` | 20 servers, 200 calls, about one fault a second for 30 s: stop, leave with 0 to 5 s notice, hang, split, slow link. 2% of messages lost |
