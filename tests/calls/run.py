@@ -578,7 +578,7 @@ def m_back():
 
 # One value of a row is damaged so that a query might not find the row, or the write that ends its call might not. `ends`: some of these read as
 # the value that was there, and then the call goes on.
-HIDE = {"owner empty": "owner = x''", "owner cut": "owner = substr(owner, 1, 16)", "owner changed": "owner = CAST(substr(owner, 1, 31) || x'5a' AS BLOB)", "owner of another namespace": "owner = CAST(x'5a' || substr(owner, 2) AS BLOB)",
+HIDE = {"owner empty": "owner = x''", "owner cut": "owner = substr(owner, 1, 16)", "owner changed": "owner = CAST(substr(owner, 1, 31) || CASE substr(owner, 32) WHEN x'5a' THEN x'a5' ELSE x'5a' END AS BLOB)", "owner of another namespace": "owner = CAST(CASE substr(owner, 1, 1) WHEN x'5a' THEN x'a5' ELSE x'5a' END || substr(owner, 2) AS BLOB)",
         "owner a text": "owner = 'abc'", "build empty": "build = ''", "build a blob": "build = x'01'", "input cut": "input = substr(input, 1, 16)", "due 0": "due = 0", "due before": "due = -5", "due far away": "due = due + 4000000000000000000",
         "due a blob": "due = x'01'", "due a text": "due = 'abc'", "step a blob": "step = x'01'", "step a text": "step = 'abc'", "step changed": "step = step + 1", "life a blob": "life = x'01'", "saved a text": "saved = 'abc'",
         "state a blob": "state = x'01'", "state a text": "state = 'abc'", "ended a blob": "ended = x'01'", "number empty": "number = ''", "number a blob": "number = CAST(number AS BLOB)", "number goes on": "number = number || char(0) || 'x'",
@@ -1013,6 +1013,24 @@ def m_later():
             if "page late" in log: s.moment_names = {"a call began while the server asked for the earliest"}
             bad = ["the job went while a call was open"] * ("gone while open" in log) + ["the job got a long period while a call was open"] * ("slow while open" in log); s.run([], SETTLE=3600, **more)
             return s.wrong + bad + ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
+        if how == "answer late":  # the rows that are due are read, and the answer comes when one of these calls has ended, or when another was planned since
+            s.actor = "careless"; s.used = (); s.loose = tuple(f"n-{i}" for i in range(3)) if plain else (); until = ms if ms == "end" else str(ms); waits = (0, 0, 300)
+            s.run([s.send(Ask(f"n-{i}", "remind", f"p{i}", wait_ms=w, after=3, how="fine"), f"+{i * k}", numbered=not plain) for i, w in enumerate(waits)], SETTLE=3600, ANSWERLATE=f"{k2}:{until}", **on, **(dict(DURABLE=1) if plain else {}))
+            if "answer late" not in open(s.f + "/log").read(): return s.wrong
+            s.moment_names = {"an answer that is older than " + ("the end of its call" if ms == "end" else "a new plan")}; first = sorted((l["wall_ns"] - START) / 1e6 for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:"))
+            db = sqlite3.connect(s.f + "/db"); ran = collections.Counter(n for n, in db.execute("SELECT name FROM done")); lives = db.execute("SELECT max(life) FROM _life").fetchone()[0]; db.close(); bad = []
+            if any(ran[f"p{i} later"] != 3 for i in range(3)) or len(first) != 3: bad.append(f"a planned call did not run once: {sorted(ran.items())}")
+            if lives != 1: bad.append("the server gave the actor up")
+            if len(first) == 3 and first[-1] > 2 * k + 300 + (6000 if ms == "end" else ms) + 200: bad.append("a call that was planned while the table was read was forgotten until the next beat")
+            return s.wrong + bad
+        if how in ("forgotten", "forgotten, one open"):  # the server's memory has lost the time of a due row: its job finds the row in the table, also while another call is open
+            s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b", "n-c") if plain else (); busy = "open" in how
+            s.run([s.send(a, numbered=not plain) for a in asks(ms, plain)] + ([s.send(Ask("n-c", "work", "c", wait_ms=200_000, after=3, how="fine"), 0, numbered=not plain)] if busy else []), FORGET=1, SETTLE=3600, **on, **(dict(DURABLE=1) if plain else {}))
+            if "forgot" in open(s.f + "/log").read(): s.moment_names = {"a due row that the memory has lost"}
+            began = collections.Counter(l["call"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")); at = {l["call"]: l["wall_ns"] for l in s.lines if l["event"] == "accepted" and l["call"].startswith("due:")}
+            db = sqlite3.connect(s.f + "/db"); ran = collections.Counter(n for n, in db.execute("SELECT name FROM done")); db.close()
+            if busy and ran["c"] != 3: s.wrong.append("the call beside it did not end")
+            return s.wrong + ["a planned call whose time was forgotten never started"] * (len(at) < 2) + ["a planned call ran twice"] * any(ran[t + " later"] != 3 for t in "ab" if len(at) == 2) + ["it started too late"] * any(t > START + (ms * 2 + 22_000) * 10**6 for t in at.values())
         bad = []; mine = set(); dues = {}; period = 0; s.actor = "careless"; s.used = (); s.loose = ("n-a", "n-b") if plain else ()
         def note():
             db = sqlite3.connect(s.f + "/db"); q = lambda x: db.execute(x).fetchall()
@@ -1057,6 +1075,8 @@ def m_later():
     jobs += [("due dies", 4_000, plain, k, m) for plain in (0, 1) for k in (-1, 0, 1) for m in range(1, 200, 2)]
     jobs += [("page late", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 200)]
     jobs += [("page late, more", ms, plain, k) for plain in (0, 1) for ms in (5_200, 10_300) for k in range(0, 260, 2)]
+    jobs += [(h, ms, plain, 0) for h in ("forgotten", "forgotten, one open") for plain in (0, 1) for ms in (400, 5_200, 9_000, 30_000)]
+    jobs += [("answer late", ms, plain, k, nth) for ms in ("end", 50, 150) for plain in (0, 1) for k in (0, 1, 3, 6, 10, 20) for nth in (1, 2, 3)]
     jobs += [("told", 0, plain, k) for plain in (0, 1) for k in (0, 1, 2, 9)]
     for plain in (0, 1):
         for ms in WAITS:
@@ -1064,7 +1084,7 @@ def m_later():
             with tempfile.TemporaryDirectory() as f: s = Story(f, "careless"); go(s, ms, plain); n1 = s.moments()
             jobs += [("live", ms, plain, 0)] + [("stop", ms, plain, k) for k in range(1, n1 + 1, 3 if ms in (30_000, 900_000) else 1)]
             if ms in (400, 100_000): jobs += [(h, ms, plain, k) for h in ("lost", "refused") for k in range(1, c + 1)] + [(h, ms, plain, k) for h in ("leave", "sleep") for k in range(1, n1 + 1)] + [("sleep", ms, plain, "idle")] + [("twice", ms, plain, k, j) for k in range(1, n1 + 1, 7) for j in range(1 + k % 5, 60, 5)]
-    return jobs, play, ["a call began while the server asked for the earliest", "planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
+    return jobs, play, ["an answer that is older than the end of its call", "an answer that is older than a new plan", "a call began while the server asked for the earliest", "a due row that the memory has lost", "planned just as another is due", "a plan that is refused", "stopped while a call waits", "a job for much later"]
 
 
 COLUMNS = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"

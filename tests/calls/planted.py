@@ -97,12 +97,12 @@ FAULTS = {
     # planned calls (calls/planned.h)
     "a start does not look for planned rows": ("planned", [(C, "t->first = rows && r->sql->cells[1].kind == RK_SQL_INTEGER ? r->sql->cells[1].integer : 0", "t->first = 0")]),
     "a row that is due does not count as open": ("planned", [(C, " || (t->first && t->first <= (int64_t)wallclock()));", ");")]),
-    "a row that is being read does not count as open": ("planned", [(C, "    t->reading = 1, t->read = now;\n", "    t->reading = 1, t->read = now, t->first = 0;\n")]),
+    "a row that is being read does not count as open": ("planned", [(C, "    t->reading = 1, t->read = now, t->asked = t->begun, t->added = 0;\n", "    t->reading = 1, t->read = now, t->asked = t->begun, t->added = 0, t->first = 0;\n")]),
     "nothing waits for the time of a planned row": ("planned", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
     "the timer outlives its actor": ("planned", [(C, "    if (t->timer.slot) not_later(&t->timer);\n    t->closing", "    t->closing")]),
-    "a saved row is not looked at before the next start": ("planned", [(C, "    if (!t->first || due < t->first) t->first = due < 1 ? 1 : due;\n", "")]),
-    "the last planned row counts, not the earliest": ("planned", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
-    "the row after the due ones is not looked for": ("planned", [(C, "{ t->first = v[C_DUE].integer; continue; }", "continue;")]),
+    "a saved row is not looked at before the next start": ("planned", [(C, "    if (!t->first || due < t->first) t->first = due;\n", "")]),
+    "the last planned row counts, not the earliest": ("planned", [(C, "if (!t->first || due < t->first) t->first = due;", "t->first = due;")]),
+    "the row after the due ones is not looked for": ("planned", [(C, "{ if (!t->first || v[C_DUE].integer < t->first) t->first = v[C_DUE].integer; continue; }", "continue;")]),
     "planned rows are read like open ones at a start": ("planned", [(C, "WHERE state NOT IN (1, 2, 3) AND state <> 4 \"", "WHERE state NOT IN (1, 2, 3) \""), (C, "if (!r.mine || (planned && r.state != DAMAGED))", "if (!r.mine)")]),
     "a planned row that has begun still looks as if it waits": ("planned", [(C, "n->n[C_STATE] = ROW_OPEN, n->n[C_STEP]", "n->n[C_STEP]")]),
     "a planned row keeps the build of the one that planned it": ("planned", [(C, "put(&e->row.text[C_BUILD], place_build(), 16), r.runnable = 1;", ";")]),
@@ -124,8 +124,12 @@ FAULTS = {
     "a planned row and its step are two transactions": ("later", [(C, "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n", "e = *(u *)k->c.box == PLAN ? plan_send(k) : send_statement(k);\n    if (k->plan && e == EV_DONE) { rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0); }\n")]),
     "a refused plan counts as planned": ("later", [(C, "k->at = AT_STATEMENT, k->plan = 0;", "k->at = AT_STATEMENT;")]),
     "a due call waits for the next beat": ("later", [(C, "t->timer.wake = t->first, later(&t->timer);", "t->timer.wake = t->first;")]),
-    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first", "t->first")]),
+    "a later plan pushes back the one that is due": ("later", [(C, "if (!t->first || due < t->first) t->first = due;", "t->first = due;"), ("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")]), # alone it does no harm: the job asks after every plan, and brings the earlier time back
     "the job gets its usual period whatever waits": ("later", [("runner/store.c", "(int64_t)plan_beat(k->a)", "(int64_t)set.wake_ms")]),
+    "an old answer starts a planned call again": ("later", [(C, "    if (t->begun != t->asked) { planned_look(a); return; }\n", "")]),
+    "a call that is planned while the table is read is forgotten": ("later", [(C, "    t->first = t->added; //", "    t->first = 0; //")]),
+    "the job does not start a row whose time was forgotten": ("later", [("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")]),
+    "beside an open call the job does not look at the table": ("later", [(R, "(a->plans || set.plans) && a->wake_up", "a->plans && a->wake_up")]),
     "a call with a number cannot plan": ("later", [(R, "if (set.plans && k->kept)", "if (0)")]),
     # the seal of a row, docs/seal.md
     "rows are saved without a seal": ("sealed", [(C, "    if (row_keys.n) seal_make(&row_keys, SEAL_CALL, l->text[C_OWNER].p, &t, 1, s);\n    else sha256(t.p, t.n, s);\n    put(&l->text[C_SEAL], s, row_keys.n ? SEAL_BYTES : 32);", "    sha256(t.p, t.n, s), put(&l->text[C_SEAL], s, 32);")]),
@@ -172,6 +176,10 @@ FAULTS = {
     "the build is not checked": ("build", [("calls/place.c", "{ return program(build) != 0; }", "{ return true; }")]),
 }
 # The same faults again, and now history/check.py must be the one that names them: these are its rules for requests and planned calls.
+# The job starts a row whose time was forgotten (docs/overdue.md), so a mistake in the first way only makes calls late. These take the second way out
+# as well, or the test could not tell whether the first one works.
+ONE_WAY = ("runner/plan.c", "        planned_saved(k->a, k->due);", "        ;")
+for name in ("a start does not look for planned rows", "a planned row that is due at 0 counts as none", "a planned row and its step are two transactions"): FAULTS[name][1].append(ONE_WAY)
 NAMED = {
     "judged: a new number on resume": ("a new number on resume", "A22"),
     "judged: a saved event is not sent again after a start": ("a saved event is not sent again after a start", "A22"),

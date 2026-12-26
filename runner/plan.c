@@ -80,5 +80,10 @@ enum event plan_earliest_is(struct call *k, const rk_completion *c) {
     if (!q->row_count)
         return EV_NO_ROW;
     k->due = k->a->earliest;
+    // The table starts it by a time that it keeps in memory. Should that be lost, this answer brings it back: a row
+    // that is due is read and started now. Not for a question that Rivet waits for: that is a start, or the way to
+    // sleep.
+    if (!k->reply)
+        planned_saved(k->a, k->due);
     return EV_DONE;
 }
