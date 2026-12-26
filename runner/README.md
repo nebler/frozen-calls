@@ -120,6 +120,8 @@ Every part of Rivet's kit that an actor can call, and what it does in here. A re
 | `connection_state`, `connection_error`, `disconnect` of another actor | have no effect: there is never a connection |
 | `Sockets`, the actor's WebSockets | not there: a program that needs it does not compile for in here |
 
+**What to do when you deploy this.** A newer server alone gives the errors for the actor's own doors. The ones about other actors and `Response.stream` are part of the program (`packages/inside`), so rebuild the programs: until then `create_new`, `connect` and `events` still do nothing, in silence. A rebuilt program is a new build. With `FROZEN_IMAGES`, a folder that all servers see, it continues the calls of older ones on their own images. Without it, or when the image is missing, the call stays saved, as the next section says.
+
 ## Programs of older builds
 
 A saved call names the image of its program, by the number that `wall.c` computes from its memory. With `FROZEN_IMAGES` a server leaves its own image in that folder before it takes any call, and does not start if it cannot. When it reads a saved call of another build it loads that image beside its own and continues the call on it (`images.c`). One process has one machine, and shows it the memory of one image at a time.
