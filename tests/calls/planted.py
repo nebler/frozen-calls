@@ -195,8 +195,8 @@ FAULTS = {
     # a commit that the database refuses (docs/refused-commit.md)
     "a refused commit counts as a doubt": ("refused", [(C, "!r && what == O_COMMIT ? commit_refused(c) : 0;", "0;")]),
     "a doubt counts as a refused commit": ("refused", [(C, "commit_refused(c) : 0;", "commit_refused(c) ?: \"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\" : 0;")]),
-    "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "memmem(why.ptr, why.len, end, n - 2)")]),
-    "every internal error is a refusal": ("refused", [("runner/store.c", "why.len >= n && !memcmp(why.ptr + why.len - n, end, n)", "1")]),
+    "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "ends_with(why, known[i].end)", "memmem(why.ptr, why.len, known[i].end, strlen(known[i].end) - 2)")]),
+    "every internal error is a refusal": ("refused", [("runner/store.c", "ends_with(why, known[i].end)", "1")]),
     "an error that says refused is believed although the commit happened": ("refused", [(C, "    if (what != O_COMMIT && !rows) { t->flying = 0, on_fenced", "    if (what != O_COMMIT && !rows) { committed(a); return; }\n    if (0) { t->flying = 0, on_fenced")]),
     "every refusal is told as a broken foreign key": ("refused", [(C, "S(why));\n        save(k);", "S(\"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\"));\n        save(k);")]),
     "a refusal is told before it is saved": ("refused", [(C, "        save(k);\n", "        for (struct want *w = t->wants; w; w = w->next) if (w->reply && !strcmp(w->number, e->number)) { rk_reply_error(rt, w->reply, S(\"wall\"), S(\"not_committed\"), S(\"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\"), (rk_str){0}, 0); w->reply = 1; break; }\n        save(k);\n")]),

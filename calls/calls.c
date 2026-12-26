@@ -160,23 +160,6 @@ static int put_off(struct op_ o, u pause_ms) {
     f->o = o, f->timer.a = o.a, f->timer.kept = &full, f->timer.wake = wallclock() + pause_ms * 1000000, later(&f->timer); // the request still counts as one of the actor's calls
     return 1;
 }
-// Texts as Rust sees them, in UTF-8. Rivet's library refuses a request with any other, each time (docs/rivet-errors.md).
-static int letter_at(const uint8_t *p, const uint8_t *end) { // how many bytes the letter has, 0: this is none
-    int c = *p, n = c < 0x80 ? 1 : c >= 0xc2 && c < 0xe0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : c >= 0xf0 && c < 0xf5 ? 4 : 0;
-    if (n > end - p || (c == 0xe0 && p[1] < 0xa0) || (c == 0xed && p[1] > 0x9f) || (c == 0xf0 && p[1] < 0x90) || (c == 0xf4 && p[1] > 0x8f)) return 0;
-    for (int i = 1; i < n; i++) if ((p[i] & 0xc0) != 0x80) return 0;
-    return n;
-}
-static int is_text(rk_str s) {
-    int n = 1;
-    for (const uint8_t *p = (const uint8_t *)s.ptr, *end = p + s.len; p < end && n; p += n) n = letter_at(p, end);
-    return n;
-}
-static void put_text(struct buf *b, rk_str s) { // each byte that belongs to no letter becomes U+FFFD
-    b->n = 0;
-    int n;
-    for (const uint8_t *p = (const uint8_t *)s.ptr, *end = p + s.len; p < end; p += n ? n : 1) (n = letter_at(p, end)) ? raw(b, p, n) : raw(b, "\xef\xbf\xbd", 3);
-}
 static u keep_ns(void) { // how long an answer is kept
     static u ns;
     if (!ns) ns = getenv("CALL_KEEP_MS") ? strtoull(getenv("CALL_KEEP_MS"), 0, 10) * 1000000 : 7ull * 86400 * 1000000000;
@@ -408,11 +391,11 @@ static rk_status update_once(struct table *t, struct actor *a, struct kept *e, u
 static void end_line(struct kept *);
 static void finish_line(struct kept *);
 // Rivet refuses the texts of a failure at once: it would each time, and the call could never end. So it ends without them, and the actor's
-// other calls do not notice. put_text leaves no reason that is known (docs/rivet-errors.md, story 1).
+// other calls do not notice. What it wrote before stays. utf8_raw leaves no reason that is known (docs/rivet-errors.md, story 1).
 static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
     rk_status bad = update_once(t, a, e, tx, me);
     if (bad != RK_STATUS_INVALID_ARG || e->next.n[C_STATE] != ROW_FAILED || a->ended) return bad;
-    put(&e->out[1], "wall", 4), put(&e->out[2], "not_saved", 9), put(&e->out[3], "the call failed, and the words of its failure could not be saved", 64);
+    put(&e->out[1], "wall", 4), put(&e->out[2], "bad_error", 9), put(&e->out[3], "the call failed, and Rivet does not accept the text of its error", 64); // as in runner/dispatch.c
     end_line(e), finish_line(e);
     return update_once(t, a, e, tx, me);
 }
@@ -1069,6 +1052,11 @@ static int option(const uint8_t *p, size_t n, const char *name, rk_str *out) { /
     if (!cbor_text_at((const uint8_t *)v.ptr, v.len, out)) out->len = 0;
     return 1;
 }
+static int is_text(rk_str s) { // Rivet's library refuses a request with any other, each time (docs/rivet-errors.md)
+    size_t n = 1;
+    for (size_t i = 0; i < s.len && n; i += n) n = utf8_letter((const uint8_t *)s.ptr + i, s.len - i);
+    return n > 0;
+}
 static int good_number(rk_str s) { return s.len && s.len <= 200 && !memchr(s.ptr, 0, s.len) && is_text(s); }
 static void let_go(const rk_completion *c) {
     if (c->invocation) rk_actor_ctx_release(rt, c->invocation, 0);
@@ -1189,7 +1177,7 @@ static void take_outcome(struct kept *e, int failed, const struct buf *b) { // a
     e->failed = failed;
     if (!failed) { put(&e->out[0], b->p, b->n); return; }
     struct rd r = {b->p, 0, b->n};
-    for (int i = 1; i < 4; i++) { rk_str s = rt_(&r); put_text(&e->out[i], s); } // here they leave the program: what is saved and what is told are the same
+    for (int i = 1; i < 4; i++) { rk_str s = rt_(&r); e->out[i].n = 0, utf8_raw(&e->out[i], s); } // here they leave the program: what is saved and what is told are the same
 }
 void calls_over(struct call *k) {
     struct kept *e = k->kept;

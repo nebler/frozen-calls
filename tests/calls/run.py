@@ -1262,7 +1262,7 @@ def m_refused():
 FULL_AT = {"BEGIN": "a write found the queue full", "INSERT INTO _life": "a start found the queue full", "INSERT INTO _calls": "a new call found the queue full",
            "UPDATE _calls SET state = ?": "a step without a transaction found the queue full", "FROM _calls LEFT JOIN": "the open rows found the queue full",
            "FROM _calls WHERE state = 4": "the due rows found the queue full", "FROM _calls WHERE number": "somebody who fetches found the queue full"}
-NO_WORDS = "wall.not_saved: the call failed, and the words of its failure could not be saved"
+NO_WORDS = "wall.bad_error: the call failed, and Rivet does not accept the text of its error"
 def m_numbers():
     # A number that Rivet's library would not take: the caller hears so, and nobody else notices anything.
     n, _, known, _ = undisturbed(ORDERS); bad_ones = ("\udcff", "x\udcc3", "\udcc0\udc80", "\udced\udca0\udc80", "\udcf4\udc90\udc80\udc80", "\udce2\udc82"); good = ("\u00e9", "\u20ac", "\U0001f600", "\ud7ff", "\U0010ffff")
