@@ -7,7 +7,7 @@
 //   HIST=file     lines of the driver and the server for the history (history/FORMAT.md); run.py adds what is missing
 //   SERVER=name   this process in the history        CLOCK=ns  where the clock starts
 //   LOSE=n:how    the reply to the n-th commit is an error. how: lost (it happened) | refused (it did not) |
-//                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
+//                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | big (it did not, because it changes more than one commit can hold) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   FULL=n[:ms]   from moment n on, for so many ms (1000), Rivet's queue is full: whatever the table of calls asks outside a transaction is
 //                 not taken, and it hears that at once. LOG: "full" and the beginning of the statement, of a SELECT from its FROM on
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
@@ -1099,6 +1099,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: FOREIGN KEY constraint failed\"}", IN_KEY); // as seen on engine 3.1.4 and 3.1.5
         if (fail == 1 && commit && !strcmp(how_lost, "disk")) set_err("core", "internal_error", "An internal error occurred"), // an old owner hears this
             snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: failed to step sqlite execute statement: disk I/O error\"}", IN_KEY);
+        if (fail == 1 && commit && !strcmp(how_lost, "big")) fprintf(lg, "refused\n"), fflush(lg), set_err("core", "internal_error", "An internal error occurred"),
+            snprintf(err.why, sizeof err.why, "{\"error\":\"actor x: %s: the write changes more than fits into one transaction, so it only runs while the database's in-use pages fit under this limit\"}", IN_KEY);
         if (no) set_err("sqlite", "remote_execution_failed", "the stand-in says no"), c->status = RK_STATUS_ERROR, c->error = &err, c->payload = 0;
         return 0;
     }

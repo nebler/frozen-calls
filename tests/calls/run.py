@@ -1208,11 +1208,19 @@ def _open_at(k):
 
 
 REFUSED = "wall.not_committed: the database refused to commit this write: a deferred foreign key is broken; nothing of it is there"
+TOO_BIG = "wall.not_committed: the database refused to commit this write: it changes more than one commit can hold; nothing of it is there; split it into smaller ones"
 def m_refused():
     kinds = [("ends", 0), ("ends", 1), ("ends", 2), ("goes on", 0), ("goes on", 2), ("first", 9)]; size = {}; known = {}
     def asks(kind): return [Ask("n-a", "adopt", "a", after=kind[1], how=kind[0]), Ask("n-b", "work", "b", after=3, how="fine")]
     for x in kinds: n, c, known[x], _ = undisturbed(asks(x), "careless"); size[x] = (n, c)
     def play(s, what, kind, k, k2=0):
+        if what == "big":  # refused for its size: the program hears that reason, and not the other
+            x = Ask("n-x", "work", "x", after=3, how="fine"); s.actor = "careless"; s.run([s.send(x)], LOSE=f"{k}:big", SETTLE=1); hit = "refused\n" in open(s.f + "/log").read(); bad = []
+            s.run([s.send(x)], SETTLE=1); said = {l.get("fault") for l in s.heard() if l.get("fault") != "unknown"}; db = sqlite3.connect(s.f + "/db"); wrote = [i for i, in db.execute("SELECT step FROM done ORDER BY id")]; db.close()
+            at = {4: 0, 6: 1, 7: 2}.get(k)  # its three writes. The others are a start, the accept or the save of a wait: no transaction of a write, so a doubt
+            if said != {None if at is None else TOO_BIG}: bad.append(f"the caller heard {sorted(map(str, said))}")
+            if wrote != list(range(3 if at is None else at)): bad.append(f"it wrote {wrote}")
+            s.moment_names = {"a commit was refused for its size"} if hit else (); return bad + s.wrong
         s.actor = "careless"; s.used = (); mine = asks(kind); how, after = kind; first = again(s, mine); env = dict(LOSE=f"{k}:{what}") if what in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") else dict(LEAVE=k) if what == "leave" else {}
         if what == "cancel": first.append(s.send(mine[0], k, "cancel"))
         if what == "moved": env = dict(MEDDLE=k, MEDDLE_SQL="BEGIN IMMEDIATE; CREATE TABLE _sim_before AS SELECT life FROM _life; " + MEDDLE["life"] + "; CREATE TABLE _sim_then AS SELECT number, state, step FROM _calls; COMMIT")  # the actor has another owner from this moment on. This server still hears the refusal of its own SQLite
@@ -1245,7 +1253,8 @@ def m_refused():
         n, c = size[x]; few = 1 if x in (("ends", 1), ("goes on", 0)) else 3
         jobs += [("live", x, 0)] + [("stop", x, k) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(8, n + 1, few) for j in range(1 + k % STEP, 50, STEP)]
         jobs += [(h, x, k) for h in ("lost", "refused", "disk", "wrong", "lostdead", "refuseddead") for k in range(1, c + 1)] + [(h, x, k) for h in ("cancel", "leave") for k in range(1, n + 1, few)] + [("moved", x, k) for k in range(1, n + 1)]
-    return jobs, play, ["a commit was refused", "an old owner's commit was refused", "a stop between commit and reply"]
+    jobs += [("big", ("", 0), k) for k in range(1, 8)]
+    return jobs, play, ["a commit was refused for its size", "a commit was refused", "an old owner's commit was refused", "a stop between commit and reply"]
 
 
 FULL_AT = {"BEGIN": "a write found the queue full", "INSERT INTO _life": "a start found the queue full", "INSERT INTO _calls": "a new call found the queue full",
