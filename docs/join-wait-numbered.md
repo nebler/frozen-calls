@@ -1,6 +1,6 @@
 # The joined wait for calls with a number
 
-**A design, not built.** For calls without a number see [join-wait.md](join-wait.md). Labels: **ran** (`decide.c` alone, on Linux), **read** (in the code), **inferred**.
+**Built, off unless `FROZEN_JOIN_WAIT=1`,** the setting of calls without a number ([join-wait.md](join-wait.md)). A setting of its own would change nothing for an operator: the row is of the old form, and the gain and the one difference are the same for both kinds of calls. Not run on Rivet's engine. Labels: **ran** (against the stand-in, or `decide.c` alone, on Linux), **read** (in the code), **inferred**.
 
 ## In short
 
@@ -10,16 +10,18 @@
 
 ## How
 
-A call with a number already looks ahead after every write (`place_ahead`), and if it finds the end, the row gets the outcome and counts two steps. `decide.c` hears "saved", says "run", the table answers at once "it has ended", and the commit it is then asked for writes nothing (`early`). The wait goes the same way:
+A call with a number looks ahead after every write (`place_ahead`), and if it finds the end, the row gets the outcome and counts two steps. `decide.c` hears "saved", says "run", the table answers at once "it has ended", and the commit it is then asked for writes nothing (`early`). The wait goes the same way (`rests`):
 
-| Place | Change |
+| Place | What it does |
 |---|---|
-| `calls/place.c`, `place_ahead` | A third result: a wait of more than 100 ms as the next request, after short ones of at most 100 ms together. The copy is kept in `k->ahead`, as in `runner/ahead.c` |
-| `calls/calls.c`, `save` | With that result: two steps, `due`, and the place of the copy without an answer |
+| `look_ahead` in `runner/ahead.c`, now for both kinds of calls | The third result: a wait of more than 100 ms as the next request, after short ones of at most 100 ms together. The copy is kept in `k->ahead` |
+| `save` in `calls/calls.c` | With that result: two steps, `due`, and the place of the copy without an answer |
 | `committed` | The copy becomes the call's computer. The wait counts from now, and never ends before the row says. "Saved" is told with `due` 0 |
-| `pump`, `A_RUN` | If the row waits already: tell "wait" and compute nothing, as for `early` |
+| `pump`, `A_RUN` | If the row waits already: tell "wait" and compute nothing |
 | `commit`, a wait | If the row waits already: tell `on_committed` the time, write nothing |
-| a cancel in between | It must write its end, unlike after `early`, so it clears the mark |
+| `commit`, an end | A cancel in between must write its end, unlike after `early`: it clears the mark |
+
+The three conditions of [savings-judged.md](savings-judged.md): the table is told that it is a wait; it is joined only if the wait is the very next request, short waits apart; and it counts from the reply to the commit.
 
 Ran: told this way, `decide.c` answers "saved" with `RUN` and the wait with `WAKE_AT 999` at step 2, and gives the turn to the next call. Told only once, with the time in the row, it answers `RUN`: the wait would be skipped.
 
@@ -35,23 +37,25 @@ Ran: told this way, `decide.c` answers "saved" with `RUN` and the wait with `WAK
 
 ## Servers from before it
 
-They see an open row with a step two higher, a time and a place at a wait. That is what they write themselves with two commits (read; the mode `back` has to show it). Unlike the [shorter ending](ending-numbered.md), nobody can hear an answer early, and nothing needs a mark.
+They see an open row with a step two higher, a time and a place at a wait. That is what they write themselves with two commits (ran: an older server goes on at every moment, and ends the wait on time). Unlike the [shorter ending](ending-numbered.md), nobody can hear an answer early, and nothing needs a mark.
 
 One difference stays, as for calls without a number: after a stop, a move or a doubt the wait counts from before the commit. Whoever keeps a distance between two writes gets it shorter by the time of that commit.
 
 ## Is it worth it?
 
-| A call with a number | Commits now | After |
+| A call with a number | Commits as it was | Joined |
 |---|---:|---:|
 | three rounds of "write, wait 150 ms", then the answer | 8 | 5 |
-| three writes, one wait of 150 ms, answer | 6 | 5 |
-| three writes, answer | 4 | 4 |
+| three writes, one wait of 150 ms, answer (counted from the code) | 6 | 5 |
+| three writes, answer (counted from the code) | 4 | 4 |
 
-Counted from the code, not measured. The case is not narrow: every program that polls, paces itself or tries again after a pause has it. But only the storage gains. The look ahead costs nothing new, because it runs after every write today; new is the second copy of the memory until the commit is confirmed.
+Ran: two calls of the first kind on one actor take 18 commits as it was and 12 joined, the start of the actor included (`tests/calls/run.py joined`, story `budget`). The same three fewer for each call if an event follows each wait, if each write also plans a call, or if waits of 60 and 40 ms come before the long one. None fewer after waits of 60 and 41 ms, a look at the clock, or an event before the wait.
 
-**Recommendation: build it, after the version without a number has run on the engine, behind the same setting `FROZEN_JOIN_WAIT`.** It is small, `decide.c` and its proofs stay as they are, and it asks nothing of an operator. If only the time of callers counts, leave it.
+The case is not narrow: every program that polls, paces itself or tries again after a pause has it. But only the storage gains. The look ahead costs nothing new, because it runs after every write anyway; new is the second copy of the memory until the commit is confirmed. If only the time of callers counts, leave it off.
 
-## Tests, before the code
+## Tests
+
+`tests/calls/run.py joined`, and `planted.py joined` takes each rule out:
 
 | Test | Planted mistake |
 |---|---|
@@ -60,7 +64,6 @@ Counted from the code, not measured. The case is not narrow: every program that 
 | A cancel between "saved" and "wait" ends the call in the database | The mark is not cleared: the cancel writes nothing |
 | A clock, an event, a planned call or another actor before the wait: not joined | The copy runs on over any request |
 | 60 and 60 ms before the wait: not joined; 60 and 40: joined, and the times add up | The short waits are not added |
-| Too large: the program hears the error, and the call goes on from its write | The copy stays |
-| `back`: an older server has the row for a minute and ends the wait on time | It runs an old build |
-
-The stand-in has to note "saved" and "waiting" for one commit; today it notes one of the two.
+| A row that is too large: the program hears the error, and the wait after it is still made | The mark stays |
+| Servers with the setting, without it and an older one in turn | |
+| Commits of 60 ms: no wait is shorter than asked, counted from the reply, and the answer comes at the same time as without the setting | The wait counts from before its commit |
