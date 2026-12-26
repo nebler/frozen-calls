@@ -38,6 +38,11 @@ void settings_read(void) {
     set.effects = number("FROZEN_EFFECTS", 0, 0, 1);
     set.join_end = number("FROZEN_JOIN_END", 0, 0, 1);
     set.join_wait = number("FROZEN_JOIN_WAIT", 0, 0, 1);
+    set.skip_reads = number("FROZEN_SKIP_READS", 0, 0, 1);
+    if (set.skip_reads && !set.effects) { // an event would leave with what was read, and nothing would say so later
+        fprintf(stderr, "FROZEN_SKIP_READS needs FROZEN_EFFECTS=1\n");
+        exit(1);
+    }
     set.frames = number("FROZEN_FRAMES", 0, 0, 1);
     set.finish_ns = number("FROZEN_FINISH_MS", 6000, 0, 86400000) * 1000000;
     set.leave_ns = number("FROZEN_LEAVE_MS", 60000, 1, 86400000) * 1000000;

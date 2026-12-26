@@ -117,6 +117,32 @@ int query_is_transaction(rk_str sql) {
             return 1;
     return 0;
 }
+// What a plain read may not name. SQLite takes a text for a name where it needs one, so 'temp'.a counts too; as a value
+// it only costs a save.
+static int is_no_plain_read(struct word w) {
+    // Temporary tables end with the connection, and so with a stop. optimize() of a table for text search writes.
+    static const char *const names[] = {"temp", "temporary", "sqlite_temp_master", "sqlite_temp_schema", "optimize"};
+    if (w.kind != 'a' && w.kind != 's')
+        return 0;
+    w.kind = 'a';
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (is(w, names[i]))
+            return 1;
+    return w.n >= 7 && !strncasecmp(w.p, "pragma_", 7); // a PRAGMA as a table: pragma_optimize writes
+}
+int query_only_reads(rk_str sql) {
+    const char *at = sql.ptr, *end = at + sql.len;
+    struct word w = next(&at, end);
+    if (!is(w, "select") || w.p > sql.ptr && strchr("\"[`", w.p[-1]) || query_asks_back(sql))
+        return 0;
+    while ((w = next(&at, end)).kind) {
+        if (w.kind == ';')
+            return !next(&at, end).kind;
+        if (is_no_plain_read(w))
+            return 0;
+    }
+    return 1;
+}
 int query_refused(rk_str sql, const char **code, char why[400]) {
     // With these the value is a question, is kept in the database, or changes only how fast it goes.
     static const char *const fine[] = {

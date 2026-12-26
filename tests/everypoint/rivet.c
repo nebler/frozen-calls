@@ -11,6 +11,7 @@
 //                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
 //                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
+//                  queue: not even taken, because Rivet's queue is full
 //                  large: not done, because its transaction has got too large, so trying again is no use
 //                  These are for a commit and say what the engine says (tests/real/RESULTS.md). In all of them nobody
 //                  knows for sure: old: not done, another server has the actor. disk: done, with the same words.
@@ -31,6 +32,7 @@
 //   cut
 //                  off. "early": it was ready to go while the storage still owed it an answer
 //   COMMIT_MS=n    every commit of a transaction takes n ms
+//   READ_MS=n      every statement without a transaction that changes nothing takes n ms
 //   DEAF=1         Rivet never says that serving has ended
 //   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
@@ -191,6 +193,8 @@ static int is_kind(const struct op *o, const char *w) {
                     : strstr(o->sql, "FROM _frozen")                 ? "load"
                     : strstr(o->sql, "CREATE TABLE")                 ? "table"
                                                                      : "statement";
+    if (!strcmp(w, "read")) // of guest.c, outside a transaction
+        return o->what == RUN && !o->tx && strstr(o->sql, "AS n FROM log");
     return !strcmp(w, "any") ? strcmp(k, "table") != 0 : !strcmp(w, k);
 }
 static rk_sql_result res;
@@ -571,7 +575,9 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     if (phase == SEND && answered && !begun)
         begun = 1, start_planned();
     // `pass:N` lets N ms go by once the server asks for nothing more, and the job fires in that time as in Rivet.
-    char beat[] = "_frozen:x", *fired = 0;
+    static char beat[sizeof "_frozen:x"]; // the server reads the name after this has returned
+    char *fired = 0;
+    strcpy(beat, "_frozen:x");
     if (phase == SEND && answered && calls && !strncmp(calls, "pass:", 5) && !ops && !sleeping) {
         static long long until;
         long long now = sim_clock(CLOCK_REALTIME) / 1000000, at = 0;
@@ -723,6 +729,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (!bad &&
             (o->what == COMMIT || o->what == BATCH || o->what == RUN && !o->tx && sqlite3_total_changes(db) > wrote))
             commits++, clock_ns += o->what == COMMIT ? atol(getenv("COMMIT_MS") ?: "0") * 1000000 : 0;
+        if (o->what == RUN && !o->tx && sqlite3_total_changes(db) == wrote)
+            clock_ns += atol(getenv("READ_MS") ?: "0") * 1000000;
         if (o->fail == 'a')
             bad = 1, set_doubt();
         if (o->fail == 'n') {
