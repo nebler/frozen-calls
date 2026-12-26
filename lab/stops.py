@@ -8,13 +8,15 @@
   speed-N    calls for each second with N callers at once, two servers in turns (LAB_SPEED=name=server,name=server); run it alone, LAB_ROOM=1
   burst-N    N callers at once, each once, two or more servers in turns (LAB_SPEED): seconds until the last answer, and the engine's log records for each call. -far: 25 ms away. LAB_ROOM=1
   info-*     Context.info() of the kit for hard keys, before and after a wait, and at another server after a kill. LAB_INFO: the server; LAB_OLDER: one from before it (info-older); LAB_IMAGE: lab/info.blood
+  text-*     a program fails with a text that is not UTF-8, after a write or before any; and a caller's number that is not UTF-8 (docs/rivet-errors.md, stories 1 to 3).
+             LAB_IMAGE: the test program `probe` of tests/everypoint/guest.c
   doors-*    an actor in Blood reaches for everything of Rivet's kit that the server does not offer; `wrong` names each answer that is not wall.not_offered, no_plans or no_transactions.
              doors-planted must find some. lab/doors.sh builds the server and the images; LAB_DOORS is their folder
 
 usage: LAB_BIN=server LAB_IMAGE=doubt.elf lab/stops.py [NAME]...      LAB_BIN is a server without lab/shim.c (tools/server/build.sh with RIVET=). Notes in build/lab/runs/stops-*
 Each case has its own pool, server process and log. Beside it: does the actor still serve others? It prints what was seen; nothing here is a verdict about right or wrong.
 """
-import asyncio, collections, fnmatch, json, os, resource, signal, subprocess, sys, time, urllib.parse
+import asyncio, collections, fnmatch, json, os, re, resource, signal, subprocess, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lab
 
@@ -45,6 +47,7 @@ class Case:
         said = b["output"] if isinstance(b, dict) and "output" in b else b.get("code") if isinstance(b, dict) else b
         self.write("asked", action=action, number=number, http=code, said=said, took_ms=round(1000 * (time.time() - t))); return said
 
+    def most(self): return max(map(int, re.findall(r'most at once (\d+)', open(self.log, errors='replace').read())), default=0)    # calls open at once in the server, by its own log
     def stops(self): return open(self.log, errors="replace").read().count(STOP)
     async def totals(self, tries=40):
         for _ in range(tries):
@@ -136,7 +139,7 @@ async def speed(c, n, rounds=int(os.environ.get("LAB_ROUNDS", 6)), seconds=3, sa
                         if isinstance(x, dict) and ("text" in x or x.get("frozen_call") == "answered"): done += 1
                         else: bad += 1
                 t = time.time(); await asyncio.gather(*(caller(j) for j in range(n))); got[name].append([round(done / (time.time() - t), 1), bad])
-        return {name: dict(calls_each_second=[x[0] for x in v], middle=sorted(x[0] for x in v)[len(v) // 2], bad=sum(x[1] for x in v), stops=k.stops()) for (name, v), k in zip(got.items(), cases)}
+        return {name: dict(calls_each_second=[x[0] for x in v], middle=sorted(x[0] for x in v)[len(v) // 2], bad=sum(x[1] for x in v), stops=k.stops(), most_open=k.most()) for (name, v), k in zip(got.items(), cases)}
     finally:
         for k in cases: k.down()
 
@@ -161,7 +164,7 @@ async def burst(c, n, rounds=5, delay=0, saved="1", watch=100):
         r = {}
         for (name, v), k in zip(got.items(), cases):
             t = await k.totals(); middle = lambda at: sorted(x[at] for x in v if x[at] is not None)[len([x for x in v if x[at] is not None]) // 2] if any(x[at] is not None for x in v) else None
-            r[name] = dict(last_answer_s=[x[0] for x in v], middle_last=middle(0), middle_half=middle(1), records_a_call=middle(3), not_answered=sum(x[2] for x in v), stops=k.stops(), totals=t)
+            r[name] = dict(last_answer_s=[x[0] for x in v], middle_last=middle(0), middle_half=middle(1), records_a_call=middle(3), not_answered=sum(x[2] for x in v), stops=k.stops(), most_open=k.most(), totals=t)
         return r
     finally:
         for k in cases: k.down()
@@ -228,7 +231,7 @@ async def info(c, saved="1", numbered=False, move=False, server=None):
     return dict(keys=len(use), right=right, wrong=wrong[:4], wrong_in_all=len(wrong), errors=dict(errors), moved=move)
 
 
-CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"), first=dict(action="first"), **{"first-number": dict(action="first", numbered=True)}, number=dict(action="orphan", numbered=True), unsaved=dict(action="orphan", saved=None), strict=dict(action="strict")).items()},
+CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"), first=dict(action="first"), **{"first-number": dict(action="first", numbered=True)}, number=dict(action="orphan", numbered=True), unsaved=dict(action="orphan", saved=None), strict=dict(action="strict"), big=dict(action="big"), **{"big-number": dict(action="big", numbered=True)}).items()},    # big: over 128 MiB
     "orphan-row-backtrace": (orphan, dict(action="orphan", RUST_BACKTRACE="1")), "orphan-number-backtrace": (orphan, dict(action="orphan", numbered=True, RUST_BACKTRACE="1")),    # then Rivet's text about the refusal ends with a backtrace
     "orphan-held": (held, {}), "orphan-held-number": (held, dict(numbered=True)), "orphan-old": (old, {}), "orphan-old-number": (old, dict(numbered=True)), "orphan-old-unsaved": (old, dict(saved=None)),
     **{f"queue-{n}": (queue, a) for n, a in {"100": dict(n=100), "200": dict(n=200), "1000": dict(n=1000), "100-cut3": dict(n=100, cut=3), "200-cut1": dict(n=200, cut=1), "200-cut3": dict(n=200, cut=3), "100-far": dict(n=100, delay=25), "129-far": dict(n=129, delay=25), "200-far": dict(n=200, delay=25),
@@ -239,6 +242,49 @@ CASES = {**{f"orphan-{n}": (orphan, a) for n, a in dict(row=dict(action="orphan"
     "info-saved": (info, {}), "info-unsaved": (info, dict(saved=None)), "info-number": (info, dict(numbered=True)), "info-saved-moved": (info, dict(move=True)), "info-number-moved": (info, dict(move=True, numbered=True)),
     "info-older": (info, dict(server=os.environ.get("LAB_OLDER", "?"))),    # a server from before Context.info: every answer has to be wall.not_offered, and none is right
     **{f"doors-{n}": (doors, a) for n, a in dict(saved={}, unsaved=dict(saved=None), number=dict(numbered=True), planted=dict(image="nosy-planted")).items()}}
+
+
+
+async def text(c, action, numbered=False, watch=25):
+    """`action` fails with a text whose last letter is cut in two. Another call waits beside it, and new ones come."""
+    c.actor = "probe"; await c.up(); await c.ask("wait", "1", limit=30); n = lambda x: x if numbered else None
+    beside = asyncio.create_task(c.ask("wait", "6000", n("beside"), 90)); await asyncio.sleep(0.5); t = time.time()
+    bad = asyncio.create_task(c.ask(action, "1", n("bad"), 75)); others = []
+    while time.time() - t < watch: await asyncio.sleep(3); others.append(await c.ask("wait", "10", n(f"new-{len(others)}"), 15))
+    stops = c.stops(); await asyncio.sleep(5)
+    said = await bad; r = dict(stops=stops, stops_in_5_more_s=c.stops() - stops, the_bad_call=said, told_after_s=round(time.time() - t, 1), beside=await beside, new_calls=dict(collections.Counter(str(o)[:70] for o in others)))
+    if numbered: r["asked_again"] = await c.ask(action, "1", "bad", 20)
+    log = open(c.log, errors="replace").read(); r["log"] = [l[:160] for l in log.splitlines() if STOP in l][:2]; return r
+
+
+def raw(c, encoding, number, arg=b"3000"):
+    """One action whose arguments are bytes of our own: the text `arg` and the number, which need not be a text."""
+    import http.client
+    word = lambda b: bytes([0x60 + len(b)] if len(b) < 24 else [0x78, len(b)]) + b
+    args = b"\x82" + word(arg) + b"\xa2" + word(b"frozen_call") + word(number) + word(b"frozen_reply") + word(b"value")
+    body = b"\x04\x00" + bytes([len(args)]) + args if encoding == "bare" else b"\xa1" + word(b"args") + args; assert len(args) < 128
+    q = urllib.parse.urlencode({"rvt-namespace": "default", "rvt-method": "getOrCreate", "rvt-pool": c.pool, "rvt-key": c.name})
+    h = http.client.HTTPConnection("127.0.0.1", c.engine.port, timeout=40); t = time.time()
+    try:
+        h.request("POST", f"/gateway/probe/action/wait?{q}", body, {"x-rivet-token": lab.TOKEN, "Authorization": "Bearer " + lab.TOKEN, "x-rivet-encoding": encoding, "Content-Type": "application/octet-stream"})
+        a = h.getresponse(); code, b = a.status, a.read()
+    except OSError as e: code, b = 0, type(e).__name__.encode()
+    said = "".join(chr(x) if 32 <= x < 127 else "." for x in b)[:200]; c.write("asked", number=repr(number), encoding=encoding, http=code, said=said, took_ms=round(1000 * (time.time() - t))); return [code, said]
+
+
+async def number(c, bads=1, encoding="bare"):
+    """A call with a good number waits; then others come whose number is not a text. Does that one hear of it, does the actor stop?"""
+    c.actor = "probe"; await c.up(); await c.ask("wait", "1", "first", 30)
+    good = await asyncio.to_thread(raw, c, encoding, b"good", b"10"); beside = asyncio.create_task(c.ask("wait", "5000", "beside", 60)); await asyncio.sleep(1.5); before = c.stops()
+    bad = [await asyncio.to_thread(raw, c, encoding, b"\xff%d" % i, b"10") for i in range(bads)]
+    early = await beside if beside.done() else "still waits"; await asyncio.sleep(1); after = await c.ask("wait", "10", "after", 20)
+    r = dict(a_good_number_this_way=good, bad=bad[:2], beside_right_after=early, beside=await beside, a_new_call=after, stops=c.stops() - before)
+    await asyncio.sleep(4); r["beside_asked_again"] = await c.ask("wait", "5000", "beside", 30); return r
+
+
+CASES |= {"text-after": (text, dict(action="cut")), "text-after-number": (text, dict(action="cut", numbered=True)), "text-before": (text, dict(action="cut0")), "text-before-number": (text, dict(action="cut0", numbered=True)),
+    "text-good": (text, dict(action="fail")), "text-good-number": (text, dict(action="fail", numbered=True)),    # the same with a text that is one: no stop
+    "text-number": (number, {}), "text-number-7": (number, dict(bads=7)), "text-number-cbor": (number, dict(encoding="cbor"))}
 
 
 async def main():

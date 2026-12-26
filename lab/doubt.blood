@@ -23,6 +23,8 @@ pub shareable service Waiter {
     fn first(input: Question) -> Answer fails { rivet.Error };
     /// The same as `orphan` with a key that is checked at once.
     fn strict(input: Question) -> Answer fails { rivet.Error };
+    /// The same with a write of 140 MB, more than one commit can hold.
+    fn big(input: Question) -> Answer fails { rivet.Error };
     /// The parent that was missing.
     fn adopt() -> Answer fails { rivet.Error };
     fn check() -> Totals fails { rivet.Error };
@@ -72,6 +74,10 @@ pub layer WaiterLive: Waiter needs { rivet.Sql, std.sys.Clock } {
     fn strict(input: Question) -> Answer fails { rivet.Error } {
         say("before")?
         Answer { text: heard(rivet.sql"INSERT INTO strict (p) VALUES (999)")? }
+    }
+    fn big(input: Question) -> Answer fails { rivet.Error } {
+        say("before")?
+        Answer { text: heard(rivet.sql"INSERT INTO said (what) VALUES (zeroblob(140000000))")? }
     }
     fn adopt() -> Answer fails { rivet.Error } {
         rivet.sql"INSERT OR IGNORE INTO parent (id) VALUES (999)".exec()?

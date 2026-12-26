@@ -56,6 +56,9 @@ class Case:
         self.ask(job, *steps, key=key)
         if not await s.until(limit, job=job, what="end"): self.say(f"{job}: did not end in {limit} s")
         if not quiet: self.out += s.story(job)
+    async def until_there(self, s, limit=60):    # the actor is at this server
+        t = time.time()
+        while time.time() - t < limit and not s.lines(job="hello", what="end"): self.ask("hello", "wait 1"); await asyncio.sleep(2)
     async def look(self, s, job="then", key="k"): await self.do(s, job, ROWS, "begin 0", "x " + row(900 + self.n), "commit", ROWS, key=key); self.n += 1    # does the actor go on?
     def down(self):
         for t in self.asked: t.cancel()
@@ -179,6 +182,38 @@ CASES = {
     "10-new-commit": (new, "begin 0", "x " + row(1), "x " + row(2), "commit"), "10-new-open": (new, "begin 0", "x " + row(1), "x " + row(2)),
     "11-speed-near": (speed, 0), "11-speed-far": (speed, 5),
 }
+
+
+READ = "SELECT count(*), sum(length(hex(body))) FROM big"    # 8 MB, and none of it is in the memory of a server that has just started
+async def page(c, how, way="r", wait=0):
+    """A statement reads pages from the engine, and that fails in the middle. What does it hear?"""
+    a = await c.server("a"); await c.do(a, "fill", "begin 0", "many 400 20000", "commit", quiet=True); a.p.kill(); a.p.wait(); await asyncio.sleep(wait)
+    if how in ("gone", "blink"): c.engine.restart(); await c.engine.healthy()
+    b = await c.server("b", delay=0.02, wire=True); tx = way == "x"
+    await c.until_there(b)
+    c.ask("b", *(["begin 0", "x " + row(1)] if tx else []), "wait 1500", f"{way} {READ}", *(["wait 3000"] if how == "blink" else []), f"{way} " + row(2), *(["commit", "rollback"] if tx else []), ROWS); objects = c.engine.folder + "/depot/objects"
+    if how == "old":
+        await asyncio.sleep(1); b.p.send_signal(signal.SIGSTOP); n = await c.server("n"); t = time.time()
+        try:
+            while time.time() - t < 60 and not n.lines(job="new", what="end"): c.ask("new", "r " + row(50), ROWS); await asyncio.sleep(3)
+            c.say(f"the actor is at the new owner after {time.time() - t:.0f} s")
+        finally: b.p.send_signal(signal.SIGCONT)
+    elif how in ("gone", "blink"): os.rename(objects, objects + "-away"); os.makedirs(objects)
+    await b.until(30, job="b", what="wait 1500"); await asyncio.sleep(0.15)
+    if how in ("snap", "cut"):
+        if how == "cut": c.wire.cut()
+        for t in list(c.wire.tasks): t.cancel()
+        if how == "cut": await asyncio.sleep(5); c.wire.heal()
+    elif how == "mute": c.wire.mute = True; await b.until(45, job="b", what=f"{way} {READ}"); c.wire.mute = False; [t.cancel() for t in list(c.wire.tasks)]
+    elif how == "engine": c.engine.p.kill(); c.engine.p.wait(); c.engine.restart(); await c.engine.healthy()
+    if how == "blink": await b.until(60, job="b", what=f"{way} {READ}")    # back as soon as the statement has failed
+    else: ended = await b.until(100, job="b", what="end")
+    if how in ("gone", "blink"): os.rmdir(objects) if not os.listdir(objects) else os.rename(objects, objects + "-new"); os.rename(objects + "-away", objects)
+    if how == "blink": ended = await b.until(40, job="b", what="end")
+    c.out += b.story("b"); c.say("" if ended else "b: did not end in 100 s", "the actor:", [(x["what"], round(x["at"] - b.lines(job="b", what="wait 1500")[0]["at"])) for x in b.lines(job="actor")], "ms after the read began")
+    await c.do(n if how == "old" else b, "then", "r " + READ, ROWS, limit=30)
+
+CASES |= {f"page-{n}{'-inside' * (w == 'x')}": (page, n, w) + ((15,) if n in ("gone", "blink") else ()) for n in ("read", "snap", "cut", "mute", "old", "engine", "gone", "blink") for w in "rx"}    # -engine, -gone and -blink hurt the engine: run each alone
 
 
 async def main():
