@@ -152,7 +152,7 @@ MUTANTS = [
     ("failures before a refusal count", "runner/step.c", "do not count\n            return go_to(DO_SEND, AT_SAVE_REFUSED, 0);", "do not count\n            return go_to(DO_SEND, AT_SAVE_REFUSED, failures);", [F, "decisions"]),
     ("a refused commit is told as done", "runner/dispatch.c", "    if (k->at == AT_COMMIT && e == EV_WRONG || e == EV_EXPIRED) {", "    if (0) {", [F, "always refused"]),
     ("a refusal is saved without its answer", "runner/store.c", "p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1", "p == AT_SAVE_SEND ? 2 : 0", [F, "refused commit is stopped"]),
-    ("after a refused commit the call goes on with the end it did not have", "runner/dispatch.c", "k->at == AT_COMMIT && e == EV_WRONG ||\n ", "\n ", [F, "always refused"]),
+    ("after a refused commit the call goes on with the end it did not have", "runner/dispatch.c", " || k->at == AT_COMMIT && e == EV_WRONG))", "))", [F, "always refused"]),
     ("a refusal as the first save does not count as saved", "runner/dispatch.c", "(k->at == AT_COMMIT || k->at == AT_SAVE_REFUSED || ", "(k->at == AT_COMMIT || ", [F, "always refused"]),
     # more calls at once than Rivet lets wait (docs/many-calls.md)
     ("no limit for what one actor asks at once", "runner/dispatch.c", "MOST_ASKING = 64", "MOST_ASKING = 100000", [F, "many calls at once"]),
@@ -283,6 +283,7 @@ MUTANTS = [
     ("what took too long is done again", "runner/store.c", "IS(d, \"transaction_expired\"))\n            return EV_EXPIRED;", "IS(d, \"transaction_expired\"))\n            return EV_BROKEN;", [F, "takes too long"]),
     ("a commit that took too long is a doubt", "runner/store.c", "if (IS(g, \"sqlite\") && IS(d, \"transaction_expired\"))\n        return \"", "if (0)\n        return \"", [F, "takes too long"]),
     ("a save with a number that took too long is a doubt", "calls/calls.c", "what == O_SAVE && k && store_event(c, AT_SAVE) == EV_EXPIRED", "0", [F, "takes too long"]),
+    ("the copy of a first try is not freed", "runner/ahead.c", "            ahead_drop(k); // of an earlier try", "            // of an earlier try", [F, "joined wait and a failing storage"]),
     ("the first step of a call has one try", "runner/step.c", "if (e == EV_NO_ROW && !saved && failures == 1)", "if (0)", [F, "failing storage"]),
     ("the first step of a call is tried for ever", "runner/step.c", "if (e == EV_NO_ROW && !saved && failures == 1)", "if (e == EV_NO_ROW && !saved)", [F, "failed commit that names"]),
     ("a refused table ends the start", "runner/dispatch.c", "if ((not_tried(c) || not_taken(c)) && ++k->failures", "if (0 && ++k->failures", [F, "table that is refused"]),

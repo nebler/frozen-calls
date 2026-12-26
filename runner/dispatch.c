@@ -684,10 +684,8 @@ static void ask_wake_up(struct call *k) {
 }
 // One thing happened to a call that waited for the storage. next_step decides; this carries it out.
 static void step(struct call *k, enum event e, const rk_completion *c) {
-    if (k->ends && (k->at == AT_SAVE && e != EV_DONE || k->at == AT_COMMIT && e == EV_WRONG ||
-                    k->at == AT_READ_BACK && e == EV_NO_ROW && k->ends == RESTS)) {
-        // Not in a commit that may have happened. Read back and not there: its step begins again with a copy of its
-        // own.
+    if (k->ends && (k->at == AT_SAVE && e != EV_DONE || k->at == AT_COMMIT && e == EV_WRONG)) {
+        // not in a commit that may have happened
         if (k->ends == RESTS) // it does not wait: a server that finds its next row is not to come only then
             k->due = wallclock();
         k->ends = 0;

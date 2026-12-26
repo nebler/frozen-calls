@@ -32,6 +32,8 @@ class Actor:
         p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
         self.log = open(log, errors="replace").read().splitlines()
         self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
+        left = next((l for l in self.err.splitlines() if l.startswith("one: ended;") and l.endswith(" copies left")), "")
+        assert not left or left.endswith(", 0 copies left"), f"a copy of a call at its wait was never freed: {left}"
         if "FAIL" in env and not may_miss: assert any(l.startswith("fault") for l in self.log), f"the fault {env['FAIL']} never happened"
         return p.returncode
 
