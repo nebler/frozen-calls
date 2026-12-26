@@ -6,6 +6,8 @@ Our promises (P1 to P14 in [contract.md](contract.md)) hold only while Rivet beh
 - **Ran** means seen on the real engine: one Mac, one engine process, a handful of repeats. § is a section of [tests/real/RESULTS.md](../tests/real/RESULTS.md), which has the counts and commands. **Read** means found in the source at `cfa0e60`.
 - **Short paths:** `machine` = `engine/packages/pegboard/src/actor_machine/mod.rs`, `gate` = `engine/packages/pegboard-envoy/src`, `client` = `engine/sdks/rust/envoy-client/src`, `core` = `rivetkit-rust/packages/rivetkit-core/src/actor`.
 
+What each error of Rivet's library means and what our server does with it: [rivet-errors.md](rivet-errors.md). That page also has to be read again after a change of version.
+
 After every change of version: `lab/all.sh`, then the scenarios named in the sections.
 
 ## One owner, and the database

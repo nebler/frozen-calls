@@ -45,7 +45,9 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   refused  a write that the database refuses at its commit (a child without a parent, DEFERRABLE INITIALLY DEFERRED): the program hears it at
            once, and once. If it ends the call, that is the outcome under its number; other calls go on, and the actor does not stop. Stopped
            at every moment and once more in the restart, every commit in doubt, cancelled at every moment
+  numbers  a call number that is no text in UTF-8, at every moment: refused, and nobody else notices
   full     Rivet's queue is full for a second, from every moment on: running, stopped, leaving, cancelled; nobody may notice
+  busy     the same with a storage that asks for a pause, also inside a transaction; and a look at the due planned calls that fails
   deploys  stopped at every moment, then servers of another build go on with the calls, each on its own image from the store
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
@@ -107,7 +109,7 @@ class Story:
     def run(self, requests, kill=0, **env):
         """Returns True if the server was stopped at moment `kill`. Everything it wrote is added to the history."""
         self.servers += 1; name = f"s{self.servers}"; hist = f"{self.f}/{name}.hist"; script = f"{self.f}/{name}.script"
-        with open(script, "w") as o: o.write("".join(r + "\n" for r in requests))
+        with open(script, "w", errors="surrogateescape") as o: o.write("".join(r + "\n" for r in requests))
         for p in (hist, self.f + "/log"): open(p, "w").close()
         e = dict(os.environ, DB=self.f + "/db", LOG=self.f + "/log", KILL=str(kill), SCRIPT=script, HIST=hist, SERVER=name, CLOCK=str(self.clock), UPTIME=str(10**6 // self.servers ** 2), ACTOR=self.actor, MALLOC_PERTURB_="165", **{k: str(v) for k, v in dict(dict(FROZEN_KEY=KEY), **env).items() if v is not None})
         # Every server is another machine: its clock that only goes forward has started later than the one before.
@@ -1260,15 +1262,44 @@ def m_refused():
 FULL_AT = {"BEGIN": "a write found the queue full", "INSERT INTO _life": "a start found the queue full", "INSERT INTO _calls": "a new call found the queue full",
            "UPDATE _calls SET state = ?": "a step without a transaction found the queue full", "FROM _calls LEFT JOIN": "the open rows found the queue full",
            "FROM _calls WHERE state = 4": "the due rows found the queue full", "FROM _calls WHERE number": "somebody who fetches found the queue full"}
-def m_full():
+NO_WORDS = "wall.bad_error: the call failed, and Rivet does not accept the text of its error"
+def m_numbers():
+    # A number that Rivet's library would not take: the caller hears so, and nobody else notices anything.
+    n, _, known, _ = undisturbed(ORDERS); bad_ones = ("\udcff", "x\udcc3", "\udcc0\udc80", "\udced\udca0\udc80", "\udcf4\udc90\udc80\udc80", "\udce2\udc82"); good = ("\u00e9", "\u20ac", "\U0001f600", "\ud7ff", "\U0010ffff")
+    def play(s, k, kind):
+        if kind == "words":  # Rivet refuses the words of a failure, whatever the reason: that call ends all the same, and alone
+            mine = FAILS["refuse"]; s.actor = "careless"; s.run(again(s, mine), SETTLE=1, NOTEXT="account"); hit = "no text" in open(s.f + "/log").read()
+            s.run(again(s, mine), SETTLE=1, NOTEXT="account"); said = {a.number: {l.get("fault") for l in s.heard(a.number)} for a in mine}; bad = list(s.wrong)
+            if said != {"n-1": {NO_WORDS}, "n-2": {None}, "n-3": {NO_WORDS}}: bad.append(f"the callers heard {said}")
+            if "the actor stops" in s.stderr or [r for r in rows(s) if r[1] == 0]: bad.append("the actor stopped, or a call was stranded")
+            s.moment_names = ["the words of a failure were refused"] * hit; return bad
+        odd = [Ask(x, "order", f"q{i}") for i, x in enumerate(bad_ones)]
+        if kind == "good":
+            mine = [Ask(x, "order", f"q{i}") for i, x in enumerate(good)]; s.run(again(s, mine), SETTLE=1); s.run([s.send(a, 0, "attach") for a in mine], SETTLE=1)
+            return ["a good number was refused"] * (len([l for l in s.heard() if not l.get("fault")]) != 2 * len(good)) + s.wrong
+        def line(i, a):  # the test calls it by another name: its own notes are texts
+            p = s.send(a, k, kind).split("\t"); p[2] = f"odd{i}"; return "\t".join(p)
+        s.run(again(s, ORDERS) + [line(i, a) for i, a in enumerate(odd)], SETTLE=1); told = open(s.f + "/log").read().count("told call.bad_number"); bad = list(s.wrong)
+        if told != len(odd): bad.append(f"{told} of {len(odd)} heard that their number is no text")
+        s.lines = [l for l in s.lines if not str(l.get("call")).startswith("odd")]; s.wrong = []
+        if rows(s, "count(*)") != [(len(ORDERS),)]: bad.append("such a number has a row")
+        db = sqlite3.connect(s.f + "/db"); bad += ["the actor's calls began a new life"] * (db.execute("SELECT life FROM _life").fetchall() != [(1,)]); db.close()
+        return bad + s.judge(ORDERS, plain=known)
+    return [(k, h) for h in ("send", "attach", "cancel", "peek") for k in range(1, n + 1, 2)] + [(0, "good"), (0, "words")], play, ["the words of a failure were refused"]
+
+
+BUSY_AT = {"COMMIT": "a commit found the storage busy", "the save": "a save in a transaction found the storage busy", "the statement": "a statement of the program found the storage busy"}
+def m_busy(): return m_full(":slow")  # the storage asks for a pause, for a second: the same, and also inside a transaction
+def m_full(slow=""):
     # Rivet takes no more than 128 requests of an actor at a time and refuses the next. Nothing has happened then and nothing is broken, so
     # nobody may notice, however often it is said: here for a second, which is far more often than a storage may fail.
     sets = {"orders": (ORDERS, "waiter", {}), "planned": (ORDERS, "waiter", dict(PLAN="400")), "fails": (FAILS["refuse"], "careless", {})}; base = {x: undisturbed(a, w, **e) for x, (a, w, e) in sets.items()}
     def play(s, what, set_, k, k2=0):
-        asks, s.actor, env = sets[set_]; s.held_ns = 10**9 + 25 * 10**6; known = base[set_][2]; found = set(); bad = []
+        asks, s.actor, env = sets[set_]; s.held_ns = 10**9 + (1700 if slow else 25) * 10**6; known = base[set_][2]; found = set(); bad = []
         def look():
             for l in open(s.f + "/log"):
-                found.update(w for q, w in FULL_AT.items() if l.startswith("full " + q))
+                found.update(w for q, w in (FULL_AT | BUSY_AT).items() if l.startswith("full " + q))
+        def all_told(): return len(s.heard()) == sum(l["event"] == "sent" for l in s.lines)  # on a busy machine the undisturbed run has more moments than this one, and then a cancel comes too late to be sent at all
         def quiet(n):
             db = sqlite3.connect(s.f + "/db"); life = db.execute("SELECT life FROM _life").fetchall(); db.close()
             if life != [(n,)]: bad.append("the actor's calls began a new life")
@@ -1276,32 +1307,48 @@ def m_full():
             if any(l.get("fault") == "unknown" for l in s.heard()): bad.append("a caller heard that nobody knows")
         first = again(s, asks)
         if what == "cancel": first.append(s.send(asks[0], k + 1, "cancel"))
-        if what != "fetch": s.run(first, k + k2 if what == "stop" else 0, FULL=k, **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
+        if what == "look":  # only a read fails: whoever waits does not notice, unless it fails for ever
+            s.run(first, SETTLE=1, LOOKFAIL=f"{k}:{k2}", **env); hit = "look failed" in open(s.f + "/log").read()
+            if hit: found.add("a look at the due rows failed")
+            if k2 < 7: quiet(1); bad += ["a caller got no answer"] * (not all_told())
+            elif hit and "the actor stops" not in s.stderr: bad.append("it asks for ever")
+        elif what == "leaves":  # the storage refuses for longer than Rivet waits for an actor that leaves: it gives up in time, and its callers hear that
+            s.run(first, FULL=f"{k}:600000{slow}", LEAVE=k + k2, **env); look(); log = open(s.f + "/log").read()
+            if "cut\n" in log: bad.append("Rivet cut the actor off")
+            if "left " in log and "full " in log: found.add("told to leave while the storage refuses")
+        elif what not in ("fetch", "gone"): s.run(first, k + k2 if what == "stop" else 0, FULL=f"{k}:1000{slow}", **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
         if what in ("live", "cancel"):
             quiet(1)
-            if len(s.heard()) != len(first): bad.append("a caller got no answer")
+            if not all_told(): bad.append("a caller got no answer")
         if what in ("live", "leave"):  # those who fetch, at a start whose queue is full
-            seen = len(s.heard()); s.run([s.send(a, 0, h) for a in asks for h in ("attach", "peek")] + [s.send(asks[0], 0, "cancel")] * (what == "live"), FULL=f"{k2}:1000", SETTLE=1, **env); look()
+            seen = len(s.heard()); s.run([s.send(a, 0, h) for a in asks for h in ("attach", "peek")] + [s.send(asks[0], 0, "cancel")] * (what == "live"), FULL=f"{k2}:1000{slow}", SETTLE=1, **env); look()
             if what == "live" and len(s.heard()) != seen + 2 * len(asks) + 1 or {l["call"] for l in s.heard()[seen:]} != {a.number for a in asks}: bad.append("somebody who fetches got no answer")  # "running" is not written down
             if what == "live": quiet(2)
         elif what == "fetch":  # somebody fetches an answer from an actor that is told to leave meanwhile: the answer, or at once that it is not known
-            s.run(again(s, asks), SETTLE=1); seen = len(s.lines); s.run([s.send(a, 0, "attach") for a in asks], FULL=k2, LEAVE=k2 + k, GRACE=300, PLAN="400"); look()
+            s.run(again(s, asks), SETTLE=1); seen = len(s.lines); s.run([s.send(a, 0, "attach") for a in asks], FULL=f"{k2}:1000{slow}", LEAVE=k2 + k, GRACE=300, PLAN="400"); look()
             new = [l["event"] for l in s.lines[seen:] if l["writer"] == "driver"]; unknown = open(s.f + "/log").read().count("told call.unknown")
             if new.count("heard") + unknown != new.count("sent"): bad.append("somebody who fetches got no answer")
             if unknown: found.add("told to leave while somebody fetches")
-        elif what == "stop": s.run(again(s, asks), FULL="1:1000", **env); look(); bad += ["the actor stopped"] * ("the actor stops" in s.stderr)
+        elif what == "gone":  # the actor is destroyed while somebody fetches, and the server lives on: it asks nothing more of that actor
+            s.run(again(s, asks), SETTLE=1); s.run([s.send(a, 0, "attach") for a in asks], FULL=f"{k2}:1000{slow}", GONE=k2 + k); look(); log = open(s.f + "/log").read()
+            if "destroyed" in log: found.add("destroyed while somebody fetches")
+            if "after_end" in log: bad.append("it asks something of an actor that has ended")
+        elif what == "stop": s.run(again(s, asks), FULL=f"1:1000{slow}", **env); look(); bad += ["the actor stopped"] * ("the actor stops" in s.stderr)
         s.run([], SETTLE=1, **env); s.run(again(s, asks), SETTLE=1, **env)
         bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
         planned = [Ask(planned_number("n-" + t, 1), "order", t + " later1") for t in "ac"] if set_ == "planned" else []
         if what == "cancel" and any((l.get("fault") or "").startswith("call.cancelled") for l in s.heard(asks[0].number)): asks = asks[1:]
-        judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave") else known)
+        judged = s.judge(asks + planned, plain={} if what in ("cancel", "leave", "leaves") else known)
         s.moment_names = set(s.moment_names) | found; return bad + judged
     jobs = []
     for x in sets:
         n = base[x][0]
         jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
     jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
-    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches"]
+    jobs += [("gone", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
+    if slow: jobs += [("leaves", x, k, j) for x in sets for k in range(1, base[x][0] + 1, 2) for j in (1, 4)]
+    if slow: jobs += [("look", "planned", k, j) for k in (1, 2) for j in (1, 2, 6, 1000)]
+    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed", "told to leave while the storage refuses"]) * bool(slow)
 
 
 def m_deploys():
@@ -1379,7 +1426,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, full=m_full, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, numbers=m_numbers, full=m_full, busy=m_busy, deploys=m_deploys, refused=m_refused, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):

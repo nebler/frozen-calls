@@ -49,6 +49,34 @@ static void utf8(struct buf *b, unsigned c) {
     x[0] = n == 1 ? c : (0xf00 >> n & 0xff) | c;
     raw(b, x, n);
 }
+size_t utf8_letter(const uint8_t *p, size_t n) {
+    static const unsigned least[] = {0, 0, 0x80, 0x800, 0x10000};
+    if (p[0] < 0x80)
+        return 1;
+    size_t k = p[0] >> 5 == 6 ? 2 : p[0] >> 4 == 14 ? 3 : p[0] >> 3 == 30 ? 4 : 0;
+    if (!k || k > n)
+        return 0;
+    unsigned c = p[0] & 0x7f >> k;
+    for (size_t i = 1; i < k; i++) {
+        if (p[i] >> 6 != 2)
+            return 0;
+        c = c << 6 | (p[i] & 63);
+    }
+    return c < least[k] || c > 0x10ffff || c >> 11 == 27 ? 0 : k; // 27: half of a pair of UTF-16
+}
+void utf8_raw(struct buf *b, rk_str s) {
+    for (size_t i = 0, k; i < s.len; i += k ? k : 1) {
+        k = utf8_letter((const uint8_t *)s.ptr + i, s.len - i);
+        raw(b, k ? s.ptr + i : "\xef\xbf\xbd", k ? k : 3);
+    }
+}
+void utf8_txt(struct buf *b, rk_str s) {
+    size_t head = b->n;
+    num(b, 0);
+    utf8_raw(b, s);
+    u n = b->n - head - sizeof n;
+    memcpy(b->p + head, &n, sizeof n);
+}
 // The four digits behind \u, or 0 when they are not there.
 static unsigned four(rk_str j, size_t at) {
     unsigned x = 0;

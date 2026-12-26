@@ -30,7 +30,7 @@ class Actor:
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "FROZEN_JOIN_END": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
         p = subprocess.run([f"{ROOT}/build/bin/{program}", f"{ROOT}/build/images/{image}.elf"], env=dict(os.environ, **env), capture_output=True, timeout=60)
-        self.log = open(log).read().splitlines()
+        self.log = open(log, errors="replace").read().splitlines()
         self.err = p.stderr.decode(errors="replace"); self.heard = [l for l in self.log if l.split()[0] in ("ok", "error", "unanswered")]
         if "FAIL" in env and not may_miss: assert any(l.startswith("fault") for l in self.log), f"the fault {env['FAIL']} never happened"
         return p.returncode
@@ -2065,6 +2065,101 @@ def the_key_can_be_replaced(a):
     # Switching it on: the old rows wait until they are allowed.
     begin(None); leaves_alone("a row without a seal", "no_seal", FROZEN_KEY=key(OLD)); finishes("allowed", FROZEN_KEY=key(OLD), FROZEN_UNSEALED=1)
     if "protects nothing yet" not in a.err: wrong.append("nothing is said about FROZEN_UNSEALED")
+    return wrong
+
+
+@test
+def an_error_text_that_is_no_text(a):
+    # Rivet refuses a text that is not UTF-8. The program's failure is recorded and told all the same, once, with U+FFFD for each byte that is no letter.
+    def mended(b):
+        out = ""
+        while b:
+            for k in range(1, 5):
+                try: c = b[:k].decode()
+                except UnicodeDecodeError: continue
+                break
+            else: c, k = "\ufffd", 1
+            out += c; b = b[k:]
+        return out
+    edges = [b"\xc3\xa9", b"\xc2\x80", b"\xc1\xbf", b"\xdf\xbf", b"\xe0\xa0\x80", b"\xe0\x9f\xbf", b"\xed\x9f\xbf", b"\xed\xa0\x80", b"\xed\xbf\xbf", b"\xee\x80\x80", b"\xef\xbf\xbf", b"\xf0\x90\x80\x80", b"\xf0\x8f\xbf\xbf", b"\xf4\x8f\xbf\xbf", b"\xf4\x90\x80\x80", b"\xf7\xbf\xbf\xbf", b"\xf8\x88\x80\x80\x80", b"\xff", b"\x80", b"\xe2\x82", b"\xf0\x9f\x98"]
+    pick = random.Random(1); some = [0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc2, 0xdf, 0xe0, 0xe1, 0xed, 0xef, 0xf0, 0xf1, 0xf4, 0xff]
+    texts = [(e + b"......")[:6] for e in edges] + [bytes(pick.choice(some) for _ in range(6)) for _ in range(200)]; wrong = []
+    for i in range(0, len(texts), 20):
+        part = texts[i:i + 20]; a.clean(); code = a.run(",".join(f"bytes:{int.from_bytes(t, 'little')}" for t in part), image="probe")
+        got = sorted(m for m, in a.rows("SELECT message FROM _frozen_failed")); want = sorted(mended(b"<" + t + b">") for t in part)
+        if code or got != want or len(a.heard) != len(part) or any(not h.startswith("error") or not h.endswith(" shop.sold_out") for h in a.heard): wrong.append(f"exit {code}, {[(g, w) for g, w in zip(got, want) if g != w][:3]}, {a.heard[:2]}, {a.err[-200:]}")
+    for call, env in (("cut:1", dict(FROZEN_JOIN_END=0)), ("cut0:1", {}), ("cut0:1", dict(DURABLE=None))):
+        a.clean(); code = a.run(call, image="probe", **env)
+        if code or a.heard != ["error 1 shop.sold_out"] or "stopped" in a.log: wrong.append(f"{call} {env}: exit {code}, {a.heard}, {a.err[-200:]}")
+    a.clean(); a.run("cutcode:1", image="probe")
+    if a.recorded() != ["shop.sold\ufffd"]: wrong.append(f"a code that is cut: {a.recorded()}")
+    for n in range(4):  # the record holds 199 bytes of the code, and no half letter
+        a.clean(); code = a.run(f"longcode:{n}", image="probe"); whole = "shop." + "x" * n + "\u20ac" * 80
+        if code or a.recorded() != [whole.encode()[:199].decode(errors="ignore")] or len(a.heard) != 1: wrong.append(f"a long code {n}: exit {code}, {a.recorded()}, {a.err[-200:]}")
+    return wrong
+
+
+@test
+def a_request_that_rivet_never_accepts_ends_one_call(a):
+    # INVALID_ARG for a request of our own: no doubt and no failing storage. That call ends, the actor and its other calls go on.
+    wrong = []; hit = collections.Counter()
+    for kind in ("begin", "save", "wait", "commit", "delete"):
+        inside = kind in ("save", "commit", "delete")  # there it is asked again, so once is not the end of the call
+        for env in ({}, dict(FROZEN_JOIN_END=0)):
+            for times in (1, 7) if inside else (1,):
+                for n in range(1, 40):
+                    a.clean(); code = a.run("wait:300,pass:9000,rounds:5" if times > 1 else "wait:300,rounds:5", image="probe", FAIL=f"{kind}:{n}:invalid:{times}", may_miss=True, **env); where = f"{kind} {n} {times} {env}"
+                    if not any(l.startswith("fault") for l in a.log): break
+                    lost = [h for h in a.heard if h.endswith("wall.unknown")]; none = [h for h in a.heard if h.endswith("wall.not_saved")]; left = len(a.rows("SELECT 1 FROM _frozen")); hit[kind] += 1; hit["seven"] += times > 1 and len(lost)
+                    fine = sum(h.startswith("ok") for h in a.heard)
+                    if code or any("stopped" in l for l in a.log) or fine + len(lost) + len(none) != 2 or len(lost) > 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, {a.err[-300:]}")
+                    # Nothing of a call was saved yet: it hears that, after one failure as after any other.
+                    elif none and not (kind != "delete" and inside and n <= 2): wrong.append(f"{where}: heard {a.heard}")
+                    elif times == 1 and bool(lost) == inside: wrong.append(f"{where}: heard {a.heard}")
+                    elif left > len(lost) or left and not a.rows("SELECT 1 FROM _job"): wrong.append(f"{where}: {left} saved calls, jobs {a.rows('SELECT 1 FROM _job')}")
+    a.clean(); code = a.run("wait:300,pass:20000,pass:20000", image="probe", FAIL="begin:2:invalid")  # the job fires afterwards, and stays for the saved call
+    if code or "error 300 wall.unknown" not in a.heard or len(a.rows("SELECT 1 FROM _frozen")) != 1 or not a.rows("SELECT 1 FROM _job"): wrong.append(f"when the job fires: exit {code}, {a.heard}, jobs {a.rows('SELECT 1 FROM _job')}, rows {len(a.rows('SELECT 1 FROM _frozen'))}")
+    want = told(a); code = a.run("", image="probe")
+    if code or told(a)[:len(want)] != want or told(a)[-1:] != ["after"] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"the next start: exit {code}, wrote {told(a)}")
+    a.clean(); code = a.run("cut:1,rounds:5", image="probe", FROZEN_JOIN_END=0, FAIL="end:2:invalid")  # the first belongs to the start. A failure that cannot be recorded with its text
+    if code or a.recorded() != ["wall.bad_error"] or "error 1 wall.bad_error" not in a.heard or "ok 5" not in a.heard or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"its own text: exit {code}, {a.recorded()}, {a.heard}")
+    if len(hit) < 6 or hit["seven"] < 4 or min(hit[k] for k in ("begin", "save", "commit")) < 8: wrong.append(f"hit only {hit}")
+    return wrong
+
+
+@test
+def an_answer_that_rivet_refuses_is_another_one(a):
+    code = a.run("fail:1", image="probe", NOREPLY=1)  # else the caller would wait until its own time is over
+    return [] if not code and a.heard == ["error 1 wall.bad_error"] else [f"exit {code}, {a.heard}"]
+
+
+@test
+def a_page_that_cannot_be_read_is_not_the_programs_mistake(a):
+    # A page is lost, in either of the two ways that Rivet tells: the storage's failure, so it is asked again and the program hears nothing of it. Only the end of the reason tells.
+    wrong = []; a.run("wait:100", image="probe"); want = told(a)
+    for how in ("old", "getpages"):
+        for env in ({}, dict(NUMBERED=1)):
+            hit = 0
+            for n in range(1, 60):
+                a.clean(); code = a.run("wait:100", image="probe", FAIL=f"statement:{n}:{how}", may_miss=True, **env); where = f"{how} {env} statement {n}"
+                if not any(l.startswith("fault") for l in a.log): break
+                hit += any(l.startswith("fault") and "INTO log" in l for l in a.log)
+                first = a.heard == ["error 100 call.unknown" if env else "error 100 wall.not_saved"] and not told(a)  # its first statement: nothing is there, and it hears nothing false
+                if code or not first and told(a) != want or not env and not first and a.heard != ["ok 100"]: wrong.append(f"{where}: exit {code}, heard {a.heard}, wrote {told(a)}")
+            if hit < 2: wrong.append(f"{how} {env}: only {hit} statements of the program were hit")
+    a.clean(); a.run("badsql:1", image="probe", PLAIN=1); want = told(a)
+    for key in ('x: disk I/O error"}', 'sqlite storage get_pages timed out before storage answered"}'):  # callers choose the key, and it stands in the reason
+        a.clean(); code = a.run("badsql:1", image="probe", PLAIN=1, ACTOR_KEY=key)
+        if code or told(a) != want or "told core.internal_error" not in want: wrong.append(f"a key with these words: exit {code}, wrote {told(a)}, not {want}")
+    return wrong
+
+
+@test
+def a_server_that_the_engine_refuses_says_so(a):
+    code = a.run(REJECTED="no such namespace at http://name:secret@host/x and https://host/a@b"); wrong = []
+    if code != 1: wrong.append(f"exit {code}")
+    if "serving" in a.err: wrong.append("it says that it serves")
+    if "core.internal_error" not in a.err or "no such namespace at http://...@host/x and https://host/a@b" not in a.err or "secret" in a.err: wrong.append(a.err[-400:])
     return wrong
 
 

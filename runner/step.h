@@ -28,6 +28,7 @@ enum event {
     EV_DONE,
     EV_WRONG,   // the statement itself is wrong; that is the actor's business. A commit: the database refused it
     EV_BROKEN,  // the storage failed, and may or may not have done it
+    EV_NEVER,   // Rivet does not accept this request (INVALID_ARG): not done, and the same again never will be
     EV_NO_ROW,  // read back: nothing is saved about this call. Asked for the earliest: none waits
     EV_BAD_ROW, // read back: what is saved cannot be continued
 };
@@ -42,6 +43,8 @@ enum act {
     TELL_NOTHING_SAVED, // nothing of this call was ever written, and nothing will be
     TELL_LOST,          // something was saved, and is gone or damaged
     DO_FORGET,          // the wake-up is gone, or may be, or has another period
+    DO_RECORD_PLAIN,    // the error of the program cannot be saved: record and tell a plain one instead
+    LET_GO,             // only this call cannot go on: the caller hears "unknown", what is saved stays, the actor lives
     GIVE_UP,            // the storage does not answer. Whatever is saved stays; the caller hears "unknown"
 };
 struct next {

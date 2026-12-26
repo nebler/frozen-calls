@@ -195,3 +195,12 @@ group RefusedCommitAgainAndAgain
 group RefusalIsNotSaved
 group EveryCallAsksAtOnce
 group NoRoomForTheSave
+limit NoLimit
+limit WriteAgain
+limit SaveAgainOutOfOrder
+limit ReadOvertakesTheWrite
+limit TellsFailed
+limit LateAnswerCounts
+limit LateDeleteAfterANewJob
+limit ClockFromTheSending
+limit AnyAnswerSetsItBack
