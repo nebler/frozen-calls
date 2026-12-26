@@ -17,6 +17,8 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
   damaged  stopped at every moment, then one bit of a saved call is changed
   unknown  stopped at every moment, then a saved call becomes one of a kind that this server does not know (its state, its seal, the
            form of its place), as a newer server leaves it: it stays byte for byte, and the actor's other calls go on
+  hidden   one value of a row is damaged so that a query might not find it, or the write that ends it might not: an open call, or one that is
+           planned, before a start or while the server is awake. It ends as damaged, holds nobody up, and the job goes
   back     stopped at every moment, then an older server (OLDER=file, build/bin/calls-older) has the actor for a minute, and then this one
            again: no sealed row and no planned call is changed by the older one, and every call ends
   fenced   at every moment something else in the same database starts a new life, or changes a saved call: the server that still runs writes nothing over it. This is not two servers on Rivet, see calls/README.md
@@ -570,6 +572,49 @@ def m_back():
         if left: bad.append("a call did not end after the way back and forth")
         return bad + s.wrong
     return ([(k, what, key) for what in ("orders", "plans") for key in (0, 1) for k in range(1, n + 20, 2)] + [(k, "plain plans", 0) for k in range(1, n + 20, 2)]) if os.path.exists(OLDER) else [], play, ["an older server had a call for later", "an older server had a sealed row"]
+
+
+# One value of a row is damaged so that a query might not find the row, or the write that ends its call might not. `ends`: some of these read as
+# the value that was there, and then the call goes on.
+HIDE = {"owner empty": "owner = x''", "owner cut": "owner = substr(owner, 1, 16)", "owner changed": "owner = CAST(substr(owner, 1, 31) || x'5a' AS BLOB)", "owner of another namespace": "owner = CAST(x'5a' || substr(owner, 2) AS BLOB)",
+        "owner a text": "owner = 'abc'", "build empty": "build = ''", "build a blob": "build = x'01'", "input cut": "input = substr(input, 1, 16)", "due 0": "due = 0", "due before": "due = -5", "due far away": "due = due + 4000000000000000000",
+        "due a blob": "due = x'01'", "due a text": "due = 'abc'", "step a blob": "step = x'01'", "step a text": "step = 'abc'", "step changed": "step = step + 1", "life a blob": "life = x'01'", "saved a text": "saved = 'abc'",
+        "state a blob": "state = x'01'", "state a text": "state = 'abc'", "ended a blob": "ended = x'01'", "number empty": "number = ''", "number a blob": "number = CAST(number AS BLOB)", "number goes on": "number = number || char(0) || 'x'",
+        "number like another": "number = (SELECT number || char(0) FROM _calls o WHERE o.number <> _calls.number ORDER BY number LIMIT 1)", "number a blob like another": "number = (SELECT CAST(number AS BLOB) FROM _calls o WHERE o.number <> _calls.number ORDER BY number LIMIT 1)"}
+def m_hidden():
+    plans = dict(FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1); at = next(k for k in range(20, 90) if _open_at(k)); table = "SELECT rowid, number, state, fault_code FROM _calls ORDER BY rowid"
+    asks = [Ask("n-a", "remind", "a", wait_ms=30_000, after=3, how="fine"), Ask("n-b", "remind", "b", wait_ms=60_000, after=3, how="fine")]
+    def ask(s, sql):
+        db = sqlite3.connect(s.f + "/db"); r = db.execute(sql).fetchall(); db.commit(); db.close(); return r
+    def play(s, when, what, key, k=0):
+        env = dict(FROZEN_KEY=KEY if key else None); bad = []
+        if when != "open": env.update(plans); s.actor = "careless"; s.used = ()
+        if when == "copy":  # another actor has the file. It leaves the calls alone that wait there, and they do not keep it awake
+            s.run([s.send(a) for a in asks], **env); before = rows(s); other = dict(ACTOR_ID="copy") if what == "actor" else dict(NAMESPACE="copy"); own = Ask("n-own", "remind", "own", wait_ms=1000, after=3, how="fine")
+            s.run([s.send(own)], SETTLE=3600, **env, **other); s.run([], SETTLE=3600, **env, **other); s.moment_names = {"copy"}; now = rows(s)
+            if [r for r in now if r[0] in [b[0] for b in before]] != before: bad.append("a copy changed a call that it inherited")
+            if ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append("a planned call of the original keeps the job of a copy")
+            if len([r for r in now if r[1] == 1]) != len([r for r in before if r[1] == 1]) + 2: bad.append("a copy does not do its own calls")
+            return bad
+        if when == "awake":  # it happens while the server runs, at the first moment from k on. Then the call may have begun, so it only has to end
+            row = "(SELECT min(rowid) FROM _calls WHERE state = 4)"; s.run([s.send(a) for a in asks], SETTLE=3600, MEDDLE=k, MEDDLE_SQL=f"BEGIN IMMEDIATE; CREATE TABLE _sim_met AS SELECT {row} AS r; UPDATE _calls SET {HIDE[what]} WHERE rowid = {row}; COMMIT", **env)
+            hit = ask(s, "SELECT r FROM _sim_met")[0][0] if ask(s, "SELECT 1 FROM sqlite_master WHERE name = '_sim_met'") else None
+            if hit is None: return []
+        else:
+            s.run([s.send(a) for a in asks] if when == "planned" else again(s, ORDERS), 0 if when == "planned" else at, **env)
+            hit = ask(s, "SELECT rowid FROM _calls WHERE state = 4 ORDER BY due" if when == "planned" else "SELECT rowid FROM _calls WHERE state = 0 AND step > 0")[0][0]; ask(s, f"UPDATE _calls SET {HIDE[what]} WHERE rowid = {hit}")
+        was = ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}")
+        for _ in range(2): s.run([], SETTLE=3600, **env)  # nobody asks
+        end = next(r[2:] for r in ask(s, table) if r[0] == hit); s.moment_names = {when}
+        if key and what == "owner of another namespace" and when != "awake":  # the key belongs to a namespace, so this may be another one's row
+            if ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}") != was: bad.append("a row that may be another namespace's was changed")
+        elif end != (2, "damaged") and not (end[0] == 1 and (when == "awake" or what in ("due 0", "due a blob", "due a text", "state a blob", "state a text", "ended a blob"))) and not (when == "awake" and key and "namespace" in what): bad.append(f"nobody ends the damaged call: state {end[0]} ({when}, {what})")
+        if any(r[2] != 1 for r in ask(s, table) if r[0] != hit): bad.append(f"it holds up another call ({when}, {what})")
+        if ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append(f"the job stays for ever ({when}, {what})")
+        if end == (2, "damaged") and not any(w.startswith("damaged") for _, w in s.refused): bad.append("the log does not name it")
+        return bad
+    return ([(when, what, key) for when in ("open", "planned") for what in HIDE for key in (1, 0)] + [("copy", who, key) for who in ("actor", "namespace") for key in (1, 0)]
+            + [("awake", what, key, k) for what in ("owner empty", "owner changed", "owner of another namespace", "due 0", "due a text", "step a blob", "number empty", "number a blob") for key in (1, 0) for k in range(8, 60, 5)]), play, ["open", "planned", "copy", "awake"]
 
 
 MEDDLE = dict(life="UPDATE _life SET life = life + 10, who = x'00'", step="UPDATE _calls SET step = step + 100 WHERE state = 0", state="UPDATE _calls SET state = 3 WHERE state = 0")
@@ -1194,7 +1239,7 @@ def m_frames():
     return [(a, b, then) for then in (1, 0) for a in range(1, n + 1) for b in [0] + list(range(1 + a % STEP, n + 1, STEP))], play, ["a call saved as a frame"]
 
 
-MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
+MODES = dict(again=m_again, stops=m_stops, repeat=m_repeat, other=m_other, twins=m_twins, fetch=m_fetch, fails=m_fails, kept=m_kept, lost=m_lost, nobody=m_nobody, told=m_told, copy=m_copy, damaged=m_damaged, unknown=m_unknown, hidden=m_hidden, back=m_back, fenced=m_fenced, clock=m_clock, leaves=m_leaves, watched=m_watched, wall=m_wall, sleeps=m_sleeps, large=m_large, plain=m_plain, build=m_build, deploys=m_deploys, events=m_events, planned=m_planned, later=m_later, sealed=m_sealed, cancel=m_cancel, frames=m_frames)
 
 
 def main(name):
