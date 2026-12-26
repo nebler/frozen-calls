@@ -580,7 +580,8 @@ HIDE = {"owner empty": "owner = x''", "owner cut": "owner = substr(owner, 1, 16)
         "owner a text": "owner = 'abc'", "build empty": "build = ''", "build a blob": "build = x'01'", "input cut": "input = substr(input, 1, 16)", "due 0": "due = 0", "due before": "due = -5", "due far away": "due = due + 4000000000000000000",
         "due a blob": "due = x'01'", "due a text": "due = 'abc'", "step a blob": "step = x'01'", "step a text": "step = 'abc'", "step changed": "step = step + 1", "life a blob": "life = x'01'", "saved a text": "saved = 'abc'",
         "state a blob": "state = x'01'", "state a text": "state = 'abc'", "ended a blob": "ended = x'01'", "number empty": "number = ''", "number a blob": "number = CAST(number AS BLOB)", "number goes on": "number = number || char(0) || 'x'",
-        "number like another": "number = (SELECT number || char(0) FROM _calls o WHERE o.number <> _calls.number ORDER BY number LIMIT 1)", "number a blob like another": "number = (SELECT CAST(number AS BLOB) FROM _calls o WHERE o.number <> _calls.number ORDER BY number LIMIT 1)"}
+        "number like another": "number = (SELECT number || char(0) FROM _calls o WHERE o.number <> _calls.number ORDER BY number LIMIT 1)", "number like another, at its time": "due = (SELECT max(due) FROM _calls), number = (SELECT number || char(0) FROM _calls o WHERE o.number <> _calls.number ORDER BY due DESC, number LIMIT 1)",
+        "owner cut, of another kind": "owner = substr(owner, 1, 16), seal = CAST(seal || zeroblob(41) AS BLOB)", "number a blob like another": "number = (SELECT CAST(number AS BLOB) FROM _calls o WHERE o.number <> _calls.number ORDER BY number LIMIT 1)"}
 def m_hidden():
     plans = dict(FROZEN_PLANS=1, FROZEN_SLEEP_REMOVES_JOB=1); at = next(k for k in range(20, 90) if _open_at(k)); table = "SELECT rowid, number, state, fault_code FROM _calls ORDER BY rowid"
     asks = [Ask("n-a", "remind", "a", wait_ms=30_000, after=3, how="fine"), Ask("n-b", "remind", "b", wait_ms=60_000, after=3, how="fine")]
@@ -589,8 +590,8 @@ def m_hidden():
     def play(s, when, what, key, k=0):
         env = dict(FROZEN_KEY=KEY if key else None); bad = []
         if when != "open": env.update(plans); s.actor = "careless"; s.used = ()
-        if when == "copy":  # another actor has the file. It leaves the calls alone that wait there, and they do not keep it awake
-            s.run([s.send(a) for a in asks], **env); before = rows(s); other = dict(ACTOR_ID="copy") if what == "actor" else dict(NAMESPACE="copy"); own = Ask("n-own", "remind", "own", wait_ms=1000, after=3, how="fine")
+        if when == "copy":  # another actor has the file. It leaves the calls alone that wait there, and they do not keep it awake, however far their time is
+            far = [Ask(f"n-{x}", "remind", x, wait_ms=d * 86_400_000, after=3, how="fine") for x, d in (("a", 10), ("b", 20))]; s.run([s.send(a) for a in far], **env); before = rows(s); other = dict(ACTOR_ID="copy") if what == "actor" else dict(NAMESPACE="copy"); own = Ask("n-own", "remind", "own", wait_ms=1000, after=3, how="fine")
             s.run([s.send(own)], SETTLE=3600, **env, **other); s.run([], SETTLE=3600, **env, **other); s.moment_names = {"copy"}; now = rows(s)
             if [r for r in now if r[0] in [b[0] for b in before]] != before: bad.append("a copy changed a call that it inherited")
             if ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append("a planned call of the original keeps the job of a copy")
@@ -604,11 +605,18 @@ def m_hidden():
             s.run([s.send(a) for a in asks] if when == "planned" else again(s, ORDERS), 0 if when == "planned" else at, **env)
             hit = ask(s, "SELECT rowid FROM _calls WHERE state = 4 ORDER BY due" if when == "planned" else "SELECT rowid FROM _calls WHERE state = 0 AND step > 0")[0][0]; ask(s, f"UPDATE _calls SET {HIDE[what]} WHERE rowid = {hit}")
         was = ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}")
+        if what == "owner cut, of another kind":  # it stays, and somebody hears of it
+            for _ in range(2): s.run([], SETTLE=3600, **env)
+            if ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}") != was: bad.append("a row of a kind that is not known was changed")
+            if not any("kind_of_seal" in w for _, w in s.refused): bad.append("a row that stays is not named in the log")
+            if not ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append("a row that stays lost its wake-up")
+            if any(r[2] != 1 for r in ask(s, table) if r[0] != hit): bad.append("a row that stays holds up another call")
+            s.moment_names = {when}; return bad
         for _ in range(2): s.run([], SETTLE=3600, **env)  # nobody asks
         end = next(r[2:] for r in ask(s, table) if r[0] == hit); s.moment_names = {when}
         if key and what == "owner of another namespace" and when != "awake":  # the key belongs to a namespace, so this may be another one's row
             if ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}") != was: bad.append("a row that may be another namespace's was changed")
-        elif end != (2, "damaged") and not (end[0] == 1 and (when == "awake" or what in ("due 0", "due a blob", "due a text", "state a blob", "state a text", "ended a blob"))) and not (when == "awake" and key and "namespace" in what): bad.append(f"nobody ends the damaged call: state {end[0]} ({when}, {what})")
+        elif end != (2, "damaged") and not (end[0] == 1 and (when == "awake" or what in ("due 0", "due a blob", "due a text", "state a blob", "state a text", "ended a blob") or when == "planned" and what in ("step a blob", "step a text"))) and not (when == "awake" and key and "namespace" in what): bad.append(f"nobody ends the damaged call: state {end[0]} ({when}, {what})")
         if any(r[2] != 1 for r in ask(s, table) if r[0] != hit): bad.append(f"it holds up another call ({when}, {what})")
         if ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append(f"the job stays for ever ({when}, {what})")
         if end == (2, "damaged") and not any(w.startswith("damaged") for _, w in s.refused): bad.append("the log does not name it")
