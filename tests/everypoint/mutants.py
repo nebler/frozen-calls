@@ -282,6 +282,7 @@ MUTANTS = [
     ("a call without saving may begin a transaction", "runner/store.c", "if (!k->id && !k->kept && query_is_transaction(q)) {", "if (0) {", [F, "begin or end a transaction"]),
     ("what took too long is done again", "runner/store.c", "IS(d, \"transaction_expired\"))\n            return EV_EXPIRED;", "IS(d, \"transaction_expired\"))\n            return EV_BROKEN;", [F, "takes too long"]),
     ("a commit that took too long is a doubt", "runner/store.c", "if (IS(g, \"sqlite\") && IS(d, \"transaction_expired\"))\n        return \"", "if (0)\n        return \"", [F, "takes too long"]),
+    ("a save with a number that took too long is a doubt", "calls/calls.c", "what == O_SAVE && k && store_event(c, AT_SAVE) == EV_EXPIRED", "0", [F, "takes too long"]),
     ("the first step of a call has one try", "runner/step.c", "if (e == EV_NO_ROW && !saved && failures == 1)", "if (0)", [F, "failing storage"]),
     ("the first step of a call is tried for ever", "runner/step.c", "if (e == EV_NO_ROW && !saved && failures == 1)", "if (e == EV_NO_ROW && !saved)", [F, "failed commit that names"]),
     ("a refused table ends the start", "runner/dispatch.c", "if ((not_tried(c) || not_taken(c)) && ++k->failures", "if (0 && ++k->failures", [F, "table that is refused"]),

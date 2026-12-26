@@ -1055,6 +1055,13 @@ def a_transaction_that_takes_too_long_is_told_to_the_program(a):
             mine += len(late) > 0 or not times  # the others hit the neighbour; if all are refused, so are the lines that would tell of it
         return wrong + ([] if hit > 2 and mine > 2 else [f"{way}, {kind} {times}: only {mine} of {hit} times"])
     wrong = in_parts(work, [(kind, times, way) for way in SAVING[1:] for kind in ("statement", "save", "commit") for times in (1, 0) if way[0] == "saved" or kind == "commit" and times])
+    hit = 0
+    for n in range(1, 40):  # with a number, at the save between the statement and the commit
+        a.clean(); code = a.run("swallow:1", image="probe", FAIL=f"statement:{n}:expired", FROZEN_JOIN_END=0, NUMBERED=1, may_miss=True); lines = told(a)
+        if not any(l.startswith("fault UPDATE _calls") for l in a.log): continue
+        hit += "told wall.not_committed" in lines
+        if code or a.heard != ["ok 1"] or len(lines) != 3 or lines.count("told wall.not_committed") > 1: wrong.append(f"with a number, save {n}: exit {code}, heard {a.heard}, {lines}")
+    if hit != 3: wrong.append(f"with a number: told at {hit} saves")
     a.clean(); a.run("wait:100", image="probe"); want = told(a)
     for n in range(1, 4):  # a begin only waited behind another one that was too long: that is no fault of this call
         a.clean(); code = a.run("wait:100", image="probe", FAIL=f"begin:{n}:expired", may_miss=True)

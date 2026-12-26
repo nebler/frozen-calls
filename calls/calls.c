@@ -1349,7 +1349,7 @@ static void written(struct actor *a, int what, const rk_completion *c, const rk_
     leave_tx(k, what == O_SAVE);
     // The database refused this commit, and Rivet has rolled it back. It would be refused each time, so this is no doubt: the program hears
     // why. The row that says so is written only from the step before the write, so it also proves that nothing of it is there.
-    const char *why = !r && what == O_COMMIT ? commit_refused(c) : 0;
+    const char *why = !r && (what == O_COMMIT || what == O_SAVE && k && store_event(c, AT_SAVE) == EV_EXPIRED) ? commit_refused(c) : 0;
     if (why) {
         deny(S("wall"), S("not_committed"), S(why));
         save(k);

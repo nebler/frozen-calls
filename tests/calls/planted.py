@@ -207,7 +207,7 @@ FAULTS = {
     "those in the line are forgotten when the table closes": ("crowd", [(C, "(w = want_take(&t->looks, 0));) unknown(w);", "0;) unknown(w);")]),
     "the time of those who wait goes on after the table is closed": ("crowd", [(C, "    if (t->patience.slot) not_later(&t->patience);\n    t->closing", "    t->closing")]),
     # a commit that the database refuses (docs/refused-commit.md)
-    "a refused commit counts as a doubt": ("refused", [(C, "!r && what == O_COMMIT ? commit_refused(c) : 0;", "0;")]),
+    "a refused commit counts as a doubt": ("refused", [(C, "!r && (what == O_COMMIT || what == O_SAVE && k && store_event(c, AT_SAVE) == EV_EXPIRED) ? commit_refused(c) : 0;", "0;")]),
     "a doubt counts as a refused commit": ("refused", [(C, "commit_refused(c) : 0;", "commit_refused(c) ?: \"the database refused to commit this write: a deferred foreign key is broken; nothing of it is there\" : 0;")]),
     "the reason of a refusal is looked for anywhere in the text": ("refused", [("runner/store.c", "ends_with(why, known[i].end)", "memmem(why.ptr, why.len, known[i].end, strlen(known[i].end) - 2)")]),
     "every internal error is a refusal": ("refused", [("runner/store.c", "ends_with(why, known[i].end)", "1")]),
