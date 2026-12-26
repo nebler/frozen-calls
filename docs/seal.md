@@ -62,11 +62,11 @@ A server with a key writes format 6, one without a key format 5. The order of th
 | 2 | length | `too_short` | the call ends as `wall.damaged` |
 | 3 | namespace | `other_namespace` | stays. **Before the seal**, because the key belongs to a namespace: a fork would else end every call |
 | 4 | the key is here | `other_key` | stays, one line in the log |
-| | but the row is not as long as its own fields say | `length` | the call ends as `wall.damaged` |
+| | the key is not here, and the row is not as long as its own fields say | `length` | the call ends as `wall.damaged` |
 | 5 | the seal | `seal` | the call ends as `wall.damaged` |
 | 6 | everything else, as today | as today | as today |
 
-**A row that was cut or made longer is damaged, whatever keys the server has.** Its last 40 bytes are not a seal, so the key number in them is no key's. The length needs no key: it follows from the kind, the number of changes (or the length of the frame) and the length of the answer. A row of format 5 that is refused for having no seal is judged in the same way. A row with a stage that this build does not know is not, because its form may be another one. This gives nobody a new power: whoever can cut a row can also delete it, or change a byte in its middle, which has always ended the call. What this cannot tell apart is a row of the right length with a damaged key number: it stays as `other_key`.
+**A row that was cut or made longer is damaged, whatever keys the server has.** Its last 40 bytes are not a seal, so the key number in them is no key's. The length needs no key: it follows from the kind, the number of changes (or the length of the frame) and the length of the answer. A row of format 5 that is refused for having no seal is judged in the same way. A row whose key is here is judged by its seal, as before. A row that names another namespace or actor, or a stage that this build does not know, is not judged by its length: it may be somebody else's, or have another form, so it stays. A call that ended this way does not come back when somebody puts the missing bytes back. This gives nobody a new power: whoever can cut a row can also delete it, or change a byte in its middle, which has always ended the call. What this cannot tell apart is a row of the right length with a damaged key number: it stays as `other_key`.
 
 What stays keeps the wake-up job, as for another build.
 

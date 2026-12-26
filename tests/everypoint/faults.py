@@ -1516,9 +1516,14 @@ def a_changed_row_with_a_seal(a):
     for more in (none, others): check(f"cut in half, {more}", good[:n // 2], "length", False, rows[1:], **more) # the whole rows beside it stay
     check("8 bytes more", good + bytes(8), "length", False)
     check("without a seal and cut", plain[:n // 2], "length", False)
-    # What a later build may write, or another namespace, is not judged by its length.
+    # What a later build may write, or what may be another actor's, is not judged by its length.
     check("another stage and cut", (good[:64] + b"\3" + good[65:])[:n // 2], "other_key", True)
     check("another namespace and cut", flip(8)[:n // 2], "other_namespace", True)
+    check("another actor and cut", flip(24)[:n // 2], "other_key", True)
+    check("without a seal, another namespace and cut", (plain[:8] + bytes(16) + plain[24:])[:n // 2], "no_seal", True)
+    check("without a seal, another actor and cut", (plain[:24] + bytes(16) + plain[40:])[:n // 2], "no_seal", True)
+    # The count of changes so large that its bytes are more than a number holds.
+    check("a count that wraps round", (good[:96] + struct.pack("<Q", 1 << 62) + good[104:])[:n // 2], "length", False)
     # Whoever has no key can still write a row of the old format, and its sum.
     check("without a seal", plain, "no_seal", True)
     check("without a seal, still accepted", plain, None, False, FROZEN_UNSEALED=1)
