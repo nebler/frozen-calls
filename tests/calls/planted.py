@@ -11,8 +11,15 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
-    "a full queue counts as a doubt": ("full", [(C, "    if (not_taken(c) && put_off(o)) return;", "")]),
-    "a full queue is asked again, but still counts": ("full", [(C, "if (not_taken(c) && put_off(o))", "if (not_taken(c) && ++o.a->table->doubts < MANY_DOUBTS && put_off(o))")]),
+    "a number may be no text": ("numbers", [(C, " && !memchr(s.ptr, 0, s.len) && is_text(s);", " && !memchr(s.ptr, 0, s.len);")]),
+    "a busy storage counts as a doubt": ("busy", [(C, "else if (full_ || not_done(c)) {", "else if (full_) {")]),
+    "a busy storage is a doubt inside a transaction": ("busy", [(C, "if ((o.what == O_SAVE || o.what == O_COMMIT) && o.epoch == t->epoch) leave_tx", "if (0) leave_tx")]),
+    "a busy storage is a doubt at the program's statement": ("busy", [(C, "    if (not_done(c)) { // not even tried", "    if (0) { // not even tried")]),
+    "the transaction stays open when its step begins again": ("busy", [(C, "        leave_tx(k, 1), k->a->calls++, put_off", "        k->a->calls++, put_off")]),
+    "one failed look at the due rows throws all away": ("busy", [(C, "o.what == O_PLANNED && o.epoch == t->epoch && ++t->doubts", "0 && ++t->doubts")]),
+    "the due rows are asked for without end": ("busy", [(C, "++t->doubts < MANY_DOUBTS && put_off(o, longer", "1 && put_off(o, longer")]),
+    "a full queue counts as a doubt": ("full", [(C, "    int full_ = not_taken(c);", "    int full_ = 0;")]),
+    "a full queue is asked again, but still counts": ("full", [(C, "        if (put_off(o, full_ ? 25 :", "        if (++t->doubts < MANY_DOUBTS && put_off(o, full_ ? 25 :")]),
     "who fetches hears of a full queue": ("full", [(C, "o.what == O_LOOK ? o.w->kind == NEEDED :", "o.what == O_LOOK ||")]),
     "the due rows are not asked for again": ("full", [(C, " && o.what != O_PLANNED && o.what != O_BEGIN", " && o.what != O_BEGIN")]),
     "a start with a full queue is a doubt": ("full", [(C, "(o.what != O_LIFE && o.what != O_ROWS", "(o.what != O_ROWS")]),

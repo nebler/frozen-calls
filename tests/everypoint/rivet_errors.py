@@ -54,7 +54,7 @@ def an_error_text_that_is_not_utf8_after_a_write(a, **env):
     return "right" if not a.stops and not a.loops and a.told.get("1") not in (None, "answered", "call.unknown", "wall.unknown") else (a.stops, a.told)
 
 
-@story("wrong")
+@story("right")
 def an_error_text_that_is_not_utf8_with_a_number(a): return an_error_text_that_is_not_utf8_after_a_write(a, **NUMBERED)
 
 
@@ -64,13 +64,13 @@ def an_error_text_that_is_not_utf8_before_any_write(a):
     return "wrong" if a.hangs and not a.told else "right" if a.told.get("1") not in (None, "answered") and not a.hangs else a.told
 
 
-@story("wrong")
+@story("right")
 def a_number_that_is_not_utf8_and_a_neighbour(a):
     run(a, f"wait:3000,wait:{BAD}1", **NUMBERED)
     return "wrong" if a.told.get("3000") == "call.unknown" else "right" if a.told.get("3000") == "answered" and a.told["\ufffd1"] == "call.bad_number" else a.told
 
 
-@story("wrong")
+@story("right")
 def seven_numbers_that_are_not_utf8(a):
     run(a, ",".join(f"wait:{BAD}{i},quiet:" for i in range(7)), **NUMBERED)
     return "wrong" if a.stops == 1 else "right" if not a.stops else a.stops
@@ -95,7 +95,7 @@ def a_numbered_call_ends_inside_a_begin_sent_as_text(a):
     return "wrong" if a.told.get("#1") == "answered" and not rows else "right" if rows or a.told.get("#1") != "answered" else a.told
 
 
-@story("wrong")
+@story("right")
 def the_storage_asks_for_a_pause_seven_times_with_a_number(a):
     run(a, "wait:300", FAIL="begin:1:slow:7", **NUMBERED)
     first = next(l for l in a.log if l.startswith("heard_at")) if a.stops else ""
@@ -133,7 +133,7 @@ def the_engine_refuses_this_server(a):
 
 @story("wrong")
 def rivet_does_not_let_the_actor_stop(a):
-    run(a, "wait:100,quiet:,wait:200,quiet:,wait:300", FAIL="begin:1:slow:7", NOSTOP=1, **NUMBERED)
+    run(a, "wait:100,quiet:,wait:200,quiet:,wait:300", FAIL="begin:1:before:7", NOSTOP=1, **NUMBERED)
     return "wrong" if set(a.told.values()) == {"call.unknown"} and not a.stops else "right" if a.stops or a.told.get("300") == "answered" else a.told
 
 

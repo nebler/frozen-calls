@@ -10,6 +10,9 @@
 //                 disk (it did not, and the error is that of an old owner) | wrong (it happened, and the error is that of a refusal) | big (it did not, because it changes more than one commit can hold) | lostdead, refuseddead (and the database is closed from then on, as Rivet does)
 //   FULL=n[:ms]   from moment n on, for so many ms (1000), Rivet's queue is full: whatever the table of calls asks outside a transaction is
 //                 not taken, and it hears that at once. LOG: "full" and the beginning of the statement, of a SELECT from its FROM on
+//                 FULL=n:ms:slow   the storage has too much to do instead: it carries out nothing of that, also inside a transaction
+//   LOOKFAIL=n[:times]   from the n-th question for the due rows on, so many (1) fail
+//   JOBFAIL=n     the first n repeating jobs are not set
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
 //   MEDDLE=n      at the first moment from n on without an open transaction, somebody else runs MEDDLE_SQL in the database
@@ -1028,11 +1031,25 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         static long long full_end;
         if (full_at < 0 && (full_at = atol(getenv("FULL") ?: "0"))) full_end = -1;
         if (full_at && full_end < 0 && moment >= full_at) full_end = clock_ns + atoll(strchr(getenv("FULL"), ':') ? strchr(getenv("FULL"), ':') + 1 : "1000") * 1000000;
-        if ((o->user & 3) == 1 && !o->tx && clock_ns < full_end && !dead) {
+        int slow = getenv("FULL") && strstr(getenv("FULL"), ":slow"), in_tx = slow && o->tx && o->user && o->what != ROLLBACK;
+        if ((((o->user & 3) == 1 && !o->tx) || in_tx) && clock_ns < full_end && !dead) {
             *p = o->next, point();
-            const char *q = o->what == BEGIN ? "BEGIN" : o->what == BATCH ? o->more->sql : o->sql, *f = strncmp(q, "SELECT", 6) ? 0 : strstr(q, "FROM");
+            if (o->what == COMMIT) sql("ROLLBACK"), open_tx = 0;
+            const char *q = o->what == COMMIT ? "COMMIT" : in_tx ? (o->user & 1) ? "the save" : "the statement" : o->what == BEGIN ? "BEGIN" : o->what == BATCH ? o->more->sql : o->sql, *f = strncmp(q, "SELECT", 6) ? 0 : strstr(q, "FROM");
             fprintf(lg, "full %.40s\n", f ? f : q), fflush(lg);
-            set_err("sqlite", "transaction_queue_full", "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            if (slow) set_err("sqlite", "storage_overloaded", "the storage asks for a pause");
+            else set_err("sqlite", "transaction_queue_full", "SQLite transaction coordinator queue is full. Limit is 128 operations.");
+            c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
+            return 0;
+        }
+        static int looks, jobs;
+        int look1 = 0, times = 1;
+        if (getenv("LOOKFAIL")) sscanf(getenv("LOOKFAIL"), "%d:%d", &look1, &times);
+        int no_look = look1 && o->what == RUN && strstr(o->sql, "AND due <= max(") && ++looks >= look1 && looks < look1 + times;
+        if (no_look || o->what == JOB && getenv("JOBFAIL") && jobs++ < atoi(getenv("JOBFAIL"))) {
+            *p = o->next, point();
+            fprintf(lg, no_look ? "look failed\n" : "job failed\n"), fflush(lg);
+            set_err(no_look ? "sqlite" : "schedule", no_look ? "remote_unavailable" : "timeout", "not done");
             c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
             return 0;
         }
