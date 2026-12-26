@@ -6,6 +6,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)/build/blood-$version
 home=$root/home
 bin=$home/.blood/bin
 verify=$root/pkg/verify
+# Blood 0.0.23 refuses a cache inside a git checkout. This one is kept apart from any other Blood. FROZEN_BLOOD_CACHE=folder names another place,
+# and it is exported, because HOME is another one for whatever runs under this script.
+export FROZEN_BLOOD_CACHE=${FROZEN_BLOOD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/frozen-calls/blood-$version}
 if [[ ${1:-} == install ]]; then
     case "$(uname -s)-$(uname -m)" in
         Darwin-arm64) platform=macos-arm64; digest=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
@@ -38,7 +41,8 @@ if [[ ! -x $bin/blood || ! -f $verify/package.blood ]]; then
     exit 2
 fi
 export HOME=$home PATH="$bin:$PATH" BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
-export BLOOD_CACHE_DIR=$root/cache BLOOD_VERIFY=$verify
+mkdir -p "$FROZEN_BLOOD_CACHE"
+export BLOOD_CACHE_DIR=$FROZEN_BLOOD_CACHE BLOOD_VERIFY=$verify
 unset BLOOD_DB BLOOD_TOOLCHAIN_ACTIVE BLOOD_STD_STORE
 case "$("$bin/blood" --version)" in
     "blood $version "*) ;;
