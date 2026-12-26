@@ -82,7 +82,7 @@ A frame needs none. `frame` runs each step in a normal process, `frame-wall` in 
 - **No wall** is for trusted code only. One bad position ended the whole process and the calls beside it. Nothing limits computing time, and the code can read everything the process can, also the key.
 - **A wall** then has one job, isolation. It starts from the warmed image at every step, and its memory is thrown away at every wait. The same bad position ended one call.
 
-The process wall is still not locked down and is for tests.
+The process wall is for tests ([docs/process-wall.md](../../docs/process-wall.md)).
 
 ## Size
 

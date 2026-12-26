@@ -5,6 +5,10 @@
 // every system call kills it. It cannot answer signals either, because nothing in it handles them: the host watches it
 // with ptrace and sees each trap from outside. The guest's "hvc" is an illegal instruction here and arrives that way.
 //
+// Behind that filter lies a second layer, for the case that it is not there or fails: no rights, a user of its own if the
+// host is root, namespaces of its own where the system gives them, no files, network or signals outward (Landlock), and
+// limits of 0. docs/process-wall.md says what each part is for, what was tried against it, and what it cannot do.
+//
 // Part of this wall is the Linux kernel: memory faults, illegal instructions, timer ticks and ptrace.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -12,9 +16,12 @@
 #include "machine.h"
 #include <elf.h>
 #include <errno.h>
+#include <linux/capability.h>
 #include <linux/filter.h>
+#include <linux/landlock.h>
 #include <linux/seccomp.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +46,8 @@ struct proc {
     _Atomic pid_t pid; // 0: no child
     pthread_mutex_t lock; // a kick must never reach a process number that was given back
     clockid_t clock;
+    int how;        // the signal that a guest's last fault ended with: SIGSYS is a system call
+    uint64_t where; // and for a memory fault its address
 };
 // Runs in the child, from the guest's own code memory, as the last thing before the guest: gives back all other memory,
 // then forbids every system call. x0 = start, x1 = end of the guest, x2 = the end of all addresses, x3 = the filter.
@@ -51,15 +60,55 @@ __asm__(".pushsection .rodata\n.balign 8\n.globl frozen_seal_begin,frozen_seal_e
         "brk #1\n1: brk #2\n"
         ".balign 8\nfrozen_seal_filter: .skip 32\nfrozen_seal_end:\n.popsection");
 extern const char frozen_seal_begin[], frozen_seal_end[], frozen_seal_filter[];
+// The second layer, in the child, by direct system calls only. What takes no rights must work, or the child ends. Namespaces and Landlock
+// depend on the system: without them the first layer and the rest of this one stand alone.
+enum { OWN_USER = 0x70000000 }; // a user for each child that nobody else is: this and its process number
+static void layers(void) {
+    int root = !geteuid();
+    int spaces = CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWCGROUP;
+    // An ordinary user gets them only inside a user namespace. Where that comes without rights, it is not worth having.
+    if (root || !unshare(CLONE_NEWUSER)) unshare(spaces);
+    for (int k = 0; k < 64; k++) prctl(PR_CAPBSET_DROP, k, 0, 0, 0);
+    if (root) {
+        uid_t me = OWN_USER + getpid();
+        if (syscall(SYS_setgroups, 0, 0) || syscall(SYS_setresgid, me, me, me) || syscall(SYS_setresuid, me, me, me)) _exit(80);
+    }
+    struct __user_cap_header_struct h = {_LINUX_CAPABILITY_VERSION_3, 0};
+    struct __user_cap_data_struct none[2] = {{0}};
+    if (syscall(SYS_capset, &h, none)) _exit(81);
+    if (prctl(PR_SET_DUMPABLE, 1, 0, 0, 0)) _exit(82); // a change of user hides /proc/PID/maps from a host without rights, which reads it below
+}
+static void no_way_out(void) { // after PR_SET_NO_NEW_PRIVS
+    long abi = syscall(SYS_landlock_create_ruleset, 0, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1) return;
+    // Everything that this kernel's Landlock can forbid, and not one exception.
+    struct landlock_ruleset_attr all = {.handled_access_fs = (1ull << (abi >= 5 ? 16 : abi >= 3 ? 15 : abi == 2 ? 14 : 13)) - 1};
+    if (abi >= 4) all.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
+    if (abi >= 6) all.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL;
+    int fd = syscall(SYS_landlock_create_ruleset, &all, sizeof all, 0);
+    if (fd < 0 || syscall(SYS_landlock_restrict_self, fd, abi >= 7 ? LANDLOCK_RESTRICT_SELF_LOG_SAME_EXEC_OFF : 0)) _exit(83);
+}
+static void limits(size_t memory) {
+    const struct { int what; rlim_t most; } to[] = {{RLIMIT_NPROC, 0}, {RLIMIT_FSIZE, 0}, {RLIMIT_MEMLOCK, 0}, {RLIMIT_MSGQUEUE, 0}, {RLIMIT_NOFILE, 0}, {RLIMIT_AS, memory}};
+    for (unsigned k = 0; k < sizeof to / sizeof *to; k++) {
+        struct rlimit r = {to[k].most, to[k].most};
+        if (setrlimit(to[k].what, &r)) _exit(84);
+    }
+}
 static void child(struct proc *p, pid_t parent) {
     // Only direct system calls from here: other threads of the host may have held locks at the fork.
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(90);
-    setpgid(0, 0); // a Ctrl-C in the terminal is not for the guest
+    volatile char stack[16384]; // it may not grow any more once the memory is limited
+    for (unsigned k = 0; k < sizeof stack; k += 1024) stack[k] = 0;
     // No core dump, and no helper for one either: where the system hands core dumps to a program, a limit of 0 still starts
-    // that program, as root and outside every limit of ours. Only exactly 1 stops it. Without rights, 0 cannot be raised to 1.
+    // that program, as root and outside every limit of ours. Only exactly 1 stops it. Without rights, 0 cannot be raised to 1,
+    // so this comes before they are given up.
     struct rlimit one = {1, 1}, none = {0, 0};
     if (setrlimit(RLIMIT_CORE, &one)) setrlimit(RLIMIT_CORE, &none);
+    layers();
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(90);
+    setpgid(0, 0); // a Ctrl-C in the terminal is not for the guest
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(91);
+    no_way_out();
     // The kernel writes into this record of the C library whenever it switches threads. Its memory goes away.
     char *rs = (char *)__builtin_thread_pointer() + __rseq_offset;
     int gone = 0;
@@ -72,6 +121,8 @@ static void child(struct proc *p, pid_t parent) {
     if (mmap(at, code, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED_NOREPLACE, p->fd, 0) != at) _exit(93);
     if (mmap((char *)at + code, p->all - code, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, p->fd, code) != (char *)at + code) _exit(94);
     if (syscall(SYS_close_range, 0, ~0u, 0)) _exit(95);
+    limits(p->all);
+    prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0); // no memory becomes code from now on; kernels before 6.3 do not know it
     sigset_t all;
     sigemptyset(&all);
     sigprocmask(SIG_SETMASK, &all, 0);
@@ -120,6 +171,36 @@ static int only_the_guest(struct proc *p, pid_t pid) {
     fclose(o);
     return ok && n == 2;
 }
+// How many filters a process has, or -1.
+static long filters(const char *status) {
+    char l[256];
+    long n = -1;
+    FILE *o = fopen(status, "r");
+    if (!o) return -1;
+    while (fgets(l, sizeof l, o)) sscanf(l, "Seccomp_filters: %ld", &n);
+    fclose(o);
+    return n;
+}
+// And no rights: read from outside as well. A line that is missing counts as a right. A host in a service often has filters of its own, and the
+// child inherits them: only one more than the host has is ours.
+static int no_rights(pid_t pid) {
+    char f[64], l[256];
+    snprintf(f, 64, "/proc/%d/status", pid);
+    FILE *o = fopen(f, "r");
+    unsigned long long uid[4] = {0}, v;
+    int seen = 0;
+    if (!o) return 0;
+    while (fgets(l, sizeof l, o)) {
+        if (sscanf(l, "Uid: %llu %llu %llu %llu", uid, uid + 1, uid + 2, uid + 3) == 4) seen |= uid[0] && uid[1] && uid[2] && uid[3] ? 1 : 0;
+        if (sscanf(l, "CapPrm: %llx", &v) == 1 && !v) seen |= 2;
+        if (sscanf(l, "CapEff: %llx", &v) == 1 && !v) seen |= 4;
+        if (sscanf(l, "NoNewPrivs: %llu", &v) == 1 && v == 1) seen |= 8;
+        if (sscanf(l, "Seccomp: %llu", &v) == 1 && v == 2) seen |= 16;
+    }
+    fclose(o);
+    long host = filters("/proc/thread-self/status");
+    return seen == 31 && host >= 0 && filters(f) == host + 1;
+}
 static int new_child(struct proc *p, char err[256]) {
     size_t k = frozen_seal_end - frozen_seal_begin;
     char old[256];
@@ -146,7 +227,7 @@ static int new_child(struct proc *p, char err[256]) {
         struct user_regs_struct g;
         struct iovec v = {&g, sizeof g};
         ok = ok && WSTOPSIG(st) == SIGTRAP && !ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &v) && *(uint32_t *)(p->mem + (g.pc - p->im.base)) == 0xd4200020 &&
-             only_the_guest(p, pid) && !clock_getcpuclockid(pid, &p->clock);
+             only_the_guest(p, pid) && no_rights(pid) && !clock_getcpuclockid(pid, &p->clock);
     }
     memcpy(p->mem, old, k);
     __builtin___clear_cache(p->mem, p->mem + k);
@@ -238,11 +319,13 @@ static int p_run(void *m, struct regs *r, int starting, uint64_t turn, const int
             pthread_mutex_lock(&p->lock);
             p->pid = 0;
             pthread_mutex_unlock(&p->lock);
+            p->how = WIFSIGNALED(st) ? WTERMSIG(st) : 0, p->where = 0;
             // SIGSYS is the guest's own doing. Any other end came from outside, for example a lack of memory.
             return WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS ? M_FAULT : M_HOST;
         }
         int s = WSTOPSIG(st);
         if (s == SIGILL) {
+            p->how = s, p->where = 0;
             if (get(pid, r)) return end_child(p), M_HOST;
             uint64_t at = r->pc - p->im.base;
             uint32_t in = r->pc % 4 || at > p->im.data - p->im.base - 4 ? 0 : *(uint32_t *)(p->mem + at);
@@ -262,6 +345,7 @@ static int p_run(void *m, struct regs *r, int starting, uint64_t turn, const int
         if (s == SIGSEGV || s == SIGBUS || s == SIGTRAP || s == SIGFPE) {
             siginfo_t i;
             if (ptrace(PTRACE_GETSIGINFO, pid, 0, &i)) return end_child(p), M_HOST;
+            p->how = s, p->where = (uint64_t)i.si_addr;
             if (i.si_code > 0) return get(pid, r), end_child(p), M_FAULT; // si_code <= 0: sent by someone else, not a fault
         }
         // A tick, a kick, or a signal from somebody else: none of them reaches the guest.
