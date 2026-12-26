@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The servers for the scenarios `ending-*` of tests/real/run.py and for `lab/commits.py --only ending`: the last write of a call can hold its end (docs/ending.md).
 # usage: [settings of lab/from.sh] lab/ending.sh COMMIT
-#   build/lab/servers/ending: server, planted-early (takes a call for ended that still has a write to do), planted-kept (tells the end and keeps the row), plain (without the lab in it, to measure; only on a Mac), probe.elf
+#   build/lab/servers/ending: server, planted-early (takes a call for ended that still has a write to do), planted-kept (tells the end and keeps the row), planted-plan (a plan in a last write whose commit was in doubt is forgotten: the fix 4ebd52d taken out), plain (without the lab in it, to measure; only on a Mac), probe.elf
 set -euo pipefail
 cd "$(dirname "$0")/.."
 D=$PWD S=$PWD/build/lab/servers/ending X=$PWD/build/lab/src-ending; . lab/from.sh; KIT=$FC_BUILD/rivet/rivetkit-blood/rivet
@@ -18,5 +18,7 @@ Q
 }
 plant planted-early runner/ahead.c 'if (c.state != W_DOOR || first != 27)' 'if (c.state == W_DOOR && first == 26) k->end.n = 0, k->end_wait = wait, ends = 1; if (c.state != W_DOOR || first != 27)'
 plant planted-kept runner/store.c 's = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);' 's = save(k, 1);'
+plant planted-plan runner/dispatch.c ' || k->at == AT_READ_BACK && x.act == DO_END)' ')'
+later_
 probe
 cd "$D"; rm -rf "$X"

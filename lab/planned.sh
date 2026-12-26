@@ -26,10 +26,6 @@ Q
 make_ planted-early; mv calls.good calls/calls.c
 cp runner/server.files plain.files; echo "$(cat plain.files) tests/everypoint/planned.c" > runner/server.files
 export LAB_FLAGS='-DPLANNED="../tests/everypoint/planned.h"'; make_ standin; unset LAB_FLAGS; mv plain.files runner/server.files
-python3 - <<'Q'
-f = "tests/everypoint/guest.c"; s = open(f).read(); a = '} else if (is(act, alen, "wait")) {'; assert s.count(a) == 1    # what a planned call does: write, wait, write
-open(f, "w").write(s.replace(a, '} else if (is(act, alen, "wait") || is(act, alen, "later")) {').replace("        note(\"before\", 0);\n        if (wait_(v * 1000000))\n            note_error();\n        note(\"after\", 0);", "        note(\"before\", 0);\n        if (wait_((*act == 'l' ? 3000 : v) * 1000000))\n            note_error();\n        note(\"after\", 0);"))
-assert open(f).read().count("*act == 'l' ? 3000") == 1    # a planned call waits 3 s
-Q
+later_
 probe
 cd "$D"; rm -rf "$X"

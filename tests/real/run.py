@@ -703,14 +703,16 @@ class Asker:
     def log(self, name): return open(f"{self.l.folder}/{self.l.name}.{name}.log", errors="replace").read()
 
 
-def too_long(numbered, **more):
+def too_long(numbered, loops=1, slowest=500, **more):
     """P8. A call writes a line and then computes without end. Meanwhile two others ask again and again: one the same actor, one another actor of this server.
-    The call has to end with a recorded failure and its line has to stay. Then the server is killed, and the next one must know the same."""
+    The call has to end with a recorded failure and its line has to stay. Then the server is killed, and the next one must know the same.
+    `loops`: so many actors of this one server compute without end at the same time. `slowest`: the longest a neighbour may wait, in ms."""
     async def go(l):
         l.plan(end_s=0, guard_gone=False); ask, bad, took = Asker(l), [], {"k": [], "o": []}
         a = await ask.server("A", **more)
         for k in took: await ask(k, f"w-{k}", "input", 1, False)
-        at = time.time(); job = asyncio.create_task(ask("k", "c", "loop", 1, numbered, limit=12))
+        for i in range(1, loops): await ask(f"x{i}", f"w-x{i}", "input", 1, False)
+        at = time.time(); others = [asyncio.create_task(ask(f"x{i}", "c", "loop", 1, numbered, limit=40)) for i in range(1, loops)]; job = asyncio.create_task(ask("k", "c", "loop", 1, numbered, limit=40 if loops > 1 else 12))
         async def neighbour(k):
             while not job.done():
                 t = time.time(); said = await ask(k, f"i-{k}", "input", 1, False)
@@ -718,9 +720,11 @@ def too_long(numbered, **more):
                 if not isinstance(said, dict) or "output" not in said: bad.append(f"A8 a neighbour on {k} heard {str(said)[:80]}")
                 await asyncio.sleep(0.03)
         await asyncio.gather(*(neighbour(k) for k in took)); said = await job; ended = round(time.time() - at, 2)
+        for x in await asyncio.gather(*others):
+            if "actor_crashed" not in str(x): bad.append(f"A8 another loop's caller heard {str(x)[:120]}")
         if "actor_crashed" not in str(said): bad.append(f"A8 the caller heard {str(said)[:120]}")
         for k, t in took.items():
-            if len(t) < 5 or max(t) > 500: bad.append(f"A8 while it computed, the actor {k} answered {len(t)} times, the slowest after {max(t, default=None)} ms")
+            if len(t) < 5 or max(t) > slowest: bad.append(f"A8 while it computed, the actor {k} answered {len(t)} times, the slowest after {max(t, default=None)} ms")
         record = lambda: l.sql("k", "SELECT code, message FROM _frozen_failed", "probe")
         failed = (await ask.rows("k")).get("c") if numbered else await record()
         if not failed or "actor_crashed" not in str(failed): bad.append(f"A8 no recorded failure: {failed}")
@@ -1150,10 +1154,11 @@ TIMED = f"{ROOT}/build/lab/servers/timed"    # lab/planned.sh
 WAITS = {"steps": {"1": planned.hashed(["before"]), "3": planned.hashed(["after"])}}    # what a planned call saves: it writes, waits, writes
 
 
-def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, **more):
+def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None, binary="server", other=None, times=1, n=4, over=30, late=25, awake=1, action="soon", nothing=False, at=None, **more):
     """Each of `n` actors plans `times` calls for `ms` from now, and nobody asks for the actors again. Judged by history/check.py (lab/planned.py) and by how late each call began.
     `hold`: the first server dies there and a second one goes on. `stop`: it dies so many seconds after the first call's time (or before, if negative). `sleep`: only when all actors sleep.
-    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `nothing`: it dies before its first save, so no call may be there; "maybe": while that save is on its way, so there is the whole call or nothing. `late`: the most seconds after its time if a server died, else `awake`."""
+    `other`: what the second server is, `back`: after so many seconds it dies too, and the first kind comes back. `nothing`: it dies before its first save, so no call may be there; "maybe": while that save is on its way, so there is the whole call or nothing. `at`: the folder with the servers. `late`: the most seconds after its time if a server died, else `awake`."""
+    TIMED = at or globals()["TIMED"]
     async def go(l):
         l.plan(end_s=20, planned_steps=WAITS["steps"], expect=[] if other or nothing or action != "soon" or "planted" in binary else ["a scheduled call that began in another life" if sleep or stop is not None and stop < 0 else "a scheduled call that ran"])
         keys, bad = [f"k{i}" for i in range(n)], []
@@ -1202,6 +1207,9 @@ def timed(ms=9000, numbered=False, hold=None, stop=None, sleep=False, back=None,
             wrote = [w for _, w in t["log"]]
             if (wrote.count("before"), wrote.count("after")) != ((0, 0) if nothing and not t["calls"] else (times, times)) or nothing is True and (t["calls"] or wrote): bad.append(f"A3 {k}: the planned calls wrote {[w for w in wrote if w in ('before', 'after')]}")    # the program's own words, not the lab's journal
             bad += [f"A8 {k}: {r[0][:12]} ended as {r[6]}" for r in t["calls"] if r[1] == 2]
+        if "LAB_LOSE" in more:    # each actor's plan was in such a commit, the server asked for the row, and with a joined end there is none
+            lost, back_ = [[x for x in l.h.lines() if x["event"] == e] for e in ("reply_lost", "read_back")]
+            if len(lost) != n or {x["joined"] for x in lost} != {more["FROZEN_JOIN_END"] == "1"} or len(back_) < n: bad.append(f"C {len(lost)} replies were lost and {len(back_)} rows read back, of {n}: {lost[:1]}")
         most = late if hold or sleep or stop is not None else awake
         l.h.write("facts", planned=n * times, began=len(began), began_after_due_s=sorted(began), limit_s=most)
         if began and max(began) > most: bad.append(f"T a planned call began {max(began)} s after its time")
@@ -2662,11 +2670,15 @@ ENDING = {f"ending-{on}-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill"
 ENDING |= {**{f"ending-{on}": (FAST, ending(None, on), "pass") for on in (0, 1)}, **{f"ending-1-frame-{p.replace('_', '-')}{i}": (FAST, ending(f"{p}:{i}:kill", 1, frame="1"), "pass") for p in ("before_end", "after_commit") for i in (1, 4)},
     "ending-planted-early": (FAST, ending(None, 1, "planted-early"), "L6"), "ending-planted-kept": (FAST, ending(None, 1, "planted-kept"), "A1")}
 PROMISES = {**{f"cpu-{n}-{i}": (FAST, too_long(x), "pass") for i in range(3) for n, x in (("number", True), ("plain", False))},
-    "cpu-planted-endless": (FAST, too_long(True, FROZEN_CPU_MS="60000"), "A8+A6"), "cpu-planted-turn": (FAST, too_long(True, FROZEN_TURN_US="1000000"), "A8"),    # a limit nobody reaches; one turn of 1 s
+    **{f"cpu-together{m}-{i}": (FAST, too_long(True, m), "pass") for i in range(3) for m in (2, 8)}, "cpu-planted-endless": (FAST, too_long(True, FROZEN_CPU_MS="60000"), "A8+A6"), "cpu-planted-turn": (FAST, too_long(True, FROZEN_TURN_US="1000000"), "A8"),    # a limit nobody reaches; one turn of 1 s
     **{f"damaged-{n}-{i}": (FAST, damaged(k), "pass") for i in range(3) for n, k in (("key", True), ("nokey", False))}, "damaged-planted-key": (FAST, damaged(True, "planted-trust"), "A14"), "damaged-planted-nokey": (FAST, damaged(False, "planted-trust"), "A14"),
     **{f"elapsed-{n}-{i}": (FAST, elapsed(ms), "pass") for i in range(3) for n, ms in (("same", 0), ("behind", -5000), ("ahead", 5000))}, **{f"elapsed-back-{i}": (FAST, elapsed(45000, back=True), "pass") for i in range(3)}, "elapsed-planted": (FAST, elapsed(0, "planted-clock"), "A11"), "elapsed-planted-back": (FAST, elapsed(45000, "planted-back", True), "A11"),
     **{f"week-{n}-{i}": (FAST, week(d), "pass") for i in range(3) for n, d in (("6days", 6), ("8days", 8))}, "week-planted": (FAST, week(8, "planted-forget"), "A6+A3")}
-ALL = PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
+# The last thing that a call writes is a call planned for 5 s later. Servers: lab/ending.sh, from a commit that has scheduled calls
+_L = dict(ms=5000, over=25, action="lastplan", at=f"{ROOT}/build/lab/servers/ending")
+LAST = {**{f"last-plan-{j}-{w}-{i}": (FAST, timed(**_L, **x, FROZEN_JOIN_END=str(j)), "pass") for j in (0, 1) for i in range(3) for w, x in (("quiet", {}), ("lost", dict(LAB_LOSE="2")), ("before", dict(hold="before_commit:2:kill", n=1)), ("after", dict(hold="after_commit:2:kill", n=1)))},
+    "last-plan-planted": (FAST, timed(**_L | dict(over=90), binary="planted-plan", LAB_LOSE="2", FROZEN_JOIN_END="1"), "A22+A3")}
+ALL = LAST | PROMISES | ENDING | RULES | SEALS | TIMES | GIVE | PLANNED | EVERY | SCENARIOS | EFFECTS | STORED | NUMBERED | PROOF | ASKS | DEPLOYS | FACTS | STEPS | OUTWARD | WRONG | KEEPER | ABC | FRAMES | PATCHED
 
 
 def report(folder, names):
