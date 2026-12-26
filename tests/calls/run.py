@@ -1311,7 +1311,7 @@ def m_full(slow=""):
             if hit: found.add("a look at the due rows failed")
             if k2 < 7: quiet(1); bad += ["a caller got no answer"] * (len(s.heard()) != len(first))
             elif hit and "the actor stops" not in s.stderr: bad.append("it asks for ever")
-        elif what != "fetch": s.run(first, k + k2 if what == "stop" else 0, FULL=f"{k}:1000{slow}", **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
+        elif what not in ("fetch", "gone"): s.run(first, k + k2 if what == "stop" else 0, FULL=f"{k}:1000{slow}", **env, **(dict(SETTLE=1) if what in ("live", "cancel") else {}), **(dict(LEAVE=k + k2, GRACE=(15000, 300)[k % 2]) if what == "leave" else {})); look()  # cut off while a request is put off, or not
         if what in ("live", "cancel"):
             quiet(1)
             if len(s.heard()) != len(first): bad.append("a caller got no answer")
@@ -1324,6 +1324,10 @@ def m_full(slow=""):
             new = [l["event"] for l in s.lines[seen:] if l["writer"] == "driver"]; unknown = open(s.f + "/log").read().count("told call.unknown")
             if new.count("heard") + unknown != new.count("sent"): bad.append("somebody who fetches got no answer")
             if unknown: found.add("told to leave while somebody fetches")
+        elif what == "gone":  # the actor is destroyed while somebody fetches, and the server lives on: it asks nothing more of that actor
+            s.run(again(s, asks), SETTLE=1); s.run([s.send(a, 0, "attach") for a in asks], FULL=f"{k2}:1000{slow}", GONE=k2 + k); look(); log = open(s.f + "/log").read()
+            if "destroyed" in log: found.add("destroyed while somebody fetches")
+            if "after_end" in log: bad.append("it asks something of an actor that has ended")
         elif what == "stop": s.run(again(s, asks), FULL=f"1:1000{slow}", **env); look(); bad += ["the actor stopped"] * ("the actor stops" in s.stderr)
         s.run([], SETTLE=1, **env); s.run(again(s, asks), SETTLE=1, **env)
         bad += ["a call was stranded"] * bool([r for r in rows(s) if r[1] in (0, 4)])
@@ -1336,8 +1340,9 @@ def m_full(slow=""):
         n = base[x][0]
         jobs += [("live", x, k, 1 + k % 48) for k in range(1, n + 1)] + [("stop", x, k, j) for k in range(1, n + 1) for j in range(1 + k % STEP, 45, STEP)] + [("leave", x, k, 1 + k // 2 % 5) for k in range(1, n + 1)] + [("cancel", x, k) for k in range(8, n + 1, 3)]
     jobs += [("fetch", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
+    jobs += [("gone", "orders", j, k) for k in range(28, 48) for j in (1, 2, 4)]
     if slow: jobs += [("look", "planned", k, j) for k in (1, 2) for j in (1, 2, 6, 1000)]
-    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed"]) * bool(slow)
+    return jobs, play, list(FULL_AT.values()) + ["told to leave while somebody fetches", "destroyed while somebody fetches"] + (list(BUSY_AT.values()) + ["a look at the due rows failed"]) * bool(slow)
 
 
 def m_deploys():

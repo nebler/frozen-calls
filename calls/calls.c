@@ -1055,7 +1055,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
 }
 static void enter(struct actor *a, struct want *w) {
     struct table *t = a->table;
-    if (!t || a->stopping || (a->leaving && t->phase == CLOSED)) { unknown(w); return; }
+    if (!t || a->stopping || a->ended || (a->leaving && t->phase == CLOSED)) { unknown(w); return; }
     snprintf(w->conn, sizeof w->conn, "%llu", (unsigned long long)++t->conns);
     if (t->phase == READY) { begin(a, w); return; }
     want_add(&t->early, w);

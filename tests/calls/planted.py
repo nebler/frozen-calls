@@ -11,6 +11,7 @@ ROOT = run.ROOT; C, P, D, R, L = "calls/calls.c", "calls/place.c", "calls/decide
 
 # name: (the mode that must notice, [(file, what is there, what takes its place)])
 FAULTS = {
+    "a put-off look asks an actor that has ended": ("full", [(C, "a->stopping || a->ended || (a->leaving", "a->stopping || (a->leaving")]),
     "a failure that cannot be saved holds up everybody": ("numbers", [(C, "    if (bad != RK_STATUS_INVALID_ARG || e->next.n[C_STATE] != ROW_FAILED || a->ended) return bad;", "    return bad;")]),
     "a number may be no text": ("numbers", [(C, " && !memchr(s.ptr, 0, s.len) && is_text(s);", " && !memchr(s.ptr, 0, s.len);")]),
     "a busy storage counts as a doubt": ("busy", [(C, "else if (full_ || not_done(c)) {", "else if (full_) {")]),

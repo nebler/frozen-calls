@@ -13,6 +13,7 @@
 //                 FULL=n:ms:slow   the storage has too much to do instead: it carries out nothing of that, also inside a transaction
 //   LOOKFAIL=n[:times]   from the n-th question for the due rows on, so many (1) fail
 //   NOTEXT=word   a text with this word in it is no text for Rivet: whoever binds it hears INVALID_ARG at once
+//   GONE=n        at moment n Rivet ends the actor without a word before (somebody destroyed it). The server lives on. LOG: after_end, if it still asks for something
 //   JOBFAIL=n     the first n repeating jobs are not set
 //   RETRY=1       a caller that hears "unknown" asks again, up to 8 times
 //   SETTLE=1      go on until no repeating job is left, at most ten minutes of the actor's time, or SETTLE=n seconds
@@ -928,17 +929,21 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         going = phase > START ? 1 : 2;
         if (open_tx) sql("ROLLBACK"), open_tx = 0;
     }
+    if (getenv("GONE") && !going && phase == REST && moment >= atol(getenv("GONE"))) {
+        fprintf(lg, "destroyed\n"), fflush(lg), going = 1;
+        if (open_tx) sql("ROLLBACK"), open_tx = 0;
+    }
     if (going) { // what the actor asked for and was not done comes back as an error, then its end, then the server's
         memset(c, 0, sizeof *c), *n = 1;
         static int later_;
-        if (going == 2 && getenv("PLAN") && !later_++) return clock_ns += 40000000000ll, *n = 0, 0; // the server lives on without the actor, past the time of its planned calls
+        if (going == 2 && (getenv("PLAN") || getenv("GONE")) && !later_++) return clock_ns += 40000000000ll, *n = 0, 0; // the server lives on without the actor, past the time of its planned calls
         if (going == 2) goto over;
         c->actor = LIFE + 1;
         struct op *o = ops;
         if (o) {
             ops = o->next, set_err("sqlite", "closed", "the actor has ended");
             c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->status = RK_STATUS_ERROR, c->error = &err;
-        } else going = 2, c->kind = RK_EV_ACTOR_ENDED;
+        } else going = 2, gone = getenv("GONE") != 0, c->kind = RK_EV_ACTOR_ENDED;
         return 0;
     }
     if (!limit) limit = clock_ns + (atoll(getenv("SETTLE") ?: "0") > 1 ? atoll(getenv("SETTLE")) : 600) * 1000000000ll + atoll(getenv("FOR") ?: "0") * 1000000;
