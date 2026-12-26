@@ -10,8 +10,8 @@ enum event store_send(struct call *, enum place);
 enum event send_statement(struct call *);
 // What a completion means for a call that is at this place.
 enum event store_event(const rk_completion *, enum place);
-// Whether this answer to a COMMIT says for certain that it did not happen and never will: a deferred foreign key is
-// broken (docs/refused-commit.md). Whatever else fails a commit is a doubt.
-bool commit_refused(const rk_completion *);
+// If this answer to a COMMIT says for certain that it did not happen and never will (docs/refused-commit.md): what to
+// tell the program. Otherwise 0: whatever else fails a commit is a doubt.
+const char *commit_refused(const rk_completion *);
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *, const rk_sql_value *);

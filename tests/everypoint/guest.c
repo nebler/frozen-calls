@@ -51,6 +51,10 @@ static u sql(const char *q) {
     return gotnum(0);
 }
 // The error code of the last answer, as a line in the table.
+// More than one commit can hold, where the stand-in allows 100 pages.
+#define TOO_MUCH                                                                                                       \
+    "INSERT INTO heap WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) "                 \
+    "SELECT zeroblob(4000) FROM n"
 static void note_error(void) {
     static char line[200];
     u g = gotnum(1), c;
@@ -593,13 +597,17 @@ u cell_call(const char *in, u n, char *out, u cap) {
         }
         note("after", 0);
         v = 8;
-    } else if (is(act, alen, "adopt") || is(act, alen, "adopts")) {
+    } else if (is(act, alen, "adopt") || is(act, alen, "adopts") || is(act, alen, "heavy")) {
         // A child without its parent, which SQLite notices only at the commit. Then a wait of v ms, the parent, and the
         // child again. adopts: the child is the last thing it does, and the answer says whether it was refused
         note("before", 0);
         sql("CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)");
-        u bad = sql("INSERT INTO child VALUES (1000)");
-        if (alen > 5) {
+        // heavy: instead of the child, more than one commit can hold
+        u heavy = is(act, alen, "heavy");
+        if (heavy)
+            sql("CREATE TABLE IF NOT EXISTS heap (b)");
+        u bad = sql(heavy ? TOO_MUCH : "INSERT INTO child VALUES (1000)");
+        if (is(act, alen, "adopts")) {
             if (v)
                 wait_(v * 1000000);
             o = out, at = 0;
@@ -616,8 +624,21 @@ u cell_call(const char *in, u n, char *out, u cap) {
             note_error();
         note("after", 0);
         v = 8;
-    } else if (is(act, alen, "foundling")) { // the child is its first request
-        note_number("refused ", sql("INSERT INTO child VALUES (2000)"));
+    } else if (is(act, alen, "reasons")) { // what the program hears: 1 for the child, 2 for too much
+        static char line[200];
+        sql("CREATE TABLE IF NOT EXISTS child (a REFERENCES log (id) DEFERRABLE INITIALLY DEFERRED)");
+        sql("CREATE TABLE IF NOT EXISTS heap (b)");
+        if (sql(v == 2 ? TOO_MUCH : "INSERT INTO child VALUES (1000)")) {
+            u g = gotnum(1), c, m;
+            memcpy(&c, got + 16 + g, 8), memcpy(&m, got + 24 + g + c, 8);
+            memcpy(line, got + 32 + g + c, m < 199 ? m : 199);
+            note(line, 0);
+        }
+        v = 8;
+    } else if (is(act, alen, "foundling")) { // the child is its first request, and with v = 0 its only one
+        u bad = sql("INSERT INTO child VALUES (2000)");
+        if (v)
+            note_number("refused ", bad);
         v = 8;
     } else if (is(act, alen, "stubborn")) { // it does not listen, and sends the same v times
         note("before", 0);

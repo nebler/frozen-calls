@@ -180,13 +180,29 @@ enum event store_event(const rk_completion *c, enum place at) {
     return at == AT_SAVE && too_large ? EV_WRONG : EV_BROKEN;
 }
 // Only the end of the reason counts. The text before it holds the actor's key, and callers choose that.
-bool commit_refused(const rk_completion *c) {
+const char *commit_refused(const rk_completion *c) {
+    static const struct {
+        const char *end, *says;
+    } known[] = {
+        {": FOREIGN KEY constraint failed\"}",
+         "the database refused to commit this write: a deferred foreign key is broken; nothing of it is there"},
+        // The numbers in this one are settings of Rivet's library, so they are left out.
+        {", so it only runs while the database's in-use pages fit under this limit\"}",
+         "the database refused to commit this write: it changes more than one commit can hold; nothing of it is there; "
+         "split it into smaller ones"},
+    };
     if (!c->error || c->status != RK_STATUS_ERROR)
-        return false;
+        return 0;
     rk_str g = rk_error_group(c->error), d = rk_error_code(c->error), why = rk_error_metadata_json(c->error);
-    static const char END[] = ": FOREIGN KEY constraint failed\"}";
-    size_t n = sizeof END - 1;
-    return IS(g, "core") && IS(d, "internal_error") && why.len >= n && !memcmp(why.ptr + why.len - n, END, n);
+    if (!IS(g, "core") || !IS(d, "internal_error"))
+        return 0;
+    for (int i = 0; i < 2; i++) {
+        const char *end = known[i].end;
+        size_t n = strlen(end);
+        if (why.len >= n && !memcmp(why.ptr + why.len - n, end, n))
+            return known[i].says;
+    }
+    return 0;
 }
 // Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *k, const rk_sql_value *v) {

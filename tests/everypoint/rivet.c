@@ -28,6 +28,7 @@
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   SLICE=ns       how long a computer may run before it has to let others go first
+//   PAGES=n        a commit may make the database at most n pages larger (Rivet: change 32768 pages)
 //   ACTOR_KEY=x    the key of the actor (default a1), which callers choose. Rivet puts it into the metadata of an error
 //   ACTOR_ID=x NAMESPACE=y   what Rivet calls this actor (default a1 in one). NAMELESS=n: it cannot say in the first n
 //   lives NOTX=1         breaks the promise on purpose: a write and its save are no longer one transaction
@@ -102,9 +103,14 @@ static char *dup_(const void *p, size_t n) {
     return d;
 }
 struct rk_error {
-    char g[32], c[48], m[256], x[1200]; // x: its metadata, as JSON
+    char g[32], c[48], m[500], x[1200]; // x: its metadata, as JSON
 };
 static rk_error err;
+// What Rivet's library says when a commit changes too many pages. Read from the engine by others (3.1.4 and 3.1.5).
+static const char TOO_MUCH[] =
+    "sqlite transaction changes more than 32768 pages (128 MiB), the most one commit can hold, so the statement failed "
+    "and its changes were rolled back; split the work into smaller transactions. VACUUM rewrites the whole database in "
+    "one transaction, so it only runs while the database's in-use pages fit under this limit";
 static int backtraces; // Rust's error library puts one behind the text of an error, if the environment asks for it
 static void set_err(const char *g, const char *c, const char *m) {
     snprintf(err.g, sizeof err.g, "%s", g), snprintf(err.c, sizeof err.c, "%s", c);
@@ -120,10 +126,8 @@ static void set_plain_err(const char *why) {
             key[n++] = '\\';
     key[n] = 0;
     set_err("core", "internal_error", "An internal error occurred");
-    snprintf(err.x, sizeof err.x,
-             "{\"error\":\"actor %s generation 1 key %s\\n\\nCaused by:\\n    failed to step sqlite execute statement: "
-             "%s%s\"}",
-             getenv("ACTOR_ID") ?: "a1", key, why,
+    snprintf(err.x, sizeof err.x, "{\"error\":\"actor %s generation 1 key %s\\n\\nCaused by:\\n    %s%s%s\"}",
+             getenv("ACTOR_ID") ?: "a1", key, why == TOO_MUCH ? "" : "failed to step sqlite execute statement: ", why,
              backtraces ? "\\n\\nStack backtrace:\\n   0: anyhow::error::from" : "");
 }
 static void set_doubt(void) {
@@ -336,12 +340,21 @@ static int sql(const char *q) {
 // The end of a transaction, as Rivet's library does it (finish_transaction_inner in rivetkit-core): one that SQLite
 // refuses to commit is taken back, and one that is over already, as after INSERT OR ROLLBACK, is no error when it is
 // taken back.
+static long pages_before, pages_most;
+static long pages(void) {
+    sqlite3_stmt *s;
+    must(!sqlite3_prepare_v2(db, "PRAGMA page_count", -1, &s, 0) && sqlite3_step(s) == SQLITE_ROW, "no page count");
+    long n = sqlite3_column_int64(s, 0);
+    sqlite3_finalize(s);
+    return n;
+}
 static int finish(int commit) {
-    int bad = commit && sql("COMMIT");
-    char why[sizeof err.m];
-    snprintf(why, sizeof why, "%s", err.m);
+    int much = commit && pages_most && pages() - pages_before > pages_most, bad = much || commit && sql("COMMIT");
+    char said[sizeof err.m];
+    snprintf(said, sizeof said, "%s", err.m);
+    const char *why = much ? TOO_MUCH : said;
     if (bad)
-        fprintf(lg, "refused %s\n", err.m), fflush(lg);
+        fprintf(lg, "refused %.40s\n", why), fflush(lg);
     if ((bad || !commit) && !sqlite3_get_autocommit(db)) {
         must(!sql("ROLLBACK"), "a transaction cannot be taken back");
     }
@@ -579,17 +592,22 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             if (o->fail && o->what == COMMIT) // it is over either way
                 sql("ROLLBACK"), open_tx = 0;
         } else if (o->what == RUN) {
+            int alone = pages_most && !o->tx; // outside a transaction the statement itself hears that it is too much
+            if (alone)
+                must(!sql("BEGIN"), "no transaction"), pages_before = pages();
             bad = execute(o);
+            if (alone && finish(!bad))
+                bad = 1;
             if (strstr(o->sql, "CREATE TABLE"))
                 watch_tables();
         } else if (o->what == BATCH) {
-            bad = sql("BEGIN IMMEDIATE");
+            bad = sql("BEGIN IMMEDIATE"), pages_before = pages();
             for (struct op *i = o->more; i && !bad; i = i->next)
                 bad = execute(i);
             if (finish(!bad))
                 bad = 1;
         } else if (o->what == BEGIN) {
-            bad = sql("BEGIN IMMEDIATE");
+            bad = sql("BEGIN IMMEDIATE"), pages_before = pages();
             if (!bad && !o->fail) // when only the answer is lost, the transaction ends by itself
                 out.kind = RK_OP_HANDLE, out.handle = open_tx = TX(life) + ++last_tx;
             else if (!bad)
@@ -761,6 +779,7 @@ rk_status rk_actor_ctx_stop_with_error(rk_runtime *r, uint64_t a, rk_str m, rk_e
 extern unsigned long long wall_slice_ns;
 rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     const char *t = getenv("RUST_LIB_BACKTRACE") ?: getenv("RUST_BACKTRACE"); // the first one that is set decides
+    pages_most = atol(getenv("PAGES") ?: "0");
     backtraces = t && strcmp(t, "0");
     if (getenv("SLICE"))
         wall_slice_ns = atol(getenv("SLICE"));

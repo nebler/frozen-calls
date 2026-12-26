@@ -552,24 +552,34 @@ def orphaned(a, where, code, lines=ADOPT, end=(), killed=False, **env):
     return wrong
 
 
+def refusals(a): return sum(l.startswith("refused") for l in a.log)
 REFUSED = "refused FOREIGN KEY constraint failed"
 ADOPTS = [(call, lines, end, env) for call, lines, end in (("adopt:150", ADOPT, []), ("adopt:0", ADOPT, []), ("adopts:0", ["before"], ["shop.no_parent"]), ("adopts:150", ["before"], ["shop.no_parent"])) for env in ({}, JOINED)]
+ADOPTS += [("heavy:150", ADOPT, [], dict(PAGES=100)), ("heavy:0", ADOPT, [], dict(JOINED, PAGES=100))]  # refused because it changes too much, not for a key
 
 
 @test
 def a_commit_that_is_always_refused_is_told(a):
-    # A deferred foreign key. The program hears it, goes on, and nobody else in the actor notices. Also as the first request.
+    # A deferred foreign key, or more than one commit can hold. The program hears it, goes on, and nobody else in the actor notices. Also as the first request.
     wrong = []
     for call, lines, end, env in ADOPTS:
         a.clean(); code = a.run(f"{call},rounds:5", image="probe", **env); where = f"{call} {env}"
         heard = [f"error {call.split(':')[1]} shop.no_parent"] if end else [f"ok {call.split(':')[1]}"]
-        if code or sorted(a.heard) != sorted(heard + ["ok 5"]) or a.log.count(REFUSED) != 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, refused {a.log.count(REFUSED)} times, {a.err[-200:]}")
+        if code or sorted(a.heard) != sorted(heard + ["ok 5"]) or refusals(a) != 1: wrong.append(f"{where}: exit {code}, heard {a.heard}, refused {refusals(a)} times, {a.err[-200:]}")
         if sorted(told(a)) != sorted(lines + ROUNDS) or a.recorded() != end or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: wrote {told(a)}, recorded {a.recorded()}")
         if a.rows("SELECT a FROM child") != [(1000,)] * (not end): wrong.append(f"{where}: children {a.rows('SELECT a FROM child')}")
         code = a.run("foundling:7", image="probe", **env)  # as the first request too: the program hears it
-        if code or a.heard != ["ok 7"] or told(a)[-1:] != ["refused 1"] or a.log.count(REFUSED) != 1 or a.recorded() != end: wrong.append(f"{where}, first request: exit {code}, heard {a.heard}, {a.log.count(REFUSED)} refused")
+        if code or a.heard != ["ok 7"] or told(a)[-1:] != ["refused 1"] or refusals(a) != 1 or a.recorded() != end: wrong.append(f"{where}, first request: exit {code}, heard {a.heard}, {refusals(a)} refused")
+    for env in ({}, dict(FROZEN_JOIN_END=None)):  # its only request: the saved refusal is all there is of it, and the end has to take that away
+        a.clean(); a.run("adopt:0", image="probe"); before = told(a); code = a.run("foundling:0", image="probe", **env)
+        if code or a.heard != ["ok 0"] or refusals(a) != 1 or told(a) != before or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"the only request {env}: exit {code}, heard {a.heard}, {len(a.rows('SELECT 1 FROM _frozen'))} saved calls")
+    for v, why in ((1, "a deferred foreign key is broken; nothing of it is there"), (2, "it changes more than one commit can hold; nothing of it is there; split it into smaller ones")):
+        a.clean(); a.run(f"reasons:{v}", image="probe", PAGES=100)
+        if told(a) != ["the database refused to commit this write: " + why]: wrong.append(f"reason {v}: {told(a)}")
+    a.clean(); code = a.run("heavy:150", image="probe", DURABLE=None, PAGES=100)  # not saved: no transaction, and the statement hears the database's own error
+    if code or told(a) != ["before", "told core.internal_error", "parent", "after"]: wrong.append(f"not saved: exit {code}, {told(a)}")
     a.clean(); code = a.run("stubborn:20", image="probe")  # each one is told, and none counts for the next
-    if code or told(a) != ["before", "refused 20"] or a.log.count(REFUSED) != 20: wrong.append(f"twenty: exit {code}, {told(a)}, {a.log.count(REFUSED)} refused")
+    if code or told(a) != ["before", "refused 20"] or refusals(a) != 20: wrong.append(f"twenty: exit {code}, {told(a)}, {refusals(a)} refused")
     return wrong
 
 
@@ -578,7 +588,7 @@ def a_refused_commit_is_stopped_at_every_moment(a):
     # Killed at every moment, and once more at moments of the restart: before the refusal, before it is saved, and before the program has heard it.
     wrong, jobs = [], []
     for kind, (call, _, _, env) in enumerate(ADOPTS):
-        a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and a.log.count(REFUSED) == 1, a.log
+        a.clean(); a.run(call, image="probe", program="everypoint", **env); n = a.moments(); assert n > 25 and refusals(a) == 1, a.log
         jobs += [(kind, k, j) for k in range(1, n + 1) for j in range(k % 5, n, 5)]
     def work(a, job):
         kind, kill, again = job; call, lines, end, env = ADOPTS[kind]; code = a.run(call, image="probe", KILL=kill, program="everypoint", **env)
@@ -613,9 +623,9 @@ def a_failed_commit_that_names_nothing(a):
 def a_refusal_leaves_only_when_it_is_saved(a):
     # An old owner's database refuses too, without asking anybody. Its next save fails, for good: nobody may hear of the refusal, and the next server decides.
     wrong = []
-    for call, lines, end, env in ADOPTS:
+    for call, lines, end, env in ADOPTS[:8]:  # what is too much stays too much
         a.clean(); code = a.run(call, image="probe", FAIL="wait:1:old:0", **env); v = call.split(":")[1]
-        if not a.log.count(REFUSED) or a.heard != [f"error {v} wall.unknown"] or told(a) != ["before"] or a.recorded() or len(a.rows("SELECT 1 FROM _frozen")) != 1: wrong.append(f"{call} {env}: exit {code}, heard {a.heard}, wrote {told(a)}, recorded {a.recorded()}")
+        if not refusals(a) or a.heard != [f"error {v} wall.unknown"] or told(a) != ["before"] or a.recorded() or len(a.rows("SELECT 1 FROM _frozen")) != 1: wrong.append(f"{call} {env}: exit {code}, heard {a.heard}, wrote {told(a)}, recorded {a.recorded()}")
         a.rows("INSERT INTO log (id, what) VALUES (1000, 'found')"); a.run(image="probe", **env)  # the parent is there by now
         want = ["before", "found", "after"]
         if a.recorded() or a.rows("SELECT 1 FROM _frozen") or (told(a) != want[:2] if end else "told wall.not_committed" in told(a) or told(a)[-1] != "after") or not a.rows("SELECT a FROM child"): wrong.append(f"{call} {env}, the next server: wrote {told(a)}, recorded {a.recorded()}")
@@ -809,6 +819,8 @@ def a_refused_commit_stops_nobody(a):
             a.clean(); code = a.run("orphan:1,hand:5", image="probe", **env, **more)
             what = [l for l in a.log if l.startswith(("refused", "stopped"))]
             if code or what != [REFUSED] or sorted(a.heard) != ["ok 1", "ok 5"] or "told wall.not_committed" not in told(a) or a.rows("SELECT * FROM orphan"): wrong.append(f"{how} {more}: exit {code}, {what[:9]}, heard {a.heard}, {told(a)}")
+        a.clean(); code = a.run("heavy:1,hand:5", image="probe", PAGES=100, **env)  # more than one commit can hold
+        if code or refusals(a) != 1 or any(l.startswith("stopped") for l in a.log) or sorted(a.heard) != ["ok 1", "ok 5"] or "told wall.not_committed" not in told(a) or a.rows("SELECT * FROM heap"): wrong.append(f"{how}, too much: exit {code}, {refusals(a)} refused, heard {a.heard}, {told(a)}")
     return wrong
 
 
@@ -827,7 +839,7 @@ def a_commit_that_failed_in_another_way_stays_a_doubt(a):
             lines = told(a); nothing = a.heard and a.heard[0].endswith("wall.not_saved") and not lines
             if code or lines not in (["one", "two", "three"], []) or (not lines and n > 1 and way == "saved"): wrong.append(f"key {key}, {way}, commit {n} {how}: exit {code}, {lines}, {a.err[-200:]}")
         return wrong + ([f"{way}: only {n} commits"] if n < 3 else [])
-    return in_parts(work, [(key, how, way) for key in (None, refusal, f': {refusal}"}}') for how in ("old", "disk", "expired", "before", "after") for way in SAVING[1:]])
+    return in_parts(work, [(key, how, way) for key in (None, refusal, f': {refusal}"}}', ", so it only runs while the database's in-use pages fit under this limit\"}") for how in ("old", "disk", "expired", "before", "after") for way in SAVING[1:]])
 
 
 @test

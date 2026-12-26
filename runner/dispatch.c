@@ -767,9 +767,8 @@ static void completed_one(struct call *k, const rk_completion *c) {
         raw(&k->pend, ans.p, ans.n);
     }
     if (k->at == AT_COMMIT && e == EV_WRONG) {
-        deny(S("wall"), S("not_committed"),
-             S("the database refused to commit this statement, because of a deferred foreign key: nothing of it was "
-               "written"));
+        const char *why = commit_refused(c);
+        deny(S("wall"), S("not_committed"), (rk_str){why, strlen(why)});
         k->pend.n = 0;
         raw(&k->pend, ans.p, ans.n);
     }
