@@ -57,6 +57,26 @@ static void judge(const char *p, size_t n, size_t at, int value, int step) {
     }
     free(exact);
 }
+// A row of another length than its own fields say is damaged, whatever keys this server has. Only a whole row under a
+// key that is not here stays: that one another server can continue.
+static void lengths(const char *row, size_t n) {
+    struct seal_keys had = row_keys, other = {.n = 1};
+    memset(&other.key[0], 0x5a, sizeof other.key[0]);
+    const struct seal_keys *each[] = {&had, &other, &(struct seal_keys){0}};
+    for (int i = 0; i < 3; i++)
+        for (size_t k = 0; k <= n + 16; k++) {
+            char *exact = malloc(k);
+            memcpy(exact, row, k);
+            struct row r = mine;
+            row_keys = *each[i];
+            const char *why = row_read(exact, k, LIMIT, &r);
+            if (k == n ? i && (!why || !row_stays(why)) : !why || row_stays(why))
+                bad(k == n ? "a whole row under another key does not stay" : "a row of another length stays", k, i);
+            tried++;
+            free(exact);
+        }
+    row_keys = had;
+}
 // A host that forgets to check the size loses that call, and nothing else. Nor does it get an answer that cannot be.
 static void too_large(void) {
     static char big[WALL_BOX + 1];
@@ -109,6 +129,8 @@ int main(int argc, char **argv) {
         judge(row, n + k, n + k, 0, 0);
     if (taken != before)
         bad("a row with another length was taken", 0, -1);
+    if (row_keys.n)
+        lengths(row, n);
     // Every value of every byte is read. One changed bit per byte is also run. With a seal only that bit: a seal takes
     // a hundred times as long as a sum, and what is checked behind it is the same.
     for (size_t at = 0; at < n - end; at++) {
