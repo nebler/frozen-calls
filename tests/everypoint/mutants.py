@@ -95,7 +95,7 @@ MUTANTS = [
     ("the end has a commit of its own", "runner/store.c", "set.join_end && k->saved", "0 && k->saved", [F, "budget"]),
     ("a busy machine separates the end", "runner/ahead.c", "c.state == W_PREEMPTED && c.cpu", "0 && c.cpu", [F, "budget"]),
     ("a call has one more commit", "runner/dispatch.c", "k->id && ns > SHORT_WAIT)", "k->id && ns > SHORT_WAIT / 200)", [F, "budget"]),
-    ("an end is joined although more follows", "runner/ahead.c", "if (c.state != W_DOOR || first != 27)", "if (c.state == W_DOOR && first != 27)\n            k->end.n = 0, k->end_wait = wait, ends = 1;\n        if (c.state != W_DOOR || first != 27)", [F, "joined end is stopped"]),
+    ("an end is joined although more follows", "runner/ahead.c", "if (c.state != W_DOOR || first != 27)", "if (c.state == W_DOOR && first != 27)\n            k->end.n = 0, k->end_wait = wait, found = ENDS;\n        if (c.state != W_DOOR || first != 27)", [F, "joined end is stopped"]),
     ("a clock after the last write says that no time went by", "runner/ahead.c", "        if (c.state != W_DOOR || first != 27)\n            break;", "        static u at[2];\n        if (c.state == W_DOOR && first == 23) {\n            at[1] = k->clock, in = (char *)at, n = 16;\n            continue;\n        }\n        if (c.state != W_DOOR || first != 27)\n            break;", [F, "keeps its time"]),
     ("the answer comes before the waits are over", "runner/dispatch.c", "    if (k->end_wait)\n        wait_until(", "    if (0)\n        wait_until(", [F, "keeps its time"]),
     ("an error at the end counts as an answer", "runner/ahead.c", "c.state == W_DONE && !first", "c.state == W_DONE", [F, "budget"]),
