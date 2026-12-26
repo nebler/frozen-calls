@@ -220,10 +220,10 @@ A newer server may leave rows that an older one cannot judge. Such a row **stays
 | Not known | Known are | |
 |---|---|---|
 | the column `state` | 0 to 4 | looked at before the sum. 4, a call for later, is the mark by which older servers leave it alone |
-| the length of the column `seal` | 32 bytes, the plain sum, and 40, the keyed seal | looked at before the sum. No seal at all is damage. A seal under a key that is not here stays too |
+| the length of the column `seal` | 32 bytes, the plain sum, and 40, the keyed seal | a longer one is not known and stays; looked at before the sum. Any other length below 40, also none at all, is damage: [docs/seal.md](../docs/seal.md) keeps those free for ever. A seal under a key that is not here stays too |
 | the format of the place | those of `runner/row.c` | looked at after the sum |
 
-**So a change must show.** Whoever gives a column another meaning, or lets the sum cover something else, takes a new state or another length of the seal, never the old one.
+**So a change must show.** Whoever gives a column another meaning, or lets the sum cover something else, takes a new state or a longer seal, never the old one.
 
 **Servers from before this rule** (run against such rows, commit ebea085):
 
