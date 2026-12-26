@@ -18,6 +18,7 @@
 //   QUEUE=n        how many requests outside a transaction may wait (128, as in Rivet)
 //   CLOSED=1       after such a failure the database refuses everything until the actor starts again
 //   END=n          at the n-th moment the actor ends here, and starts again a little later, in the same process
+//   ENDFIRST=1     then the end is told first, and what was still asked for is answered after it
 //   LEAVE=n        at the n-th moment this process gets SIGTERM. The actor may finish for GRACE ms (15000) and is then
 //   cut
 //                  off. "early": it was ready to go while the storage still owed it an answer
@@ -442,7 +443,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     // The actor ends: what it asked for and was not done yet comes back as an error, then the end itself.
     if (must_end && phase > START)
         must_end = 0, ending = 1;
-    if (ending && ops) {
+    if (ending && ops && !getenv("ENDFIRST") || gone && ops) {
         struct op *o = ops;
         ops = o->next;
         set_err("sqlite", "closed", "the actor has ended");
