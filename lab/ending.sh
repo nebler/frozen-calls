@@ -16,8 +16,10 @@ f, a, b = sys.argv[1:]; s = open(f).read(); assert s.count(a) == 1, (f, a, s.cou
 Q
     make_ $1; mv good "$2"
 }
-plant planted-early runner/ahead.c 'if (c.state != W_DOOR || first != 27)' 'if (c.state == W_DOOR && first == 26) k->end.n = 0, k->end_wait = wait, ends = 1; if (c.state != W_DOOR || first != 27)'
-plant planted-kept runner/store.c 's = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);' 's = save(k, 1);'
+SAY='ends = 1'; ! grep -q 'found = ENDS' runner/ahead.c || SAY='found = ENDS'    # since docs/join-wait.md
+plant planted-early runner/ahead.c 'if (c.state != W_DOOR || first != 27)' "if (c.state == W_DOOR && first == 26) k->end.n = 0, k->end_wait = wait, $SAY; if (c.state != W_DOOR || first != 27)"
+KEEP='s = save(k, 1);'; grep -q 'save(struct call \*k, const struct comp' runner/store.c && KEEP='s = save(k, &k->c, 1);'    # since docs/join-wait.md
+plant planted-kept runner/store.c 's = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);' "$KEEP"
 # since docs/overdue.md the repeating job brings such a plan back (lab/overdue.sh looks at that), so that way is taken out too
 cp runner/plan.c plan.good; python3 -c 'f = "runner/plan.c"; s = open(f).read(); a = "planned_saved(k->a, k->due);"; assert s.count(a) < 2; open(f, "w").write(s.replace(a, ";"))'
 plant planted-plan runner/dispatch.c ' || k->at == AT_READ_BACK && x.act == DO_END)' ')'
