@@ -1389,6 +1389,10 @@ def m_crowd():
             if said("queue full"): bad.append("those who fetch filled Rivet's queue")
             if len(s.heard()) != before + 6 * k + 2: bad.append("somebody who fetches got no answer")
             bad += s.judge(ORDERS + [new]); s.moment_names = found; return bad
+        elif what == "closes":  # a commit in doubt closes the table while they stand in line: all of them hear something
+            s.run(again(s, ORDERS), SETTLE=1); s.run([s.send(new)] + [s.send(a, 0, h) for _ in range(40) for a in ORDERS for h in ("attach", "peek")], LOSE=f"{k}:lost", SETTLE=1)
+            if said("told call.unknown") > 40: found.add("the table closed while many stood in line")
+            s.run([s.send(new)], SETTLE=1); bad += s.judge(ORDERS + [new]); s.moment_names = found; return bad
         elif what == "held":  # the time is over before the call is accepted: it needs this request, so it stays
             s.held_ns = 311 * 10**9; s.run([s.send(new)] + [s.send(new, "+1") for _ in range(5)], FULL=f"{k}:310000", SETTLE=900)
             if said("full INSERT INTO _calls"):
@@ -1397,8 +1401,8 @@ def m_crowd():
         s.run([s.send(long), s.send(new)], SETTLE=900); s.run([s.send(long, 0, "attach"), s.send(new, 0, "attach")], SETTLE=900); answered(long); answered(new)
         bad += s.judge([long, new]); s.moment_names = set(s.moment_names) | found; return bad
     with tempfile.TemporaryDirectory() as f: s = Story(f); s.run(crowd(s, 30) + [s.send(new, "+335000")], SETTLE=900, **few); n = s.moments()
-    return ([("later",), ("cancel",), ("cancels",), ("many",), ("early",), ("looks", 8), ("looks", 40)] + [("held", k) for k in range(8, 40)] + [(w, k) for i, w in enumerate(("stop", "leave", "gone")) for k in range(1 + i, n + 1, 3)], play,
-            ["the actor was full", "somebody was let go", "a full actor was asked to cancel", "many cancels", "too many at one call", "many fetched at once", "the time was over before the row was written"])
+    return ([("later",), ("cancel",), ("cancels",), ("many",), ("early",), ("looks", 8), ("looks", 40)] + [("closes", k) for k in range(1, 6)] + [("held", k) for k in range(8, 40)] + [(w, k) for i, w in enumerate(("stop", "leave", "gone")) for k in range(1 + i, n + 1, 3)], play,
+            ["the actor was full", "somebody was let go", "a full actor was asked to cancel", "many cancels", "too many at one call", "many fetched at once", "the time was over before the row was written", "the table closed while many stood in line"])
 
 
 def m_deploys():
