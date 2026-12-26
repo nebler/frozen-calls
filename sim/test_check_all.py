@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 
+import build_check
 from check_all import PY, ROOT, Part, gate_proof, no_limit, parts, run_all
 
 
@@ -143,11 +144,32 @@ class Gate(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout)
                 self.assertRegex(r.stdout, "^NOT RUN: BLOOD_VERIFY is set to .*" + words)
 
+    def test_a_server_that_cannot_be_built_here_is_skipped_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as d:
+            why = lambda name="calls", has=lambda x: x, **k: build_check.missing(name, d, k.get("system", "Linux"), k.get("machine", "aarch64"), has)
+            self.assertIn("not installed: clang", why(has=lambda x: None if x == "clang" else x))
+            self.assertIn("not installed: zig", why("everypoint", lambda x: None if x == "zig" else x, system="Darwin", machine="arm64"))
+            self.assertIn("ARM64 only", why(machine="x86_64"))
+            self.assertIn("header.sh", why(system="Darwin", machine="arm64"))
+            os.makedirs(d + "/build/include")
+            open(d + "/build/include/rivetkit.h", "w").close()
+            self.assertIsNone(why(system="Darwin", machine="arm64"))
+
+    def test_an_old_binary_is_no_build(self):
+        """A build that ends well and makes nothing, in a checkout where the server of last week still stands."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("calls/build.sh", "#!/bin/sh\necho built\n"), ("tools/server/header.sh", "#!/bin/sh\n"), ("build/bin/calls", "old"), ("build/include/rivetkit.h", "")):
+                os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+                os.chmod(os.path.join(d, name), 0o755)
+            self.assertEqual(build_check.check("calls", d, lambda _: None), "the build ended well, but did not make build/bin/calls")
+
     def test_every_kind_of_check_is_a_part(self):
         for full in (False, True):
             names = [p.name for p in parts(full)]
             self.assertEqual(len(names), len(set(names)))
-            for kind in ("history-checker", "sim-leaving", "planted-0", "planted-1", "model-handover-planted", "pipe-to-calls-c"):
+            for kind in ("history-checker", "sim-leaving", "planted-0", "planted-1", "model-handover-planted", "pipe-to-calls-c", "build-calls", "build-everypoint"):
                 self.assertIn(kind, names)
             for model in os.listdir(os.path.join(ROOT, "model")):
                 if os.path.exists(os.path.join(ROOT, "model", model, model + "_tests.blood")):
