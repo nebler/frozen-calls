@@ -591,7 +591,7 @@ def m_hidden():
         db = sqlite3.connect(s.f + "/db"); r = db.execute(sql).fetchall(); db.commit(); db.close(); return r
     def play(s, when, what, key, k=0):
         env = dict(FROZEN_KEY=KEY if key else None); bad = []
-        if when != "open": env.update(plans); s.actor = "careless"; s.used = ()
+        if when not in ("open", "open, the last"): env.update(plans); s.actor = "careless"; s.used = ()
         if when == "copy":  # another actor has the file. It leaves the calls alone that wait there, and they do not keep it awake, however far their time is
             far = [Ask(f"n-{x}", "remind", x, wait_ms=d * 86_400_000, after=3, how="fine") for x, d in (("a", 10), ("b", 20))]; s.run([s.send(a) for a in far], **env); before = rows(s); other = dict(ACTOR_ID="copy") if what == "actor" else dict(NAMESPACE="copy"); own = Ask("n-own", "remind", "own", wait_ms=1000, after=3, how="fine")
             s.run([s.send(own)], SETTLE=3600, **env, **other); s.run([], SETTLE=3600, **env, **other); s.moment_names = {"copy"}; now = rows(s)
@@ -605,7 +605,7 @@ def m_hidden():
             if hit is None: return []
         else:
             s.run([s.send(a) for a in asks] if when == "planned" else again(s, ORDERS), 0 if when == "planned" else at, **env)
-            hit = ask(s, "SELECT rowid FROM _calls WHERE state = 4 ORDER BY due" if when == "planned" else "SELECT rowid FROM _calls WHERE state = 0 AND step > 0")[0][0]; ask(s, f"UPDATE _calls SET {HIDE[what]} WHERE rowid = {hit}")
+            hit = ask(s, "SELECT rowid FROM _calls WHERE state = 4 ORDER BY due" if when == "planned" else "SELECT rowid FROM _calls WHERE state = 0 ORDER BY step = 0, rowid" if when == "open" else "SELECT rowid FROM _calls WHERE state = 0 ORDER BY rowid DESC")[0][0]; ask(s, f"UPDATE _calls SET {HIDE[what]} WHERE rowid = {hit}")
         was = ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}")
         if what == "owner cut, of another kind":  # it stays, and somebody hears of it
             for _ in range(2): s.run([], SETTLE=3600, **env)
@@ -614,7 +614,13 @@ def m_hidden():
             if not ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append("a row that stays lost its wake-up")
             if any(r[2] != 1 for r in ask(s, table) if r[0] != hit): bad.append("a row that stays holds up another call")
             s.moment_names = {when}; return bad
-        for _ in range(2): s.run([], SETTLE=3600, **env)  # nobody asks
+        if when == "awake" and [r for r in ask(s, table) if r[0] == hit and r[2] in (0, 4)] and not (key and "namespace" in what): bad.append(f"it waits for the next start ({what})")
+        late = dict(env, FROZEN_KEY="77" * 32) if key == 2 else env  # its key is not here. That it was cut shows without
+        whole = [a for a in ORDERS if a.number in [r[1] for r in ask(s, table) if r[0] != hit and r[2] == 0]] if when == "open, the last" else []; at_ = len(s.lines)
+        s.run([s.send(a, 0, kind) for a in whole for kind in ("attach", "send")], SETTLE=3600, **late)  # nobody asks for the damaged one. Who asks for another hears that one's answer
+        if any(l.get("fault") for l in s.lines[at_:] if l["event"] == "heard") or len([l for l in s.lines[at_:] if l["event"] == "heard"]) != 2 * len(whole): bad.append(f"the caller of another call does not hear its answer ({what})")
+        if when != "awake" and [r for r in ask(s, table) if r[0] == hit and r[2] in (0, 4)] and "namespace" not in what: bad.append(f"it is not ended at once ({when}, {what})")
+        for _ in range(key or 1): s.run([], SETTLE=3600, **env)  # after the other key its neighbours still have to end, and then the job goes
         end = next(r[2:] for r in ask(s, table) if r[0] == hit); s.moment_names = {when}
         if key and what == "owner of another namespace" and when != "awake":  # the key belongs to a namespace, so this may be another one's row
             if ask(s, f"SELECT * FROM _calls WHERE rowid = {hit}") != was: bad.append("a row that may be another namespace's was changed")
@@ -623,8 +629,8 @@ def m_hidden():
         if ask(s, "SELECT 1 FROM _sim_jobs WHERE known = 1"): bad.append(f"the job stays for ever ({when}, {what})")
         if end == (2, "damaged") and not any(w.startswith("damaged") for _, w in s.refused): bad.append("the log does not name it")
         return bad
-    return ([(when, what, key) for when in ("open", "planned") for what in HIDE for key in (1, 0)] + [("copy", who, key) for who in ("actor", "namespace") for key in (1, 0)]
-            + [("awake", what, key, k) for what in ("owner empty", "owner changed", "owner of another namespace", "due 0", "due a text", "step a blob", "number empty", "number a blob") for key in (1, 0) for k in range(8, 60, 5)]), play, ["open", "planned", "copy", "awake"]
+    return ([(when, what, key) for when in ("open", "planned") for what in HIDE for key in (1, 0)] + [(when, what, 2) for when in ("open", "planned") for what in ("owner empty", "owner cut", "build empty", "input cut", "number empty", "number goes on")] + [("open, the last", what, key) for what in ("number like another", "number a blob like another", "number goes on", "owner cut") for key in (1, 0)] + [("copy", who, key) for who in ("actor", "namespace") for key in (1, 0)]
+            + [("awake", what, key, k) for what in ("owner empty", "owner changed", "owner of another namespace", "due 0", "due a text", "step a blob", "number empty", "number a blob") for key in (1, 0) for k in range(8, 60, 5)]), play, ["open", "open, the last", "planned", "copy", "awake"]
 
 
 MEDDLE = dict(life="UPDATE _life SET life = life + 10, who = x'00'", step="UPDATE _calls SET step = step + 100 WHERE state = 0", state="UPDATE _calls SET state = 3 WHERE state = 0")
