@@ -2,7 +2,7 @@
 
 26 December 2026. Everything a caller controls, and whether it can slow, stop or mislead others: the number, the key, the arguments, the encoding, how many requests and how fast, cancelling, fetching answers, connections. The question came from two stories of [rivet-errors.md](rivet-errors.md): one bad number disturbed the neighbours.
 
-- **Versions.** Our server at d56521e, Rivet's library at `cfa0e60`. Nothing in `runner/` or `calls/` was changed.
+- **Versions.** Our server at d56521e; the stories gave the same at c15282d. Rivet's library at `cfa0e60`. Nothing in `runner/` or `calls/` was changed.
 - **Ran** means against the stand-in for Rivet, on Linux for ARM64: `tests/everypoint/callers.py`, 12 stories, after `tools/server/everypoint.sh`. A story that is repaired reports "right"; then its note there and this page have to change. **Read** means found in the source, **inferred** is a conclusion. Nothing here ran on Rivet's engine.
 
 ## Who is a caller
@@ -39,13 +39,13 @@ Numbers 1 to 5 need no knowledge of anybody else. 6 and 7 need the other's numbe
 | | Can it harm others? |
 |---|---|
 | **The number:** length, zero byte, `ask:` or `due:` in front | No: refused as `bad_number`, nothing runs (ran) |
-| not UTF-8 | Yes, story 3 of [rivet-errors.md](rivet-errors.md) |
+| not UTF-8 | No longer: refused with `call.bad_number` (story 3 of [rivet-errors.md](rivet-errors.md), repaired) |
 | somebody else's | Yes: 6 and 7 |
 | **The actor's key** | Not found. It stands in Rivet's error texts, and we compare only their end (read) |
 | **The arguments:** broken CBOR, nested deeply, lengths that lie, a field twice | No. 25 runs of 150 random or damaged requests each, over ordinary actions and all reserved names, with the address checker: the neighbour was answered, nothing stopped, everybody got one reply (ran; 18,000 more before that, the same). Nesting ends at 64 levels (read) |
 | too large | Over 65,472 bytes: refused (read; `calls/README.md`). Below that: 1 |
 | the same value written in other bytes | Misleads only its sender: `call.conflict`, because the input is compared byte by byte (ran) |
-| content that the program repeats in an error or a statement | Story 1 of [rivet-errors.md](rivet-errors.md) if it is not UTF-8. Otherwise the program's own matter |
+| content that the program repeats in an error or a statement | The program's own matter. Text that is not UTF-8 stopped the actor before (story 1 of [rivet-errors.md](rivet-errors.md), repaired) |
 | content that lets the program compute | One second for each call. Turns go round the actors and the calls without a number; numbered neighbours wait: 5 |
 | **The encoding** (`bare`, `cbor`, JSON) | Only as the way in for texts that are not UTF-8 |
 | **The action's name** | An unknown one starts a computer that then fails: the price of a small call. `_visit`, `_thanks`, `_needed` need a server's seal: `not_allowed` (ran). `_frozen` from outside is an ordinary name (ran) |
@@ -73,7 +73,7 @@ Proposals, not built. ✓: tried as a rough patch in a copy.
 
 **The order:** 3 and 4 first, because one person with one small script can do it today and both are small; then 1; then 2; 5 after a model.
 
-**For the README's known problems**, until they are repaired: 1, 3 with 4, 5, and one sentence for 6 and 7.
+Until they are repaired, 1 to 8 stand in the README's known problems.
 
 ## Questions for the engine team
 
