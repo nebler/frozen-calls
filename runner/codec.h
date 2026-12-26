@@ -11,8 +11,12 @@ void room(struct buf *b, size_t n);
 void raw(struct buf *b, const void *d, size_t n);
 void num(struct buf *b, u v);
 void txt(struct buf *b, const void *d, size_t n);
-// The same for a text that goes to Rivet, which refuses one that is not UTF-8: each byte that belongs to no letter
-// becomes U+FFFD.
+// How many bytes the letter at `p` has, of `n` that are left, or 0 if there is none. The rule is Rust's, where Rivet's
+// library checks.
+size_t utf8_letter(const uint8_t *p, size_t n);
+// A text for Rivet, which refuses one that is not UTF-8: each byte that belongs to no letter becomes U+FFFD. The second
+// one with its length before it, like txt.
+void utf8_raw(struct buf *b, rk_str s);
 void utf8_txt(struct buf *b, rk_str s);
 // Reads what a computer wrote. Past the end every number is 0 and every text is empty.
 struct rd {
