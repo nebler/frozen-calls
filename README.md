@@ -2,19 +2,21 @@
 
 An experiment: every call of a [Rivet](https://github.com/rivet-dev/rivet) actor written in [Blood](https://github.com/anomalyco/blood) runs in a tiny computer of its own. It has its own memory and registers and no operating system, and the processor keeps it apart from every other call. The actor code is ordinary Blood code for Rivet's kit.
 
-On an Apple Silicon Mac a server process makes one virtual machine when it starts and gives it to one call after the other, resetting it in between. What that costs, measured on 2026-12-27 on an M4 Pro that was not idle, in five rounds, without Rivet's engine and with a program that answers in place of the database:
+On an Apple Silicon Mac a server process makes one virtual machine when it starts and gives it to one call after the other. Every call begins with the same fresh memory, and between two calls the machine is put back. What that costs, measured on 2026-12-27 on an M4 Pro that was not idle, in five rounds, without Rivet's engine and with a program that answers in place of the database:
 
 | | |
 |---|---|
-| One call of Rivet's counter, in a computer of its own | 19.8 µs, of which 5.2 µs are the program's own work |
-| Making the virtual machine | 1.14 ms, once for each server process, not for each call |
-| A call that divides by zero | costs that one call (6.7 µs). Of 20,000 calls in one virtual machine 2,000 crashed this way, and the other 18,000 answers were right |
+| One call of Rivet's counter, in a computer of its own | 7.3 µs, of which 3.1 µs are the program's own work. 9.4 µs when the call is written down at its statement, as saving needs it |
+| Making the virtual machine | 1.13 ms, once for each server process, not for each call |
+| A call that divides by zero | costs that one call (3.6 µs). Of 20,000 calls in one virtual machine 2,000 crashed this way, and the other 18,000 answers were right |
 | Memory of a computer | 272 KiB of its own, and 432 KiB of code that all calls share |
 | A call that waits | has no computer. The server keeps what the call changed: 6,824 bytes for a short one, or 334 bytes with `FROZEN_EXAMPLES=8` when many calls wait at the same place |
-| Calls a second with one server process | 26,400 (21,500 to 26,700 in the five rounds), or 17,600 with every call saved; the database was a stand-in in memory |
-| The same with four server processes | 103,600 (78,700 to 104,700), or 67,900 with every call saved |
+| Calls a second with one server process | 40,100 (35,000 to 41,100 in the five rounds), or 21,500 with every call saved; the database was a stand-in in memory |
+| The same with four server processes | 157,400 (155,900 to 159,500), or 81,800 with every call saved |
 
-[docs/computer.md](docs/computer.md) has the method, every round and what the numbers leave out. These are the costs of the computer alone: through Rivet's engine a call takes milliseconds ([Results](#results)), and there the engine and the database decide the speed. `build/bin/hello` shows one such computer at work right after the build ([Run it](#run-it)).
+Beside WebAssembly, on the same Mac: the same counter written in C took 5.6 µs in a computer of its own and 11.4 µs in a fresh instance of Wasmtime 52.0.1 from a pool; the counter in Blood took 7.2 µs. Most of Wasmtime's time went into making and dropping the instance, which on macOS means calls to the system. Linux was not measured, a call that computes for longer pays these costs only once, and Wasmtime runs on systems and for programs that this experiment does not.
+
+[docs/computer.md](docs/computer.md) has the method, every round, the comparison and what the numbers leave out. These are the costs of the computer alone: through Rivet's engine a call takes milliseconds ([Results](#results)), and there the engine and the database decide the speed. `build/bin/hello` shows one such computer at work right after the build ([Run it](#run-it)).
 
 **What so small a computer makes possible.** When a call waits, it is frozen: only the memory it changed is kept, and no thread is held. That frozen call can be saved in the actor's own database as a row of about 5 to 7 KB, so it survives the server being killed and continues right after its last saved write or wait. The code isn't split into steps, and it doesn't know that it was frozen, with one exception: a few statements that depend on the database connection are refused ([Limits](#limits)).
 
