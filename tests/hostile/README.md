@@ -4,7 +4,7 @@
 
 | Command | What |
 |---|---|
-| `tests/hostile/run.sh` | Everything. On a Mac it uses Apple's hypervisor, with one process and pages not locked; on Linux the imitation of it, once more with `FROZEN_LOCK_PAGES=1`. If the test server is built (`tests/everypoint/build.sh`, on Linux `tools/server/everypoint.sh`), also `server.py`, with at most four servers at a time |
+| `tests/hostile/run.sh` | All parts on Linux, the mild ones on a Mac (see below). On a Mac it uses Apple's hypervisor, with one process and pages not locked; on Linux the imitation of it, once more with `FROZEN_LOCK_PAGES=1`. If the test server is built (`tests/everypoint/build.sh`, on Linux `tools/server/everypoint.sh`), also `server.py`, with at most four servers at a time |
 | `SANITIZE=1 tests/hostile/run.sh` | The same under the address and undefined-behaviour checkers |
 | `tests/hostile/run.sh faults` | On Linux: mistakes planted in the wall and the server. Each must be found |
 
