@@ -1,4 +1,17 @@
-// A saved call must be memory only. Built around the runner's own wall.c.
+// A saved call must be memory only, and nothing of a computer stays behind in the machine. Built around the runner's
+// own wall.c.
+#include <Hypervisor/Hypervisor.h>
+#include <stdint.h>
+static uint64_t *W, words, seen[1 << 17]; // seen: the memory as the computer left it, before the wall looked at it
+static const uint64_t *left; // what a computer has to find behind the box
+static int strange;
+static hv_return_t watched(hv_vcpu_t c) {
+    if (left) strange += __builtin_memcmp((char *)W + 65536, (char *)left + 65536, words * 8 - 65536) != 0;
+    hv_return_t r = hv_vcpu_run(c);
+    __builtin_memcpy(seen, W, words * 8);
+    return r;
+}
+#define hv_vcpu_run watched
 #include "wall.c"
 static int failed, checks;
 static void ok(int good, const char *what) {
@@ -9,6 +22,109 @@ static void ok(int good, const char *what) {
 static void on(struct comp *c, const char *in, size_t n) {
     wall_step(c, in, n);
     while (c->state == W_PREEMPTED) wall_step(c, 0, 0);
+}
+// What the wall wrote down, against a look at every word: `is` is the memory before. Nothing of it may be left.
+static int all_of_it(struct comp *c, const u *is) {
+    uint32_t n = 0;
+    for (u i = BOXALL / 8; i < words; i++) {
+        if (c && is[i] != base[i]) {
+            if (n >= c->n || c->c[n].i != i || (c->c[n].v0 | (u)c->c[n].v1 << 32) != is[i]) return 0;
+            n++;
+        }
+        if (W[i] != base[i]) return 0;
+    }
+    for (u i = 0; i < BOXALL / 8; i++)
+        if (W[i]) return 0;
+    return !c || n == c->n || c->state == W_PREEMPTED && c->c[n].i >= words;
+}
+static u rnd(void) {
+    static u s = 88172645463325252;
+    s ^= s << 13, s ^= s >> 7;
+    return s ^= s << 17;
+}
+// Memory written from outside, so that any word can be the only one that changed.
+static void poked(const char *what) {
+    static u is[1 << 17];
+    struct comp c = {.state = W_DOOR};
+    int bad = 0;
+    for (int round = 0; round < 9 * 128; round++) {
+        if (round < 128) // one bit in each KiB: every word is once the only one
+            for (u i = BOXALL / 8 + round; i < words; i += 128) W[i] ^= 1ull << rnd() % 64;
+        else
+            for (u n = rnd() % 60; n; n--) {
+                u i = rnd() % words;
+                W[i] = n % 4 ? rnd() : n % 8 ? 0 : base[i];
+            }
+        for (u i = BOXALL / 8; i < words; i += 128) // what was not zero can be zero now
+            if (round >= 128 && rnd() % 8 == 0) memset(W + i, 0, 1024);
+        memcpy(is, W, words * 8);
+        out(round % 7 ? &c : 0);
+        bad += !all_of_it(round % 7 ? &c : 0, is);
+    }
+    wall_drop(&c);
+    ok(!bad, what);
+}
+static int in_place(void) { // the memory as the computer left it, and an empty box
+    for (u i = 0; i < words; i++)
+        if (W[i] != (i < BOXALL / 8 ? 0 : seen[i])) return 0;
+    return 1;
+}
+// The guest writes and asks, loses its turn, ends or traps. Each time the memory is looked at in full. Two computers take
+// turns, of the same program or of two, and each has to find what it left and nothing else. With `stay` some requests are
+// answered at once: then the computer goes on in place, or leaves for one of many reasons.
+static void written(struct image *a, struct image *b, int stay, const char *what) {
+    static u was[2][1 << 17];
+    static char big[BOXCAP + 1];
+    int bad = 0, how[7] = {0}, stayed = 0;
+    strange = 0;
+    for (int round = 0; round < 400; round++) {
+        struct comp x[2] = {{.image = a}, {.image = b}};
+        int over[2] = {0};
+        for (int i = 0; !over[0] || !over[1]; i = rnd() % 4 ? i : !i) {
+            if (over[i]) i = !i;
+            struct comp *c = x + i;
+            struct image *im = i ? b : a;
+            char in[6] = {'w', "aalet"[rnd() % 5], rnd(), rnd(), rnd(), 0};
+            c->at_once = stay && rnd() % 4 ? 1 << 25 : 0;
+            left = c->state ? was[i] : im->base;
+            wall_step(c, c->state ? "" : in, c->state ? 0 : 6);
+            left = 0;
+            memcpy(was[i], seen, im->rw);
+            how[c->state]++;
+            int on = c->state == W_DOOR || c->state == W_PREEMPTED;
+            if (c->state == W_DOOR && c->at_once) {
+                stayed++;
+                bad += !in_place() || c->n;
+                if (rnd() % 2) continue; // the next step finds it in place, whoever's that is
+                if (rnd() % 8) wall_leave();
+                else {
+                    if (rnd() % 2) wall_step(c, big, sizeof big), bad += c->state != W_TOO_LARGE;
+                    on = 0;
+                    wall_drop(c);
+                }
+            } else if (!on)
+                bad += c->state == W_DONE ? *(u *)c->box != 0 : c->state != W_CRASHED;
+            bad += !all_of_it(on ? c : 0, seen);
+            if (on) continue;
+            over[i] = 1;
+            wall_drop(c);
+        }
+    }
+    bad += strange + (stay ? stayed < 200 : stayed);
+    for (int i = W_DOOR; i <= W_PREEMPTED; i++) bad += how[i] < 50; // all of it has to have happened
+    ok(!bad, what);
+}
+static struct image *load(const char *f) {
+    static char elf[1 << 22], line[200];
+    snprintf(line, sizeof line, "%s.map", f);
+    u at[3];
+    const char *why = "no file";
+    FILE *m = fopen(line, "r"), *o = fopen(f, "rb");
+    struct image *im = 0;
+    if (m && o && fscanf(m, "%llx %llx %llx", &at[0], &at[1], &at[2]) == 3)
+        im = wall_image_load(elf, fread(elf, 1, sizeof elf, o), at, &why);
+    if (!im) printf("%s: %s\n", f, why), exit(2);
+    return im;
 }
 static int registers(struct comp *c) {
     int k = 0;
@@ -62,6 +178,27 @@ int main(int c, char **v) {
     memcpy(g, x.c, x.n * sizeof *g);
     g[1] = g[0];
     ok(!wall_check(g, x.n), "refused: the same place twice");
+    wall_drop(&x);
+    x.at_once = 1 << 25;
+    wall_slice_ns = 1000000000;
+    on(&x, "wa123", 6);
+    memcpy(g = malloc(words * 8), seen, words * 8);
+    struct image *one = wall_image_find(wall_image), *two = load(v[2]); // the machine sees another program from here on
+    wall_leave();
+    see(one);
+    ok(x.state == W_DOOR && x.n && all_of_it(&x, (u *)g), "a program is loaded while a computer stays in place");
+    wall_drop(&x);
+    see(one);
+    poked("each word that changed is found and put back");
+    see(two);
+    poked("the same in a second program");
+    see(one);
+    poked("and in the first one again");
+    wall_slice_ns = 1000000;
+    written(one, one, 0, "what two computers of a program write stays theirs");
+    written(one, two, 0, "the same with two programs");
+    written(one, one, 1, "the same when a computer stays in place for an answer");
+    written(one, two, 1, "and with two programs");
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

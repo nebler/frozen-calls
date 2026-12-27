@@ -1101,6 +1101,29 @@ def what_lies_on_the_unused_stack_is_not_saved(a):
 
 
 @test
+def an_answer_at_once_finds_the_computer_in_place(a):
+    # Six calls take turns in the one machine, each with 200 requests that are answered at once, more than the 64 of one turn. One of them traps, one never
+    # ends and one says too much. Each has to find its own memory and nobody else's, on a machine that interrupts them all the time too.
+    def work(a, job):
+        (way, env), effects, slice_ns = job; wrong = []
+        code = a.run(",".join(f"chats:{v}" for v in range(4, 10)), image="probe", FROZEN_CPU_MS=300, FROZEN_EFFECTS=effects, SLICE=slice_ns, **env); words = told(a)
+        heard = ["error 5 user.actor_crashed", "error 6 user.actor_crashed", "error 7 wall.too_large", "error 9 user.actor_crashed", "ok 4", "ok 8"]
+        said = [sum(s[0] == v for s in sent(a)) for v in range(4, 10)]
+        if code or sorted(a.heard) != heard or sorted(words) != ["after"] * 3 + ["before"] * 6 or said != [100] * 6: wrong.append(f"{way}, effects {effects}, turns of {slice_ns}: exit {code}, heard {a.heard}, {words}, events {said}, {a.err[-200:]}")
+        return wrong
+    return in_parts(work, [(way, effects, slice_ns) for way in SAVING for effects in (0, 1) for slice_ns in (None, 1)])
+
+
+@test
+def a_call_that_lets_others_go_first_is_counted_in_full(a):
+    # Two calls, each with a mark of 8 KB in its memory from its first request on. Whenever one of them makes an event the other has stopped: for a write,
+    # for its wait, or after 64 requests in a row that were answered at once.
+    a.run("chats:100,chats:104", image="probe", DURABLE=None, COUNTED=1, FROZEN_CPU_MS=100000)
+    counted = [int(l.split()[1]) for l in a.log if l.startswith("counted ")]
+    return [] if sorted(a.heard) == ["ok 100", "ok 104"] and len(counted) > 1000 and min(counted) > 8192 else [f"heard {a.heard}, {len(counted)} times, at least {min(counted, default=0)}"]
+
+
+@test
 def an_actor_that_has_ended_waits_for_no_answer(a):
     # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
     # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts the actors for which none came.

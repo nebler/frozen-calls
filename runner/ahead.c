@@ -32,6 +32,7 @@ int look_ahead(struct call *k, int ends, int rests) {
     c.c = copy(k->c.c, c.n * sizeof(struct chg));
     c.cap = c.n;
     c.box = c.late = 0;
+    c.at_once = 0; // nothing is answered here but a wait
     c.len = c.nlate = 0;
     if (c.frame)
         c.frame = copy(k->c.frame, c.nframe);

@@ -7,6 +7,9 @@
 #include "clock.h"
 #include "effect.h"
 #include "planned.h"
+long counted_bytes(void) { // what the server counts for its frozen calls (rivet.c, COUNTED=1)
+    return count.live ? (long)count.frozen_bytes : 0;
+}
 void planned_number(const struct owner *o, const char *call, u own, u counter, char out[PLANNED_NUMBER + 1]) {
     effect_number(o, own, counter, out);
     memcpy(out, "due:", 4), out[PLANNED_NUMBER] = 0;

@@ -69,7 +69,7 @@ FAULTS = {
     "a caller may use the numbers of servers": ("forged", [(C, "|| (between && !sealed))", ")")]),
     "a sealed request may have any number": ("forged", [(C, "if (sealed && (!between || child.len != CHILD || ", "if (sealed && (")]),
     "a program sees a sealed message": ("forged", [(C, "        if (sealed) not_allowed(c); // no program ever sees a sealed message\n        return sealed;", "        return 0;")]),
-    "any reply counts": ("forged", [(C, "good = ok > 0 && letter_answered((rk_str){(const char *)p, n}, &s->letter, &a->owner, &body)", "good = ok > 0 && (letter_answered((rk_str){(const char *)p, n}, &s->letter, &a->owner, &body), 1)"), (S, "    *body = (rk_str){b.ptr + SEAL_BYTES", "    *body = (rk_str){b.ptr + SEAL_BYTES")]),
+    "any reply counts": ("forged", [(C, "good = ok > 0 && letter_answered((rk_str){(const char *)p, n}, &s->letter, &a->owner, &body)", "good = ok > 0 && (letter_answered((rk_str){(const char *)p, n}, &s->letter, &a->owner, &body), 1)")]),
     "a reply does not say to which message": ("forged", [(S, "{{l->random, 16}, {l->from, 16}, {l->to, 16}, {body->p, body->n}}", "{{l->random, 0}, {l->from, 16}, {l->to, 16}, {body->p, body->n}}"), (S, "{{l->random, 16}, {l->from, 16}, {l->to, 16}, {body->ptr, body->len}}", "{{l->random, 0}, {l->from, 16}, {l->to, 16}, {body->ptr, body->len}}")]),
     "every message has the same random": ("forged", [(S, "arc4random_buf(l->random, 16)", "memset(l->random, 7, 16)")]),
     "a reply is not sealed": ("forged", [(C, "    if (l) letter_answer(&s, l, &a->owner, b), free(b->p), *b = s;\n", "")]),

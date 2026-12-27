@@ -1190,9 +1190,12 @@ def m_sealed():
         if before and lengths(s) != {32 if plain else 40}: bad.append(f"rows have seals of {lengths(s)} bytes")
         if how in ("other key", "no key", "no seal"):  # nothing is written and nothing goes on, whoever asks
             env = dict(FROZEN_KEY={"other key": other, "no key": None, "no seal": KEY}[how]); held = open_ + closed; why = "no_seal" if plain else "other_key"
+            at = len(s.lines)
             s.run([s.send(names[c], 0, kind) for c in held for kind in ("send", "attach", "peek", "cancel")], **env)
             if everything(s) != before or counts(s) != data: bad.append("a server that cannot judge the rows changed something")
             if held and any(not (l.get("fault") or "").startswith("unknown") for l in s.lines if l["event"] == "heard" and l["wall_ns"] > START + 0 and l["call"] in held and l["server"] == f"s{s.servers}"): bad.append("a caller heard something about a row that this server cannot judge")
+            sent = {(l["call"], l["attempt"]): l["wall_ns"] for l in s.lines[at:] if l["event"] == "sent"}; got = {(l["call"], l["attempt"]): l["wall_ns"] for l in s.lines[at:] if l["event"] in ("heard", "gave_up")}
+            if any(got[w] - t > 10**10 for w, t in sent.items()): bad.append("who asks about a row that stays hears it only when the wait is over")  # "unknown" too is an answer that is due at once
             if open_ and not int(s.log["jobs"]): bad.append("a row that this server cannot judge lost its wake-up")
             if any((c, why) not in [(a, w.split(":")[0].split(";")[0]) for a, w in s.refused] for c in held): bad.append("a row that stays is not named in the log")
             if how == "no key" and any("No FROZEN_KEY is set here" not in w for c, w in s.refused if c in held): bad.append("the log does not say that the key is missing")

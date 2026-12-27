@@ -50,6 +50,7 @@
 //                  with #
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
+//   COUNTED=1      at each event LOG says how many bytes the server counts for the calls that do not run
 //   SLICE=ns       how long a computer may run before it has to let others go first
 //   PAGES=n        a commit may make the database at most n pages larger (Rivet: change 32768 pages)
 //   ACTOR_KEY=x    the key of the actor (default a1), which callers choose. Rivet puts it into the metadata of an error
@@ -66,6 +67,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "rivetkit.h"
+__attribute__((weak)) long counted_bytes(void) { // planned.c, where it is part of the program
+    return 0;
+}
 static sqlite3 *db;
 static FILE *lg;
 static long requests, commits; // what the server sent to the database since it started
@@ -1189,6 +1193,8 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b
     char path[1000];
     snprintf(path, sizeof path, "%s.sent", getenv("DB"));
     story("sending", n.ptr, n.len, b.ptr, b.len);
+    if (getenv("COUNTED") && counted_bytes())
+        fprintf(lg, "counted %ld\n", counted_bytes()), fflush(lg);
     point();
     FILE *f = fopen(path, "a");
     fprintf(f, "%.*s ", (int)n.len, n.ptr);
