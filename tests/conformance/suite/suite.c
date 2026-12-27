@@ -139,6 +139,7 @@ static void announces_too_much(void) {
     for (int i = 0; i < 4; i++) traps(G_LONG_ASK, n[i], WHY_BAD_LENGTH), traps(G_LONG_RESULT, n[i], WHY_BAD_LENGTH);
 }
 // ---- Asking
+static uint8_t *saved(struct wall_call *, u, size_t *);
 static void one_question(void) { struct wall_call *c = 0; NEED(start(&c, G_ASK, 1, 0) == WALL_ASKS); go_on(&c, 1); }
 static void many_questions(void) { struct wall_call *c = 0; NEED(start(&c, G_ASK, 300, 0) == WALL_ASKS); go_on(&c, 300); }
 static void empty_question(void) {
@@ -162,6 +163,24 @@ static void registers_over_a_question(void) {
     whole(G_REGS_TURN, 10); // another call with other values in between
     NEED(answer(&c, 0, 0) == WALL_ASKS && answer(&c, 0, 0) == WALL_DONE && value(c) == 0);
     wall_drop(&c);
+}
+static void thread_words_over_a_question(void) { // also when nothing but the row is left; and then the last of them is the reason of a trap
+    for (int why = 0; why < 43; why += 42) {
+        struct wall_call *c = 0;
+        NEED(start(&c, G_THREAD, why, 0) == WALL_ASKS);
+        for (int i = 0; i < 2; i++) {
+            size_t n;
+            uint8_t *b = saved(c, 3, &n);
+            wall_drop(&c);
+            whole(G_DIRTY, 0);
+            NEED(!wall_import(w, b, n, &c, 0));
+            free(b);
+            enum wall_result r = answer(&c, 0, 0);
+            NEED(r == (!i ? WALL_ASKS : why ? WALL_TRAPPED : WALL_DONE));
+        }
+        NEED(why ? wall_why(c) == why : value(c) == 0);
+        wall_drop(&c);
+    }
 }
 static void question_deep_in_the_stack(void) { struct wall_call *c = 0; NEED(start(&c, G_DEEP_ASK, 200, 0) == WALL_ASKS && answer(&c, 2, 0) == WALL_DONE && value(c) == 0); wall_drop(&c); }
 static void fifty_calls_mixed(void) {
@@ -720,7 +739,7 @@ static void unknown(void) { NEED(!"a case of this name"); }
 static const struct { const char *name; void (*run)(void); } all[] = {
 #define C(f) {#f, f}
     C(echo), C(empty_input), C(largest_input), C(input_too_large), C(largest_question), C(answer_too_large), C(largest_result), C(announces_too_much),
-    C(one_question), C(many_questions), C(empty_question), C(memory_over_a_question), C(all_memory_over_a_question), C(registers_over_a_question), C(question_deep_in_the_stack),
+    C(one_question), C(many_questions), C(empty_question), C(memory_over_a_question), C(all_memory_over_a_question), C(registers_over_a_question), C(thread_words_over_a_question), C(question_deep_in_the_stack),
     C(fifty_calls_mixed), C(clock_goes_on), C(drop_while_it_asks), C(reports_a_trap), C(ends_itself), C(unknown_doors), C(reads_wild_memory),
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
     C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
