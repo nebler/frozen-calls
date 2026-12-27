@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include "example.h"
 #include "queue.h"
 // Actors with calls that wait for their turn. They take turns, and so do the calls of each: an actor with many busy
 // calls delays another actor by one turn, not by all of them.
@@ -56,13 +57,17 @@ void later(struct call *k) {
     if (nheap == capheap)
         heap = realloc(heap, (capheap = capheap * 2 + 64) * sizeof *heap);
     hup(nheap++, k);
+    k = example_pack(k);
+    heap[k->slot - 1] = k;
 }
-void not_later(struct call *r) {
+struct call *not_later(struct call *r) {
     size_t i = r->slot - 1;
     struct call *k = heap[--nheap];
+    int last = r == k;
     r->slot = 0;
-    if (r == k)
-        return;
+    r = example_unpack(r);
+    if (last)
+        return r;
     for (;;) {
         size_t c = 2 * i + 1;
         if (c >= nheap)
@@ -75,13 +80,12 @@ void not_later(struct call *r) {
         i = c;
     }
     hup(i, k);
+    return r;
 }
 struct call *due(u time) {
     if (!nheap || heap[0]->wake > time)
         return 0;
-    struct call *k = heap[0];
-    not_later(k);
-    return k;
+    return not_later(heap[0]);
 }
 u next_due(void) {
     return nheap ? heap[0]->wake : ~0ull;

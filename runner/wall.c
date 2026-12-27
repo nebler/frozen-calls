@@ -64,6 +64,11 @@ u wall_image, wall_slice_ns = 5000000, wall_boot_ns, wall_heap_used;
 u wall_private_bytes(void) {
     return all[0]->rw;
 }
+const u *wall_fresh(const struct image *im, u *n) {
+    im = im ? im : all[0];
+    *n = im->words;
+    return im->base;
+}
 u wall_code_bytes(void) {
     return all[0]->ro;
 }

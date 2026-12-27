@@ -15,6 +15,7 @@
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
 | `queue.c` | who runs next, and who may ask the database next. Knows no clock |
+| `example.c` | a call that waits, held as what makes it different from an example of its actor (`FROZEN_EXAMPLES`) |
 | `query.c` | finds what a saved call may not ask of the database connection ("The connection", below) |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |
@@ -51,9 +52,34 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. This holds for calls with a number of their caller too |
 | `FROZEN_KEY` | none | the secret of this namespace, 64 hex digits, or up to four of them with commas between: every saved call gets a seal that only somebody with the secret can make (`docs/seal.md`). The first one seals, all are accepted. Without it a row has only a sum against accidents, and the server says so when it starts. It is also the secret for messages between servers, so every server needs the same one |
 | `FROZEN_UNSEALED` | 0 | 1, together with a key: saved calls without a seal are still continued. Only while a key is introduced |
+| `FROZEN_EXAMPLES` | 0 | so many waiting calls of an actor, 64 at most, are kept as examples: another call that waits for more than 100 ms is held in memory only as what makes it different from one of them, usually much less when it waits at the same place of the program. The server's own record of such a call becomes small too, unless the call has a number of its caller. Nothing changes in what is saved. Examples and differences count for `FROZEN_ACTOR_BYTES`. 0: every call keeps its whole memory and record |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
+
+## Smaller computers
+
+Two choices of `build.sh`. Both are off unless you set them.
+
+**`GUEST_OPT=z ./build.sh`** builds the programs for size. Memory that all calls of a program share, on Blood 0.0.23:
+
+| Program | as before | `GUEST_OPT=z` |
+|---|---|---|
+| `counter` | 384 KiB | 256 KiB |
+| `waiter` | 432 KiB | 288 KiB |
+| the program of `tests/calls` | 480 KiB | 320 KiB |
+
+The program then computes a little slower. What a call holds while it waits stays about the same.
+
+**`HEAPS="waiter=0x8000" ./build.sh`** gives a program another heap, in bytes, here 32 KiB in place of 128. The computer's own memory goes from 272 to 176 KiB. The server looks through all of it at every step, so each step also gets faster. It is a choice for **bounded calls** only:
+
+- **Nothing is ever given back.** `free` does nothing inside, and a buffer that grows is copied and leaves its old place behind. So what has to fit is everything that a call allocates from its start to its end, over all its waits, not what it holds at one time.
+- A call is bounded when its input, the answers of the database, and the number of rounds of its loops all have a limit that you know. A loop over rows or messages without a limit is not bounded.
+- As a measure: `order` of `packages/waiter`, two writes and a wait, takes 7 KB with a short text, 9 KB with 100 letters, 23 KB with 1,000 and 37 KB with 2,000, most of it copies of the text. One request may have 64 KB, which a heap of 32 KiB can never take.
+
+A call that needs more ends as it does today: its caller hears `wall.out_of_memory`, what it has written before stays, and other calls go on.
+
+Either choice makes another program of it, as any new build does. Calls that are saved go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`).
 
 ## What a caller can hear from the runner
 
