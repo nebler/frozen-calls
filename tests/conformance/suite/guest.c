@@ -14,7 +14,10 @@ int raise(int);
 u regs_turn(u rounds), regs_ask(void);
 __attribute__((noreturn)) void lost_stack(void), jump_to(u);
 static int trap;
-int blood_cdylib_last_trap(void) { return trap; }
+// A thread's own words, as many bytes as Blood's runtime and library have there. The last one can be the reason of a trap.
+enum { WORDS = 4144 / 8 };
+static _Thread_local volatile u own[WORDS];
+int blood_cdylib_last_trap(void) { return trap ? trap : (int)own[WORDS - 1]; }
 static u in_data = 0x1234567812345678, in_bss[64];
 static u ask(u v) {
     u a = 0;
@@ -154,6 +157,14 @@ u cell_call(const char *in, u n, char *out, u cap) {
         if (arg == 7) offer(v, 16), offer_length(~0ul);
         break;
     }
+    case G_THREAD: // the thread's own words over two questions
+        for (u i = 0; i < WORDS - 1; i++) own[i] = ~i;
+        own[WORDS - 1] = arg;
+        for (int k = 0; k < 2; k++) {
+            ask(k);
+            for (u i = 0; i < WORDS - 1; i++) r += own[i] != ~i;
+        }
+        break;
     case G_BY_KERNEL: {
         static u at[2];
         r = by_kernel(at, 0);

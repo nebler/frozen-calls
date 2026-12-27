@@ -1072,6 +1072,35 @@ def a_transaction_that_takes_too_long_is_told_to_the_program(a):
 
 
 @test
+def the_words_of_a_thread_outlive_a_wait(a):
+    # Blood's runtime keeps its own state there, 4,144 bytes, and the clearing of the stack before each request may not reach it. Stopped at every
+    # moment and continued from the row; with 42 in the last word the program has trapped, and the caller must hear so.
+    def work(a, job):
+        (way, env), why = job; wrong, stopped = [], 0
+        for kill in range(0, 400):
+            a.clean(); code = a.run(f"thread:{why}", image="probe", KILL=kill, **env); heard = list(a.heard)
+            if kill and code == 0: break
+            if kill: a.run(image="probe", **env); stopped += 1
+            words = told(a); left = a.rows("SELECT count(*) FROM _frozen")[0][0] if "NUMBERED" not in env else 0
+            if words not in ([], ["before", "after"]) or left or kill == 0 and (code or words == [] or heard != (["error 42 user.actor_crashed"] if why else ["ok 0"])): wrong.append(f"{way}, {why}, killed at {kill}: exit {code}, wrote {words}, heard {heard}, {left} left, {a.err[-200:]}")
+        return wrong + ([] if stopped > 20 else [f"only {stopped} stops"])
+    return in_parts(work, [(way, why) for way in SAVING[1:] for why in (0, 42)])
+
+
+@test
+def what_lies_on_the_unused_stack_is_not_saved(a):
+    # One word in each 128 bytes, at each of the 16 places: the row is as long as without (17).
+    def work(a, at):
+        for kill in range(35, 90):
+            a.clean(); a.run(f"litter:{at}", image="probe", KILL=kill)
+            rows = a.rows("SELECT length(computer) FROM _frozen")
+            if rows: return [(at, rows[0][0])]
+        return [(at, 0)]
+    size = in_parts(work, range(1, 18))
+    return [] if len({n for _, n in size}) == 1 and size[0][1] else [f"bytes of a row: {sorted(size)}"]
+
+
+@test
 def an_actor_that_has_ended_waits_for_no_answer(a):
     # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
     # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts the actors for which none came.

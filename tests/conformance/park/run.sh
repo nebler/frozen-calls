@@ -5,7 +5,7 @@
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = faults ]; then
-    for f in "boot.S s/movi d.r, #0/fmov d\\\\r, #1.0/" "wall.c s/c.i < next || c.i >= words/0/"; do
+    for f in "boot.S s/movi d.r, #0/fmov d\\\\r, #1.0/" "wall.c s/c.i < next || c.i >= end/0/"; do
         C=$(mktemp -d); cp -R "$H/../../../runner" "$C/runner"; sed -i.old "${f#* }" "$C/runner/${f%% *}"
         ! cmp -s "$C/runner/${f%% *}" "$C/runner/${f%% *}.old" || { echo "PARK wrong: nothing was planted in ${f%% *}"; exit 1; }
         if "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "PARK wrong: nobody noticed the fault in ${f%% *}"; exit 1; fi

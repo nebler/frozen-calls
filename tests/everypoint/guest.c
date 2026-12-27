@@ -10,8 +10,12 @@ size_t strlen(const char *);
 int nanosleep(const void *, void *), clock_gettime(int, long *), sched_yield(void), *__errno_location(void);
 u wall_door(const char *ask, size_t n);
 void wall_take(char *out, size_t n);
+// A thread's own words, as many bytes as Blood's runtime and library have there. The last one is the reason of a trap.
+enum { WORDS = 4144 / 8 };
+static _Thread_local volatile u threads[WORDS];
+extern char __stack_low[];
 int blood_cdylib_last_trap(void) {
-    return 0;
+    return threads[WORDS - 1];
 }
 static char *o; // where the next request or answer is written
 static u at;
@@ -354,6 +358,25 @@ u cell_call(const char *in, u n, char *out, u cap) {
     } else if (is(act, alen, "trap")) {
         note("before", 0);
         __builtin_trap();
+    } else if (is(act, alen,
+                  "thread")) { // keeps the thread's own words over a write and a wait, and traps if v is not 0
+        for (u i = 0; i < WORDS - 1; i++)
+            threads[i] = ~i;
+        threads[WORDS - 1] = v;
+        note("before", 0), wait_(150000000);
+        for (u i = 0; i < WORDS - 1; i++)
+            if (threads[i] != ~i) {
+                note("lost", 0);
+                break;
+            }
+        note("after", 0);
+        v = 8;
+    } else if (is(act, alen, "litter")) { // leaves one word in each 128 bytes of the unused stack, always the v-th
+        if (v <= 16)
+            for (u *p = (u *)__stack_low + v - 1, *end = (u *)__builtin_frame_address(0) - 1000; p < end; p += 16)
+                *(volatile u *)p = ~0ul;
+        note("before", 0), wait_(150000000);
+        v = 8;
     } else if (is(act, alen, "early")) {
         __builtin_trap();
     } else if (is(act, alen, "loop")) {

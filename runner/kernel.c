@@ -289,12 +289,20 @@ static u put(u at, const char *p) {
     memcpy((char *)mail.box + at + 8, p, n);
     return at + 8 + n;
 }
+// Clears what earlier calls of functions left below the stack in use, or it would be saved with the computer. Nearly all of
+// it is zero already, so it looks at 128 bytes at once and writes only where something is.
+typedef u two __attribute__((vector_size(16), may_alias));
 static __attribute__((noinline)) void wipe(void) {
     u sp;
     __asm__("mov %0,sp" : "=r"(sp));
-    for (u *p = (u *)__stack_low; p < (u *)(sp - 64); p++)
-        if (*(volatile u *)p)
-            *(volatile u *)p = 0;
+    two *p = (two *)__stack_low, *end = (two *)((sp - 64) & ~15ul);
+    for (; p + 8 <= end; p += 8) {
+        two any = p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7];
+        if (any[0] | any[1])
+            p[0] = p[1] = p[2] = p[3] = p[4] = p[5] = p[6] = p[7] = (two){0, 0};
+    }
+    for (; p < end; p++)
+        *p = (two){0, 0};
 }
 // Both put every register that a function must keep on the stack and leave with all registers zero (boot.S). So all there
 // is to a frozen computer is its memory, and it always continues at the same place.
