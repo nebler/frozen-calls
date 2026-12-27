@@ -1,10 +1,12 @@
 // A guest without Blood for the real boot.S and kernel.c: it fills every register a called function must keep, asks,
 // and says which of them changed. Input: one byte. 'k' keep registers, 'd' ask from deep in the stack, 'l' loop.
+// 't' and eight bytes: ends with this number as its trap. 'r' lets its own timer ring and waits for it.
 // With five bytes more it writes to its memory: 'w', how it goes on ('a' asks, 'l' asks and loops, 't' asks and traps, 'e' ends), four of a seed.
 typedef unsigned long u;
 u wall_door(const char *, u);
 void wall_take(char *, u);
 int blood_cdylib_last_trap(void) { return 0; }
+extern volatile u mail[]; // the box: its second word is the trap (runner/kernel.c)
 u keep(const char *ask, u n); // keep.S: how many registers came back wrong
 static __attribute__((noinline)) u deep(int n) {
     volatile u a[8];
@@ -59,6 +61,16 @@ u cell_call(const char *in, u n, char *out, u cap) {
     if (n == 1 && *in == 'k')
         for (int i = 0; i < 3; i++) bad += keep("keep", 4);
     if (n == 1 && *in == 'd') bad = deep(40);
+    if (n == 9 && *in == 't') {
+        u v = 0;
+        for (int i = 0; i < 8; i++) v |= (u)(unsigned char)in[1 + i] << 8 * i;
+        mail[1] = v;
+        __asm__ volatile("hvc #3" ::: "memory");
+    }
+    if (n == 1 && *in == 'r') {
+        __asm__ volatile("msr cntv_cval_el0, xzr; msr cntv_ctl_el0, %0; isb" ::"r"(1ul));
+        for (;;) __asm__ volatile("");
+    }
     if (n == 1 && *in == 'l') { // a sum kept in registers: only right if every turn goes on where the last one stopped
         u i = 0;
         for (; i < 60000000; i++) __asm__ volatile("add %0,%0,%1" : "+r"(bad) : "r"(i));

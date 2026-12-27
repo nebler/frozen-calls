@@ -11,12 +11,18 @@ static int unread(const uint64_t *m, uint64_t i) {
     uint64_t low = m[4], at = m[5];
     return low && i >= (low - start) / 8 && i < (m[(at - start) / 8] - start) / 8;
 }
+static hv_vcpu_exit_t *ex; // wall.c's
+static int ring; // the imitation has no timer: the next run is told as one that ended because it rang
 static hv_return_t watched(hv_vcpu_t c) {
     if (left) // once in a step: it runs again after its first write to a page
         for (uint64_t i = 65536 / 8; i < words; i++) strange += W[i] != left[i] && !(unread(left, i) && !W[i]);
     left = 0;
     hv_return_t r = hv_vcpu_run(c);
     __builtin_memcpy(seen, W, words * 8);
+#ifdef __linux__
+    if (ring && !pretend_timer_masked) ex->reason = HV_EXIT_REASON_VTIMER_ACTIVATED, pretend_timer_masked = 1;
+    ring = 0;
+#endif
     return r;
 }
 static int protects; // how often the wall asked for a page to be read-only or open
@@ -186,6 +192,35 @@ static u whole(const char *in, int *doors, int *regs_) {
     wall_drop(&x);
     return r;
 }
+// A program that chooses how it ends. It is a crash like any other, and nothing of it stays.
+static void crashes(void) {
+    u traps[] = {1, 7, 0x7fffffff, 0x80000000, 1ull << 32, -1, WHY_NO_MEMORY, WHY_BAD_FRAME, WHY_OTHER_FRAME,
+        (uint32_t)WHY_NO_MEMORY, (uint32_t)WHY_BAD_FRAME, (uint32_t)WHY_OTHER_FRAME, 1ull << 32 | (uint32_t)WHY_OTHER_FRAME};
+    int bad = 0, rang = 0;
+    for (int i = 0; i < sizeof traps / sizeof *traps; i++) {
+        struct comp x = {0};
+        char in[9] = "t";
+        memcpy(in + 1, traps + i, 8);
+        on(&x, in, 9);
+        bad += x.state != W_CRASHED || x.why != (traps[i] < 0x7fffffff ? traps[i] : 0x7fffffff) || !all_of_it(0, seen);
+        wall_drop(&x);
+    }
+    ok(!bad, "a program cannot pass its trap off as a reason of the wall");
+    for (int i = 0; i < 3; i++) { // more than once: the hypervisor masks a timer that rang
+        struct comp x = {0}, next = {0};
+        ring = 1;
+        wall_step(&x, "r", 1);
+        for (int turns = 0; x.state == W_PREEMPTED && turns < 100; turns++) wall_step(&x, 0, 0);
+        rang += x.state == W_CRASHED && x.why == TIMER && all_of_it(0, seen);
+        wall_drop(&x);
+        on(&next, "d", 1);
+        bad += next.state != W_DOOR;
+        on(&next, "", 0);
+        bad += next.state != W_DONE || *(u *)next.box;
+        wall_drop(&next);
+    }
+    ok(rang == 3 && !bad, "a program whose timer rings has crashed, and the machine goes on");
+}
 int main(int c, char **v) {
     int doors, k;
     wall_lock_pages = getenv("FROZEN_LOCK_PAGES") && atoi(getenv("FROZEN_LOCK_PAGES"));
@@ -194,6 +229,7 @@ int main(int c, char **v) {
     ok(k == 0, "no register in a saved call");
     ok(whole("d", &doors, &k) == 0 && doors == 1, "a request from deep in the stack");
     ok(k == 0, "no register in a saved call, deep");
+    crashes();
     struct comp x = {0};
     int turns = 0;
     for (wall_step(&x, "l", 1); x.state == W_PREEMPTED; wall_step(&x, 0, 0)) turns++;

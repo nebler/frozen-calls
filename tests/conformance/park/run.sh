@@ -35,6 +35,9 @@ wall.c s/if (wall_lock_pages) .*/if (1)/
 wall.c /^static void see/,/^}/s/wall_leave();//
 wall.c /^void wall_drop/,/^}/s/out(0);//
 wall.c /^void wall_leave/,/^}/s/out(c);/out(0);/
+wall.c s/(m->trap < 0x7fffffff ? m->trap : 0x7fffffff)/m->trap/
+wall.c s/return TIMER;/return -2;/
+wall.c s/hv_vcpu_set_vtimer_mask(cpu, 0);/;/
 EOF
     exit
 fi
