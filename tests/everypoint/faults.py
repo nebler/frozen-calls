@@ -1115,6 +1115,15 @@ def an_answer_at_once_finds_the_computer_in_place(a):
 
 
 @test
+def a_call_that_lets_others_go_first_is_counted_in_full(a):
+    # Two calls, each with a mark of 8 KB in its memory from its first request on. Whenever one of them makes an event the other has stopped: for a write,
+    # for its wait, or after 64 requests in a row that were answered at once.
+    a.run("chats:100,chats:104", image="probe", DURABLE=None, COUNTED=1, FROZEN_CPU_MS=100000)
+    counted = [int(l.split()[1]) for l in a.log if l.startswith("counted ")]
+    return [] if sorted(a.heard) == ["ok 100", "ok 104"] and len(counted) > 1000 and min(counted) > 8192 else [f"heard {a.heard}, {len(counted)} times, at least {min(counted, default=0)}"]
+
+
+@test
 def an_actor_that_has_ended_waits_for_no_answer(a):
     # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
     # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts the actors for which none came.

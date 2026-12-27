@@ -377,25 +377,26 @@ u cell_call(const char *in, u n, char *out, u cap) {
                 *(volatile u *)p = ~0ul;
         note("before", 0), wait_(150000000);
         v = 8;
-    } else if (is(act, alen,
-                  "chats")) { // 200 requests that are answered at once, and its own mark in its memory between
-        static u mine[1024];  // them. Then 4n ends, 4n+1 traps, 4n+2 never ends, and 4n+3 says too much
+    } else if (is(act, alen, "chats")) {
+        // 200 requests that are answered at once, or 3000 from 100 on, and its own mark in its memory between them.
+        // Then 4n ends, 4n+1 traps, 4n+2 never ends, and 4n+3 says too much
+        static u mine[1024];
         for (u i = 0; i < 1024; i++)
             mine[i] = v << 32 | i;
         note("before", 0);
-        for (u i = 0; i < 200; i++) {
+        for (u i = 0, n = v < 100 ? 200 : 3000; i < n; i++) {
             if (i % 2)
                 ask_clock(i % 4 == 1 ? 22 : 23);
             else
-                tell(v, 0);
+                tell(v % 20, 0);
             for (u j = 0; i % 10 == 0 && j < 20000; j++)
                 __asm__ volatile("");
             for (u j = 0; j < 1024; j++)
-                if (mine[j] != (v << 32 | j) + (j < i)) {
+                if (mine[j] != (v << 32 | j) + (i + 1023 - j) / 1024) {
                     note("mixed", 0);
                     break;
                 }
-            mine[i]++;
+            mine[i % 1024]++;
             if (i == 150)
                 wait_(1000000);
         }

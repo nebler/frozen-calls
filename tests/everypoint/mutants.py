@@ -229,6 +229,7 @@ MUTANTS = [
     ("a failed wall is a crash", "runner/wall.c", "} else if (e == -2 || e == -3) {", "} else if (0) {", [F, "wall itself"]),
     ("a failed wall ends a saved call", "runner/dispatch.c", "fprintf(stderr, \"one: a computer failed (%d); its call is %s\\n\", k->c.why, k->saved ? \"continued\" : \"refused\");", "if (k->saved) { fail(k, S(\"wall\"), S(\"failed\"), S(\"\")); return; }", [F, "wall itself"]),
     ("a busy actor takes every turn", "runner/queue.c", "    if ((a->ready_first = k->next))\n        line_up(a);", "    if ((a->ready_first = k->next)) {\n        a->after = head, head = a;\n        if (!tail) tail = a;\n    }", [F, "go round"]),
+    ("a computer in place is counted without its memory", "runner/dispatch.c", "                wall_leave();\n                frozen(k, 1);", "                frozen(k, 1);", [F, "counted in full"]),
     ("a computer in place leaves without its memory", "runner/wall.c", "    if (c)\n        out(c);\n", "    if (c)\n        out(0);\n", [F, "finds the computer"]),
     ("a computer stays in place for a wait", "runner/dispatch.c", "1u << 22 | 1u << 23;", "1u << 22 | 1u << 23 | 1u << 27;", [F, "words of a thread"]),
     ("a computer stays in place for an event that is saved first", "runner/dispatch.c", "set.effects && (k->id || k->kept) ? plain", "0 ? plain", [F, "one number"]),
