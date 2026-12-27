@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures what a computer costs, for docs/computer.md. Needs ./build.sh and then tests/computer/build.sh, and no engine.
 
-usage: measure.py [ROUNDS] [make|call|crash|memory|many|side]...      (5 rounds, all parts)
+usage: [BEFORE=DIR] measure.py [ROUNDS] [make|call|crash|memory|many|side]...      (5 rounds, all parts)
 
 Every round takes each row once, in turn, so that a busy minute hits all rows and not one of them. Printed for each row: the
 median, the lowest and the highest round, and the load of the Mac (the average of the last minute, as `uptime` says) while the
