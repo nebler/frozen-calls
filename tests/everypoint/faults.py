@@ -251,8 +251,11 @@ def blood_actor_with_a_large_input(a):
     return wrong
 
 
+def long_text(n): return "t" + "".join(chr(97 + i % 26) for i in range(1, n)) # what `t*n` stands for
+
+
 def small(a):
-    """The waiter as build.sh makes it for size, or None: not every machine has a Blood compiler."""
+    """The waiter as build.sh makes it for size and with a heap of 32 KiB, or None: not every machine has a Blood compiler."""
     a.image = "waiter-small"
     if os.path.exists(f"{ROOT}/build/images/{a.image}.elf"): return a
     print("      no build/images/waiter-small.elf: skipped")
@@ -271,7 +274,7 @@ def a_program_built_for_size(a):
 
 @test
 def deploys_to_a_program_built_for_size_and_back(a):
-    # Every call goes on in the computer that it began in.
+    # Every call goes on in the computer that it began in, also when that has a larger or a smaller heap than the server's own.
     if not small(a): return []
     wrong = []; resumed = 0; store = a.folder + "/images"
     for first, second in (("waiter", "waiter-small"), ("waiter-small", "waiter")):
@@ -282,6 +285,36 @@ def deploys_to_a_program_built_for_size_and_back(a):
             if code or a.heard != ["ok new"] or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: exit {code}, {a.heard}, {a.recorded()}, {a.err[-200:]}")
             wrong += [f"{where}: {p}" for p in problems(a.folder)]
     return wrong + ([] if resumed > 50 else [f"only {resumed} calls went on"])
+
+
+@test
+def a_small_heap_ends_only_the_call_that_needs_more(a):
+    # Before its first write, after it, or by a large answer of the database. The call ends once, with what is said for memory, its earlier write stays, and
+    # its neighbours finish. The same when a server dies in the middle.
+    if not small(a): return []
+    wrong = []; early = late = fits = 0
+    def judge(where, n, code, answers=1):
+        nonlocal early, late, fits
+        big = long_text(n); count = lambda t, name: a.rows(f"SELECT count(*) FROM {t} WHERE name = ?", name)[0][0]
+        began, done = count("started", big), count("finished", big); heard = [l for l in a.heard if l.split()[1].startswith("t*")]
+        if code or [count("finished", x) for x in ("near", "far")] != [1, 1] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: exit {code}, {a.heard}, {a.err[-200:]}")
+        if began > 1 or done > began or answers and heard not in ([f"ok t*{n}"], [f"error t*{n} wall.out_of_memory"]) or heard and heard[0].startswith("ok") and not done: wrong.append(f"{where}: {heard}, {began} begun, {done} done")
+        failed = bool(heard) and not heard[0].startswith("ok"); early += failed and not began; late += failed and began; fits += not failed
+        return failed and began
+    after = 0
+    for env in (dict(DURABLE=None), {}):
+        for n in [100, 2000, *range(3000, 4200, 40), 10000, 30000, 60000]:
+            a.clean(); code = a.run(f"order:near,order:t*{n},order:far", **env)
+            if judge(f"{n} letters {env}", n, code): after = n
+        for pad in (3000, 30000, 60000):
+            a.clean(); code = a.run("order:near,order:far", PAD=pad, **env); lost = [l for l in a.heard if l.endswith("wall.out_of_memory")]; done = a.rows("SELECT count(*) FROM finished")[0][0]; begun = a.rows("SELECT count(*) FROM started")[0][0]
+            if code or len(a.heard) != 2 or begun != 2 or done != 2 - len(lost) or len(lost) != (pad > 3000): wrong.append(f"an answer of {pad} bytes {env}: exit {code}, {a.heard}, {begun} begun, {done} done")
+    if not early or not late or not fits or not after: return wrong + [f"{early} ended before their write, {late} after it, {fits} had enough"]
+    calls = f"order:near,order:t*{after},order:far"; a.clean(); a.run(calls)
+    for kill in range(1, a.moments() + 1, 3):
+        a.clean(); a.run(calls, KILL=kill); old = {x for x, in a.rows("SELECT name FROM started")} if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'started'") else ()
+        code = a.run(",".join(f"order:{x}" for x, name in (("near", "near"), (f"t*{after}", long_text(after)), ("far", "far")) if name not in old)); judge(f"killed at {kill}", after, code, 0)
+    return wrong
 
 
 CALLS = "order:a,tour:b,order:c"

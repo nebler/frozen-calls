@@ -252,6 +252,8 @@ MUTANTS = [
     ("an example goes with its maker", "runner/example.c", "    if (--x->refs)\n        return;", "    if (--x->refs && x->maker)\n        return;", [F, "comes back from its example"]),
     ("a list that comes back otherwise is packed", "runner/example.c", "            return 0;\n        sum = add(sum, c->c[i].i, value(c->c + i));", "            continue;\n        sum = add(sum, c->c[i].i, value(c->c + i));", [F, "comes back from its example"]),
     ("more examples than the setting allows", "runner/example.c", "a->nexamples >= (int)set.examples", "0", [F, "comes back from its example"]),
+    ("missing memory is told as a bug", "runner/wall.c", "c->why = m->no_memory           ? WHY_NO_MEMORY", "c->why = 0                      ? WHY_NO_MEMORY", [F, "small heap ends"]),
+    ("a program gets more than its heap", "runner/kernel.c", "k > (u)(__ram_end - r)", "0", [F, "small heap ends"]),
     ("a damaged call goes on", "runner/dispatch.c", "k->c.state == W_BROKEN && !k->again", "0", [F, "memory is damaged"]),
     ("a damaged call with a number is saved", "runner/example.c", "            if (k->kept) //", "            if (0) //", [F, "memory is damaged"]),
     ("a computer in place is counted without its memory", "runner/dispatch.c", "                wall_leave();\n                frozen(k, 1);", "                frozen(k, 1);", [F, "counted in full"]),

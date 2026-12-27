@@ -14,7 +14,8 @@ rsync -a --delete --exclude .blood --exclude /wall --exclude /rivet/lib "$KIT/" 
 patch -s -d "$W" -p1 <patches/inside-kit.patch
 mkdir -p "$W/wall"; rsync -a --delete --exclude .blood packages/ "$W/wall/"
 for n in ${*:-counter waiter all waiter-small}; do
-    heap=0x20000 opt=${GUEST_OPT:-}; [ "$n" != all ] || heap=0x40000; [ "$n" != waiter-small ] || opt=z # as in build.sh
+    heap=0x20000 opt=${GUEST_OPT:-}; [ "$n" != all ] || heap=0x40000; [ "$n" != waiter-small ] || heap=0x8000 opt=z # as in build.sh
+    for h in ${HEAPS:-}; do [ "${h%%=*}" != "$n" ] || heap=${h#*=}; done
     (cd "$W" && blood build "${n%-small}-inside" --release ${opt:+--opt "$opt"} --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$n.a")
     HEAP=$heap tools/server/image.sh "build/obj/$n.a" "build/images/$n.elf"
 done
