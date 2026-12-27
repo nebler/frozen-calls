@@ -273,7 +273,7 @@ static void read_failed(struct call *k) {
 // clocks, Context.info, and an event that is not saved first.
 static u at_once(const struct call *k) {
     u plain = 1u << 16 | 1u << 21 | 1u << 22 | 1u << 23;
-    return set.effects && (k->id || k->kept) ? plain : plain | 1u << 25;
+    return set.effects && (k->kept || k->id) ? plain : plain | 1u << 25;
 }
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {

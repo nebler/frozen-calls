@@ -232,7 +232,7 @@ MUTANTS = [
     ("a computer in place is counted without its memory", "runner/dispatch.c", "                wall_leave();\n                frozen(k, 1);", "                frozen(k, 1);", [F, "counted in full"]),
     ("a computer in place leaves without its memory", "runner/wall.c", "    if (c)\n        out(c);\n", "    if (c)\n        out(0);\n", [F, "finds the computer"]),
     ("a computer stays in place for a wait", "runner/dispatch.c", "1u << 22 | 1u << 23;", "1u << 22 | 1u << 23 | 1u << 27;", [F, "words of a thread"]),
-    ("a computer stays in place for an event that is saved first", "runner/dispatch.c", "set.effects && (k->id || k->kept) ? plain", "0 ? plain", [F, "one number"]),
+    ("a computer stays in place for an event that is saved first", "runner/dispatch.c", "set.effects && (k->kept || k->id) ? plain", "0 ? plain", [F, "one number"]),
     ("requests do not give way", "runner/dispatch.c", "if (asked == 64)", "if (0)", [F, "many requests"]),
     ("only the first page is read", "runner/dispatch.c", "    return q->row_count < set.page;", "    return 1;", [F, "pages"]),
     ("no limit on calls", "runner/dispatch.c", "if (a->calls > set.actor_calls)", "if (0)", [F, "limits have"]),
