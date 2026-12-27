@@ -68,7 +68,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "rivetkit.h"
-long counted_bytes(void); // planned.c
+__attribute__((weak)) long counted_bytes(void) { // planned.c, where it is part of the program
+    return 0;
+}
 static sqlite3 *db;
 static FILE *lg;
 static long requests, commits; // what the server sent to the database since it started
