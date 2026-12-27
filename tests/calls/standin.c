@@ -180,6 +180,7 @@ static const char *journal =
     "CREATE TABLE IF NOT EXISTS _sim_events (n INTEGER PRIMARY KEY, number TEXT, name TEXT, args BLOB);"
     "CREATE TABLE IF NOT EXISTS _sim_data (n INTEGER PRIMARY KEY, call, step, value_hash);"
     "CREATE TABLE IF NOT EXISTS _sim_told (whom, nr);"
+    "CREATE INDEX IF NOT EXISTS _sim_of ON _sim_journal (coalesce(parent_call, call)); CREATE INDEX IF NOT EXISTS _sim_new ON _sim_data (call);" // with many calls the stand-in must not be what takes the time
     "CREATE TABLE IF NOT EXISTS _sim_jobs (name TEXT PRIMARY KEY, action, every, next, known);";
 #define NEXT "(SELECT coalesce(max(step), 0) + 1 FROM _sim_journal WHERE coalesce(parent_call, call) = NEW.number AND kind IS NULL)" // a request shares the step of the line behind it
 #define ASKS(row) "(" row ".state = 0 AND substr(" row ".place, 1, 8) = X'46525A4EE8030000')"
@@ -298,7 +299,18 @@ rk_status rk_actor_factory_new(rk_runtime *r, uint64_t q, const rk_actor_config 
     most_incoming = c->max_incoming_message_size < 0 ? 65536 : c->max_incoming_message_size;
     return base_factory_new(r, q, c, m, o, e);
 }
-static struct req *reqs, *open_req[4096];
+#ifdef COUNT
+static unsigned long long branches; // of the server's code, not of this file
+void __sanitizer_cov_trace_pc(void) { branches++; }
+#endif
+enum { MOST_REQUESTS = 200000 };
+static struct req *reqs, *open_req[MOST_REQUESTS];
+static struct req *unsent(void) { // the first request that nobody has sent: with many of them the stand-in must not be what takes the time
+    static struct req *from;
+    if (!from) from = reqs;
+    while (from && from->sent && from->next) from = from->next;
+    return from;
+}
 static int slept; // 1: asked, 2: answered
 static int nreq, stopped, retry, settle, nojobs, dead, awake;
 #define IN_KEY "[k: FOREIGN KEY constraint failed\\\"}]" // the actor's key, which callers choose, is in the text of an error
@@ -386,6 +398,7 @@ static void deliver(struct req *r, rk_completion *c) {
     static uint8_t b[300000];
     size_t k = 0;
     if (!strcmp(r->kind, "raw")) {
+        must(nreq < 4096, "too many requests");
         memcpy(b, r->args, k = r->nargs);
         if (*r->num != '-') { // the number
             b[k++] = 0x1b;
@@ -419,7 +432,7 @@ static void deliver(struct req *r, rk_completion *c) {
     }
     static char name[40];
     strcpy(name, send ? r->action : !strcmp(r->kind, "attach") ? "_attach" : !strcmp(r->kind, "cancel") ? "_cancel" : "_peek");
-    must(nreq < 4000, "too many requests");
+    must(nreq < MOST_REQUESTS, "too many requests");
     open_req[nreq] = r, r->sent = 1, open_replies++;
     c->kind = RK_EV_ACTION, c->reply = 100 + nreq++;
     ev_act = (rk_ev_action){.name = {name, strlen(name)}, .args = {b, k}};
@@ -793,6 +806,13 @@ enum { EARLY = 0x6d, ADDED = 0x71, PAGE = 0x75, UNPLANNED = 0x79 };
 static int64_t new_due[8];
 static int nnew, unplanned, probed;
 static struct actor *awake_actor(void) { struct actor *a = *find(LIFE + 1); return a && a->table && !a->ended && !a->stopping ? a : 0; }
+static void op_free(struct op *o) {
+    for (struct op *more; o; o = more) {
+        more = o->more;
+        for (size_t i = 0; i < o->n; i++) if (o->v[i].kind == RK_SQL_TEXT || o->v[i].kind == RK_SQL_BLOB) free((void *)o->v[i].bytes.ptr);
+        free(o->sql), free(o->v), free(o);
+    }
+}
 static struct op *last_op(void) { // takes the request that was sent just now out of the queue
     struct op **p = &ops, *o;
     while ((*p)->next) p = &(*p)->next;
@@ -987,7 +1007,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         if (phase == SEND) phase = REST, awake_at = clock_ns;
         const char *z = getenv("SLEEP");
         int left = 0;
-        for (struct req *q = reqs; q; q = q->next) left |= !q->sent;
+        for (struct req *q = unsent(); q && !left; q = q->next) left = !q->sent;
         if (z && !slept && !intent && (*z == 'i' ? !left && !open_replies && !regions && !ops : moment >= atol(z))) {
             slept = is_watcher() ? 3 : 1;
             if (slept == 3) c->kind = RK_EV_ACTOR_ABORTED;
@@ -995,7 +1015,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             return 0;
         }
         if (is_watcher() && !slept && fire(c)) return 0; // an overdue job runs at every start, and before the request that caused it (tests/real/RESULTS.md)
-        for (struct req *q = reqs; q; q = q->next)
+        for (struct req *q = unsent(); q; q = q->next)
             if (!q->sent && !(slept && is_watcher()) && (q->at >= 0 ? moment >= q->at : clock_ns - awake_at >= q->ms * 1e6)) {
                 deliver(q, c);
                 if ((int64_t)ev_act.args.len + 60 > most_incoming) { // with the request's own fields around it
@@ -1076,6 +1096,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             return 0;
         }
         *p = o->next;
+        static struct op *before; // nobody looks at it any more. With many calls the stand-in must not be what takes the memory
+        op_free(before), before = o;
         if (getenv("PAGELATE") && o->what == NOJOB && !o->v[1].integer && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "gone while open\n"), fflush(lg);
         if (getenv("PAGELATE") && o->what == JOB && o->v[2].integer > 15000 && number("SELECT count(*) FROM _calls WHERE state = 0") > 0) fprintf(lg, "slow while open\n"), fflush(lg);
         memset(&out, 0, sizeof out);
@@ -1148,11 +1170,14 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         return 0;
     }
     int left = 0;
-    for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0) left = 1;
+    for (struct req *q = unsent(); q && !left; q = q->next) if (!q->sent && q->at < 0) left = 1;
     int wish = intent && !slept && !going && (!getenv("ALARMLOST") || getenv("TAKEN")); // the engine has not read it yet
     if (phase == REST && !left && !open_replies && !regions && !wish && (!settle || (number("SELECT count(*) FROM _sim_jobs") == 0 && next_visit() < 0 && !letters) || clock_ns > limit)) {
     over:
         fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs")), fprintf(lg, "watched %d\n", next_visit() >= 0);
+#ifdef COUNT
+        fprintf(lg, "branches %llu\n", branches);
+#endif
         fflush(lg);
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
@@ -1161,7 +1186,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     known();
     long long to = clock_ns + (ms ? ms : 1) * 1000000, j = next_job();
     if (j >= 0 && j * 1000000 - 1800000000000000000ll < to) to = j * 1000000 - 1800000000000000000ll;
-    for (struct req *q = reqs; q; q = q->next) if (!q->sent && q->at < 0 && awake_at + q->ms * 1e6 < to) to = awake_at + q->ms * 1e6;
+    for (struct req *q = unsent(); q; q = q->next) if (!q->sent && q->at < 0 && awake_at + q->ms * 1e6 < to) to = awake_at + q->ms * 1e6;
     long long w = next_visit();
     if (w >= 0 && w * 1000000 - 1800000000000000000ll < to) to = w * 1000000 - 1800000000000000000ll;
     for (struct mail *l = letters; l; l = l->next) if (l->at < to) to = l->at;

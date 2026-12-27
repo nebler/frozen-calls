@@ -86,7 +86,9 @@ struct kept { // a call in memory
     struct sending *sending; // the saved request is under way
     char *whom, whose[CHILD + 1]; // the ID of the actor that has the request `whose`, or 0
     long counted; // of its actor's `bytes`
-    struct kept *after;
+    struct name name;
+    struct kept *look; // the next in the table's `look`
+    int looked;        // it is in there
 };
 enum { SEND, ATTACH, PEEK, THANKS, NEEDED, CANCEL };
 struct want { // somebody who waits for a reply
@@ -100,7 +102,7 @@ struct want { // somebody who waits for a reply
     u until; // Rivet has told it by then that its time is over, so nobody is there any more. 0: never
     struct buf start; // what its call begins with. Nobody needs it once a call with this number is open here
     long counted;     // of its actor's `bytes`
-    struct want *next;
+    struct name name;
 };
 struct table {
     struct actor *a;
@@ -112,8 +114,9 @@ struct table {
     int refusals;    // so many requests in a row that the storage did not carry out
     u start;         // Rivet waits for this reply until the rows are read
     uint8_t who[16]; // this start of the actor
-    struct kept *kept, *flying; // flying: the call of the commit on its way
-    struct want *wants, *early; // early: requests that came before the rows were read
+    struct names kept;          // struct kept, by number. The lists of struct want below have their numbers too
+    struct kept *flying, *look; // flying: the call of the commit on its way. look: those that may be over by now, see pump()
+    struct names wants, early;  // early: requests that came before the rows were read
     struct watched seen;      // what the watcher knows of this actor (watch.h)
     struct asking *asking;    // our request to be stored that is on its way
     int64_t visit;            // the watcher was here with this number, before the rows were read
@@ -124,12 +127,14 @@ struct table {
     struct buf others;        // the owners of planned rows that are another actor's (planned_look)
     int reading;
     struct call timer;        // for `first`. No call of the actor: it holds nothing back, neither its sleep nor the end of the repeating job
-    struct want *ends;          // who wants a call to end, until nothing of it is on its way
-    struct want *looks;         // who fetches from the database, and waits for its turn
+    struct names ends;          // who wants a call to end, until nothing of it is on its way
+    struct names looks;         // who fetches from the database, and waits for its turn
     int looking, lining, cancels; // so many of them ask it now. lining: the line moves on already. cancels: so many are here
     struct call patience;       // when somebody who waits is let go. Like `timer` no call of the actor
-    struct want *late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
+    struct names late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
 };
+#define KEPT(n) MEMBER(struct kept, name, n)
+#define WANT(n) MEMBER(struct want, name, n)
 // ---- the saved form of a call that has not ended: its place, and while it asks another actor the request in front of it (other.h)
 static struct buf place_of(struct line *l) {
     struct asked x;
@@ -240,13 +245,13 @@ static void outcome(struct want *w, int failed, const struct buf *o) {
     else rk_reply_bytes(rt, w->reply, (rk_bytes){(const uint8_t *)o[0].p, o[0].n}, 0);
     want_done(w);
 }
-static struct want *want_take(struct want **l, const char *conn) { // the one with this name, or the first
-    while (*l && conn && strcmp((*l)->conn, conn)) l = &(*l)->next;
-    struct want *w = *l;
-    if (w) *l = w->next, w->next = 0;
-    return w;
+static struct want *want_take(struct names *l, const char *number, const char *conn) { // who asked for this number under this name, or the first of all
+    struct name *n = conn ? names_find(l, number) : l->first;
+    while (n && conn && strcmp(WANT(n)->conn, conn)) n = names_again(n);
+    if (n) names_drop(l, n);
+    return WANT(n);
 }
-static void want_add(struct want **l, struct want *w) { while (*l) l = &(*l)->next; w->next = 0, *l = w; }
+static void want_add(struct names *l, struct want *w) { names_add(l, &w->name, w->number); }
 
 // ---- who waits (docs/callers-judged.md)
 // Somebody who waits takes one of the actor's places, and one small request is enough for that. So nobody keeps it for longer than
@@ -262,7 +267,7 @@ static void be_patient(struct actor *a, struct want *w) { // w has begun to wait
 }
 static int crowded(struct table *t, const char *number) {
     int n = 0;
-    for (struct want *w = t->wants; w && n < MOST_WAIT; w = w->next) n += !strcmp(w->number, number);
+    for (struct name *w = names_find(&t->wants, number); w && n < MOST_WAIT; w = names_again(w)) n++;
     return n == MOST_WAIT;
 }
 static void too_many(struct want *w) { // without a mark: it says nothing about this number, and asking again is right
@@ -272,16 +277,18 @@ static void let_wait_no_longer(struct actor *a) {
     struct table *t = a->table;
     u now = wallclock(), next = 0;
     a->calls++;
-    for (struct want **l = &t->wants, *w; (w = *l);) {
+    for (struct name *n = t->wants.first, *after; n; n = after) {
+        struct want *w = WANT(n);
+        after = n->next;
         // Not yet accepted: the row is on its way, and it needs this request. That does not take long.
-        if (w->until && w->until <= now && decide_waits(t->d, w->conn, w->number)) { *l = w->next, on_left(t->d, w->conn, w->number), unknown(w); continue; }
+        if (w->until && w->until <= now && decide_waits(t->d, w->conn, w->number)) { names_drop(&t->wants, n), on_left(t->d, w->conn, w->number), unknown(w); continue; }
         if (w->until && (!next || w->until < next)) next = w->until;
-        l = &w->next;
     }
-    for (struct want **l = &t->looks, *w; (w = *l);) {
-        if (w->until && w->until <= now) { *l = w->next, unknown(w); continue; }
+    for (struct name *n = t->looks.first, *after; n; n = after) {
+        struct want *w = WANT(n);
+        after = n->next;
+        if (w->until && w->until <= now) { names_drop(&t->looks, n), unknown(w); continue; }
         if (w->until && (!next || w->until < next)) next = w->until;
-        l = &w->next;
     }
     // At most ten rounds in the time of an action, however many come one after the other.
     u pause = a->t->action_ms * 100000;
@@ -290,15 +297,18 @@ static void let_wait_no_longer(struct actor *a) {
 }
 
 // ---- calls in memory
-static struct kept *kept_find(struct table *t, const char *number) {
-    struct kept *e = t->kept;
-    while (e && strcmp(e->number, number)) e = e->after;
-    return e;
+static struct kept *kept_find(struct table *t, const char *number) { return KEPT(names_find(&t->kept, number)); }
+static void look_at(struct table *t, struct kept *e) { if (!e->looked) e->looked = 1, e->look = t->look, t->look = e; }
+static void not_look(struct table *t, struct kept *e) { // the list is short: the calls of the last few commits, or at a start all that were read, once
+    struct kept **p = &t->look;
+    while (*p && *p != e) p = &(*p)->look;
+    if (*p) *p = e->look;
+    e->looked = 0;
 }
 static struct kept *kept_new(struct table *t, const char *number) {
     struct kept *e = calloc(1, sizeof *e);
-    e->number = strdup(number), e->after = t->kept;
-    return t->kept = e;
+    e->number = strdup(number), names_add(&t->kept, &e->name, e->number), look_at(t, e);
+    return e;
 }
 static void drop_call(struct kept *e) { // its computer goes away; its row stays
     struct call *k = e->k;
@@ -308,9 +318,8 @@ static void drop_call(struct kept *e) { // its computer goes away; its row stays
 static void stop_sending(struct kept *);
 static void kept_drop(struct table *t, struct kept *e) {
     counts(t->a, &e->counted, 0);
-    struct kept **p = &t->kept;
-    while (*p != e) p = &(*p)->after;
-    *p = e->after;
+    names_drop(&t->kept, &e->name);
+    not_look(t, e);
     if (t->flying == e) t->flying = 0;
     drop_call(e), stop_sending(e), free(e->request.p), free(e->said.p), free(e->to.p), free(e->whom);
     line_free(&e->row), line_free(&e->next), free(e->in.p), free(e->number);
@@ -496,11 +505,12 @@ static void shut(struct actor *a) { // forgets everything in memory; who waits h
     if (t->timer.slot) not_later(&t->timer);
     if (t->patience.slot) not_later(&t->patience);
     t->closing = 0, t->epoch++, t->phase = CLOSED, t->flying = 0, t->wants_job = 0;
-    while (t->kept) kept_drop(t, t->kept);
-    for (struct want *w; (w = want_take(&t->wants, 0));) unknown(w);
-    for (struct want *w; (w = want_take(&t->early, 0));) unknown(w);
-    for (struct want *w; (w = want_take(&t->ends, 0));) unknown(w);
-    for (struct want *w; (w = want_take(&t->looks, 0));) unknown(w);
+    t->look = 0;
+    for (struct name *n; (n = t->kept.first);) kept_drop(t, KEPT(n));
+    for (struct want *w; (w = want_take(&t->wants, 0, 0));) unknown(w);
+    for (struct want *w; (w = want_take(&t->early, 0, 0));) unknown(w);
+    for (struct want *w; (w = want_take(&t->ends, 0, 0));) unknown(w);
+    for (struct want *w; (w = want_take(&t->looks, 0, 0));) unknown(w);
     if (t->d) decide_free(t->d);
     t->d = 0;
 }
@@ -540,11 +550,11 @@ void calls_opening(struct actor *a, u reply) {
     if (id) rk_buffer_free(id);
     opening(a, 0);
 }
-static void tell_late(struct table *t) { for (struct want *w; (w = want_take(&t->late, 0));) unknown(w); }
+static void tell_late(struct table *t) { for (struct want *w; (w = want_take(&t->late, 0, 0));) unknown(w); }
 void calls_closing(struct actor *a) { if (a->table) shut(a), tell_late(a->table), free(a->table->id), a->table->id = 0, free(a->table->others.p), a->table->others = (struct buf){0}; }
 int calls_open(struct actor *a) {
     struct table *t = a->table;
-    return t && (t->phase != READY || t->wants || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
+    return t && (t->phase != READY || t->wants.n || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
 }
 static void pump(struct actor *);
 static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)%s\n", e->number, e->stays, (unsigned long long)++n, row_keys.n || strcmp(e->stays, "other_key") ? "" : ". No FROZEN_KEY is set here"); }
@@ -660,19 +670,18 @@ void calls_leave(struct actor *a) { // decide.c says when nothing computes and n
     if (t->phase == READY && !t->d->draining) t->cut = 0, on_drain(t->d, set.finish_ns), pump(a);
     else if (t->phase == READY && !t->cut && now() - a->leaving >= set.finish_ns) t->cut = 1, on_cut(t->d), pump(a);
     if (t->phase != CLOSED) return; // also a start under way is finished first
-    int late = 0;
-    for (struct want *w = t->late; w; w = w->next) late++;
-    if (a->calls == a->resting + late) tell_late(t);
+    if (a->calls == a->resting + (int)t->late.n) tell_late(t);
 }
 // Whether a call that was left for its image can go on now. It is checked like a row that was just read. If it turns out to be
 // damaged, the table is read once more: a start is where such calls end.
 static void images_back(struct actor *a) {
     struct table *t = a->table;
     int looked = 0, damaged = 0;
-    for (struct kept *e = t->kept, *n; e; e = n) {
+    for (struct name *n = t->kept.first, *after; n; n = after) {
+        struct kept *e = KEPT(n);
         struct entry *r = decide_find(t->d, e->number);
         char input[65];
-        n = e->after;
+        after = n->next;
         if (!r || r->runnable || !r->mine || (r->state != OPEN && r->state != WAITING && r->state != ASKING)) continue;
         if (!looked++) images_look_again();
         struct entry new = known(a, e, input);
@@ -823,9 +832,11 @@ static void commit(struct actor *a, struct todo *x) {
     struct kept *e = kept_find(t, c->call);
     struct want *asker = 0;
     t->ticket = x->n;
+    if (e) look_at(t, e);
     if (c->kind == ACCEPTED) {
-        struct want *w = t->wants;
-        while (w && !(w->kind == SEND && w->start.n && !strcmp(w->number, c->call) && !strcmp(w->input, c->input))) w = w->next;
+        struct name *i = names_find(&t->wants, c->call);
+        while (i && !(WANT(i)->kind == SEND && WANT(i)->start.n && !strcmp(WANT(i)->input, c->input))) i = names_again(i);
+        struct want *w = WANT(i);
         if (!w) { on_unknown(t->d, x->n); return; } // does not happen: an accept is only asked for by a waiting caller
         if (!e) e = kept_new(t, c->call);
         asker = w;
@@ -905,15 +916,11 @@ static void end_unknown(struct actor *, struct want *);
 // A call can only be ended when no commit is on its way: that commit may be its end. If the end is in the
 // database already, together with the last write, and decide.c does not know it yet (`early`), commit() writes nothing and the callers
 // hear that end. If it is the wait that is there already (`rests`), the call is ended like any other that waits.
-static void end_calls(struct actor *a) {
+static void end_calls(struct actor *a) { // only the first: each of them is a commit. Whose call ends in the meantime is asked after there (pump)
     struct table *t = a->table;
-    for (struct want **l = &t->ends, *w; !t->d->over && (w = *l);) {
-        struct entry *r = decide_find(t->d, w->number);
-        int there = r && !over(r);
-        if (there && !t->d->draining && (t->d->ticket || t->d->queue || t->d->alarm != SET)) { l = &w->next; continue; }
-        *l = w->next, w->next = 0;
-        if (there) want_add(&t->wants, w), on_cancel(t->d, w->conn, w->number);
-        else end_unknown(a, w);
+    while (t->ends.n && !t->d->over && (t->d->draining || !(t->d->ticket || t->d->queue.n || t->d->alarm != SET))) {
+        struct want *w = want_take(&t->ends, 0, 0);
+        want_add(&t->wants, w), on_cancel(t->d, w->conn, w->number);
     }
 }
 static void reopen(struct actor *a) { // in doubt: the rows say more. From the second doubt in a row on after a pause, or all tries are over before the storage has had a moment
@@ -928,7 +935,7 @@ static void pump(struct actor *a) {
     int left = 0;
     for (struct todo *x; !left && !t->closing && (end_calls(a), x = decide_next(t->d)); decide_done(x)) {
         struct kept *e = x->call ? kept_find(t, x->call) : 0;
-        struct want *w = x->conn ? want_take(&t->wants, x->conn) : 0;
+        struct want *w = x->conn ? want_take(&t->wants, x->call, x->conn) : 0;
         switch (x->what) {
         case A_COMMIT: commit(a, x); break;
         case A_RUN: {
@@ -964,15 +971,14 @@ static void pump(struct actor *a) {
             if (e && !e->sending) *(e->sending = malloc(sizeof *e->sending)) = (struct sending){a, e}, send_request(e->sending, 0);
             break;
         case A_REQUEST_DONE:
-            for (struct kept *i = t->kept; i; i = i->after) {
+            if (e && e->sending) {
                 struct asked q;
-                if (i->sending && (!asked_read(&i->row.text[C_PLACE], &q) || !memcmp(q.child.ptr, x->child, CHILD))) stop_sending(i);
+                if (!asked_read(&e->row.text[C_PLACE], &q) || !memcmp(q.child.ptr, x->child, CHILD)) stop_sending(e);
             }
             break;
         case A_THANKS: { // once. If it is lost, the other side asks later (_needed)
             struct buf whom = {0};
-            const char *id = 0;
-            for (struct kept *i = t->kept; i && !id; i = i->after) id = whom_of(i, x->child);
+            const char *id = e ? whom_of(e, x->child) : 0;
             if (id) thank(a, TO_ACTOR, S(id), x->child);
             else if (from_text(&whom, x->to)) thank(a, TO_NAMED, (rk_str){whom.p, whom.n}, x->child);
             free(whom.p);
@@ -991,15 +997,21 @@ static void pump(struct actor *a) {
     }
     t->pumping = 0;
     if (left || t->closing) {
-        if (left == A_EMPTY) for (struct entry *r = t->d->rows; r; r = r->next) count.handed_on += r->mine && !over(r);
+        if (left == A_EMPTY) count.handed_on += t->d->open;
         shut(a);
         if (left == A_REOPEN && !a->stopping && !a->leaving) reopen(a);
-    } else if (t->d)
-        for (struct kept *e = t->kept, *n; e; e = n) { // what has ended is in the database; memory is for open calls
+    } else if (t->d) {
+        struct names gone_ = {0};
+        for (struct kept *e = t->look, *n; e; e = n) { // what has ended is in the database; memory is for open calls. Only a commit ends one, or a row that was read
             struct entry *r = decide_find(t->d, e->number);
-            n = e->after;
-            if (e != t->flying && (!r || over(r) || !r->mine)) decide_drop(t->d, e->number), kept_drop(t, e);
+            n = e->look;
+            if (e == t->flying) continue;
+            if (r && !over(r) && r->mine) { not_look(t, e); continue; }
+            for (struct name *w; (w = names_find(&t->ends, e->number));) names_drop(&t->ends, w), want_add(&gone_, WANT(w));
+            decide_drop(t->d, e->number), kept_drop(t, e);
         }
+        for (struct want *w; (w = want_take(&gone_, 0, 0));) t->phase == READY && !t->d->over ? end_unknown(a, w) : unknown(w); // they fetch its outcome
+    }
     a->calls--, actor_gone(a);
 }
 void calls_job(struct actor *a, int ok) {
@@ -1025,7 +1037,7 @@ static void looked_one(struct actor *a) { // one place is free
     t->looking--;
     if (t->lining) return;
     t->lining = 1;
-    while (t->looks && t->looking < MOST_LOOK && t->phase == READY) begin(a, want_take(&t->looks, 0)); // it may be open by now
+    while (t->looks.n && t->looking < MOST_LOOK && t->phase == READY) begin(a, want_take(&t->looks, 0, 0)); // it may be open by now
     t->lining = 0;
 }
 // This call is not open here. Looking and writing are one statement: a row that is there comes back as it is. A number that nobody has
@@ -1051,13 +1063,17 @@ static void begin(struct actor *a, struct want *w) {
         u me = op_new(a, O_THANKS, w);
         if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
                                        "WHERE number = ? AND state IN (1, 2) AND (SELECT life FROM _life) = ? AND " JUDGED), v, 4},
-                                       {S("DELETE FROM _askers WHERE number = ? AND number IN (SELECT number FROM _calls WHERE state = 3)"), x, 1}}, 2, me, 0)) op_refused(me);
+                                       {S("DELETE FROM _askers WHERE number = ? AND (SELECT state FROM _calls WHERE number = _askers.number) = 3"), x, 1}}, 2, me, 0)) op_refused(me);
         return;
     }
     struct kept *e = kept_find(t, w->number);
     if (e && e->stays && w->kind != NEEDED) { unknown(w); return; }
-    if (w->kind == CANCEL) { want_add(&t->ends, w), pump(a); return; }
     struct entry *r = w->kind == NEEDED ? 0 : decide_find(t->d, w->number);
+    if (w->kind == CANCEL) {
+        if (t->d->over || (r && !over(r))) want_add(&t->ends, w), pump(a);
+        else end_unknown(a, w);
+        return;
+    }
     if (w->kind == SEND || (r && !over(r))) {
         if (w->kind == PEEK) { reply_word(w, "running", "this call has not ended yet"), want_done(w); return; }
         if (crowded(t, w->number)) { too_many(w); return; }
@@ -1133,7 +1149,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
     on_opened(t->d), pump(a);
     if (t->phase == READY) planned_look(a);
     if (t->phase == READY) visited(a);
-    for (struct want *w; t->phase == READY && (w = want_take(&t->early, 0));) begin(a, w);
+    for (struct want *w; t->phase == READY && (w = want_take(&t->early, 0, 0));) begin(a, w);
 }
 static void enter(struct actor *a, struct want *w) {
     struct table *t = a->table;
@@ -1373,7 +1389,7 @@ static void committed(struct actor *a) {
     struct line l = e->row;
     e->row = e->next, e->next = l, e->broken = 0, t->flying = 0, t->doubts = 0;
     free(e->next.text[C_PLACE].p), e->next.text[C_PLACE] = (struct buf){0}, trim(&e->row.text[C_PLACE]); // the old one may be the whole input, and the places after it are small
-    if (!e->row.n[C_STEP]) for (struct want *w = t->wants; w; w = w->next) if (!strcmp(w->number, e->number)) start_done(w);
+    if (!e->row.n[C_STEP]) for (struct name *w = names_find(&t->wants, e->number); w; w = names_again(w)) start_done(WANT(w));
     if (l.n[C_STATE] == ROW_PLANNED) t->begun++;
     if (e->rests) ahead_joined(e->k);
     if (e->k && !e->row.n[C_DUE]) put(&e->in, e->k->pend.p, e->k->pend.n);
