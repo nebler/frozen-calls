@@ -81,6 +81,7 @@ static void find(const char *how, const char *what) { // each thing once
             return;
         }
     printf("FOUND %s\n", t);
+    if (getenv("HOSTILE_FIRST")) exit(1); // one is enough for a planted mistake
 }
 static void part(const char *what) {
     printf("%s %s (%d tries)\n", found == before ? "ok   " : "     ", what, tries);

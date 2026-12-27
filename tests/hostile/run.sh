@@ -9,7 +9,7 @@ H=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
     C=$(mktemp -d); trap 'rm -rf "${C:?}"' EXIT; cp -R "$H/../../runner" "$C/runner"; sed -i.old "$3" "$C/runner/$2"
     ! cmp -s "$C/runner/$2" "$C/runner/$2.old" || { echo "MISSED nothing was planted in $2 ($3)"; exit 1; }
-    if ROUNDS=${ROUNDS:-400} HOSTILE_NO_REGISTERS=1 "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
+    if ROUNDS=${ROUNDS:-400} HOSTILE_FIRST=1 HOSTILE_NO_REGISTERS=1 "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
     ! grep -q "error:" "$C/log" || { echo "MISSED it does not build: $2 ($3)"; exit 1; }
     echo "red    $2 $3: $(grep "^FOUND" "$C/log" | head -1 || true)$(grep "^FOUND" "$C/log" >/dev/null || tail -1 "$C/log")"; exit
 fi
