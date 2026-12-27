@@ -48,6 +48,14 @@ void calls_tables(struct type *t) {
 // One row, as it is in the database or will be. Empty texts and blobs are saved as NULL.
 struct line { struct buf text[C_ALL]; int64_t n[C_ALL]; char blob, no_step; }; // as it was read: its number was a blob, its step no number
 static const char IS_TEXT[C_ALL] = {[C_NUMBER] = 1, [C_GROUP] = 1, [C_CODE] = 1, [C_MESSAGE] = 1, [C_BUILD] = 1}, IS_BLOB[C_ALL] = {[C_INPUT] = 1, [C_OWNER] = 1, [C_PLACE] = 1, [C_ANSWER] = 1, [C_SEAL] = 1};
+// How the log names a call: whoever reads a log may not learn the number, which fetches the answer and cancels the call.
+static const char *in_log(const char *number) {
+    static char out[13];
+    uint8_t h[32];
+    sha256(number, strlen(number), h);
+    for (int i = 0; i < 6; i++) snprintf(out + 2 * i, 3, "%02x", h[i]);
+    return out;
+}
 static void put(struct buf *b, const void *p, size_t n) { b->n = 0, raw(b, p, n); }
 static void line_free(struct line *l) { for (int i = 0; i < C_ALL; i++) free(l->text[i].p); }
 // The seal covers every other column. With FROZEN_KEY only a server can make it (docs/seal.md). Without one it is a plain sum: that
@@ -573,7 +581,7 @@ int calls_open(struct actor *a) {
     return t && (t->phase != READY || t->wants.n || t->flying || t->d->alarm != NO_ALARM || (t->first && t->first <= (int64_t)wallclock())); // `first` stays while its row is on the way
 }
 static void pump(struct actor *);
-static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)%s\n", e->number, e->stays, (unsigned long long)++n, row_keys.n || strcmp(e->stays, "other_key") ? "" : ". No FROZEN_KEY is set here"); }
+static void told_stays(struct kept *e) { static u n; fprintf(stderr, "one: saved call %s refused: %s; it stays as it is (%llu so far)%s\n", in_log(e->number), e->stays, (unsigned long long)++n, row_keys.n || strcmp(e->stays, "other_key") ? "" : ". No FROZEN_KEY is set here"); }
 // ---- planned calls (planned.h)
 // Rows of another actor, in a copy of its database, are not ours to start. But `owner = ?` in a query would also hide a row of ours whose
 // owner is damaged, and nobody would ever hear of it. So the first such row is read and judged, and if it is right its owner is noted:
@@ -1002,7 +1010,7 @@ static void pump(struct actor *a) {
             free(whom.p);
             break;
         }
-        case A_REFUSE_ROW: if (!e || !e->stays) fprintf(stderr, "one: saved call %s refused: damaged\n", x->call); break;
+        case A_REFUSE_ROW: if (!e || !e->stays) fprintf(stderr, "one: saved call %s refused: damaged\n", in_log(x->call)); break;
         case A_SET_ALARM:
             t->wants_job = 1;
             if (set.watcher) seen_do(a, watched_alarm(&t->seen));
@@ -1136,7 +1144,7 @@ static void looked(struct actor *a, struct want *w, const rk_completion *c) { //
     struct entry r = known(a, &e, input);
     if (e.stays) told_stays(&e), unknown(w);
     else if (r.state == FORGOTTEN) gone(w);
-    else if (r.state == DAMAGED) fprintf(stderr, "one: saved call %s refused: damaged\n", w->number), unknown(w);
+    else if (r.state == DAMAGED) fprintf(stderr, "one: saved call %s refused: damaged\n", in_log(w->number)), unknown(w);
     else if (!r.mine) reply_word(w, "refused", "this actor is a copy and does not have this call; nothing was run"), want_done(w);
     else if (r.state == ENDED) outcome(w, e.failed, e.out);
     else unknown(w);
@@ -1160,7 +1168,7 @@ static void opened(struct actor *a, const rk_sql_result *q) {
         if (!r.mine && planned) other_owner(t, &e->row);
         if (!r.mine || (planned && r.state != DAMAGED)) { kept_drop(t, e); continue; } // a copy stands still for what it inherited, and a planned row waits for its time
         if (e->stays) told_stays(e);
-        else if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", e->number, e->row.text[C_BUILD].p, place_build());
+        else if (r.state != DAMAGED && !r.runnable) fprintf(stderr, "one: saved call %s refused: build %.16s, this server runs %s\n", in_log(e->number), e->row.text[C_BUILD].p, place_build());
         decide_row(t->d, r);
     }
     open_now(a);
@@ -1316,7 +1324,7 @@ void calls_due(struct call *k) {
 void calls_broken(struct call *k) {
     struct kept *e = k->kept;
     struct actor *a = k->a;
-    fprintf(stderr, "one: a computer failed; saved call %s goes on from its row\n", e->number);
+    fprintf(stderr, "one: a computer failed; saved call %s goes on from its row\n", in_log(e->number));
     if (++e->broken >= MANY_DOUBTS) { stop(a, "the computers keep failing"); return; }
     e->k = 0;
     struct call *n = computer(a, e); // before the old one goes: it holds the actor here
