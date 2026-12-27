@@ -39,7 +39,9 @@ struct actor {
     int nwas, at;         // while they are read once more: how many there were, and the next one
     struct left *was;     // and which
     long bytes;           // of its frozen calls
-    u last;               // the last saved call that was read while it starts
+    struct example *examples; // of its calls that wait (example.h)
+    int nexamples;
+    u last;                                // the last saved call that was read while it starts
     struct watching *watching;             // only in the watcher of the pool (calls/)
     struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
@@ -51,33 +53,40 @@ struct actor {
 };
 // One event being worked on: an action in its computer, or the migrations of an actor that starts.
 struct call {
-    struct comp c;
+    // While a call waits for long, its memory can end after the list of `c` (example.h): what others look at in the
+    // meantime stands before that.
     struct actor *a;
-    u clock, clock_at, clock_up; // its own clock said `clock` at this time of day and this uptime (0: another server)
-    u reply, inv, cancel, id, tx, awake;
+    struct call *sister, **me;
     u due;  // when its wait ends, on the wall clock
     u wake; // when to take it from the heap: `due`, or the next try after a failure of the storage
-    enum place at;
+    u reply;
+    struct packed *packed; // the memory of `c`, as what makes it different from an example (example.h)
+    long counted;          // bytes in frozen_bytes
+    size_t slot;           // its place in the heap, counted from 1
+    uint32_t small;        // not 0: its memory ends early, and so many bytes behind that say what the rest was
+    enum place at : 8;
+    unsigned resting : 1, // counted in its actor's `resting`
+        dead : 1,
+        held : 1,    // read from its row, continued when its actor has started
+        in_line : 1; // its change of the job is sent after the one that is on its way
+    struct comp c;
+    u clock, clock_at, clock_up; // its own clock said `clock` at this time of day and this uptime (0: another server)
+    u inv, cancel, id, tx, awake;
     int failures, saved, failed; // failed: `pend` holds an error as its outcome, not an answer
-    int resting;                 // counted in its actor's `resting`
-    int sent, queued, again, dead,
-        held; // sent: a request is on its way. again: taken from the heap, it sends once more
-    // held: read from its row, continued when its actor has started
-    u plan;            // when the call starts that this step plans; 0: it plans none
-    u effects;         // how many numbered requests it has sent, or is about to send
-    int reads;         // plain reads since its last save (docs/skip-reads.md)
-    u read_since;      // the first of them was then, by the clock that nobody sets
-    u read_step;       // with a number: the step that they follow
-    int sending;       // its row says that the last of them is to be sent: `pend` holds it
-    struct kept *kept; // a call of the table of calls (calls/)
-    int planning;      // it waits for the repeating job, and then plans a call
-    int beat;          // no call: it only moves the repeating job to the earliest call that waits for its time
-    int in_line;       // its change of the job is sent after the one that is on its way
-    u planned;         // the actor's `planned` when the earliest call was asked for
-    int job;           // no call: it only sees to the repeating job, for the table of calls
-    size_t mig, slot;  // slot: its place in the heap, counted from 1
-    long counted;      // bytes in frozen_bytes
-    struct call *next, *sister, **me;
+    int sent, queued, again;     // sent: a request is on its way. again: taken from the heap, it sends once more
+    u plan;                      // when the call starts that this step plans; 0: it plans none
+    u effects;                   // how many numbered requests it has sent, or is about to send
+    int reads;                   // plain reads since its last save (docs/skip-reads.md)
+    u read_since;                // the first of them was then, by the clock that nobody sets
+    u read_step;                 // with a number: the step that they follow
+    int sending;                 // its row says that the last of them is to be sent: `pend` holds it
+    struct kept *kept;           // a call of the table of calls (calls/)
+    int planning;                // it waits for the repeating job, and then plans a call
+    int beat;  // no call: it only moves the repeating job to the earliest call that waits for its time
+    u planned; // the actor's `planned` when the earliest call was asked for
+    int job;   // no call: it only sees to the repeating job, for the table of calls
+    size_t mig;
+    struct call *next;
     int asking;  // counted in its actor's `asking`
     int in_wait; // it stands in its actor's line until it may ask
     struct call *behind, *before;

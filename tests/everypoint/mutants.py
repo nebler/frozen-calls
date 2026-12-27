@@ -229,6 +229,33 @@ MUTANTS = [
     ("a failed wall is a crash", "runner/wall.c", "} else if (e == -2 || e == -3) {", "} else if (0) {", [F, "wall itself"]),
     ("a failed wall ends a saved call", "runner/dispatch.c", "fprintf(stderr, \"one: a computer failed (%d); its call is %s\\n\", k->c.why, k->saved ? \"continued\" : \"refused\");", "if (k->saved) { fail(k, S(\"wall\"), S(\"failed\"), S(\"\")); return; }", [F, "wall itself"]),
     ("a busy actor takes every turn", "runner/queue.c", "    if ((a->ready_first = k->next))\n        line_up(a);", "    if ((a->ready_first = k->next)) {\n        a->after = head, head = a;\n        if (!tail) tail = a;\n    }", [F, "go round"]),
+    ("a call that comes back stays packed", "runner/queue.c", "    r = example_unpack(r);\n", "", [F, "share an example"]),
+    ("a cancelled call stays in the heap", "runner/life.c", "        example_drop(k);\n        k = not_later(k);", "        k->slot = 0;", [F, "ends while"]),
+    ("a small call is not where the heap says", "runner/queue.c", "    heap[k->slot - 1] = k;\n", "", [F, "comes back from its example"]),
+    ("a small call is not where its actor says", "runner/example.c", "    *to->me = to;\n", "", [F, "comes back from its example"]),
+    ("the call after a small one leaves the list at its old place", "runner/example.c", "        to->sister->me = &to->sister;", "        ;", [F, "share an example"]),
+    ("an example does not know where its call is now", "runner/example.c", "        to->packed->of->maker = to;", "        ;", [F, "comes back from its example"]),
+    ("a small call is not looked at for damage", "runner/example.c", "    if (sum != sum_of(p, k->small - 4))", "    if (0)", [F, "comes back from its example"]),
+    ("a damaged record goes on", "runner/example.c", "            _exit(1);\n        }\n    }\n    if (k->packed)", "            _exit(0);\n        }\n    }\n    if (k->packed)", [F, "record is damaged"]),
+    ("a small call is not counted", "runner/example.c", "(k->small ? (long)HEAD + k->small : 0)", "0", [F, "comes back from its example"]),
+    ("a small call loses its request", "runner/example.c", "        memcpy(to->c.box, p + 1, to->c.len);", "        memset(to->c.box, 0, to->c.len);", [F, "comes back from its example"]),
+    ("a call that has a request under way is made small", "runner/example.c", "k->sent || k->queued", "k->queued", [F, "comes back from its example"]),
+    ("the call that changes the job is made small", "runner/example.c", " || k->a->setting == k", "", [F, "comes back from its example"]),
+    ("an example is not charged", "runner/example.c", "    a->bytes += n;\n    count.frozen_bytes += n;\n", "", [F, "comes back from its example"]),
+    ("an example of another program", "runner/example.c", "(*p)->fresh == fresh", "1", [F, "comes back from its example"]),
+    ("another actor's example", "runner/example.c", "    struct actor *a = k->a;\n    uint32_t today", "    static struct actor *first;\n    struct actor *a = first ? first : (first = k->a);\n    uint32_t today", [F, "comes back from its example"]),
+    ("the sum of a packed call is not checked", "runner/example.c", "n == p->n && (sum ? sum : 1) == p->sum", "n == p->n", [F, "comes back from its example"]),
+    ("a damaged distance is followed", "runner/example.c", "!far || far >= words - at", "0", [F, "comes back from its example"]),
+    ("a packed call is read past its end", "runner/example.c", "                if (i >= p->len || s > 28)", "                if (s > 28)", [F, "comes back from its example"]),
+    ("an example that others use makes room", "runner/example.c", "x->refs == 1 && x->maker", "x->maker", [F, "comes back from its example"]),
+    ("an example is taken back from others", "runner/example.c", "p->of->refs == 1 && p->of->maker == k", "p->of->maker == k", [F, "comes back from its example"]),
+    ("an example goes with its maker", "runner/example.c", "    if (--x->refs)\n        return;", "    if (--x->refs && x->maker)\n        return;", [F, "comes back from its example"]),
+    ("a list that comes back otherwise is packed", "runner/example.c", "            return 0;\n        sum = add(sum, c->c[i].i, value(c->c + i));", "            continue;\n        sum = add(sum, c->c[i].i, value(c->c + i));", [F, "comes back from its example"]),
+    ("more examples than the setting allows", "runner/example.c", "a->nexamples >= (int)set.examples", "0", [F, "comes back from its example"]),
+    ("missing memory is told as a bug", "runner/wall.c", "c->why = m->no_memory           ? WHY_NO_MEMORY", "c->why = 0                      ? WHY_NO_MEMORY", [F, "small heap ends"]),
+    ("a program gets more than its heap", "runner/kernel.c", "k > (u)(__ram_end - r)", "0", [F, "small heap ends"]),
+    ("a damaged call goes on", "runner/dispatch.c", "k->c.state == W_BROKEN && !k->again", "0", [F, "memory is damaged"]),
+    ("a damaged call with a number is saved", "runner/example.c", "            if (k->kept) //", "            if (0) //", [F, "memory is damaged"]),
     ("a computer in place is counted without its memory", "runner/dispatch.c", "                wall_leave();\n                frozen(k, 1);", "                frozen(k, 1);", [F, "counted in full"]),
     ("a computer in place leaves without its memory", "runner/wall.c", "    if (c)\n        out(c);\n", "    if (c)\n        out(0);\n", [F, "finds the computer"]),
     ("a computer stays in place for a wait", "runner/dispatch.c", "1u << 22 | 1u << 23;", "1u << 22 | 1u << 23 | 1u << 27;", [F, "words of a thread"]),
@@ -319,7 +346,7 @@ def one(m):
         for d in ("runner", "calls", "history", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
-        os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
+        os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap") if os.path.exists(f"{ROOT}/build/obj/{f}")]
         build = [t + "/tests/everypoint/build.sh"]
         if sys.platform == "linux":
             for d in ("tools/server", "tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")

@@ -46,6 +46,7 @@ struct image *wall_image_load(const void *elf, size_t n, const u at[3], const ch
 struct image *wall_image_find(u id); // 0: not loaded
 u wall_image_id(const struct image *);
 void wall_image_place(const struct image *, u at[3]);
+const u *wall_fresh(const struct image *, u *words); // the writable memory of a computer that has just started
 u wall_private_bytes(void), wall_code_bytes(void);
 extern u wall_image, // the number of the image of wall_boot
     wall_slice_ns, wall_boot_ns, wall_heap_used;

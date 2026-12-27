@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ahead.h"
+#include "example.h"
 #include "life.h"
 #include "queue.h"
 #include "../calls/calls.h"
@@ -28,7 +29,8 @@ static long holds(const struct comp *c) {
 }
 // Counts the memory of a call while it is frozen.
 void frozen(struct call *k, int yes) {
-    long n = yes ? holds(&k->c) + holds(&k->ahead) + (long)sizeof *k : 0;
+    long n = !yes ? 0 : k->small ? k->c.n * 12l : holds(&k->c) + holds(&k->ahead) + (long)sizeof *k;
+    n += yes ? example_holds(k) : 0;
     count.frozen_bytes += n - k->counted;
     k->a->bytes += n - k->counted;
     k->counted = n;
@@ -93,10 +95,12 @@ struct call *newcall(struct actor *a, u reply) {
 }
 // Lets go of a call. This sends nothing for it and changes nothing that is saved.
 void drop(struct call *k) {
+    if (k->slot) {
+        example_drop(k);
+        k = not_later(k);
+    }
     frozen(k, 0);
     rests(k, 0);
-    if (k->slot)
-        not_later(k);
     if (k->in_wait)
         not_held_back(k);
     // All of this goes now, also if an answer is still to come: it may never come.

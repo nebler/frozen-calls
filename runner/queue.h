@@ -4,9 +4,9 @@
 void ready(struct call *);
 struct call *next_ready(void); // or 0
 int any_ready(void);
-void later(struct call *);     // at `wake`
-void not_later(struct call *); // it does not wait any more
-struct call *due(u time);      // the earliest call whose time has come, or 0
+void later(struct call *);             // at `wake`. The call can be at another place after this (example.h)
+struct call *not_later(struct call *); // it does not wait any more. Returns where it is now
+struct call *due(u time);              // the earliest call whose time has come, or 0
 // Each actor's line of calls that may not ask the database yet, in order.
 void hold_back(struct call *);
 struct call *held_back(struct actor *); // the first of them, taken out, or 0

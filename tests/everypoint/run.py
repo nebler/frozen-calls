@@ -30,7 +30,7 @@ def is_split(mode): return mode.split("-")[0] in ("split", "frames")
 def is_order(mode): return mode.startswith("order")
 def with_frames(mode): return "frames" in mode.split("-")
 def twin(mode): return mode.replace("order-frames", "order") if is_order(mode) else mode.replace("frames", "split")
-def image_of(mode): return "split" if is_split(mode) else "order" if is_order(mode) else "waiter"
+def image_of(mode): return "split" if is_split(mode) else "order" if is_order(mode) else os.environ.get("WAITER", "waiter")
 def calls_of(mode): return SPLIT_CALLS if is_split(mode) else CALLS
 
 
@@ -168,7 +168,7 @@ def verdict(mode, got, reference):
 
 
 def main(modes, freeze):
-    skipped = [m for m in modes if image_of(m) != "waiter" and not os.path.exists(f"{ROOT}/build/images/{image_of(m)}.elf")]
+    skipped = [m for m in modes if not image_of(m).startswith("waiter") and not os.path.exists(f"{ROOT}/build/images/{image_of(m)}.elf")]
     for m in skipped: print(f"{m}: skipped: no frame program")
     modes = [m for m in modes if m not in skipped]
     if not modes: print("nothing ran"); return False

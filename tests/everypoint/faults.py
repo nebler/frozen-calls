@@ -2,6 +2,7 @@
 """One fault at a time: what callers are told, and what the actor's database says afterwards.
 
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
+WAITER=waiter-small takes that build of the waiter for all of them (build.sh).
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
 import collections, hashlib, json, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
@@ -22,10 +23,11 @@ def test(f):
 
 class Actor:
     """One actor's database and what its callers heard, over several lives of the server."""
-    def __init__(self, folder): self.folder, self.err, self.heard = folder, "", []
+    def __init__(self, folder, image=os.environ.get("WAITER", "waiter")): self.folder, self.err, self.heard, self.image = folder, "", [], image
 
-    def run(self, calls="", image="waiter", program="everypoint-checked", may_miss=False, **env):
+    def run(self, calls="", image=None, program="everypoint-checked", may_miss=False, **env):
         """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
+        image = image or self.image
         if image.startswith(("probe", "split")): env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "FROZEN_JOIN_END": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
@@ -101,7 +103,7 @@ def every_damaged_byte_of_a_row(a):
     ps = []
     for i, (_, blob) in enumerate(with_saved_calls(a)):
         open(f"{a.folder}/row{i}", "wb").write(blob)
-        ps.append(subprocess.Popen([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+        ps.append(subprocess.Popen([ROOT + "/build/bin/rowtest", f"{ROOT}/build/images/{a.image}.elf", f"{a.folder}/row{i}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
     out = [(p.communicate()[0], p.returncode) for p in ps]
     for o, _ in out: print("     ", o.strip().splitlines()[-1].split("/")[-1])
     return [f"exit {c}: {o[-600:]}" for o, c in out if c]
@@ -246,6 +248,72 @@ def blood_actor_with_a_large_input(a):
             if not text or len(text[0]) != n: wrong.append(f"{n} bytes: ok, but the table holds {len(text[0]) if text else 'nothing'}")
             if b"you asked: t" not in open(a.folder + "/log.0", "rb").read(): wrong.append(f"{n} bytes: a wrong answer")
         elif not why[-1].endswith((".too_large", ".out_of_memory")): wrong.append(f"{n} bytes: heard {a.heard}")
+    return wrong
+
+
+def long_text(n): return "t" + "".join(chr(97 + i % 26) for i in range(1, n)) # what `t*n` stands for
+
+
+def small(a):
+    """The waiter as build.sh makes it for size and with a heap of 32 KiB, or None: not every machine has a Blood compiler."""
+    a.image = "waiter-small"
+    if os.path.exists(f"{ROOT}/build/images/{a.image}.elf"): return a
+    print("      no build/images/waiter-small.elf: skipped")
+
+
+@test
+def a_program_built_for_size(a):
+    # What is saved of it is read as strictly, and what a call says and writes is the same at every stop.
+    if not small(a): return []
+    wrong = []
+    for t in (every_damaged_byte_of_a_row, a_damaged_row_harms_nobody_else, blood_actor_with_a_large_input): a.clean(); wrong += [f"{t.__name__}: {w}" for w in t(a)]
+    a.clean(); a.run(CALLS); n = a.moments()
+    for kill in range(1, n + 1, 3): a.clean(); a.run(CALLS, KILL=kill); wrong += after_a_fault(a, 0, f"killed at {kill}")
+    return wrong
+
+
+@test
+def deploys_to_a_program_built_for_size_and_back(a):
+    # Every call goes on in the computer that it began in, also when that has a larger or a smaller heap than the server's own.
+    if not small(a): return []
+    wrong = []; resumed = 0; store = a.folder + "/images"
+    for first, second in (("waiter", "waiter-small"), ("waiter-small", "waiter")):
+        a.clean(); a.run(CALLS, image=first, FROZEN_IMAGES=store); n = a.moments()
+        for kill in range(1, n + 1, 2):
+            a.clean(); a.run(CALLS, image=first, KILL=kill, FROZEN_IMAGES=store); a.heard = []; open_ = len(a.rows("SELECT 1 FROM _frozen")) if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else 0
+            code = a.run("order:new", image=second, FROZEN_IMAGES=store); where = f"{first} to {second}, killed at {kill}"; resumed += open_
+            if code or a.heard != ["ok new"] or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: exit {code}, {a.heard}, {a.recorded()}, {a.err[-200:]}")
+            wrong += [f"{where}: {p}" for p in problems(a.folder)]
+    return wrong + ([] if resumed > 50 else [f"only {resumed} calls went on"])
+
+
+@test
+def a_small_heap_ends_only_the_call_that_needs_more(a):
+    # Before its first write, after it, or by a large answer of the database. The call ends once, with what is said for memory, its earlier write stays, and
+    # its neighbours finish. The same when a server dies in the middle.
+    if not small(a): return []
+    wrong = []; early = late = fits = 0
+    def judge(where, n, code, answers=1):
+        nonlocal early, late, fits
+        big = long_text(n); count = lambda t, name: a.rows(f"SELECT count(*) FROM {t} WHERE name = ?", name)[0][0]
+        began, done = count("started", big), count("finished", big); heard = [l for l in a.heard if l.split()[1].startswith("t*")]
+        if code or [count("finished", x) for x in ("near", "far")] != [1, 1] or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: exit {code}, {a.heard}, {a.err[-200:]}")
+        if began > 1 or done > began or answers and heard not in ([f"ok t*{n}"], [f"error t*{n} wall.out_of_memory"]) or heard and heard[0].startswith("ok") and not done: wrong.append(f"{where}: {heard}, {began} begun, {done} done")
+        failed = bool(heard) and not heard[0].startswith("ok"); early += failed and not began; late += failed and began; fits += not failed
+        return failed and began
+    after = 0
+    for env in (dict(DURABLE=None), {}):
+        for n in [100, 2000, *range(3000, 4200, 40), 10000, 30000, 60000]:
+            a.clean(); code = a.run(f"order:near,order:t*{n},order:far", **env)
+            if judge(f"{n} letters {env}", n, code): after = n
+        for pad in (3000, 30000, 60000):
+            a.clean(); code = a.run("order:near,order:far", PAD=pad, **env); lost = [l for l in a.heard if l.endswith("wall.out_of_memory")]; done = a.rows("SELECT count(*) FROM finished")[0][0]; begun = a.rows("SELECT count(*) FROM started")[0][0]
+            if code or len(a.heard) != 2 or begun != 2 or done != 2 - len(lost) or len(lost) != (pad > 3000): wrong.append(f"an answer of {pad} bytes {env}: exit {code}, {a.heard}, {begun} begun, {done} done")
+    if not early or not late or not fits or not after: return wrong + [f"{early} ended before their write, {late} after it, {fits} had enough"]
+    calls = f"order:near,order:t*{after},order:far"; a.clean(); a.run(calls)
+    for kill in range(1, a.moments() + 1, 3):
+        a.clean(); a.run(calls, KILL=kill); old = {x for x, in a.rows("SELECT name FROM started")} if a.rows("SELECT 1 FROM sqlite_master WHERE name = 'started'") else ()
+        code = a.run(",".join(f"order:{x}" for x, name in (("near", "near"), (f"t*{after}", long_text(after)), ("far", "far")) if name not in old)); judge(f"killed at {kill}", after, code, 0)
     return wrong
 
 
@@ -1121,6 +1189,81 @@ def a_call_that_lets_others_go_first_is_counted_in_full(a):
     a.run("chats:100,chats:104", image="probe", DURABLE=None, COUNTED=1, FROZEN_CPU_MS=100000)
     counted = [int(l.split()[1]) for l in a.log if l.startswith("counted ")]
     return [] if sorted(a.heard) == ["ok 100", "ok 104"] and len(counted) > 1000 and min(counted) > 8192 else [f"heard {a.heard}, {len(counted)} times, at least {min(counted, default=0)}"]
+
+
+@test
+def a_waiting_call_comes_back_from_its_example(a):
+    # Byte for byte, for lists that were made up and for real computers: against copies that were never packed (exampletest.c).
+    p = subprocess.run([ROOT + "/build/bin/exampletest", ROOT + "/build/images/probe.elf", ROOT + "/build/images/probe-b.elf"], capture_output=True, text=True)
+    return [] if p.returncode == 0 else p.stdout.splitlines() + [l for l in p.stderr.splitlines() if not l.startswith("one:")][:5]
+
+
+@test
+def waiting_calls_share_an_example(a):
+    # Ten calls wait at the same place, two in another one. The same stories with and without examples, killed at every 15th moment, and gone on with by a
+    # server that has the other setting: what callers hear, what is written, and how much of each row is there is the same. With examples less is held at the last event, when some of the others still write.
+    calls = ",".join([f"cries:{i}" for i in range(6)] + ["tale:200", "tale:207", "pass:50"] + [f"cries:{i}" for i in range(6, 10)])
+    def life(a, on, env, **more): return a.run(calls if not more.pop("again", 0) else "", image="probe", COUNTED=1, SEED=3, FROZEN_EXAMPLES=on, **env, **more)
+    def work(a, job):
+        (way, env), most = job; wrong = []; seen = {}; ends = small = large = 0
+        for kill in [0, *range(20, 700, 15)]:
+            for on in (0, most):
+                a.clean(); code = life(a, on, env, KILL=kill); heard = sorted(a.heard); counted = [int(l.split()[1]) for l in a.log if l.startswith("counted ")]
+                rows = sorted(length for length, in a.rows("SELECT length(computer) FROM _frozen")) if code == 137 and way != "not saved" and "NUMBERED" not in env else []
+                if code == 137 and way != "not saved": code = life(a, most - on, env, again=1)
+                seen[on] = code, heard, rows, sorted(told(a)); size = counted[-1] if counted else 0
+                if not kill and on: small = size
+                elif not kill: large = size
+            if seen[0] != seen[most]: wrong.append(f"{way}, {most} examples, killed at {kill}: {seen[0]} and with examples {seen[most]}")
+            if seen[0][0] not in (0, 137 if way == "not saved" else 0): wrong.append(f"{way}, killed at {kill}: exit {seen[0][0]}, {a.err[-200:]}")
+            ends += seen[0][0] == 0
+        if small * 5 > large * 4 or not small or not ends: wrong.append(f"{way}: {small} bytes with examples, {large} without; {ends} ended")
+        return wrong
+    return in_parts(work, [(way, most) for way in SAVING for most in (1, 4)])
+
+
+@test
+def an_actor_ends_while_its_calls_share_an_example(a):
+    # Or has to leave, or loses the call that gave its list for the example. What it holds is given back to the last byte: `run` checks that.
+    def work(a, job):
+        (way, env), how, at = job; seen = []
+        for on in (0, 4):
+            a.clean(); code = a.run("tale:200,tale:207,wait:300,wait:400,tale:214,wait:500", image="probe", SEED=3, FROZEN_EXAMPLES=on, **{how: at}, **env); seen.append((code, sorted(a.heard), sorted(told(a))))
+        return [] if seen[0] == seen[1] and seen[0][0] == 0 else [f"{way}, {how}={at}: {seen}, {a.err[-200:]}"]
+    return in_parts(work, [(way, how, at) for way in SAVING for how in ("END", "LEAVE") for at in range(20, 180, 10)])
+
+
+@test
+def a_waiting_call_whose_memory_is_damaged(a):
+    # One byte of what it was packed to has changed. No call goes on with other memory: a saved one goes on from its row, and the caller of one that is not
+    # saved hears that. The row of a call with a number has its own rules, so there the server ends, and the next one goes on from the rows.
+    def work(a, job):
+        (way, env), n = job
+        code = a.run("tale:200,tale:207,tale:214,tale:221", image="probe", FROZEN_EXAMPLES=2, SPOIL=n, **env); heard, err = a.heard, a.err
+        if "is damaged in this server" not in err: return [f"{way}, {n}: nothing was damaged"]
+        if "NUMBERED" in env:
+            if code != 1: return [f"{way}, {n}: exit {code}"]
+            code = a.run(image="probe", FROZEN_EXAMPLES=2, **env)
+        lines = told(a); starts = [l for l in lines if l.startswith("A0")]; want = 12 if way != "not saved" else None
+        good = code == 0 and len(starts) == 4 and (len(lines) == 12 if way != "not saved" else len(lines) < 12 and sum("wall.unknown" in h for h in heard) == 1)
+        return [] if good else [f"{way}, {n}: exit {code}, heard {heard}, {lines}"]
+    return in_parts(work, [(way, n) for way in SAVING for n in (1, 2)])
+
+
+@test
+def a_waiting_call_whose_record_is_damaged(a):
+    # One byte of what the rest of the call was packed to has changed. Then nobody knows any more who waits for it, so the server ends before anything of it is
+    # used, and the next one goes on from the rows. A call with a number keeps its record as it is.
+    def work(a, job):
+        (way, env), n = job; calls = "tale:200,tale:207,tale:214,tale:221"
+        code = a.run(calls, image="probe", FROZEN_EXAMPLES=2, SPOIL_REST=n, **env); found = "is damaged in this server" in a.err
+        if "NUMBERED" in env: return [f"{way}, {n}: exit {code}, damaged {found}"] if code or found else []
+        if code != 1 or not found: return [f"{way}, {n}: exit {code}, damaged {found}"]
+        before = told(a)
+        if way == "not saved": return [] if len(before) < 12 else [f"{way}, {n}: {before}"]
+        code = a.run(image="probe", FROZEN_EXAMPLES=2, **env); lines = told(a); starts = [l for l in lines if l.startswith("A0")]
+        return [] if code == 0 and len(starts) == 4 and len(lines) == 12 else [f"{way}, {n}: exit {code}, {lines}"]
+    return in_parts(work, [(way, n) for way in SAVING for n in range(1, 5)])
 
 
 @test
@@ -2234,7 +2377,7 @@ def a_sealed_row_is_as_its_page_says(a):
         if r[:8] != b"FRZN\6\0\0\0" or judged(r, OLD) != "good": wrong.append(f"row {i}: {r[:8]}, {judged(r, OLD)}")
         # One bit of every byte, and every length: as it is, and with the seal put right.
         open(f"{a.folder}/row{i}", "wb").write(r)
-        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)  # half a minute alone; a machine full of other tests needs several
+        p = subprocess.run([ROOT + "/build/bin/rowtest", f"{ROOT}/build/images/{a.image}.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)  # half a minute alone; a machine full of other tests needs several
         if p.returncode: wrong.append(f"row {i}: exit {p.returncode}: {(p.stdout + p.stderr)[-400:]}")
     if any(s in open(a.folder + "/db", "rb").read() + a.err.encode() for s in (OLD, OLD.hex().encode())): wrong.append("the key is in the database or was printed")
     code = a.run(FROZEN_KEY=key(OLD))
