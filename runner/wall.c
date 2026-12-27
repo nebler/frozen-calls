@@ -48,11 +48,12 @@ struct mail {
     u len, trap, used, no_memory, pad[4];
     char box[BOXCAP];
 };
-enum { PC = 31, CPSR = 34 };
+enum { PC = 31, CPSR = 34, BLOCK = 128 };
 struct image {
     u id, at[3], ro, rw, words; // at: where it lies, where its data starts, where its memory ends
     char *ram;                  // code and data; the data is always as at the start while no computer runs
     u *base, regs[RW];          // the data and the registers of a freshly started computer
+    char *empty;                // for each BLOCK words of `base`: whether all of them are zero
 };
 static struct image **all, *here; // all[0]: the one of wall_boot. here: the one the machine sees
 static int nall;
@@ -148,8 +149,9 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     im->rw = at[2] - at[1];
     im->words = im->rw / 8;
     im->base = malloc(im->rw);
+    im->empty = malloc(im->words / BLOCK);
     im->ram = mmap(0, im->ro + im->rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    if (!im->base || im->ram == MAP_FAILED) {
+    if (!im->base || !im->empty || im->ram == MAP_FAILED) {
         im->ram = 0;
         return "there is no memory for it";
     }
@@ -165,6 +167,13 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     }
     im->regs[PC] = h.e_entry;
     return 0;
+}
+// Whether BLOCK words are zero. The compiler tests many of them at a time.
+static int none(const u *p) {
+    u d = 0;
+    for (int i = 0; i < BLOCK; i++)
+        d |= p[i];
+    return !d;
 }
 // Starts it once, up to the point where it waits for its first call. All its computers start from there.
 static const char *warm(struct image *im) {
@@ -188,6 +197,8 @@ static const char *warm(struct image *im) {
         return text;
     }
     memcpy(base, W, im->rw);
+    for (u i = 0; i < words; i += BLOCK)
+        im->empty[i / BLOCK] = none(base + i);
     rd(regs0);
     // The guest stops with all its registers parked in its memory. Every computer starts and continues from here.
     for (int i = 0; i < RG + 65; i++)
@@ -225,6 +236,7 @@ struct image *wall_image_load(const void *elf, size_t n, const u at[3], const ch
     if (im->ram)
         munmap(im->ram, im->ro + im->rw);
     free(im->base);
+    free(im->empty);
     free(im);
     return same;
 }
@@ -287,9 +299,14 @@ int wall_check(const void *changes, uint32_t n) {
     return wall_fits(0, changes, n);
 }
 // Puts the machine back to the freshly started one. With `c` it first writes down what was different.
+// Most of the memory is zero in a fresh computer and still is when this one stops: such a block needs no comparison.
 static void out(struct comp *c) {
     uint32_t n = 0;
     for (u i = BOXALL / 8; i < words; i += 16) {
+        if (i % BLOCK == 0 && here->empty[i / BLOCK] && none(W + i)) {
+            i += BLOCK - 16;
+            continue;
+        }
         u d = 0;
         for (int j = 0; j < 16; j++)
             d |= W[i + j] ^ base[i + j];
