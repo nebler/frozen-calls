@@ -252,6 +252,7 @@ MUTANTS = [
     ("an example goes with its maker", "runner/example.c", "    if (--x->refs)\n        return;", "    if (--x->refs && x->maker)\n        return;", [F, "comes back from its example"]),
     ("a list that comes back otherwise is packed", "runner/example.c", "            return 0;\n        sum = add(sum, c->c[i].i, value(c->c + i));", "            continue;\n        sum = add(sum, c->c[i].i, value(c->c + i));", [F, "comes back from its example"]),
     ("more examples than the setting allows", "runner/example.c", "a->nexamples >= (int)set.examples", "0", [F, "comes back from its example"]),
+    ("DURABLE=0 saves", "runner/settings.c", 'number("DURABLE", 0, 0, 1)', 'getenv("DURABLE") != 0', [F, "saving is a choice"]),
     ("missing memory is told as a bug", "runner/wall.c", "c->why = m->no_memory           ? WHY_NO_MEMORY", "c->why = 0                      ? WHY_NO_MEMORY", [F, "small heap ends"]),
     ("a program gets more than its heap", "runner/kernel.c", "k > (u)(__ram_end - r)", "0", [F, "small heap ends"]),
     ("a damaged call goes on", "runner/dispatch.c", "k->c.state == W_BROKEN && !k->again", "0", [F, "memory is damaged"]),

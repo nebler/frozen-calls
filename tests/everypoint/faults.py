@@ -1192,6 +1192,22 @@ def a_call_that_lets_others_go_first_is_counted_in_full(a):
 
 
 @test
+def saving_is_a_choice(a):
+    # DURABLE=0 is the same as no DURABLE, and what is neither 0 nor 1 stops the server at its start.
+    wrong = []
+    for value, saves in ((None, 0), (0, 0), (1, 1)):
+        a.clean(); code = a.run("order:a", DURABLE=value); n = a.moments(); heard = a.heard; left = 0
+        for kill in range(1, n, 2):
+            a.clean(); a.run("order:a", DURABLE=value, KILL=kill)
+            left += bool(a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'")) and len(a.rows("SELECT 1 FROM _frozen"))
+        if code or heard != ["ok a"] or (left > 0) != bool(saves): wrong.append(f"DURABLE={value}: exit {code}, {heard}, {left} saved calls after {n // 2} kills")
+    for value in ("yes", "", 2):
+        a.clean(); code = a.run("order:a", DURABLE=value)
+        if code != 1 or a.heard or "DURABLE has to be a number" not in a.err: wrong.append(f"DURABLE={value!r}: exit {code}, {a.heard}, {a.err[-100:]}")
+    return wrong
+
+
+@test
 def a_waiting_call_comes_back_from_its_example(a):
     # Byte for byte, for lists that were made up and for real computers: against copies that were never packed (exampletest.c).
     p = subprocess.run([ROOT + "/build/bin/exampletest", ROOT + "/build/images/probe.elf", ROOT + "/build/images/probe-b.elf"], capture_output=True, text=True)

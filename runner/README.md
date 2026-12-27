@@ -28,6 +28,7 @@ A value that is not a number in the allowed range stops the server at its start.
 
 | Name | Usual | What a call over it gets |
 |---|---|---|
+| `DURABLE` | 0 | 1: every call is saved with each of its writes and before each wait, and goes on after its server has died. 0: only calls with a number of their caller are |
 | `FROZEN_CPU_MS` | 1000 | `user.actor_crashed`. Counts over all servers the call runs on |
 | `FROZEN_TURN_US` | 5000 | others get their turn first |
 | `FROZEN_MAX_WAIT_MS` | 3600000 | `wall.wait_too_long`: the call ends |
