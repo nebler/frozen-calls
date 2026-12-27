@@ -20,6 +20,7 @@ struct actor {
     struct buf info;   // what Context.info answers, as the program reads it
     uint8_t named[16]; // who it is for those who know only its name and key (calls/letter.h)
     int calls, ended, stopping;
+    int owed;    // it has ended, and an answer is still missing
     int resting; // calls that only wait, and are saved as they are
     int busy;    // this actor is being worked on: it may not go away yet
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
@@ -89,7 +90,9 @@ struct call {
 };
 struct counters {
     u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, starts, refused, saves,
-        saved_bytes, copies, uneven; // copies: of calls at a wait after their write (ahead.h), that nobody has freed yet. uneven: actors that ended with `bytes` not 0
+        saved_bytes, unanswered, // unanswered: actors that have ended and still miss an answer
+        uneven,                  // uneven: actors that ended with `bytes` not 0
+        copies;                  // copies: of calls at a wait after their write (ahead.h), that nobody has freed yet
 };
 extern struct counters count;
 extern rk_runtime *rt;

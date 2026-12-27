@@ -161,6 +161,14 @@ MUTANTS = [
     ("an answer does not make room for the next", "runner/dispatch.c", "        a->asking--;\n", "", [F, "many calls at once"]),
     ("nobody in the line is asked to go on", "runner/dispatch.c", "        next_asking(a);\n", "", [F, "many calls at once"]),
     ("a call that is dropped stays in the line", "runner/life.c", "    if (k->in_wait)\n        not_held_back(k);\n", "", [F, "many calls and a stop"]),
+    # an actor that has ended while a request had no answer
+    ("its handle waits for the answer", "runner/life.c", "    if (a->h) {\n", "    if (a->h && !a->calls) {\n", [F, "waits for no answer"]),
+    ("what keeps it awake waits for the answer", "runner/life.c", "    if (k->awake)\n", "    if (k->awake && !k->sent)\n", [F, "waits for no answer"]),
+    ("its transaction waits for the answer", "runner/life.c", "(!k->sent || k->a->ended)", "!k->sent", [F, "waits for no answer"]),
+    ("the rest of it goes before the late answer", "runner/life.c", "    if (a->calls)\n        return;\n    count.uneven", "    count.uneven", [F, "waits for no answer"]),
+    ("its bytes are looked at before the late answer", "runner/life.c", "    if (a->calls)\n        return;\n    count.uneven += a->bytes != 0;", "    count.uneven += a->bytes != 0;\n    if (a->calls)\n        return;", [F, "waits for no answer"]),
+    ("the log does not count what was never answered", "runner/life.c", "    count.unanswered += (a->calls != 0) - a->owed;\n", "", [F, "waits for no answer"]),
+    ("a late answer still counts as never answered", "runner/life.c", "(a->calls != 0) - a->owed;", "a->calls && !a->owed;", [F, "waits for no answer"]),
     # what a saved call may not ask of the connection (runner/query.c)
     ("last_insert_rowid() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"last_insert_rowid()\") == why)) {", [F, "statement before"]),
     ("changes() is let through without a number", "runner/store.c", "if ((k->id || k->kept) && query_refused(q, &code, why)) {", "if ((k->id || k->kept) && query_refused(q, &code, why) && !((!k->kept) && !strcmp(code, \"use_returning\") && strstr(why, \"changes()\") == why)) {", [F, "statement before"]),

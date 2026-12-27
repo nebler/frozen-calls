@@ -205,6 +205,7 @@ static long expires;
 #define TX(l) ((uint64_t)(l) << 32)
 static long life, fail_n, fail_times, failed_ops, seen;
 static char untold[64]; // the lives whose end the server has not heard of
+static struct { int handle, awake, tx, lost, over, ours; } holds[64] = {[1] = {.handle = 1}}; // what the server still has of each life, its lost answers, whether its end was told, and whether it began here and not in tests/calls/standin.c
 static int overdue; // its time to finish was over before it had finished
 static int closed, fail_how, ending, gone; // gone: the server was told that this life is over
 static char fail_what[20];
@@ -342,6 +343,7 @@ static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sq
     if (!good_texts(q, v, n))
         return no_text();
     struct op *o = calloc(1, sizeof *o), **e = &ops;
+    must(tx || ctx > LIFE && ctx <= LIFE + life && holds[ctx - LIFE].handle, "a handle is used that is given back");
     o->life = tx ? tx >> 32 : ctx - LIFE;
     if (ending) // the end is on its way, but the server has not heard of it yet
         return RK_STATUS_INVALID_STATE;
@@ -543,6 +545,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             released = lost_begin = 0;
         if (a.out.kind == RK_OP_SQL_RESULT)
             a.out.sql = &a.res;
+        holds[a.life].tx += a.tx != 0;
         c->actor = LIFE + a.life, c->kind = RK_EV_OP_COMPLETE, c->user_data = a.user, c->payload = &a.out;
         if (a.bad)
             c->status = RK_STATUS_ERROR, c->error = &a.err;
@@ -614,7 +617,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             fprintf(lg, "the end is not reported\n"), fflush(lg);
             return 0;
         }
-        c->kind = RK_EV_ACTOR_ENDED;
+        c->kind = RK_EV_ACTOR_ENDED, holds[life].over = 1, fprintf(lg, "over\n"), fflush(lg);
         return 0;
     }
     if (phase == READY) {
@@ -631,7 +634,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (phase == START) {
         phase = MIGRATE;
-        c->actor = LIFE + ++life, gone = 0;
+        c->actor = LIFE + ++life, gone = 0, holds[life].handle = holds[life].ours = 1;
         must(life < 50, "the actor never stays up");
         c->kind = RK_EV_ACTOR_STARTING, ev_start.name = as_str(actor), c->payload = &ev_start;
         ev_start.actor_id = as_str(getenv("ACTOR_ID") ?: "a1"), ev_start.region = as_str(getenv("REGION") ?: "here");
@@ -867,6 +870,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             bad = 1, set_doubt();
         if (o->fail == 'L')
             answer_later(o, bad);
+        if (o->fail == 'n')
+            holds[o->life].lost++, fprintf(lg, "lost\n"), fflush(lg);
         if (o->fail == 'n' || o->fail == 'L') {
             point(), *n = 0;
             return 0;
@@ -885,10 +890,16 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             story("known", 0, 0, 0, 0);
         if (is_kind(o, "unjob") && o->due && open_calls())
             fprintf(lg, "a job is deleted under an open call\n"), fflush(lg);
+        holds[o->life].tx += o->what == BEGIN && !bad;
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out;
         return 0;
     }
     if (phase == REST && !open_replies && !regions && !sleeping && !late && !put_off) {
+        int handles = 0, awake = 0, txs = 0, lost = 0;
+        for (int i = 0; i <= life; i++)
+            if (holds[i].over)
+                handles += holds[i].handle, awake += holds[i].awake, txs += holds[i].tx, lost += holds[i].lost;
+        fprintf(lg, "kept %d actors %d regions %d transactions, lost %d\n", handles, awake, txs, lost);
         fprintf(lg, "sent %ld\ncommitted %ld\nmoments %ld\n", requests, commits, moment);
         fflush(lg);
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
@@ -1092,10 +1103,11 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
 }
 rk_status rk_actor_ctx_keep_awake_begin(rk_runtime *r, uint64_t a, uint64_t *o, rk_error **e) {
     *o = life;
-    regions++;
+    regions++, holds[life].awake++;
     return 0;
 }
 rk_status rk_region_end(rk_runtime *r, uint64_t g, rk_error **e) {
+    holds[g].awake--;
     if (g == life && !gone) // those of an earlier life ended with it
         regions--;
     return 0;
@@ -1134,6 +1146,8 @@ rk_status rk_actor_factory_release(rk_runtime *r, uint64_t f, rk_error **e) {
     return 0;
 }
 rk_status rk_actor_ctx_release(rk_runtime *r, uint64_t a, rk_error **e) {
+    if (a > LIFE && a <= LIFE + life)
+        must(holds[a - LIFE].handle-- == 1, "the handle of an actor is given back twice");
     return 0;
 }
 struct rk_buffer {
@@ -1209,6 +1223,7 @@ rk_str rk_error_metadata_json(const rk_error *e) {
 void rk_error_free(rk_error *e) {}
 // One that is still open then expires on Rivet's timeout: here after 1 s.
 rk_status rk_sql_tx_release(rk_runtime *r, uint64_t tx, rk_error **e) {
+    must(holds[tx >> 32].tx-- > 0 || !holds[tx >> 32].ours, "a transaction's handle is given back twice");
     released = tx, expires = clock_ns + 1000000000;
     return 0;
 }
