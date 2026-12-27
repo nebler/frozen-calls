@@ -1183,6 +1183,22 @@ def a_waiting_call_whose_memory_is_damaged(a):
 
 
 @test
+def a_waiting_call_whose_record_is_damaged(a):
+    # One byte of what the rest of the call was packed to has changed. Then nobody knows any more who waits for it, so the server ends before anything of it is
+    # used, and the next one goes on from the rows. A call with a number keeps its record as it is.
+    def work(a, job):
+        (way, env), n = job; calls = "tale:200,tale:207,tale:214,tale:221"
+        code = a.run(calls, image="probe", FROZEN_EXAMPLES=2, SPOIL_REST=n, **env); found = "is damaged in this server" in a.err
+        if "NUMBERED" in env: return [f"{way}, {n}: exit {code}, damaged {found}"] if code or found else []
+        if code != 1 or not found: return [f"{way}, {n}: exit {code}, damaged {found}"]
+        before = told(a)
+        if way == "not saved": return [] if len(before) < 12 else [f"{way}, {n}: {before}"]
+        code = a.run(image="probe", FROZEN_EXAMPLES=2, **env); lines = told(a); starts = [l for l in lines if l.startswith("A0")]
+        return [] if code == 0 and len(starts) == 4 and len(lines) == 12 else [f"{way}, {n}: exit {code}, {lines}"]
+    return in_parts(work, [(way, n) for way in SAVING for n in range(1, 5)])
+
+
+@test
 def an_actor_that_has_ended_waits_for_no_answer(a):
     # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
     # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts the actors for which none came.

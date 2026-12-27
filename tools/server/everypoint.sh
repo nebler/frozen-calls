@@ -30,6 +30,6 @@ gcc -w -g -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -Irunner -Ibuild
 G="gcc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined"
 $G -I$P -c $P/pretend.c -o "$T/pretend.o"
 $G -I$P -Irunner -Ibuild/include tests/everypoint/rowtest.c runner/wall.c runner/row.c runner/seal.c runner/walls/sha256.c "$T/pretend.o" -pthread -o build/bin/rowtest
-$G -I$P -Irunner -Ibuild/include tests/everypoint/exampletest.c runner/wall.c runner/codec.c "$T/pretend.o" -pthread -o build/bin/exampletest
+$G -I$P -Irunner -Ibuild/include tests/everypoint/exampletest.c runner/queue.c runner/wall.c runner/codec.c "$T/pretend.o" -pthread -o build/bin/exampletest
 for j in $(jobs -p); do wait "$j"; done
 echo "built the tests"

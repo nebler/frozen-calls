@@ -2,8 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "queue.h"
-void example_pack(struct call *k) {}
-void example_unpack(struct call *k) {}
+struct call *example_pack(struct call *k) { return k; }
+struct call *example_unpack(struct call *k) { return k; }
 enum { ACTORS = 5, MOST = 100 };
 static struct actor actor[ACTORS];
 static struct call calls[ACTORS][MOST];

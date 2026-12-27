@@ -60,7 +60,7 @@ mac everypoint-checked -O1 -g -fsanitize=address -DALARM_STORED "$PLANNED" -Dser
 clang -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/steptest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/queuetest.c runner/queue.c -o build/bin/queuetest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/querytest.c runner/query.c -lsqlite3 -o build/bin/querytest &
-mac exampletest -O1 -g -fsanitize=address,undefined tests/everypoint/exampletest.c runner/wall.c runner/codec.c &
+mac exampletest -O1 -g -fsanitize=address,undefined tests/everypoint/exampletest.c runner/queue.c runner/wall.c runner/codec.c &
 mac rowtest -O1 -g -fsanitize=address,undefined tests/everypoint/rowtest.c runner/wall.c runner/row.c runner/seal.c runner/walls/sha256.c &
 wait
 [ -e build/bin/everypoint ] && [ -e build/bin/everypoint-checked ] && [ -e build/bin/rowtest ] && [ -e build/bin/exampletest ] && [ -e build/bin/querytest ]

@@ -2,6 +2,7 @@
 #include "clock.h"
 #include "life.h"
 #include "settings.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,10 @@ struct example {
     uint32_t refs, n;   // refs: the calls that are packed against it, also its maker
     struct chg *c;
 };
+enum {
+    HEAD = offsetof(struct call, c.state)
+}; // of a call that waits, so much stays as it is. After it: a sum, and what
+   // the rest was, in the form of `diff`, and what is in its box
 struct packed {
     struct example *of;
     uint32_t n, len; // so many changes the list has, and so many bytes `diff`
@@ -35,7 +40,7 @@ static void charge(struct actor *a, const struct example *x, int sign) {
     count.frozen_bytes += n;
 }
 long example_holds(const struct call *k) {
-    return k->packed ? (long)sizeof *k->packed + k->packed->len : 0;
+    return (k->packed ? (long)sizeof *k->packed + k->packed->len : 0) + (k->small ? (long)HEAD + k->small : 0);
 }
 // The sum of a list, or 0 if it is not exactly what the wall writes: rising places in the memory of the computer, each
 // with a value that a fresh one does not have. Only such a list comes back the same.
@@ -130,7 +135,9 @@ bad:
 }
 #ifdef server_time // the tests damage what a call is packed to
 __attribute__((weak)) void test_packed(void *bytes, size_t n) {}
+__attribute__((weak)) void test_small(void *bytes, size_t n) {}
 #else
+#define test_small(...)
 #define test_packed(...)
 #endif
 static void unlink_(struct actor *a, struct example *x) {
@@ -175,14 +182,13 @@ static void attach(struct call *k, struct example *x, u sum, const uint8_t *diff
     k->c.c = 0;
     k->c.n = k->c.cap = 0;
 }
-void example_pack(struct call *k) {
+static void pack(struct call *k) {
     static uint8_t diff[MOST], best[MOST];
     struct comp *c = &k->c;
     struct actor *a = k->a;
     uint32_t today = c->n * sizeof *c->c, len = today / 4 * 3;
     u words;
-    if (!set.examples || !c->n || c->state != W_DOOR || c->frame || c->late || k->again || today > MOST ||
-        k->wake < wallclock() + SHORT_WAIT)
+    if (!set.examples || !c->n || c->state != W_DOOR || c->frame || c->late || today > MOST)
         return;
     const u *fresh = wall_fresh(c->image, &words);
     u sum = exact(c, fresh);
@@ -223,11 +229,104 @@ void example_pack(struct call *k) {
     }
     frozen(k, 1);
 }
-void example_unpack(struct call *k) {
+static uint32_t sum_of(const uint8_t *p, size_t n) {
+    u sum = n;
+    for (; n; n--)
+        sum = add(sum, n, *p++);
+    return sum ^ sum >> 32;
+}
+// Takes the call to other memory. Nobody has its address but its actor's list, the example it gave, and the heap.
+static void moved(struct call *k, struct call *to) {
+    *to->me = to;
+    if (to->sister)
+        to->sister->me = &to->sister;
+    if (to->packed && to->packed->of->maker == k)
+        to->packed->of->maker = to;
+    free(k);
+}
+enum { TAIL = (sizeof(struct call) - HEAD) / 8, BOX = 256 }; // words after the head; a longer answer stays where it is
+_Static_assert(!(HEAD % 8) && !(sizeof(struct call) % 8), "a call is not made of whole words");
+// Most of a call is 0 while it waits.
+static struct call *smaller(struct call *k) {
+    uint8_t out[4 + TAIL * 10 + BOX];
+    uint32_t n = 4, box = k->c.len;
+    if (k->kept || k->sent || k->queued || k->in_wait || k->tx || k->c.frame || k->c.late || k->ahead.c ||
+        k->ahead.box || k->ahead.frame || k->ahead.late || k->a->setting == k || box > BOX)
+        return k;
+    struct buf *b[] = {&k->pend, &k->end};
+    for (int i = 0; i < 2; i++)
+        if (!b[i]->n)
+            free(b[i]->p), *b[i] = (struct buf){0};
+    char *asks = k->c.box;
+    if (box)
+        k->c.box = 0;
+    for (int i = 0, last = -1; i < (int)TAIL; i++) {
+        u v;
+        memcpy(&v, (char *)k + HEAD + i * 8, 8);
+        if (!v)
+            continue;
+        out[n++] = i - last;
+        last = i;
+        uint8_t *which = out + n++;
+        *which = 0;
+        for (int j = 0; j < 8; j++)
+            if (v >> 8 * j & 255)
+                *which |= 1 << j, out[n++] = v >> 8 * j;
+    }
+    out[n++] = 0; // the end
+    if (box) {
+        memcpy(out + n, asks, box);
+        free(asks);
+        n += box;
+    }
+    uint32_t sum = sum_of(out + 4, n - 4);
+    memcpy(out, &sum, 4);
+    struct call *to = malloc(HEAD + n);
+    memcpy(to, k, HEAD);
+    memcpy((char *)to + HEAD, out, n);
+    to->small = n;
+    moved(k, to);
+    frozen(to, 1);
+    return to;
+}
+// What `smaller` wrote is read only if it is unchanged. Returns 0 if it is not.
+static struct call *whole(struct call *k) {
+    const uint8_t *in = (uint8_t *)k + HEAD, *p = in + 4;
+    uint32_t sum;
+    memcpy(&sum, in, 4);
+    if (sum != sum_of(p, k->small - 4))
+        return 0;
+    struct call *to = calloc(1, sizeof *to);
+    memcpy(to, k, HEAD);
+    to->small = 0;
+    for (int i = -1; *p;) {
+        u v = 0;
+        i += *p++;
+        uint8_t which = *p++;
+        for (int j = 0; j < 8; j++)
+            if (which >> j & 1)
+                v |= (u)*p++ << 8 * j;
+        memcpy((char *)to + HEAD + i * 8, &v, 8);
+    }
+    if (to->c.len && !to->c.box) {
+        to->c.box = malloc(to->c.len + 1);
+        memcpy(to->c.box, p + 1, to->c.len);
+    }
+    moved(k, to);
+    return to;
+}
+struct call *example_pack(struct call *k) {
+    if (!set.examples || k->again || k->wake < wallclock() + SHORT_WAIT)
+        return k;
+    pack(k);
+    return smaller(k);
+}
+static void damaged(void) {
+    fprintf(stderr, "one: the memory of a waiting call is damaged in this server\n");
+}
+static void unpack(struct call *k) {
     struct packed *p = k->packed;
     u words;
-    if (!p)
-        return;
     if (p->of->refs == 1 && p->of->maker == k)
         give_back(k);
     else {
@@ -235,7 +334,7 @@ void example_unpack(struct call *k) {
         test_packed(p->diff, p->len);
         k->c.c = expand(p, words);
         if (!k->c.c) {
-            fprintf(stderr, "one: the memory of a waiting call is damaged in this server\n");
+            damaged();
             if (k->kept) // its table would save what is here. The row is right, and the next server goes on from it
                 _exit(1);
             k->c.state = W_BROKEN;
@@ -243,5 +342,20 @@ void example_unpack(struct call *k) {
             k->c.n = k->c.cap = p->n;
         example_drop(k);
     }
+}
+struct call *example_unpack(struct call *k) {
+    if (!k->packed && !k->small)
+        return k;
+    if (k->small) {
+        test_small((uint8_t *)k + HEAD, k->small);
+        if (!(k = whole(
+                  k))) { // nothing is left that says who waits for it. The rows are right: the next server goes on
+            damaged();
+            _exit(1);
+        }
+    }
+    if (k->packed)
+        unpack(k);
     frozen(k, 1);
+    return k;
 }
