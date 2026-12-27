@@ -92,6 +92,7 @@ _longjmp:
   movi d\r, #0
 .endr
 .endm
+.globl wall_parked
 .globl wall_ready
 .globl wall_ask
 .balign 16

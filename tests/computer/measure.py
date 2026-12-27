@@ -6,6 +6,9 @@ usage: measure.py [ROUNDS] [make|call|crash|memory|many|side]...      (5 rounds,
 Every round takes each row once, in turn, so that a busy minute hits all rows and not one of them. Printed for each row: the
 median, the lowest and the highest round, and the load of the Mac (the average of the last minute, as `uptime` says) while the
 row was measured. build/computer/measured.json keeps every round.
+
+BEFORE=DIR also measures an older version, a row of it right before the same row of this one, for one call, a crash and calls a
+second. DIR holds that version's `cost`, `everypoint` and `waiter.elf`.
 """
 import collections, json, os, platform, re, shutil, signal, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.chdir(ROOT)
 KINDS = {"waiter": "as built", "z": "GUEST_OPT=z", "small": "heap of 32 KiB", "both": "both"}
+BEFORE = os.environ.get("BEFORE")
+VERSIONS = [(BEFORE, BEFORE, "before: ")] * bool(BEFORE) + [("build/bin", "build/computer", "")]  # programs, images, the row's name
 SHORT, LONG = "order:" + "#" * 7, "order:" + "#" * 200
 rows, loads, units = collections.defaultdict(list), collections.defaultdict(list), {}
 
@@ -22,9 +27,9 @@ def put(name, value, unit):
     units[name] = unit
 
 
-def numbers(*command):
-    """Runs build/bin/cost and reads its `name number` pairs."""
-    p = subprocess.run(["build/bin/cost", *map(str, command)], capture_output=True, text=True, timeout=120)
+def numbers(*command, programs="build/bin"):
+    """Runs `cost` and reads its `name number` pairs."""
+    p = subprocess.run([programs + "/cost", *map(str, command)], capture_output=True, text=True, timeout=120)
     if p.returncode: raise SystemExit(f"cost {command}: exit {p.returncode}\n{p.stdout}{p.stderr}")
     return {k: float(v) for k, v in re.findall(r"(\w+) ([\d.]+)", p.stdout)}
 
@@ -44,16 +49,22 @@ def make():
 
 
 def call():
-    for what in ("increment", "order"):
-        for kind in KINDS:
-            r = numbers(what, f"build/computer/{kind}.elf", 10000)
-            for key, name in (("all_ns", "all"), ("enter_ns", "enter"), ("guest_ns", "the program's own work"), ("run_ns", "in the processor"), ("leave_ns", "leave and reset")):
-                if key == "all_ns" or kind == "waiter":
-                    put(f"{what}, {KINDS[kind]}: {name}", r[key] / 1000, "µs")
-            put(f"{what}: steps", r["steps"], "")
+    for what in ("increment", "saved", "away", "order"):
+        for programs, images, version in VERSIONS:
+            if version and what in ("saved", "away"): continue  # it knew only one way
+            for kind in ["waiter"] if version or what in ("saved", "away") else KINDS:
+                r = numbers(what, f"{images}/{kind}.elf", 10000, programs=programs)
+                for key, name in (("all_ns", "all"), ("enter_ns", "enter"), ("guest_ns", "the program's own work"), ("run_ns", "in the processor"), ("leave_ns", "leave and reset")):
+                    if key == "all_ns" or kind == "waiter":
+                        put(f"{version}{what}, {KINDS[kind]}: {name}", r[key] / 1000, "µs")
+                put(f"{version}{what}: steps", r["steps"], "")
 
 
 def crash():
+    for programs, images, version in VERSIONS[:-1]:
+        r = numbers("crash", images + "/waiter.elf", 20000, programs=programs)
+        put(version + "crash: one call that crashes", r["crash_ns"] / 1000, "µs")
+        put(version + "crash: one call beside them", r["neighbour_ns"] / 1000, "µs")
     r = numbers("crash", "build/computer/waiter.elf", 20000)
     put("crash: calls that divided by zero", r["crashed"], "")
     put("crash: wrong answers among the others", r["wrong"], "")
@@ -62,10 +73,10 @@ def crash():
     put("crash: one call beside them", r["neighbour_ns"] / 1000, "µs")
 
 
-def server(folder, image, calls, action, **settings):
+def server(folder, image, calls, action, version=VERSIONS[-1], **settings):
     env = dict(os.environ, LOOP=str(calls), LOOP_CALL=action, LOG=folder + "/log", DB=folder + "/db", HOURS="100", FROZEN_ACTOR_CALLS="1000000", FROZEN_ACTOR_BYTES="100000000000")
     env.update(settings)
-    return subprocess.Popen(["build/bin/everypoint", f"build/computer/{image}.elf"], env=env, stdout=subprocess.DEVNULL, stderr=open(folder + "/said", "w"))
+    return subprocess.Popen([version[0] + "/everypoint", f"{version[1]}/{image}.elf"], env=env, stdout=subprocess.DEVNULL, stderr=open(folder + "/said", "w"))
 
 
 def held(image, calls, action, examples):
@@ -97,13 +108,13 @@ def memory():
             put(f"stopped calls in 1 GB, {text}, FROZEN_EXAMPLES={examples}", 1e9 / process, "calls")
 
 
-def together(processes, calls, saved):
+def together(processes, calls, saved, version):
     """All processes begin at the same moment. Every one has an actor and a database (in memory) of its own."""
     folder = tempfile.mkdtemp()
     p = None
     try:
         settings = dict(DB=":memory:", DURABLE=str(saved), FROZEN_PROCESSES=str(processes), LOOP_AT=str(int(time.time() * 1000) + 700))
-        p = server(folder, "waiter", calls, "increment:0x81a166616d6f756e7401", ACTOR="counter", **settings)
+        p = server(folder, "waiter", calls, "increment:0x81a166616d6f756e7401", version, ACTOR="counter", **settings)
         end, logs = time.time() + 120, []
         while time.time() < end:
             logs = [open(f"{folder}/{f}").read() for f in os.listdir(folder) if f.startswith("log")]
@@ -125,9 +136,10 @@ def together(processes, calls, saved):
 def many():
     for saved in (0, 1):
         for processes in (1, 4, 8, 12):
-            total, least, most = together(processes, 20000 if saved else 40000, saved)
-            name = f"calls a second, {'saved' if saved else 'not saved'}, {processes} process{'es' * (processes > 1)}"
-            put(name, total, "calls/s"), put(name + ", the slowest one", least, "calls/s")
+            for version in VERSIONS:
+                total, least, most = together(processes, 20000 if saved else 40000, saved, version)
+                name = f"{version[2]}calls a second, {'saved' if saved else 'not saved'}, {processes} process{'es' * (processes > 1)}"
+                put(name, total, "calls/s"), put(name + ", the slowest one", least, "calls/s")
 
 
 def side():

@@ -22,7 +22,7 @@ This isn't an official Rivet or Blood project. It is a prototype for Apple Silic
 
 ## What happens to one call
 
-1. The call gets a computer of its own: memory that no other call can see, isolated by the processor (Apple's Hypervisor framework). There is one virtual machine per server process. It is reset and given the call's memory each time a call runs, so no virtual machine is created per call.
+1. The call gets a computer of its own: memory that no other call can see, isolated by the processor (Apple's Hypervisor framework). There is one virtual machine per server process. It is reset between calls and given the memory of the call that goes on, so no virtual machine is created per call. A call whose answer comes before anyone else runs finds everything still in place.
 2. It can reach the outside only by asking for something: a database request, an event, the time, or to wait.
 3. While it waits, only the memory that changed since the computer started is kept. No thread is held.
 4. With `DURABLE=1`, each database write and the frozen call are saved in one transaction. After a crash the call continues right after its last write.

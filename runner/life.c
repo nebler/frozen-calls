@@ -27,8 +27,20 @@ struct actor **life_of(rk_str id) {
 static long holds(const struct comp *c) {
     return c->n * 12l + c->len + c->nframe + c->nlate;
 }
+static struct call *here;
+void lingers(struct call *k) {
+    here = k;
+}
+void displace(void) {
+    if (here)
+        frozen(here, 1);
+}
 // Counts the memory of a call while it is frozen.
 void frozen(struct call *k, int yes) {
+    if (here == k)
+        here = 0;
+    if (yes)
+        wall_note(&k->c);
     long n = !yes ? 0 : k->small ? k->c.n * 12l : holds(&k->c) + holds(&k->ahead) + (long)sizeof *k;
     n += yes ? example_holds(k) : 0;
     count.frozen_bytes += n - k->counted;

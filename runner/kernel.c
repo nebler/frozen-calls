@@ -276,7 +276,8 @@ int blood_last_trap_msg(char *, size_t) __attribute__((weak));
 // hvc 1: ready for a call. hvc 2: a request is in the box, freeze me until the answer is there. hvc 3: done.
 enum { BOX = 65536 - 64 };
 struct mail {
-    u len, trap, used, no_memory, pad[4]; // no_memory: an allocation failed since the last request
+    u len, trap, used, no_memory; // no_memory: an allocation failed since the last request
+    u low, parked, pad[2];        // where the stack may reach down to, and where it says how far it does
     char box[BOX];
 };
 __attribute__((section(".mail"), used)) volatile struct mail mail;
@@ -307,6 +308,7 @@ static __attribute__((noinline)) void wipe(void) {
 // Both put every register that a function must keep on the stack and leave with all registers zero (boot.S). So all there
 // is to a frozen computer is its memory, and it always continues at the same place.
 void wall_ready(void), wall_ask(void);
+extern u wall_parked;
 // A call whose code was split at its waits by a compiler has its whole state in a few bytes, its frame record
 // (docs/frames.md). hvc 4: a frame record is in the box; it stands for the request that comes next. hvc 5: this computer
 // was started to go on from a frame, and wants the answer to its request. hvc 6: it cannot go on from that frame, because
@@ -389,7 +391,7 @@ u wall_door(const char *ask, size_t n) {
     memcpy((char *)mail.box, ask, n);
     mail.len = n;
     mail.used = used;
-    wipe();
+    mail.low = (u)__stack_low, mail.parked = (u)&wall_parked;
     wall_ask();
     return mail.len;
 }

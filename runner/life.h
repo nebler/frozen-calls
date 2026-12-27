@@ -8,4 +8,6 @@ struct call *newcall(struct actor *, u reply);
 void drop(struct call *);
 void leaves(struct actor *, u id, u image); // a saved call stays in its row, because its program is not here
 void frozen(struct call *, int yes);
+void lingers(struct call *); // it does not run, but stays in the machine: its memory is counted when something else needs that
+void displace(void);         // now: before another call runs, and before anybody asks how much memory the calls take
 void rests(struct call *, int yes);

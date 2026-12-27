@@ -1578,6 +1578,9 @@ def limits_have_names(a):
         if code or sorted(a.heard) != sorted(want): wrong.append(f"{what}: exit {code}, heard {a.heard}")
     check("calls per actor", ["ok 50", "ok 50", "error 50 wall.too_many_calls"], "wait:50,wait:50,wait:50", FROZEN_ACTOR_CALLS=2)
     check("memory per actor", ["ok 50", "error 50 wall.too_much_memory"], "wait:50,wait:50", FROZEN_ACTOR_BYTES=100)
+    # The first one waits for its statement and is still in the machine: its memory counts when the second one comes.
+    a.clean(); code = a.run("order:a,order:b", DURABLE=None, FROZEN_ACTOR_BYTES=100)
+    if code or sorted(a.heard) != ["error b wall.too_much_memory", "ok a"]: wrong.append(f"memory of a call in the machine: exit {code}, heard {a.heard}")
     check("wait", ["error 60 wall.wait_too_long"], "wait:60", FROZEN_MAX_WAIT_MS=50)
     check("computing", ["error 1 user.actor_crashed"], "loop:1", FROZEN_CPU_MS=30)
     a.clean(); code = a.run("wait:1", image="probe", FROZEN_CPU_MS="many")

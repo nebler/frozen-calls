@@ -35,6 +35,7 @@ void wall_boot(const char *elf); // on the thread that will run the computers
 void wall_step(struct comp *, const char *in,
                size_t n); // start (n bytes in) or continue it until it asks, ends, crashes, says more than fits or its turn is over
 void wall_drop(struct comp *);
+void wall_note(struct comp *); // makes `c` and `n` right for a computer that stays in place, and leaves it there
 void wall_leave(void); // whoever stayed in the machine is written down and leaves it. Before anything but the next step or a drop
 // Whether `n` changes that were read from outside can be continued: only words of the computer's own memory, none in the
 // box, in rising order. A computer in W_DOOR has no others: its registers lie in its memory. `changes` may lie anywhere.

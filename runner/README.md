@@ -72,7 +72,7 @@ Two choices of `build.sh`. Both are off unless you set them.
 
 The program then computes a little slower. What a call holds while it waits stays about the same.
 
-**`HEAPS="waiter=0x8000" ./build.sh`** gives a program another heap, in bytes, here 32 KiB in place of 128. The computer's own memory goes from 272 to 176 KiB. The server looks through all of it at every step, so each step also gets faster. It is a choice for **bounded calls** only:
+**`HEAPS="waiter=0x8000" ./build.sh`** gives a program another heap, in bytes, here 32 KiB in place of 128. The computer's own memory goes from 272 to 176 KiB. It saves memory once for each server process and hardly any time: the server looks only at the pages that were written to. It is a choice for **bounded calls** only:
 
 - **Nothing is ever given back.** `free` does nothing inside, and a buffer that grows is copied and leaves its old place behind. So what has to fit is everything that a call allocates from its start to its end, over all its waits, not what it holds at one time.
 - A call is bounded when its input, the answers of the database, and the number of rounds of its loops all have a limit that you know. A loop over rows or messages without a limit is not bounded.

@@ -11,14 +11,20 @@ if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
     echo "ok   fault in $2 noticed: $(grep -v "^ok" "$C/log" | head -1 | sed 's/.*guest.elf: //')"; exit
 fi
 if [ "${1:-}" = faults ]; then
-    while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done <<'EOF' | xargs -0 -n 2 -P 4 "$H/run.sh" fault
+    while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done <<'EOF' | xargs -0 -n 2 -P 6 "$H/run.sh" fault
 boot.S s/movi d.r, #0/fmov d\\r, #1.0/
 wall.c s/c.i < next || c.i >= end/0/
 wall.c s/i < BLOCK; i++/i < BLOCK - 1; i++/
 wall.c s/here->empty\[/all[0]->empty[/
 wall.c s/ && none(W + i)//
-wall.c /stays = c;/,/out(c)/s/memset(W, 0, BOXALL);//
-wall.c s/if (stays != c)/if (0)/
+wall.c /stays = c;/,/out(c)/s/memset(m, 0, .*//
+wall.c /int same = /,/wall_leave/s/wall_leave();/;/
+wall.c /^void wall_step/,/^}/s/noted = 0;//
+wall.c s/if (!here->open\[at . PW\])/if (0)/
+wall.c s/im->open\[p\] = open/im->open[p] = open \&\& p != 5/
+wall.c s/dead\[1\] = sp . 8;/dead[1] = 0;/
+wall.c s/dead\[1\] = sp . 8;/dead[1] = sp \/ 8 + 9;/
+wall.c /^static void note/,/^}/s/if (i % PW == 0 \&\& !here->open/if (i % PW == 0 \&\& i != 8192 \&\& here->open/
 wall.c /^static void see/,/^}/s/wall_leave();//
 wall.c /^void wall_drop/,/^}/s/out(0);//
 wall.c /^void wall_leave/,/^}/s/out(c);/out(0);/

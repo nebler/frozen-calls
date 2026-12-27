@@ -1,5 +1,6 @@
 #include "ahead.h"
 #include "clock.h"
+#include "life.h"
 #include "settings.h"
 #include "wall.h"
 #include <stdlib.h>
@@ -28,6 +29,7 @@ void ahead_joined(struct call *k) {
 }
 int look_ahead(struct call *k, int ends, int rests) {
     static const char done[8]; // the answer to a wait
+    displace();
     struct comp c = k->c;
     c.c = copy(k->c.c, c.n * sizeof(struct chg));
     c.cap = c.n;

@@ -324,6 +324,7 @@ static struct call *whole(struct call *k) {
 struct call *example_pack(struct call *k) {
     if (!set.examples || k->again || k->wake < wallclock() + SHORT_WAIT)
         return k;
+    wall_leave(); // it gets another address
     pack(k);
     return smaller(k);
 }

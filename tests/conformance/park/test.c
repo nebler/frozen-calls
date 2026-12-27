@@ -5,8 +5,16 @@
 static uint64_t *W, words, seen[1 << 17]; // seen: the memory as the computer left it, before the wall looked at it
 static const uint64_t *left; // what a computer has to find behind the box
 static int strange;
+static uint64_t start; // where its memory starts
+// Words that nobody reads again: below the stack of a computer that asks, as its kernel says in the box (runner/kernel.c).
+static int unread(const uint64_t *m, uint64_t i) {
+    uint64_t low = m[4], at = m[5];
+    return low && i >= (low - start) / 8 && i < (m[(at - start) / 8] - start) / 8;
+}
 static hv_return_t watched(hv_vcpu_t c) {
-    if (left) strange += __builtin_memcmp((char *)W + 65536, (char *)left + 65536, words * 8 - 65536) != 0;
+    if (left) // once in a step: it runs again after its first write to a page
+        for (uint64_t i = 65536 / 8; i < words; i++) strange += W[i] != left[i] && !(unread(left, i) && !W[i]);
+    left = 0;
     hv_return_t r = hv_vcpu_run(c);
     __builtin_memcpy(seen, W, words * 8);
     return r;
@@ -23,19 +31,26 @@ static void on(struct comp *c, const char *in, size_t n) {
     wall_step(c, in, n);
     while (c->state == W_PREEMPTED) wall_step(c, 0, 0);
 }
-// What the wall wrote down, against a look at every word: `is` is the memory before. Nothing of it may be left.
-static int all_of_it(struct comp *c, const u *is) {
+// What the wall wrote down, against a look at every word: `was` is the memory before.
+static int written_down(struct comp *c, const u *was) {
+    static u is[1 << 17];
     uint32_t n = 0;
+    memcpy(is, was, words * 8);
+    for (u i = BOXALL / 8; i < words; i++)
+        if (c && c->state == W_DOOR && unread(was, i)) is[i] = 0;
     for (u i = BOXALL / 8; i < words; i++) {
         if (c && is[i] != base[i]) {
             if (n >= c->n || c->c[n].i != i || (c->c[n].v0 | (u)c->c[n].v1 << 32) != is[i]) return 0;
             n++;
         }
-        if (W[i] != base[i]) return 0;
     }
-    for (u i = 0; i < BOXALL / 8; i++)
-        if (W[i]) return 0;
     return !c || n == c->n || c->state == W_PREEMPTED && c->c[n].i >= words;
+}
+// The same, and nothing of it may be left in the machine.
+static int all_of_it(struct comp *c, const u *was) {
+    for (u i = 0; i < words; i++)
+        if (W[i] != (i < BOXALL / 8 ? 0 : base[i])) return 0;
+    return written_down(c, was);
 }
 static u rnd(void) {
     static u s = 88172645463325252;
@@ -47,7 +62,9 @@ static void poked(const char *what) {
     static u is[1 << 17];
     struct comp c = {.state = W_DOOR};
     int bad = 0;
+    memset(W, 0, 64);
     for (int round = 0; round < 9 * 128; round++) {
+        write_to(0, words);
         if (round < 128) // one bit in each KiB: every word is once the only one
             for (u i = BOXALL / 8 + round; i < words; i += 128) W[i] ^= 1ull << rnd() % 64;
         else
@@ -64,9 +81,9 @@ static void poked(const char *what) {
     wall_drop(&c);
     ok(!bad, what);
 }
-static int in_place(void) { // the memory as the computer left it, and an empty box
+static int in_place(void) { // the memory as the computer left it, and nothing in front of the box
     for (u i = 0; i < words; i++)
-        if (W[i] != (i < BOXALL / 8 ? 0 : seen[i])) return 0;
+        if (W[i] != (i < 8 ? 0 : seen[i])) return 0;
     return 1;
 }
 // The guest writes and asks, loses its turn, ends or traps. Each time the memory is looked at in full. Two computers take
@@ -75,17 +92,21 @@ static int in_place(void) { // the memory as the computer left it, and an empty 
 static void written(struct image *a, struct image *b, int stay, const char *what) {
     static u was[2][1 << 17];
     static char big[BOXCAP + 1];
-    int bad = 0, how[7] = {0}, stayed = 0;
+    int bad = 0, how[7] = {0}, stayed = 0, noted_ = 0;
     strange = 0;
     for (int round = 0; round < 400; round++) {
         struct comp x[2] = {{.image = a}, {.image = b}};
+        for (u p = 0; round % 3 == 0 && p < here->rw / PAGE; p++) page(here, p, 0); // as in a server that has just started
         int over[2] = {0};
         for (int i = 0; !over[0] || !over[1]; i = rnd() % 4 ? i : !i) {
             if (over[i]) i = !i;
+            if (!stays && rnd() % 8 == 0)
+                for (u p = 0; p < here->rw / PAGE; p++) page(here, p, 0);
             struct comp *c = x + i;
             struct image *im = i ? b : a;
             char in[6] = {'w', "aalet"[rnd() % 5], rnd(), rnd(), rnd(), 0};
             c->at_once = stay && rnd() % 4 ? 1 << 25 : 0;
+            start = im->at[1];
             left = c->state ? was[i] : im->base;
             wall_step(c, c->state ? "" : in, c->state ? 0 : 6);
             left = 0;
@@ -95,6 +116,12 @@ static void written(struct image *a, struct image *b, int stay, const char *what
             if (c->state == W_DOOR && c->at_once) {
                 stayed++;
                 bad += !in_place() || c->n;
+                if (rnd() % 2) { // written down, and still there. A second time changes nothing
+                    wall_note(c), noted_++;
+                    bad += !written_down(c, seen);
+                    if (rnd() % 4 == 0) wall_note(c);
+                    for (u j = BOXALL / 8; j < words; j++) bad += W[j] != (unread(seen, j) ? 0 : seen[j]);
+                }
                 if (rnd() % 2) continue; // the next step finds it in place, whoever's that is
                 if (rnd() % 8) wall_leave();
                 else {
@@ -110,7 +137,7 @@ static void written(struct image *a, struct image *b, int stay, const char *what
             wall_drop(c);
         }
     }
-    bad += strange + (stay ? stayed < 200 : stayed);
+    bad += strange + (stay ? stayed < 200 || noted_ < 100 : stayed);
     for (int i = W_DOOR; i <= W_PREEMPTED; i++) bad += how[i] < 50; // all of it has to have happened
     ok(!bad, what);
 }
@@ -181,6 +208,7 @@ int main(int c, char **v) {
     wall_drop(&x);
     x.at_once = 1 << 25;
     wall_slice_ns = 1000000000;
+    start = all[0]->at[1];
     on(&x, "wa123", 6);
     memcpy(g = malloc(words * 8), seen, words * 8);
     struct image *one = wall_image_find(wall_image), *two = load(v[2]); // the machine sees another program from here on
