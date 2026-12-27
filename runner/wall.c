@@ -52,7 +52,8 @@ static const hv_sys_reg_t SR[] = {
 enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = WALL_BOX };
 struct mail {
     u len, trap, used, no_memory;
-    u low, parked; // the lowest address of the stack, and where the program notes how far down it is in use. 0: not said
+    // the lowest address of the stack, and where the program notes how far down it is in use. 0: not said
+    u low, parked;
     u pad[2];
     char box[BOXCAP];
 };
@@ -62,8 +63,9 @@ struct image {
     char *ram;                  // code and data; the data is always as at the start while no computer runs
     u *base, regs[RW];          // the data and the registers of a freshly started computer
     char *empty;                // for each BLOCK words of `base`: whether all of them are zero
-    // The computers may only read a page of their memory until one of them writes there. So a page that is not open is as at
-    // the start, and nobody has to look at it. unused: how many computers in a row have left an open page as it was.
+    // The computers may only read a page of their memory until one of them writes there. So a page that is not open is
+    // as at the start, and nobody has to look at it. unused: how many computers in a row have left an open page as it
+    // was.
     char open[MOST_PAGES];
     uint16_t unused[MOST_PAGES];
 };
@@ -182,7 +184,8 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     const u *at = im->at;
     Elf64_Ehdr h;
     if (at[0] % 16384 || at[1] % 16384 || at[2] % 16384 || at[0] >= at[1] || at[1] >= at[2] ||
-        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || at[2] - at[1] > MOST_PAGES * PAGE || (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
+        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || at[2] - at[1] > MOST_PAGES * PAGE ||
+        (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
         return "its layout is not supported";
     if (n < sizeof h)
         return "it is not a program";
@@ -462,7 +465,8 @@ static int run_on(struct comp *c, struct mail *m) {
                 c->frame = copy(m->box, m->len);
             }
         } else if (c->late && (e == 5 && m->len != c->bound || e == 2 || e == 3 && !m->trap)) {
-            m->len = 0; // it names another request than its frame's, or goes on without the answer: the frame is not used rightly
+            m->len = 0; // it names another request than its frame's, or goes on without the answer: the frame is not
+                        // used rightly
             return 6;
         } else if (e == 5 && c->late) {
             write_to(0, (sizeof *m - sizeof m->box + c->nlate + 7) / 8);

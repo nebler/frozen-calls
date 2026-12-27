@@ -269,8 +269,9 @@ static void read_failed(struct call *k) {
     else
         step(k, EV_BROKEN, 0);
 }
-// The requests after which a computer stays in the machine, a bit for each: the clocks, Context.info, events and statements.
-// It goes on there if nobody else has run until its answer comes. `frozen` writes its memory down, `displace` only then.
+// The requests after which a computer stays in the machine, a bit for each: the clocks, Context.info, events and
+// statements. It goes on there if nobody else has run until its answer comes. `frozen` writes its memory down,
+// `displace` only then.
 enum { STAYS = 1u << 16 | 1u << 21 | 1u << 22 | 1u << 23 | 1u << 25 | 1u << 26 };
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {
