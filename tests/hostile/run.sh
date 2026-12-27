@@ -3,13 +3,15 @@
 # On a Mac in Apple's hypervisor, one process, pages not locked; on Linux against the imitation, once more with locked pages.
 # Then the whole server (server.py), if it is built. Exit 1 if something was found that README.md does not say.
 # ROUNDS=n: so many lies (1500). SANITIZE=1: with the address and undefined-behaviour checkers.
+# HOSTILE_PARTS=a,b: only these of leave, lies, timer, tables, matrix, registers, pages, server. On a Mac matrix and registers run
+# only if they are named, and need HOSTILE_TRACE=FILE. HOSTILE_REGISTERS=from-to: a slice of the sweep. See README.md.
 # run.sh faults: the same with mistakes planted in the wall, only on Linux. Each must be found.
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
     C=$(mktemp -d); trap 'rm -rf "${C:?}"' EXIT; cp -R "$H/../../runner" "$C/runner"; sed -i.old "$3" "$C/runner/$2"
     ! cmp -s "$C/runner/$2" "$C/runner/$2.old" || { echo "MISSED nothing was planted in $2 ($3)"; exit 1; }
-    if ROUNDS=${ROUNDS:-400} HOSTILE_FIRST=1 HOSTILE_NO_REGISTERS=1 "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
+    if ROUNDS=${ROUNDS:-400} HOSTILE_FIRST=1 HOSTILE_PARTS=leave,lies,timer,tables,matrix,pages "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
     ! grep -q "error:" "$C/log" || { echo "MISSED it does not build: $2 ($3)"; exit 1; }
     echo "red    $2 $3: $(grep "^FOUND" "$C/log" | head -1 || true)$(grep "^FOUND" "$C/log" >/dev/null || tail -1 "$C/log")"; exit
 fi
@@ -19,6 +21,11 @@ if [ "${1:-}" = faults ]; then
         CC="gcc -g -fsanitize=address" OUT="$S/server" tools/server/build.sh "$S/patch" >/dev/null)
     code=0; SERVER="$S/server" python3 "$H/server.py" 10 >"$S/log" || code=$?
     [ "$code" = 1 ] && echo "red    codec.c, the server: $(grep ^FOUND "$S/log" | head -1)" || echo "MISSED codec.c, the server ($code)"
+    # The test itself: a register is written without a line in the trace. It has to stop before that.
+    mkdir "$S/tests"; cp -R "$H" "$S/tests/hostile"; cp -R "$H/../../runner" "$S/runner"; ln -s "$(cd "$H/../conformance" && pwd)" "$S/tests/conformance"
+    sed -i.old 's/trace_step(&r, how);$/if (kind != WRITE) &/' "$S/tests/hostile/test.c"; code=0
+    HOSTILE_PARTS=registers "$S/tests/hostile/run.sh" >"$S/log" 2>&1 || code=$?
+    [ "$code" = 2 ] && grep -q '^FOUND THE TEST: "write register' "$S/log" && echo "red    test.c: $(grep "^FOUND" "$S/log" | head -1)" || echo "MISSED test.c, a write without its line ($code)"
     cat <<'EOF' | while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done | xargs -0 -n 2 -P "${JOBS:-2}" "$H/run.sh" fault
 wall.c s/HV_SYS_REG_TPIDR_EL0, *//
 wall.c /^static void wr/,/^}/s/i < 32/i < 31/
@@ -64,10 +71,11 @@ else
     CC=clang; [ -z "$CHECK" ] || CC="gcc -std=gnu11" # clang often comes without its checkers here
     $CC -O2 -w $CHECK -D_GNU_SOURCE -I$P -I"$R" -I. test.c "$OUT/pretend.o" -pthread -o "$OUT/test"
 fi
-bad=0
+bad=0; [ "$(uname -s)" != Darwin ] || export FROZEN_LOCK_PAGES=0
 "$OUT/test" "$OUT/one/guest.elf" "$OUT/two/guest.elf" || bad=$?
 [ "$(uname -s)" = Darwin ] || FROZEN_LOCK_PAGES=1 "$OUT/test" "$OUT/one/guest.elf" "$OUT/two/guest.elf" || bad=$?
-if [ -z "${1:-}" ]; then
+case ",${HOSTILE_PARTS:-server}," in *,server,*) server=1 ;; *) server= ;; esac
+if [ -z "${1:-}" ] && [ -n "$server" ] && [ "$bad" != 2 ]; then
     if [ -x "$H/../../build/bin/everypoint-checked" ]; then python3 "$H/server.py" || bad=$?
     else echo "not run: server.py. It needs build/bin/everypoint-checked"; fi
 fi

@@ -5,14 +5,51 @@
 | Command | What |
 |---|---|
 | `tests/hostile/run.sh` | Everything. On a Mac it uses Apple's hypervisor, with one process and pages not locked; on Linux the imitation of it, once more with `FROZEN_LOCK_PAGES=1`. If the test server is built (`tests/everypoint/build.sh`, on Linux `tools/server/everypoint.sh`), also `server.py`, with at most four servers at a time |
-| `SANITIZE=1 tests/hostile/run.sh` | The wall under the address and undefined-behaviour checkers |
+| `SANITIZE=1 tests/hostile/run.sh` | The same under the address and undefined-behaviour checkers |
 | `tests/hostile/run.sh faults` | On Linux: mistakes planted in the wall and the server. Each must be found |
+
+## On a Mac: which parts, the trace, and slices
+
+No run on a Mac has been made yet. `HOSTILE_PARTS=` names the parts to run, with commas. On Linux all of them run. **On a Mac `matrix` and `registers` run only if you name them**; the others do what any guest system does.
+
+| Part | What | On a Mac by default |
+|---|---|---|
+| `leave` | Every way to leave, and writes to the code and outside | yes |
+| `lies` | False lengths, stack pointers and crash reasons | yes |
+| `timer` | The virtual timer rings | yes |
+| `tables` | Page tables of its own | yes |
+| `server` | `server.py` | yes, if the test server is built |
+| `matrix` | The matrix unit, turned on and left on | **no** |
+| `registers` | The sweep over the system registers | **no** |
+| `pages` | Locked pages, only with `FROZEN_LOCK_PAGES=1` | never: `run.sh` turns the setting off there |
+
+**The trace.** `HOSTILE_TRACE=FILE` appends one line before each step that could matter: a read or write of a system register with its value, the matrix unit, the timer, the page tables. The line is forced to the disk before the step runs (`F_FULLFSYNC` on a Mac, because `fsync` alone leaves it in the drive's memory). If the line cannot be written, the step doesn't run. After a reset the last line names the step that ran last. `the test is over` and `part server` mean that the test itself had ended. On a Mac `matrix` and `registers` refuse to start without a trace. Choose a file outside a folder that is cleared when the computer starts.
+
+The sweep on a Mac covers 14,336 names. It writes at least 10 lines for each: a read from outside, a read by a program, and eight writes. That is about 145,000 lines, and more for the registers that can be read. One line took 2 to 5 ms on a busy Linux server, which makes 5 to 12 minutes for the lines alone. A Mac's disk may differ; the test prints its own time for one line at the end, so a small slice shows it.
+
+**Slices.** `HOSTILE_REGISTERS=from-to` runs these places of the sweep, both ends included. The places are in a sorted order, the best described first:
+
+| Places | Registers |
+|---|---|
+| 0-511 | Identity |
+| 512-6143 | System control |
+| 6144-6591 | Timers |
+| 6592-7167 | Performance counters |
+| 7168-14335 | Debug |
+| 14336-16383 | Apple's own: skipped without `HOSTILE_PRIVATE=1` |
+| 16384-32767 | Of higher levels: always skipped |
+
+Names that no description knows lie between the others in each group. The trace gives the place of each register, so after a reset at place N the sweep can go on from N+1. An example: `HOSTILE_PARTS=registers HOSTILE_REGISTERS=0-511 HOSTILE_TRACE=$HOME/hostile.trace tests/hostile/run.sh`.
+
+Without `registers`, the test on a Mac reads from outside only registers that macOS 11 documents, so differences in others show only with that part.
+
+`HOSTILE_AS_MAC=1` goes the way of a Mac on Linux, to try the test itself.
 
 It exits with 1 if it finds something that is not listed below; what is listed is printed as `known`.
 
 ## How it judges
 
-Before the first instruction of the next call, the test compares every general and vector register, every system register that the hypervisor lets the outside read, and all of its memory with what the first call of a new machine had. Then the call itself reports its registers and sums over its memory, code and constants. The computer's memory lies between two pages that nobody may touch, so an access outside it in the server's process ends the test.
+Before the first instruction of the next call, the test compares every general and vector register, every system register that the hypervisor lets the outside read (on a Mac see above), and all of its memory with what the first call of a new machine had. Then the call itself reports its registers and sums over its memory, code and constants. The computer's memory lies between two pages that nobody may touch, so an access outside it in the server's process ends the test.
 
 ## What it tries
 

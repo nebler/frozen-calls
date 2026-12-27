@@ -4,7 +4,7 @@
 usage: server.py [SEEDS]        needs build/bin/everypoint-checked (tests/everypoint/build.sh; on Linux tools/server/everypoint.sh)
 Judged: the server lives and ends in order, the checker says nothing, and the honest calls beside the hostile ones are answered and
 have written what they always write. Four servers at a time. Exits with 1 if something was found."""
-import os, re, shutil, sqlite3, subprocess, sys, tempfile
+import fcntl, os, re, shutil, sqlite3, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); SERVER = os.environ.get("SERVER", ROOT + "/build/bin/everypoint-checked")
@@ -36,6 +36,8 @@ def life(elf, calls, **settings):
 def main():
     seeds = int(sys.argv[1]) if sys.argv[1:] else 60; found, known = {}, {}  # known: README.md describes it
     if not os.path.exists(SERVER): print(f"NOT RUN: {os.path.relpath(SERVER, ROOT)} is not there"); return 2
+    if os.environ.get("HOSTILE_TRACE"):
+        with open(os.environ["HOSTILE_TRACE"], "a") as t: t.write("part server\n"); t.flush(); os.fsync(t.fileno()); getattr(fcntl, "F_FULLFSYNC", None) and fcntl.fcntl(t, fcntl.F_FULLFSYNC)
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         elf = image(folder); jobs = [(name, seed) for name in SETTINGS for seed in range(seeds)]; answered = 0
         def talk(job):

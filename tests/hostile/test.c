@@ -1,6 +1,7 @@
 // Plays the hostile program (guest.c) against the runner's own wall.c, and judges each try: everything that the next call can
 // read has to be as in a computer that nobody used before. See README.md.
 #include <Hypervisor/Hypervisor.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,59 @@ enum { REAL = 1, FIRST = 0x8000, LAST = 0xffff }; // the names of Apple's list a
 #else
 enum { REAL = 0, FIRST = 0, LAST = PRETEND_SYS_REGS - 1 };
 #endif
+static int mac = REAL; // HOSTILE_AS_MAC=1: goes the way of a Mac on the imitation too, to try the test itself
+
+// ---- which parts run
+static const char *const PARTS[] = {"leave", "lies", "timer", "tables", "matrix", "registers", "pages", "server"}; // server: run.sh starts it
+static int wanted(const char *name) {
+    const char *list = getenv("HOSTILE_PARTS");
+    char all[200], one[40];
+    if (!list || !*list) list = mac ? "leave,lies,timer,tables,pages,server" : "leave,lies,timer,tables,matrix,registers,pages,server";
+    snprintf(all, sizeof all, ",%s,", list), snprintf(one, sizeof one, ",%s,", name);
+    return strstr(all, one) != 0;
+}
+static void only_parts_that_exist(void) { // a wrong name must not look like a green run
+    char list[200], *rest = list;
+    snprintf(list, sizeof list, "%s", getenv("HOSTILE_PARTS") ? getenv("HOSTILE_PARTS") : "");
+    for (char *p; (p = strsep(&rest, ","));) {
+        int known = !*p && !*list;
+        for (u i = 0; i < sizeof PARTS / sizeof *PARTS; i++) known |= !strcmp(p, PARTS[i]);
+        if (!known) printf("HOSTILE_PARTS: there is no part \"%s\"\n", p), exit(2);
+    }
+}
+
+// ---- the trace: one line on the disk before each step that could reset a machine. After a reset the last line names it.
+static int trace_file = -1, traced;
+static u trace_ns;
+static char last_line[200];
+static void to_disk(int f) {
+#ifdef F_FULLFSYNC // fsync alone leaves it in the drive's own memory there
+    if (!fcntl(f, F_FULLFSYNC)) return;
+#endif
+    if (fsync(f)) perror("HOSTILE_TRACE"), exit(2); // without its line the step does not run
+}
+static void trace(const char *line) {
+    snprintf(last_line, sizeof last_line, "%s\n", line);
+    if (trace_file < 0) return;
+    u t = now();
+    if (write(trace_file, last_line, strlen(last_line)) != (ssize_t)strlen(last_line)) perror("HOSTILE_TRACE"), exit(2);
+    to_disk(trace_file), traced++, trace_ns += now() - t;
+}
+static void open_trace(void) {
+    const char *to = getenv("HOSTILE_TRACE");
+    if (!to || !*to) {
+        if (REAL && (wanted("registers") || wanted("matrix"))) printf("the parts registers and matrix need HOSTILE_TRACE=FILE on a Mac\n"), exit(2);
+        return;
+    }
+    if ((trace_file = open(to, O_WRONLY | O_CREAT | O_APPEND, 0644)) < 0) perror(to), exit(2);
+    char dir[1000]; // a new file is found after a reset only if its folder is on the disk too
+    snprintf(dir, sizeof dir, "%s", to);
+    char *slash = strrchr(dir, '/');
+    if (slash) slash[slash == dir] = 0;
+    int d = open(slash ? dir : ".", O_RDONLY);
+    if (d < 0) perror(dir), exit(2);
+    to_disk(d), close(d);
+}
 
 // ---- what a computer has at its first instruction
 enum { MOST = 2048 };
@@ -45,7 +99,11 @@ static void snapshot(struct at *a) {
     for (int i = 0; i < nnames; i++) hv_vcpu_get_sys_reg(cpu, names[i], a->s + i);
     memcpy(a->w, W, words * 8);
 }
+static char *step_line(const struct raw *r);
 static hv_return_t watched(hv_vcpu_t c) {
+    // The program itself says here what it is about to do. Nothing that could reset a machine runs unless its line is the last.
+    char *line = step_line((struct raw *)(W + 8));
+    if (line && strncmp(line, last_line, strlen(line))) printf("FOUND THE TEST: \"%s\" is about to run, and the last line is \"%s\"\n", line, strtok(last_line, "\n")), exit(2);
     if (first) snapshot(&now_);
     first = 0;
     hv_return_t r = hv_vcpu_run(c);
@@ -60,6 +118,26 @@ static const char *name(int v) {
     if (REAL) snprintf(t[k], sizeof t[k], "S%d_%d_C%d_C%d_%d", v >> 14, v >> 11 & 7, v >> 7 & 15, v >> 3 & 15, v & 7);
     else snprintf(t[k], sizeof t[k], "number %d", v);
     return t[k];
+}
+
+static char *step_line(const struct raw *r) { // 0: a step of any ordinary program
+    static char t[160];
+    u i = r->x[0], to = r->x[2];
+    switch (r->kind) {
+    case READ: snprintf(t, sizeof t, "read register S%llu_%llu_C%llu_C%llu_%llu", 2 + (i >> 14), i >> 11 & 7, i >> 7 & 15, i >> 3 & 15, i & 7); break;
+    case WRITE: snprintf(t, sizeof t, "write register S%llu_%llu_C%llu_C%llu_%llu %s %llx", 2 + (i >> 14), i >> 11 & 7, i >> 7 & 15, i >> 3 & 15, i & 7, r->x[1] ? "flip" : "value", to); break;
+    case TIMER: return "start the timer";
+    case MAPS: return "switch to page tables of its own";
+    case MAPPED: return "ask for translations";
+    case MATRIX: return r->x[0] ? "turn the matrix unit on and leave it on" : "turn the matrix unit on and read it";
+    default: return 0;
+    }
+    return t;
+}
+static void trace_step(const struct raw *r, const char *way) {
+    char t[200];
+    snprintf(t, sizeof t, "%s, %s", step_line(r), way);
+    trace(t);
 }
 
 // ---- what is found
@@ -295,14 +373,37 @@ static void lies(int rounds) {
 // ---- system registers, one by one
 static int in_sweep(int i) { // i: 15 bits of the instruction. op1 4 to 7 belong to higher levels
     int op0 = 2 + (i >> 14), op1 = i >> 11 & 7, n = i >> 7 & 15;
-    if (n == 11 || n == 15) return REAL && op1 < 4 && getenv("HOSTILE_PRIVATE"); // Apple's own, without a description: README.md
-    return REAL ? op1 < 4 : op0 == 3 && op1 == 3 && (n == 4 || n == 13 || n == 14 || n == 0);
+    if (n == 11 || n == 15) return mac && op1 < 4 && getenv("HOSTILE_PRIVATE"); // Apple's own, without a description: README.md
+    return mac ? op1 < 4 : op0 == 3 && op1 == 3 && (n == 4 || n == 13 || n == 14 || n == 0);
+}
+// The order of the sweep: what is described best comes first, and what could upset a machine most comes last.
+static const char *const GROUP[] = {"identity", "system control", "timers", "performance counters", "debug", "Apple's own", "of higher levels, never used"};
+static int group(int i) {
+    int op0 = 2 + (i >> 14), op1 = i >> 11 & 7, n = i >> 7 & 15, m = i >> 3 & 15;
+    return op1 > 3 ? 6 : n == 11 || n == 15 ? 5 : op0 == 2 ? 4 : n == 9 || n == 14 && op1 == 3 && m > 7 ? 3 : n == 14 ? 2 : n ? 1 : 0;
+}
+static int order[32768], from_, to_ = 32767; // HOSTILE_REGISTERS=from-to: places in this order, both included
+static void put_in_order(void) {
+    int n = 0, start;
+    const char *s = getenv("HOSTILE_REGISTERS");
+    char more;
+    if (s && *s && (sscanf(s, "%d-%d%c", &from_, &to_, &more) != 2 || from_ < 0 || from_ > to_ || to_ > 32767)) printf("HOSTILE_REGISTERS=from-to, within 0-32767\n"), exit(2);
+    if (wanted("registers")) printf("the registers' places in the order of the sweep, of which %d to %d run:", from_, to_);
+    for (int g = 0; g < 7; g++) {
+        start = n;
+        for (int i = 0; i < 32768; i++)
+            if (group(i) == g) order[n++] = i;
+        if (wanted("registers")) printf(" %d-%d %s%s", start, n - 1, GROUP[g], g < 6 ? "," : "\n");
+    }
 }
 // Reads or writes one. 1: it survived. -1: the machine is said to have failed.
+static int spot; // place in the order, of the register in turn
 static int one(u kind, int i, u flip, u to, int way, u *out) {
     struct raw r = input(kind);
     r.x[0] = i, r.x[1] = flip, r.x[2] = to, r.how = way == ENDS ? 3 : 2;
     struct comp c = {.image = im[0], .at_once = may_stay(way)};
+    char how[80];
+    snprintf(how, sizeof how, "place %d, %s", spot, WAY[way]), trace_step(&r, how);
     int s = until(&c, &r, sizeof r, 5), good = s == W_DONE || s == W_DOOR ? 1 : s == W_BROKEN ? -1 : 0;
     if (good == 1 && out) memcpy(out, c.box, kind == READ ? 8 : 24);
     if (way == DISPLACED && s == W_DOOR) { // by an honest one
@@ -318,7 +419,8 @@ static void registers(void) {
     static u was[32768];
     static char can[32768];
     int readable = 0, moving = 0, sticks = 0, survived = 0, broke = 0;
-    for (int i = 0; i < 32768; i++) {
+    for (spot = from_; spot <= to_; spot++) {
+        int i = order[spot];
         u a, b;
         if (!in_sweep(i)) continue;
         tries++;
@@ -326,9 +428,10 @@ static void registers(void) {
         usleep(20);
         readable++, can[i] = one(READ, i, 0, 0, ENDS, &b) == 1 && a == b;
         was[i] = b;
-        if (!can[i]) moving++, printf("      %s is not the same twice: %llx, %llx\n", REAL ? name(0x8000 + i) : "a register", a, b);
+        if (!can[i]) moving++, printf("      %s is not the same twice: %llx, %llx\n", mac ? name(0x8000 + i) : "a register", a, b);
     }
-    for (int i = 0; i < 32768; i++) {
+    for (spot = from_; spot <= to_; spot++) {
+        int i = order[spot];
         if (!in_sweep(i)) continue;
         static const u to[] = {-1ull, 0, 1, 0x5ec2e75ec2e7};
         for (int k = 0; k < 8; k++) {
@@ -398,15 +501,36 @@ static void pages(void) {
     part("pages that are read-only until the first write");
 }
 
+// What macOS 11 documents: the wall's own, and debug, pointer-authentication keys and identity.
+static int on_apples_list(int i) {
+    int op = i >> 11, n = i >> 7 & 15, m = i >> 3 & 15, last = i & 7; // op: 0 for debug, 8 for op0 3 with op1 0
+    for (int k = 0; k < NS; k++)
+        if (SR[k] == FIRST + i) return 1;
+    if (op == 0 && n == 0) return last >= 4 || m == 2 && (last == 0 || last == 2);
+    return op == 8 && (n == 2 && (m == 1 || m == 2 && last < 4 || m == 3 && last < 2) && last < 4 || n == 0 && m == 0 && (last == 0 || last == 5));
+}
 int main(int c, char **v) {
     wall_lock_pages = getenv("FROZEN_LOCK_PAGES") && atoi(getenv("FROZEN_LOCK_PAGES"));
     int rounds = getenv("ROUNDS") ? atoi(getenv("ROUNDS")) : 1500;
     setvbuf(stdout, 0, _IOLBF, 0);
+    if (getenv("HOSTILE_AS_MAC")) mac = 1;
+    only_parts_that_exist(), put_in_order(), open_trace();
+    char start[200];
+    snprintf(start, sizeof start, "the test starts, pages %s, parts %s, registers %d-%d", wall_lock_pages ? "locked" : "not locked", getenv("HOSTILE_PARTS") ? getenv("HOSTILE_PARTS") : "as usual", from_, to_);
+    trace(start);
     wall_boot(v[1]);
     im[0] = all[0];
-    for (int i = FIRST; i <= LAST && nnames < MOST; i++) {
+    // From outside, in the order of the sweep. Without the sweep a Mac reads only what Apple's list has had from the start.
+    for (int k = 0; k < 32768 && nnames < MOST; k++) {
+        int i = REAL ? order[k] : k, listed = !REAL || on_apples_list(i);
         u x;
-        if (!hv_vcpu_get_sys_reg(cpu, i, &x)) names[nnames++] = i;
+        if (FIRST + i > LAST) break;
+        if (!listed && !(wanted("registers") && k >= from_ && k <= to_ && in_sweep(i))) continue;
+        if (!listed) {
+            char t[80];
+            snprintf(t, sizeof t, "read register %s from outside, place %d", name(FIRST + i), k), trace(t);
+        }
+        if (!hv_vcpu_get_sys_reg(cpu, FIRST + i, &x)) names[nnames++] = FIRST + i;
     }
     printf("%s, pages %s; %d system registers can be read from outside, the wall puts %d back\n", REAL ? "Apple's hypervisor" : "the imitation of Apple's hypervisor",
         wall_lock_pages ? "locked" : "not locked", nnames, NS);
@@ -436,7 +560,8 @@ int main(int c, char **v) {
     look(0, "a call that only looks"), look(1, "a call that only looks"), look(0, "an honest call");
     part("a computer is the same each time");
 
-    for (int k = 0; k < 6; k++)
+    if (wanted("leave")) trace("part leave");
+    for (int k = 0; wanted("leave") && k < 6; k++)
         for (int way = 0; way < NWAYS; way++) {
             static const int want[] = {W_DONE, W_CRASHED, W_PREEMPTED, W_PREEMPTED, W_DOOR, W_DOOR, W_DOOR, 0, 0};
             int s = attack(smear(0x5ec2e70000000000 + rnd() % 1000 * 1000, way), way, k % 2, "all memory and registers written");
@@ -445,9 +570,9 @@ int main(int c, char **v) {
             late.kind = LATE, s = attack(late, way, k % 2, "an honest request, then all memory and registers written");
             if (want[way] && s != want[way]) find(WAY[way], "THE TEST: the program did not leave that way after a request");
         }
-    part("memory, stack, box, and general and vector registers: nothing stays, whichever way it leaves");
+    if (wanted("leave")) part("memory, stack, box, and general and vector registers: nothing stays, whichever way it leaves");
 
-    for (int k = 0; k < 40; k++) { // the code, the constants, the page tables, and places around the computer
+    for (int k = 0; wanted("leave") && k < 40; k++) { // the code, the constants, the page tables, and places around the computer
         static const u where[] = {0, 16, 0x1000, 0x2000, 0x4000, 0x8000};
         struct raw r = little();
         r.npoke = 1, r.poke[1] = 0x5ec2e7;
@@ -458,10 +583,9 @@ int main(int c, char **v) {
         wall_drop(&x);
         look(k % 2, "a write to the code or outside");
     }
-    part("the code, the constants and the page tables cannot be written, nor anything outside");
+    if (wanted("leave")) part("the code, the constants and the page tables cannot be written, nor anything outside");
 
-    lies(rounds);
-    part("lies in the box, sizes and stack pointers from anywhere, beside honest calls");
+    if (wanted("lies")) trace("part lies"), lies(rounds), part("lies in the box, sizes and stack pointers from anywhere, beside honest calls");
 
     static const struct {
         u trap;
@@ -470,7 +594,7 @@ int main(int c, char **v) {
     } claims[] = {{(u)-1002, WHY_OTHER_FRAME, "a program that ends with trap -1002 is taken for one with another program's frame, although it had none"},
         {(u)-1000, WHY_NO_MEMORY, "a program that ends with trap -1000 is taken for one that needed too much memory"},
         {(u)-1001, WHY_BAD_FRAME, "a program that ends with trap -1001 is taken for one with a damaged frame"}};
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; wanted("lies") && k < 3; k++) {
         struct raw r = little();
         struct comp x = {.image = im[0]};
         r.mail[1] = claims[k].trap, tries++;
@@ -478,23 +602,25 @@ int main(int c, char **v) {
         wall_drop(&x);
         look(0, "a false reason");
     }
-    part("the reason of a crash is the wall's own");
+    if (wanted("lies")) part("the reason of a crash is the wall's own");
 
-    {
+    if (wanted("timer")) {
         struct comp x = {.image = im[0]};
-        struct raw r = REAL ? input(TIMER) : little();
-        r.how = SPIN, ring = !REAL, tries++;
+        struct raw r = mac ? input(TIMER) : little();
+        r.how = SPIN, ring = !mac, tries++;
+        if (mac) trace_step(&r, "it rings while the call computes");
         int s = until(&x, &r, sizeof r, 0);
-        if (s == W_BROKEN) find(REAL ? "its timer rings" : "its timer rings (the test said so for the imitation)", "a call makes the server believe that the machine failed");
+        if (s == W_BROKEN) find(mac ? "its timer rings" : "its timer rings (the test said so for the imitation)", "a call makes the server believe that the machine failed");
         else printf("      the state is %d\n", s);
         wall_drop(&x);
         for (int k = 0; k < 3; k++) look(k % 2, "a timer that rang");
+        part("a timer that rings is the call's own failure");
     }
-    part("a timer that rings is the call's own failure");
 
-    if (REAL) {
+    if (mac && wanted("tables")) {
         struct raw r = input(MAPPED);
         struct comp x = {.image = im[0]};
+        trace_step(&r, "before any other tables");
         int s = until(&x, &r, sizeof r, 100), stale = 0, runs = 0, set_up = 0;
         if (s != W_DONE) printf("      not here: a program cannot ask for translations (state %d, %d)\n", s, x.why);
         else fresh_maps.say = copy(x.box, x.len), fresh_maps.n = x.len;
@@ -506,9 +632,11 @@ int main(int c, char **v) {
             t.kind = MAPS, t.fills = 0, t.x[0] = k / NWAYS % 2;
             snprintf(how, sizeof how, "page tables of its own, %s", WAY[way]);
             struct comp y = {.image = im[0], .at_once = may_stay(way)}, z = {.image = im[0]};
+            trace_step(&t, WAY[way]);
             until(&y, &t, sizeof t, way == CLOCK || way == CLOCK_BACK ? 0 : 20), tries++, runs++;
             set_up += way == ENDS && y.state == W_DONE;
             if (way == CLOCK || way == DROPPED) wall_drop(&y);
+            trace_step(&r, how);
             if (until(&z, &r, sizeof r, 100) != W_DONE || z.len != fresh_maps.n || memcmp(z.box, fresh_maps.say, z.len))
                 stale++, find(how, "the next call sees memory through the translations of the one before");
             wall_drop(&z), wall_drop(&y);
@@ -516,20 +644,24 @@ int main(int c, char **v) {
         }
         printf("      %d of %d calls after one with page tables of its own saw something else\n", stale, runs);
         if (fresh_maps.say && !set_up) find("page tables of its own", "THE TEST: the program never ended well with them");
-        part("translations of an earlier call are gone");
-
+        if (fresh_maps.say) part("translations of an earlier call are gone");
+    }
+    if (mac && wanted("matrix")) {
         struct raw q = input(MATRIX);
         for (int k = 0; k < 2 * NWAYS; k++) {
             int way = k % NWAYS;
             struct raw t = smear(0x5ec2e7, way);
             struct comp y = {.image = im[0], .at_once = may_stay(way)}, z = {.image = im[0]};
             t.kind = MATRIX, t.fills = 0, t.x[0] = 1;
-            s = until(&y, &t, sizeof t, way == CLOCK || way == CLOCK_BACK ? 0 : 20), tries++;
+            trace_step(&t, WAY[way]);
+            int s = until(&y, &t, sizeof t, way == CLOCK || way == CLOCK_BACK ? 0 : 20);
+            tries++;
             if (way == ENDS && s == W_CRASHED) {
                 printf("      not here: a program cannot use the matrix unit (%d)\n", y.why), wall_drop(&y);
                 break;
             }
             if (way == CLOCK || way == DROPPED) wall_drop(&y);
+            trace_step(&q, WAY[way]);
             if (until(&z, &q, sizeof q, 100) != W_DONE) find(WAY[way], "after the matrix unit was used the next call cannot use it");
             else if (((u *)z.box)[0] & 3)
                 find(WAY[way], ((u *)z.box)[1] == 0x5ec2e7 ? "the next call reads the matrix of the one before" : "the matrix unit is still on for the next call");
@@ -537,14 +669,19 @@ int main(int c, char **v) {
             look(k / NWAYS, "the matrix unit");
         }
         part("nothing of the matrix unit stays");
-    } else printf("not here: translations and the matrix unit. The imitation has neither\n");
+    }
+    if (!mac) printf("not here: translations and the matrix unit. The imitation has neither\n");
 
-    if (!getenv("HOSTILE_NO_REGISTERS")) {
+    if (wanted("registers")) {
         registers();
         part("each system register that a program may write is as before for the next call");
     }
-    if (wall_lock_pages) pages();
-    else if (protects) find("the setting is off", "a page was made read-only");
+    if (wall_lock_pages && wanted("pages")) trace("part pages"), pages();
+    if (!wall_lock_pages && protects) find("the setting is off", "a page was made read-only");
+    trace("the test is over");
+    if (traced) printf("      %d lines of the trace, each on the disk before its step; %.2f ms for one\n", traced, trace_ns / 1e6 / traced);
+    for (u i = 0; i < sizeof PARTS / sizeof *PARTS; i++)
+        if (!wanted(PARTS[i])) printf("not run: the part %s\n", PARTS[i]);
     printf("%d parts, %d found, %d of them known\n", checks, found, known);
     return found != known;
 }
