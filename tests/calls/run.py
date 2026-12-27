@@ -852,6 +852,10 @@ def m_cancel():
             if a.number in open_ and "call.cancelled" not in str([l.get("fault") for l in s.heard(a.number)]): return ["a call without its image cannot be cancelled"]
             if a.number not in open_: s.judge(ORDERS); return s.wrong
         elif how in ("lost", "refused"): s.run(again(s, ORDERS) + [s.send(a, at, "cancel")], LOSE=f"{k}:{how}"); s.run([end()] + again(s, ORDERS), SETTLE=1)
+        elif how == "twice":  # two people cancel one call, and a new call comes too: the second cancel arrives while the commit of the first is on its way, with another commit behind it
+            s.run([s.send(a), s.send(a, k, "cancel"), s.send(rest[0], k + at), s.send(a, k + at, "cancel")], SETTLE=1); said = [l.get("fault") or l["value_hash"] for l in s.heard(a.number)]
+            bad = (["somebody got no answer to a cancel"] if len(said) != 3 else []) + (["a cancelled call has two outcomes"] if len(set(said)) != 1 else []) + s.judge([rest[0]] if word(said[0]) == "cancelled" else [a, rest[0]], plain={x: v for x, v in known.items() if x == rest[0].number})
+            s.moment_names = set(s.moment_names) | {"cancelled twice"}; return bad
         elif how == "when": s.run(again(s, ORDERS) + [s.send(a, k, "cancel")], SETTLE=1)  # nothing is stopped: everybody gets an answer in this server
         else: s.run(again(s, ORDERS) + [s.send(a, at, "cancel")], k); s.run([end()] + again(s, ORDERS)); s.run(again(s, ORDERS) + [end()], SETTLE=1)
         said = {l.get("fault") or l["value_hash"] for l in s.heard(a.number)}; bad = []
@@ -863,8 +867,8 @@ def m_cancel():
         judged = s.judge(rest if gone else ORDERS, plain={x: v for x, v in known.items() if x != a.number or not gone})
         early = data(s, a) if gone else 0; s.moment_names = set(s.moment_names) | ({"cancelled before it came"} if how == "first" else {"cancelled after a write"} if early else {"cancelled before a write"} if gone else {"it had ended"})
         return bad + judged
-    return ([("no image", k, k % 3) for k in range(20, n + 1, 5)] + [("when", k, i) for k in range(1, n + 1) for i in range(3)] + [("first", k, i, t) for k in range(0, 40, 2) for i in (0, 1) for t in (0, 1)] + [("stop", k, k % 3, t) for t in (3, 8, 15, 25, 40, 60) for k in range(t, n + 1, 3)]
-            + [(h, c, c % 3, t) for h in ("lost", "refused") for c in range(1, commits + 2) for t in (8, 25, 60)]), play, ["cancelled before it came", "cancelled after a write", "cancelled before a write", "it had ended"]
+    return ([("no image", k, k % 3) for k in range(20, n + 1, 5)] + [("when", k, i) for k in range(1, n + 1) for i in range(3)] + [("twice", k, 0, d) for k in range(10, 60, 4) for d in (1, 2, 3, 4, 6, 8)] + [("first", k, i, t) for k in range(0, 40, 2) for i in (0, 1) for t in (0, 1)] + [("stop", k, k % 3, t) for t in (3, 8, 15, 25, 40, 60) for k in range(t, n + 1, 3)]
+            + [(h, c, c % 3, t) for h in ("lost", "refused") for c in range(1, commits + 2) for t in (8, 25, 60)]), play, ["cancelled before it came", "cancelled after a write", "cancelled before a write", "it had ended", "cancelled twice"]
 
 
 ACTOR_ID = "a1"  # what the stand-in calls its actor
@@ -1453,7 +1457,12 @@ def m_inputs():
         if what == "twins":  # the same before the call is accepted: once it is, one input is enough
             s.run([s.send(asks[0]) for _ in range(31)] + [s.send(asks[1], "+51")], SETTLE=900, FROZEN_ACTOR_BYTES=40 * INPUT)
             return ["those who sent one input together fill the actor"] * bool(said(FULL_)) + s.judge(asks[:2])
-        if what == "rows":  # 100 small calls that wait: about 6 KB of each is its computer, and 14 KB is all
+        if what == "turns":  # four calls are accepted and fill the actor. While they wait for their turn their inputs are in their rows only: whoever comes now is turned away
+            s.run(again(s, asks[:4]) + [s.send(late[0], k)], SETTLE=900, **HOLDS); full_ = lambda a: any(l.get("fault") == "busy" for l in s.heard(a.number))
+            if any(map(full_, asks[:4])): bad.append("four inputs do not fit")
+            if not full_(late[0]): bad.append("an input in a row does not count")
+            return bad + s.judge(asks[:4])
+        if what == "rows":  # 100 small calls that wait: about 6 KB of each is its computer, and 8.7 KB is all: its saved place is not there a second time
             many = [Ask(f"s-{i}", "order", str(i), wait_ms=60_000) for i in range(100)]
             s.run(again(s, many) + [s.send(small, "+50000")], SETTLE=900, FROZEN_ACTOR_BYTES=k)
             if (said(FULL_) == 1) != (k == low): bad.append("their rows do not count" if k == low else "they count for more than they need")
@@ -1466,8 +1475,8 @@ def m_inputs():
         if said(FULL_): found.add("stopped with a full actor" if what == "stop" else "the actor held too much")
         s.run([], SETTLE=900, **HOLDS); s.run(first, SETTLE=900, **HOLDS); s.run(again(s, asks[:5]), SETTLE=900, **HOLDS); s.run(again(s, asks[5:]), SETTLE=900, **HOLDS)
         bad = s.judge(asks); s.moment_names = set(s.moment_names) | found; return bad
-    low, high = (500_000, 1_250_000) if int(os.environ.get("FROZEN_EXAMPLES", 0)) else (1_000_000, 2_000_000)  # with examples the computer of each takes less than 1 KB, and 9 KB is all
-    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", low), ("rows", high)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
+    low, high = (250_000, 450_000) if int(os.environ.get("FROZEN_EXAMPLES", 0)) else (750_000, 1_000_000)  # 100 calls count for 870,000, with examples for 320,000
+    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", low), ("rows", high)] + [("turns", k) for k in range(20, 56)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
     return jobs, play, ["the actor held too much", "stopped with a full actor"]
 
 

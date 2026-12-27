@@ -11,23 +11,23 @@ static bool same(str a, str b) { return a && b ? !strcmp(a, b) : a == b; }
 static void put(char **to, str s) { char *n = dup(s); free(*to); *to = n; }
 
 // ---- rows
-static unsigned bucket(str s) { unsigned h = 5381; while (*s) h = h * 33 ^ (unsigned char)*s++; return h & 255; }
-struct entry *decide_find(struct decide *d, str call) {
-    struct entry *r = d->by[bucket(call)];
-    while (r && strcmp(r->call, call)) r = r->same;
-    return r;
+#define ENTRY(n) MEMBER(struct entry, name, n)
+#define PAIR(n) MEMBER(struct pair, name, n)
+#define JOB(n) MEMBER(struct job, name, n)
+struct entry *decide_find(struct decide *d, str call) { return ENTRY(names_find(&d->rows, call)); }
+static bool over(struct entry *r) { return r->state == ENDED || r->state == FORGOTTEN; }
+static void count(struct decide *d, struct entry *r, int one) { // before its state changes and after. Nobody goes through all rows to know how many are open
+    if (r->mine && !over(r)) d->open += one, d->damaged += r->state == DAMAGED ? one : 0;
 }
 struct entry *decide_row(struct decide *d, struct entry v) {
     struct entry *r = malloc(sizeof *r);
     *r = v;
     char **t = &r->call;
     for (int i = 0; i < 11; i++) t[i] = dup(t[i]);
-    r->next = 0, *d->rows_end = r, d->rows_end = &r->next;
-    r->same = d->by[bucket(r->call)], d->by[bucket(r->call)] = r;
+    names_add(&d->rows, &r->name, r->call), count(d, r, 1);
     return r;
 }
 static void row_free(struct entry *r) { char **t = &r->call; for (int i = 0; i < 11; i++) free(t[i]); free(r); }
-static bool over(struct entry *r) { return r->state == ENDED || r->state == FORGOTTEN; }
 
 // ---- changes, actions, lists
 static struct change copy(struct change c) { char **t = &c.call; for (int i = 0; i < 9; i++) t[i] = dup(t[i]); return c; }
@@ -46,64 +46,61 @@ struct todo *decide_next(struct decide *d) {
     return a;
 }
 void decide_done(struct todo *a) { char **t = &a->conn; for (int i = 0; i < 7; i++) free(t[i]); clear(&a->c); free(a); }
-static void add(struct pair **l, str conn, str call, str input, str parent) {
+static void add(struct names *l, str conn, str call, str input, str parent) {
     struct pair *n = malloc(sizeof *n);
-    *n = (struct pair){dup(conn), dup(call), dup(input), dup(parent), 0};
-    while (*l) l = &(*l)->next;
-    *l = n;
+    *n = (struct pair){dup(conn), dup(call), dup(input), dup(parent)};
+    names_add(l, &n->name, n->call);
 }
-static struct pair *take(struct pair **l, str call) { // the first with this call, or the first of all; the caller drops it
-    while (*l && call && strcmp((*l)->call, call)) l = &(*l)->next;
-    struct pair *p = *l;
-    if (p) *l = p->next;
-    return p;
+static struct pair *take(struct names *l, str call) { // the first with this call, or the first of all; the caller drops it
+    struct name *n = call ? names_find(l, call) : l->first;
+    if (n) names_drop(l, n);
+    return PAIR(n);
 }
 static void drop(struct pair *p) { free(p->conn), free(p->call), free(p->input), free(p->parent), free(p); }
-static bool has(struct pair *l, str call, str conn) {
-    for (; l; l = l->next) if (!strcmp(l->call, call) && (!conn || same(l->conn, conn))) return true;
-    return false;
+static struct name *has(struct names *l, str call, str conn) {
+    struct name *n = names_find(l, call);
+    while (n && conn && !same(PAIR(n)->conn, conn)) n = names_again(n);
+    return n;
+}
+static void hold(struct decide *d, str conn, str call, str input, str parent) { d->calls_held += !has(&d->held, call, 0), add(&d->held, conn, call, input, parent); }
+static struct pair *let_go(struct decide *d, str call) { // out of `held`
+    struct pair *p = take(&d->held, call);
+    if (p) d->calls_held -= !has(&d->held, p->call, 0);
+    return p;
 }
 struct decide *decide_new(void) {
     struct decide *d = calloc(1, sizeof *d);
-    d->rows_end = &d->rows, d->acts_end = &d->acts;
+    d->acts_end = &d->acts;
     return d;
 }
 void decide_free(struct decide *d) {
-    for (struct entry *r = d->rows, *n; r; r = n) n = r->next, row_free(r);
+    for (struct name *n; (n = d->rows.first);) names_drop(&d->rows, n), row_free(ENTRY(n));
     for (struct todo *a; (a = decide_next(d));) decide_done(a);
-    for (struct job *j = d->queue, *n; j; j = n) n = j->next, clear(&j->c), free(j);
-    struct pair **l[] = {&d->ready, &d->waiting, &d->held}, *p;
+    for (struct name *n; (n = d->queue.first);) names_drop(&d->queue, n), clear(&JOB(n)->c), free(JOB(n));
+    struct names *l[] = {&d->ready, &d->waiting, &d->held};
+    struct pair *p;
     for (int i = 0; i < 3; i++) while ((p = take(l[i], 0))) drop(p);
     clear(&d->flight), free(d->running), free(d);
 }
 void decide_drop(struct decide *d, str call) {
-    struct entry **p = &d->rows, **s = &d->by[bucket(call)];
-    while (*p && strcmp((*p)->call, call)) p = &(*p)->next;
-    if (!*p || (!over(*p) && (*p)->mine)) return;
-    struct entry *r = *p;
-    if (!(*p = r->next)) d->rows_end = p;
-    while (*s != r) s = &(*s)->same;
-    *s = r->same, row_free(r);
+    struct entry *r = decide_find(d, call);
+    if (r && (over(r) || !r->mine)) names_drop(&d->rows, &r->name), row_free(r);
 }
 
 // ---- commits: one at a time
 static bool coming(struct decide *d, str call) { // a commit for this call waits or is on its way
-    if (d->ticket && !strcmp(d->flight.call, call)) return true;
-    for (struct job *j = d->queue; j; j = j->next) if (!strcmp(j->c.call, call)) return true;
-    return false;
+    return (d->ticket && !strcmp(d->flight.call, call)) || names_find(&d->queue, call);
 }
 static void send(struct decide *d) {
-    if (d->ticket || !d->queue) return;
-    struct job *j = d->queue;
-    d->queue = j->next, d->flight = j->c, free(j);
+    if (d->ticket || !d->queue.n) return;
+    struct job *j = JOB(d->queue.first);
+    names_drop(&d->queue, &j->name), d->flight = j->c, free(j);
     d->ticket = ++d->tickets;
     ACT(A_COMMIT, d->ticket, .c = d->flight);
 }
 static void change(struct decide *d, struct change c) {
-    struct job *j = malloc(sizeof *j), **l = &d->queue;
-    *j = (struct job){copy(c), 0};
-    while (*l) l = &(*l)->next;
-    *l = j;
+    struct job *j = malloc(sizeof *j);
+    j->c = copy(c), names_add(&d->queue, &j->name, j->c.call);
     send(d);
 }
 static bool is_running(struct decide *d, str call) { return d->running && !strcmp(d->running, call); }
@@ -121,7 +118,7 @@ static void tell_all_unknown(struct decide *d) { // T: GiveUp, said by the serve
         for (struct pair *q; (q = take(&d->waiting, p->call));) ACT(A_UNKNOWN, .conn = q->conn, .call = q->call), drop(q);
         drop(p);
     }
-    for (struct pair *p; (p = take(&d->held, 0));) ACT(A_UNKNOWN, .conn = p->conn, .call = p->call), drop(p);
+    for (struct pair *p; (p = let_go(d, 0));) ACT(A_UNKNOWN, .conn = p->conn, .call = p->call), drop(p);
 }
 static void leave(struct decide *d, enum what how) {
     if (d->running) ACT(A_KILL, d->run, .call = d->running), stop_running(d);
@@ -132,15 +129,15 @@ static void leave(struct decide *d, enum what how) {
 static void go_on(struct decide *d) {
     send(d);
     if (d->draining) {
-        if (!d->running && !d->ticket && !d->queue) leave(d, A_EMPTY);
+        if (!d->running && !d->ticket && !d->queue.n) leave(d, A_EMPTY);
         return;
     }
-    if (!d->running && d->ready) {
+    if (!d->running && d->ready.n) {
         struct pair *p = take(&d->ready, 0);
         start(d, decide_find(d, p->call)), drop(p);
     }
-    if (d->alarm != SET || d->running || d->ticket || d->held) return;
-    for (struct entry *r = d->rows; r; r = r->next) if (r->mine && !over(r) && (r->state != DAMAGED || decide_ends_damaged)) return;
+    if (d->alarm != SET || d->running || d->ticket || d->held.n) return;
+    if (d->open > (decide_ends_damaged ? 0 : d->damaged)) return;
     d->alarm = NO_ALARM;
     ACT(A_DROP_ALARM); // H: Retire. Only now: nothing is open, and no commit is in doubt in this life
 }
@@ -165,9 +162,9 @@ static void resume(struct decide *d, struct entry *r) { // what a server does wi
     else if (decide_ends_damaged) change(d, (struct change){END, r->call, .fault = (char *)DAMAGED_FAULT, .step = r->step + 1});
 }
 void on_opened(struct decide *d) {
-    for (struct entry *r = d->rows; r; r = r->next) if (r->mine && !over(r)) ask_alarm(d);
+    if (d->open) ask_alarm(d);
     if (decide_always_alarm) ask_alarm(d);
-    for (struct entry *r = d->rows; r; r = r->next) resume(d, r);
+    for (struct name *n = d->rows.first; n; n = n->next) resume(d, ENTRY(n));
     go_on(d);
 }
 void on_image_back(struct decide *d, str call) {
@@ -182,17 +179,14 @@ void on_planned(struct decide *d, struct entry v) {
 }
 
 // ---- requests
-static bool idle(struct decide *d) { return !(d->running || d->ticket || d->queue || d->ready || d->held || d->draining || d->waiting); }
-static void accept_held(struct decide *d) { // first the alarm, then the row: H: Register before Accept
-    if (d->alarm != SET) return;
-    for (struct pair *p = d->held; p; p = p->next)
-        if (!coming(d, p->call) && !decide_find(d, p->call)) change(d, (struct change){ACCEPTED, p->call, .input = p->input, .parent = p->parent});
+static bool idle(struct decide *d) { return !(d->running || d->ticket || d->queue.n || d->ready.n || d->held.n || d->draining || d->waiting.n); }
+static void accept(struct decide *d, struct pair *p) { // first the alarm, then the row: H: Register before Accept
+    if (d->alarm == SET && !coming(d, p->call) && !decide_find(d, p->call)) change(d, (struct change){ACCEPTED, p->call, .input = p->input, .parent = p->parent});
 }
+static void accept_held(struct decide *d) { for (struct name *n = d->held.first; n; n = n->next) accept(d, PAIR(n)); }
 static bool full(struct decide *d, str call, str parent) { // the callers of other actors' requests were accepted already: twice the room
-    int64_t n = 0;
-    if (has(d->held, call, 0)) return false;
-    for (struct entry *r = d->rows; r; r = r->next) n += r->mine && !over(r);
-    for (struct pair *p = d->held; p; p = p->next) n += !has(p->next, p->call, 0);
+    int64_t n = d->open + d->calls_held;
+    if (has(&d->held, call, 0)) return false;
     return parent ? n / 2 >= decide_most : n >= decide_most;
 }
 static void ask(struct decide *d, str conn, str call, str input, str parent) { // T: Arrive
@@ -205,8 +199,8 @@ static void ask(struct decide *d, str conn, str call, str input, str parent) { /
         return;
     }
     if (!r) {
-        add(&d->held, conn, call, input, parent);
-        ask_alarm(d), accept_held(d);
+        hold(d, conn, call, input, parent);
+        ask_alarm(d), accept(d, PAIR(d->held.last)); // for everybody before a commit is on its way already
         return;
     }
 #define SAY(v, f) ACT(A_REPLY, .conn = (char *)conn, .call = (char *)call, .value = (char *)(v), .fault = (char *)(f))
@@ -215,7 +209,7 @@ static void ask(struct decide *d, str conn, str call, str input, str parent) { /
     else if (r->input && r->state != DAMAGED && !same(r->input, input)) SAY(0, CONFLICT_FAULT);
     else if (r->state == ENDED) SAY(r->value, r->fault);
     else if (r->state == FORGOTTEN) SAY(0, GONE_FAULT);
-    else if (!has(d->waiting, call, conn)) add(&d->waiting, conn, call, 0, 0);
+    else if (!has(&d->waiting, call, conn)) add(&d->waiting, conn, call, 0, 0);
 }
 void on_ask(struct decide *d, str conn, str call, str input, str parent) {
     if (d->over) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call);
@@ -225,7 +219,7 @@ static void cancel(struct decide *d, str conn, str call, str successor) { // T: 
     struct entry *r = decide_find(d, call);
     if (!d->over && r && r->state == ENDED) SAY(r->value, r->fault);
     else if (!d->over && r && r->state == FORGOTTEN) SAY(0, GONE_FAULT);
-    else if (d->over || (r && (r->state == DAMAGED || !r->mine)) || d->draining || d->ticket || d->queue || d->alarm != SET) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call);
+    else if (d->over || (r && (r->state == DAMAGED || !r->mine)) || d->draining || d->ticket || d->queue.n || d->alarm != SET) ACT(A_UNKNOWN, .conn = (char *)conn, .call = (char *)call);
     else {
         if (is_running(d, call)) ACT(A_KILL, d->run, .call = (char *)call), stop_running(d);
         struct pair *p = take(&d->ready, call);
@@ -251,25 +245,27 @@ void on_alarm_set(struct decide *d) {
 void on_rest(struct decide *d, int64_t now) {
     int64_t first = 0;
     if (d->over || d->alarm != SET || !idle(d)) return;
-    for (struct entry *r = d->rows; r; r = r->next) {
+    for (struct name *n = d->rows.first; n; n = n->next) {
+        struct entry *r = ENTRY(n);
         if (!r->mine || over(r)) continue;
         if (r->state != WAITING || !r->runnable || r->due <= now) return;
         if (!first || r->due < first) first = r->due;
     }
     if (first) d->alarm = ASKED, d->resting = true, ACT(A_ALARM_AT, first);
 }
-bool decide_waits(struct decide *d, str conn, str call) { return !d->over && has(d->waiting, call, conn); }
+bool decide_waits(struct decide *d, str conn, str call) { return !d->over && has(&d->waiting, call, conn); }
 void on_left(struct decide *d, str conn, str call) { // nobody waits there any more. The call goes on
     if (d->over) return;
-    for (struct pair **l = &d->waiting, *p; (p = *l); l = &p->next)
-        if (!strcmp(p->call, call) && same(p->conn, conn)) { *l = p->next, drop(p); return; }
+    struct name *n = has(&d->waiting, call, conn);
+    if (n) names_drop(&d->waiting, n), drop(PAIR(n));
 }
 
 // ---- what became of a commit
 static void ask_again(struct decide *d, str call) {
-    struct pair *mine = 0, **end = &mine, *p;
-    while ((p = take(&d->held, call))) p->next = 0, *end = p, end = &p->next;
-    while ((p = mine)) mine = p->next, ask(d, p->conn, p->call, p->input, p->parent), drop(p);
+    struct names mine = {0};
+    struct pair *p;
+    while ((p = let_go(d, call))) names_add(&mine, &p->name, p->call);
+    while ((p = take(&mine, 0))) ask(d, p->conn, p->call, p->input, p->parent), drop(p);
 }
 void on_effect(struct decide *d, str call, int64_t run, struct change op) { // T: Step, Trap
     if (d->over || !is_running(d, call) || d->run != run) return;
@@ -287,22 +283,24 @@ void on_committed(struct decide *d, int64_t ticket, int64_t due) {
         ask_again(d, c.call);
     } else {
         char *child = r->child, *to = r->to;
+        count(d, r, -1);
         r->child = r->to = 0;
         r->step = c.step, r->due = due, r->replied = false;
         put(&r->child_input, 0), put(&r->reply_value, 0), put(&r->reply_fault, 0);
         if (c.kind != INCOMING) put(&r->payload, c.kind == END || c.kind == FORGET ? 0 : c.payload);
         r->state = c.kind == WAIT ? WAITING : c.kind == OUTGOING ? ASKING : c.kind == END ? ENDED : c.kind == FORGET ? FORGOTTEN : OPEN;
+        count(d, r, 1);
         if (c.kind == OUTGOING) put(&r->child, c.child), put(&r->to, c.to), put(&r->child_input, c.input);
         if (c.kind == INCOMING) r->replied = true, put(&r->reply_value, c.value), put(&r->reply_fault, c.fault);
         if (c.kind == END || c.kind == FORGET) put(&r->value, c.value), put(&r->fault, c.fault);
-        if (child) ACT(A_REQUEST_DONE, .child = child);
+        if (child) ACT(A_REQUEST_DONE, .call = c.call, .child = child);
         if (c.kind == SAVED && d->running && !d->draining) start(d, r);
         else if (is_running(d, c.call)) stop_running(d);
         if (c.kind == WAIT) ACT(A_WAKE_AT, due, c.step, .call = c.call);
         if (c.kind == OUTGOING) ACT(A_REQUEST, .call = c.call, .child = c.child, .to = c.to, .input = c.input);
         if (c.kind == OUTGOING && due) ACT(A_WAKE_AT, due, c.step, .call = c.call);
         if (c.kind == INCOMING) {
-            ACT(A_THANKS, .child = child, .to = to);
+            ACT(A_THANKS, .call = c.call, .child = child, .to = to);
             if (r->runnable) add(&d->ready, 0, c.call, 0, 0);
         }
         if (c.kind == END) {
@@ -320,7 +318,7 @@ void on_found(struct decide *d, int64_t ticket, struct entry v) { // T: Arrive a
     d->ticket = 0, clear(&d->flight);
     if (v.state == DAMAGED) { // a finished row that cannot be read. Its outcome was told once, so no other may be recorded
         ACT(A_REFUSE_ROW, .call = v.call);
-        for (struct pair *p; has(d->held, v.call, 0) && (p = take(&d->held, v.call));) ACT(A_UNKNOWN, .conn = p->conn, .call = p->call), drop(p);
+        for (struct pair *p; (p = let_go(d, v.call));) ACT(A_UNKNOWN, .conn = p->conn, .call = p->call), drop(p);
         go_on(d);
         return;
     }
@@ -340,7 +338,7 @@ void on_due(struct decide *d, str call, int64_t step) {
     if (coming(d, call)) return; // somebody cancels it. If that commit fails, the next life asks for the time again
     if (r->state == ASKING && r->due) // the deadline: the asker records an outcome of its own
         change(d, (struct change){INCOMING, (char *)call, .child = r->child, .fault = (char *)DEADLINE_FAULT, .step = r->step + 1});
-    if (r->state != WAITING || !r->runnable || has(d->ready, call, 0) || is_running(d, call)) return;
+    if (r->state != WAITING || !r->runnable || has(&d->ready, call, 0) || is_running(d, call)) return;
     stay(d), add(&d->ready, 0, call, 0, 0), go_on(d);
 }
 void on_answer(struct decide *d, str call, str child, str value, str fault) {
@@ -360,15 +358,17 @@ void on_forget(struct decide *d, str call) { // an answer for another actor goes
 }
 void on_needed(struct decide *d, str call, str child, str to) { // only a call that is over needs no answers. That it does not wait for this one says nothing
     struct entry *r = decide_find(d, call);
-    if (!d->over && r && over(r) && r->mine) ACT(A_THANKS, .child = (char *)child, .to = (char *)to);
+    if (!d->over && r && over(r) && r->mine) ACT(A_THANKS, .call = (char *)call, .child = (char *)child, .to = (char *)to);
 }
 void on_drain(struct decide *d, int64_t limit) {
     if (d->over) return;
     d->draining = true;
     tell_all_unknown(d);
-    for (struct job **l = &d->queue, *j; (j = *l);)
-        if (is_running(d, j->c.call)) l = &j->next;
-        else *l = j->next, clear(&j->c), free(j);
+    for (struct name *n = d->queue.first, *next; n; n = next) {
+        struct job *j = JOB(n);
+        next = n->next;
+        if (!is_running(d, j->c.call)) names_drop(&d->queue, n), clear(&j->c), free(j);
+    }
     for (struct pair *p; (p = take(&d->ready, 0));) drop(p);
     ACT(A_CUT_AT, limit);
     go_on(d);

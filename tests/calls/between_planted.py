@@ -28,7 +28,7 @@ FAULTS = {
     "the ID is not saved": ("recreated", [(C, "    know(s->e, x.child, id);\n", "    know(s->e, x.child, id); return;\n")]),
     "a start does not read the ID": ("recreated", [(C, "if (child->bytes.len == CHILD) know(", "if (0) know(")]),
     "nobody says who it is": ("recreated", [(C, "int named = w && w->sealed &&", "int named = 0 &&")]),
-    "thanks go to the name": ("recreated", [(C, "id = whom_of(i, x->child);", "id = 0;")]),
+    "thanks go to the name": ("recreated", [(C, "id = e ? whom_of(e, x->child) : 0;", "id = 0;")]),
     "the ID of one request counts for the next": ("recreated", [(C, "return e->whom && !memcmp(e->whose, child, CHILD) ? e->whom : 0;", "return e->whom;")]),
     "the IDs stay for ever": ("recreated", [(C, "{S(OLD_KNOWN), &life, 1}", "{S(\"SELECT 1\"), 0, 0}")]),
     # replies
@@ -37,7 +37,7 @@ FAULTS = {
     "the outcome of a request is not saved": ("stops", [(C, "else raw(&k->pend, e->said.p, e->said.n);", "else raw(&k->pend, e->said.p, e->said.n - 1);")]),
     "an answer that does not fit goes to the computer": ("large", [(O, "if (value.len + 16 > WALL_BOX)", "if (0)")]),
     "an error that does not fit goes to the computer": ("large", [(O, "if (out->n > WALL_BOX)", "if (0)")]),
-    "a request that is over is still sent": ("alone", [(C, "!memcmp(q.child.ptr, x->child, CHILD))) stop_sending(i);", "!memcmp(q.child.ptr, x->child, CHILD))) (void)0;")]),
+    "a request that is over is still sent": ("alone", [(C, "!memcmp(q.child.ptr, x->child, CHILD)) stop_sending(e);", "!memcmp(q.child.ptr, x->child, CHILD)) (void)0;")]),
     # kept until the asker confirms
     "an answer for another actor goes after a week": ("late", [(C, "AND number NOT GLOB '\" ASKED \"*' ", "")]),
     "nobody says thanks": ("thanks", [(C, "if (from_text(&whom, x->to)) thank(", "if (0) thank("), (C, "if (over(&r) && r.mine) thank(", "if (0) thank(")]),

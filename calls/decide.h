@@ -4,6 +4,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "names.h"
 typedef const char *str;
 enum state { OPEN, WAITING, ASKING, ENDED, FORGOTTEN, DAMAGED };
 enum kind { ACCEPTED, SAVED, WAIT, OUTGOING, INCOMING, END, FORGET };
@@ -12,7 +13,7 @@ struct entry {
     int64_t step, due;
     enum state state;
     bool mine, runnable, replied;
-    struct entry *next, *same; // all rows in the order they came; rows with the same hash
+    struct name name;
 };
 struct change {
     enum kind kind;
@@ -31,17 +32,18 @@ struct todo {
     struct entry *row; // A_RUN: valid until the next event
     struct todo *next;
 };
-struct pair { char *conn, *call, *input, *parent; struct pair *next; };
-struct job { struct change c; struct job *next; };
+struct pair { char *conn, *call, *input, *parent; struct name name; };
+struct job { struct change c; struct name name; };
 struct decide {
     bool draining, over, resting; // resting: asleep as soon as the alarm for the earliest due time is set
     enum { NO_ALARM, ASKED, SET } alarm;
-    struct entry *rows, **rows_end, *by[256];
+    struct names rows; // struct entry, by call, like all of these
+    int64_t open, damaged, calls_held; // so many rows of this actor have not ended, and so many of them are damaged; so many calls are in `held`
     char *running; // the call that has the turn
     int64_t run, tickets, ticket; // ticket: of the commit on its way, or 0
     struct change flight;
-    struct job *queue;
-    struct pair *ready, *waiting, *held;
+    struct names queue; // struct job
+    struct names ready, waiting, held; // struct pair
     struct todo *acts, **acts_end; // what to do now, in this order. Taken with decide_next
 };
 struct decide *decide_new(void);
