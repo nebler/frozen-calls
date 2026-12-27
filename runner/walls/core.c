@@ -13,7 +13,7 @@
 #endif
 enum { BOX_ALL = 65536, STEP = 16 };
 struct box {
-    uint64_t len, trap, used, pad[5];
+    uint64_t len, trap, used, no_memory, low, parked, pad[2]; // low, parked: see wall.c, below_stack
     char text[WALL_BOX];
 };
 _Static_assert(sizeof(struct box) == BOX_ALL && BOX_ALL == ROW_BOX_WORDS * 8 && REG_WORDS * 8 == ROW_REGS, "layout");
@@ -131,6 +131,14 @@ static size_t reset(struct wall *w) {
     memset(w->data, 0, BOX_ALL);
     return n;
 }
+// What lies below the stack of a guest that asks: nobody reads it again, so it is not kept.
+static void below_stack(struct wall *w) {
+    const struct box *b = (void *)w->data;
+    uint64_t size = w->words * 8, low = b->low - w->im.data, at = b->parked - w->im.data;
+    if (low % 8 || low < BOX_ALL || low >= size || at % 8 || at < BOX_ALL || at >= size) return;
+    uint64_t sp = w->data[at / 8] - w->im.data;
+    if (sp < size && sp > low) memset((char *)w->data + low, 0, (sp - low) / 8 * 8);
+}
 static void apply(struct wall *w, const uint8_t *c, size_t n) {
     for (size_t at = 0; at < n;) {
         size_t s = row_u32(c + at), k = row_u32(c + at + 4);
@@ -245,6 +253,7 @@ static enum wall_result run(struct wall *w, struct wall_call **pc, const void *t
         memcpy(keep, state == WALL_TURN_OVER ? (char *)b : b->text, keep_n);
     } else
         keep_n = 0;
+    if (state == WALL_ASKS) below_stack(w);
     size_t k = reset(w), rec = state != WALL_ASKS && state != WALL_TURN_OVER ? 0 : record ? record_n : offered ? c->record_n : 0;
     size_t late = state == WALL_TURN_OVER && c->late && !took ? c->late_n : 0;
     uint8_t *list = 0;

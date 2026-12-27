@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
         }
     }
     wall_slice_ns = set.turn_ns;
+    wall_lock_pages = set.lock_pages;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
             wall_private_bytes() / 1024, wall_image);

@@ -45,21 +45,33 @@ static const hv_sys_reg_t SR[] = {
     HV_SYS_REG_CSSELR_EL1};
 enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = WALL_BOX };
 struct mail {
-    u len, trap, used, no_memory, pad[4];
+    u len, trap, used, no_memory;
+    // the lowest address of the stack, and where the program notes how far down it is in use. 0: not said
+    u low, parked;
+    u pad[2];
     char box[BOXCAP];
 };
-enum { PC = 31, CPSR = 34, BLOCK = 128 };
+enum { PC = 31, CPSR = 34, BLOCK = 128, PAGE = 16384, PW = PAGE / 8, MOST_PAGES = (4 << 20) / PAGE };
 struct image {
     u id, at[3], ro, rw, words; // at: where it lies, where its data starts, where its memory ends
     char *ram;                  // code and data; the data is always as at the start while no computer runs
     u *base, regs[RW];          // the data and the registers of a freshly started computer
     char *empty;                // for each BLOCK words of `base`: whether all of them are zero
+    // With wall_lock_pages the computers may only read a page of their memory until one of them writes there. So a page
+    // that is not open is as at the start, and nobody has to look at it. Without it all of them are open. unused: how
+    // many computers in a row have left an open page as it was.
+    char open[MOST_PAGES];
+    uint16_t unused[MOST_PAGES];
 };
-static struct comp *stays;        // the computer whose memory is still in place although it does not run
-static struct image **all, *here; // all[0]: the one of wall_boot. here: the one the machine sees
+static struct comp *stays;              // the computer whose memory is still in place although it does not run
+static int noted;                       // its changes are written down already
+static u dead[2];                       // the words below its stack in use, which nobody will read again
+static char differs[(1 << 19) / BLOCK]; // while `noted`: which blocks behind the box are not as at the start
+static struct image **all, *here;       // all[0]: the one of wall_boot. here: the one the machine sees
 static int nall;
 static u regs[RW], power_on[RW], *regs0, *W, *base, words; // the last four belong to `here`
 static struct chg tmp[1 << 19];
+int wall_lock_pages;
 u wall_image, wall_slice_ns = 5000000, wall_boot_ns, wall_heap_used;
 u wall_private_bytes(void) {
     return all[0]->rw;
@@ -108,9 +120,31 @@ __attribute__((weak)) hv_return_t test_run(hv_vcpu_t c) {
 #else
 #define test_run hv_vcpu_run
 #endif
+static void page(struct image *im, u p, int open) {
+    im->unused[p] = 0;
+    im->open[p] = open || !wall_lock_pages;
+    if (wall_lock_pages) // without it nothing calls hv_vm_protect
+        OK(hv_vm_protect(im->at[1] + p * PAGE, PAGE, HV_MEMORY_READ | (open ? HV_MEMORY_WRITE : 0)));
+}
+static void write_to(u from, u to) { // the outside is about to write to these words
+    for (u p = from / PW; p * PW < to; p++)
+        if (!here->open[p])
+            page(here, p, 1);
+}
+// Whether it stopped at the first write to a page. Then the page is open now, and it can go on.
+static int opened(void) {
+    u s = ex->exception.syndrome, a = ex->exception.physical_address - here->at[1];
+    if (ex->reason != HV_EXIT_REASON_EXCEPTION || s >> 26 != 0x24 || a >= here->rw || here->open[a / PAGE])
+        return 0;
+    page(here, a / PAGE, 1);
+    return 1;
+}
 static int run(void) {
+    hv_return_t r;
     started = now();
-    hv_return_t r = test_run(cpu);
+    do
+        r = test_run(cpu);
+    while (!r && opened());
     started = 0;
     if (r)
         return -3; // not the call's doing: it starts from memory alone, never with registers of its own
@@ -134,6 +168,9 @@ static void see(struct image *im) {
         return;
     OK(hv_vm_map(im->ram, im->at[0], im->ro, HV_MEMORY_READ | HV_MEMORY_EXEC));
     OK(hv_vm_map(im->ram + im->ro, im->at[1], im->rw, HV_MEMORY_READ | HV_MEMORY_WRITE));
+    for (u p = 0; p < im->rw / PAGE; p++)
+        if (im->id && !im->open[p])
+            page(im, p, 0);
     W = (u *)(im->ram + im->ro);
     base = im->base;
     regs0 = im->regs;
@@ -144,7 +181,8 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     const u *at = im->at;
     Elf64_Ehdr h;
     if (at[0] % 16384 || at[1] % 16384 || at[2] % 16384 || at[0] >= at[1] || at[1] >= at[2] ||
-        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
+        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || at[2] - at[1] > MOST_PAGES * PAGE ||
+        (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
         return "its layout is not supported";
     if (n < sizeof h)
         return "it is not a program";
@@ -223,6 +261,8 @@ static const char *warm(struct image *im) {
         hh = (hh ^ ((u *)im->ram)[i]) * 1099511628211ull;
     im->id = hh;
     memset(W, 0, BOXALL);
+    for (u p = 0; p < im->rw / PAGE; p++)
+        page(im, p, 0);
     return 0;
 }
 struct image *wall_image_load(const void *elf, size_t n, const u at[3], const char **why) {
@@ -305,51 +345,100 @@ int wall_fits(const struct image *im, const void *changes, uint32_t n) {
 int wall_check(const void *changes, uint32_t n) {
     return wall_fits(0, changes, n);
 }
-// Puts the machine back to the freshly started one. With `c` it first writes down what was different.
-// Most of the memory is zero in a fresh computer and still is when this one stops: such a block needs no comparison.
-static void out(struct comp *c) {
+// Writes down in `c` what is different from a freshly started computer.
+static void note(struct comp *c) {
     uint32_t n = 0;
-    for (u i = BOXALL / 8; i < words; i += 16) {
-        if (i % BLOCK == 0 && here->empty[i / BLOCK] && none(W + i)) {
-            i += BLOCK - 16;
+    for (u i = BOXALL / 8, end; i < words; i = end) {
+        end = i + BLOCK;
+        differs[i / BLOCK] = 0;
+        if (!here->open[i / PW] || here->empty[i / BLOCK] && none(W + i))
             continue;
-        }
-        u d = 0;
-        for (int j = 0; j < 16; j++)
-            d |= W[i + j] ^ base[i + j];
-        if (d) {
-            if (c)
-                for (int j = 0; j < 16; j++)
-                    if (W[i + j] != base[i + j]) {
-                        u x = W[i + j];
-                        tmp[n++] = (struct chg){(uint32_t)(i + j), (uint32_t)x, (uint32_t)(x >> 32)};
-                    }
-            memcpy(W + i, base + i, 128);
+        u from = i > dead[0] ? i : dead[0], to = end < dead[1] ? end : dead[1];
+        if (from < to)
+            memset(W + from, 0, (to - from) * 8);
+        for (; i < end; i += 16) {
+            u d = 0;
+            for (int j = 0; j < 16; j++)
+                d |= W[i + j] ^ base[i + j];
+            if (!d)
+                continue;
+            differs[i / BLOCK] = 1;
+            for (int j = 0; j < 16; j++)
+                if (W[i + j] != base[i + j]) {
+                    u x = W[i + j];
+                    tmp[n++] = (struct chg){(uint32_t)(i + j), (uint32_t)x, (uint32_t)(x >> 32)};
+                }
         }
     }
-    if (c) {
-        // Only a computer stopped in the middle of computing has registers of its own. It is never saved.
-        if (c->state == W_PREEMPTED) {
-            rd(regs);
-            for (int i = 0; i < RW; i++)
-                if (regs[i] != regs0[i])
-                    tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
-        }
-        if (n > c->cap || n < c->cap / 2) {
-            free(c->c);
-            c->cap = n;
-            c->c = malloc(n * sizeof *tmp);
-        }
-        memcpy(c->c, tmp, n * sizeof *tmp);
-        c->n = n;
+    // Only a computer stopped in the middle of computing has registers of its own. It is never saved.
+    if (c->state == W_PREEMPTED) {
+        rd(regs);
+        for (int i = 0; i < RW; i++)
+            if (regs[i] != regs0[i])
+                tmp[n++] = (struct chg){(uint32_t)(words + i), (uint32_t)regs[i], (uint32_t)(regs[i] >> 32)};
     }
-    memset(W, 0, BOXALL);
+    if (n > c->cap || n < c->cap / 2) {
+        free(c->c);
+        c->cap = n;
+        c->c = malloc(n * sizeof *tmp);
+    }
+    memcpy(c->c, tmp, n * sizeof *tmp);
+    c->n = n;
+}
+// Puts the machine back to the freshly started one. Right after `note` it is known what is to do.
+static void reset(void) {
+    for (u p = 0; p < words / PW; p++) {
+        if (!here->open[p])
+            continue;
+        int used = 0;
+        for (u i = p * PW; i < (p + 1) * PW; i += BLOCK) {
+            int empty = i < BOXALL / 8 || here->empty[i / BLOCK];
+            if (noted && i >= BOXALL / 8 ? !differs[i / BLOCK]
+                : empty                  ? none(W + i)
+                                         : !memcmp(W + i, base + i, BLOCK * 8))
+                continue;
+            used = 1;
+            if (empty)
+                memset(W + i, 0, BLOCK * 8);
+            else
+                memcpy(W + i, base + i, BLOCK * 8);
+        }
+        if (used)
+            here->unused[p] = 0;
+        else if (++here->unused[p] == 1000) // a large call was here once
+            page(here, p, 0);
+    }
+}
+static void out(struct comp *c) {
+    if (c && !noted) {
+        note(c);
+        noted = 1;
+    }
+    reset();
+    noted = 0;
+    dead[0] = dead[1] = 0;
 }
 void wall_leave(void) {
     struct comp *c = stays;
     stays = 0;
     if (c)
         out(c);
+}
+void wall_note(struct comp *c) {
+    if (stays == c && !noted) {
+        note(c);
+        noted = 1;
+    }
+}
+// What the program said about its stack when it asked. It may say anything: only words of its own memory count.
+static void below_stack(const struct mail *m) {
+    u low = m->low - here->at[1], at = m->parked - here->at[1], sp;
+    dead[0] = dead[1] = 0;
+    if (low % 8 || low < BOXALL || low >= here->rw || at % 8 || at < BOXALL || at >= here->rw)
+        return;
+    sp = W[at / 8] - here->at[1];
+    if (sp < here->rw && sp > low)
+        dead[0] = low / 8, dead[1] = sp / 8;
 }
 static char *copy(const void *p, size_t n) {
     char *d = malloc(n + 1);
@@ -374,9 +463,11 @@ static int run_on(struct comp *c, struct mail *m) {
                 c->frame = copy(m->box, m->len);
             }
         } else if (c->late && (e == 5 && m->len != c->bound || e == 2 || e == 3 && !m->trap)) {
-            m->len = 0; // it names another request than its frame's, or goes on without the answer: the frame is not used rightly
+            m->len = 0; // it names another request than its frame's, or goes on without the answer: the frame is not
+                        // used rightly
             return 6;
         } else if (e == 5 && c->late) {
+            write_to(0, (sizeof *m - sizeof m->box + c->nlate + 7) / 8);
             memcpy(m->box, c->late, c->nlate);
             m->len = c->nlate;
             free(c->late);
@@ -391,20 +482,30 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->state = W_TOO_LARGE;
         return;
     }
-    if (stays != c)
+    int same = stays == c; // it goes on where it stopped: its memory is in place, and its registers are parked in there
+    if (!same)
         wall_leave();
     see(c->image ? c->image : all[0]);
     stays = 0;
+    noted = 0;
+    dead[0] = dead[1] = 0;
     struct mail *m = (void *)W;
-    memcpy(regs, regs0, sizeof regs);
-    for (uint32_t i = 0; i < c->n; i++) {
-        u v = c->c[i].v0 | (u)c->c[i].v1 << 32;
-        if (c->c[i].i < words)
-            W[c->c[i].i] = v;
-        else
-            regs[c->c[i].i - words] = v;
+    if (!same) {
+        memcpy(regs, regs0, sizeof regs);
+        write_to(0, 1);
+        for (uint32_t i = 0; i < c->n; i++) {
+            u v = c->c[i].v0 | (u)c->c[i].v1 << 32, at = c->c[i].i;
+            if (at >= words)
+                regs[at - words] = v;
+            else {
+                if (!here->open[at / PW])
+                    page(here, at / PW, 1);
+                W[at] = v;
+            }
+        }
     }
     if (c->state == W_PREEMPTED) {
+        write_to(0, c->len / 8);
         if (c->len)
             memcpy(W, c->box, c->len);
     } else {
@@ -412,6 +513,7 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->resumed = c->frame != 0;
         if (c->frame) { // a fresh computer: "go on", and the frame. The answer waits until it asks
             u go_on = 6;
+            write_to(0, (sizeof *m - sizeof m->box + 8 + c->nframe + 7) / 8);
             memcpy(m->box, &go_on, 8);
             memcpy(m->box + 8, c->frame, c->nframe);
             m->len = 8 + c->nframe;
@@ -422,6 +524,7 @@ void wall_step(struct comp *c, const char *in, size_t n) {
             c->late = copy(in, n);
             c->nlate = n;
         } else {
+            write_to(0, (sizeof *m - sizeof m->box + n + 7) / 8);
             memcpy(m->box, in, n);
             m->len = n;
         }
@@ -429,7 +532,8 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     free(c->box);
     c->box = 0;
     c->len = 0;
-    wr(regs);
+    if (!same)
+        wr(regs);
     u t = worked();
     int e = run_on(c, m);
     c->cpu += worked() - t;
@@ -471,9 +575,12 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         if (asks < 64 && c->at_once >> asks & 1) {
             stays = c;
             c->n = 0;
-            memset(W, 0, BOXALL);
-        } else
+            below_stack(m);
+            memset(m, 0, sizeof *m - sizeof m->box);
+        } else {
+            below_stack(m);
             out(c);
+        }
     } else {
         out(0);
         if (c->state != W_DOOR)

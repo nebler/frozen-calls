@@ -35,6 +35,7 @@ void wall_boot(const char *elf); // on the thread that will run the computers
 void wall_step(struct comp *, const char *in,
                size_t n); // start (n bytes in) or continue it until it asks, ends, crashes, says more than fits or its turn is over
 void wall_drop(struct comp *);
+void wall_note(struct comp *); // makes `c` and `n` right for a computer that stays in place, and leaves it there
 void wall_leave(void); // whoever stayed in the machine is written down and leaves it. Before anything but the next step or a drop
 // Whether `n` changes that were read from outside can be continued: only words of the computer's own memory, none in the
 // box, in rising order. A computer in W_DOOR has no others: its registers lie in its memory. `changes` may lie anywhere.
@@ -48,5 +49,8 @@ u wall_image_id(const struct image *);
 void wall_image_place(const struct image *, u at[3]);
 const u *wall_fresh(const struct image *, u *words); // the writable memory of a computer that has just started
 u wall_private_bytes(void), wall_code_bytes(void);
+// 1: the processor stops a program at its first write to a page of its memory, and pages without one are not looked at
+// (hv_vm_protect). To be set before wall_boot. 0, as it is unless a setting says otherwise: every page is looked at.
+extern int wall_lock_pages;
 extern u wall_image, // the number of the image of wall_boot
     wall_slice_ns, wall_boot_ns, wall_heap_used;

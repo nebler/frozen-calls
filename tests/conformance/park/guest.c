@@ -34,10 +34,16 @@ static u places(u seed, int look) {
     }
     return bad;
 }
+// Leaves something on the stack below everything that is still in use.
+static __attribute__((noinline)) void scribble(u seed) {
+    volatile u on[700];
+    for (int i = 0; i < 700; i += 7) on[i] = seed | 1;
+}
 static u writes(int how, u seed) {
     u bad = 0;
     for (int i = 0; i < 4; i++) {
         places(seed + i, 0);
+        scribble(seed);
         u ask[2] = {25, seed};
         if (how != 'e') wall_door((char *)ask, 16);
         if (how == 'l')

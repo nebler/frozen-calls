@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # run.sh [RUNNER_DIR]: tests that calls saved by a runner's wall.c, kernel.c and boot.S are memory only (default: runner/).
 # On a Mac in Apple's hypervisor; on Linux against the pretend one, which cannot show how the real one behaves.
+# There also once more with pages that are read-only until a program writes to them (FROZEN_LOCK_PAGES=1, runner/README.md). On a
+# Mac that runs only if the setting is in the environment.
 # run.sh faults: the same with a guest that leaves a register behind, and with mistakes in the wall. Each must fail.
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
@@ -8,17 +10,28 @@ if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
     C=$(mktemp -d); trap 'rm -rf "$C"' EXIT; cp -R "$H/../../../runner" "$C/runner"; sed -i.old "$3" "$C/runner/$2"
     ! cmp -s "$C/runner/$2" "$C/runner/$2.old" || { echo "PARK wrong: nothing was planted in $2 ($3)"; exit 1; }
     if "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "PARK wrong: nobody noticed the fault in $2 ($3)"; exit 1; fi
+    ! grep -q "error:" "$C/log" || { echo "PARK wrong: it does not build with the fault in $2 ($3)"; exit 1; }
     echo "ok   fault in $2 noticed: $(grep -v "^ok" "$C/log" | head -1 | sed 's/.*guest.elf: //')"; exit
 fi
 if [ "${1:-}" = faults ]; then
-    while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done <<'EOF' | xargs -0 -n 2 -P 4 "$H/run.sh" fault
+    P=cat; [ "$(uname -s)" = Linux ] || [ "${FROZEN_LOCK_PAGES:-}" = 1 ] || P='sed /^pages/d' # these mistakes only show with such pages
+    $P <<'EOF' | sed 's/^pages //' | while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done | xargs -0 -n 2 -P 4 "$H/run.sh" fault
 boot.S s/movi d.r, #0/fmov d\\r, #1.0/
 wall.c s/c.i < next || c.i >= end/0/
 wall.c s/i < BLOCK; i++/i < BLOCK - 1; i++/
 wall.c s/here->empty\[/all[0]->empty[/
 wall.c s/ && none(W + i)//
-wall.c /stays = c;/,/out(c)/s/memset(W, 0, BOXALL);//
-wall.c s/if (stays != c)/if (0)/
+wall.c /stays = c;/,/out(c)/s/memset(m, 0, .*//
+wall.c /int same = /,/wall_leave/s/wall_leave();/;/
+wall.c /^void wall_step/,/^}/s/noted = 0;//
+pages wall.c s/if (!here->open\[at . PW\])/if (0)/
+pages wall.c s/im->open\[p\] = open/im->open[p] = open \&\& p != 5/
+wall.c s/dead\[1\] = sp . 8;/dead[1] = 0;/
+wall.c s/dead\[1\] = sp . 8;/dead[1] = sp \/ 8 + 9;/
+wall.c s/if (!here->open\[i . PW\] ||/if (i \/ PW == 5 ||/
+wall.c s/differs\[i . BLOCK\] = 1;//
+wall.c s/noted && i >= BOXALL . 8 ?/noted ?/
+wall.c s/if (wall_lock_pages) .*/if (1)/
 wall.c /^static void see/,/^}/s/wall_leave();//
 wall.c /^void wall_drop/,/^}/s/out(0);//
 wall.c /^void wall_leave/,/^}/s/out(c);/out(0);/
@@ -42,3 +55,4 @@ else
     clang -O2 -w -D_GNU_SOURCE -I../pretend-apple -I"$R" test.c "$OUT/pretend.o" -pthread -o "$OUT/test"
 fi
 "$OUT/test" "$OUT/guest.elf" "$OUT/second.elf"
+[ "$(uname -s)" = Darwin ] || FROZEN_LOCK_PAGES=1 "$OUT/test" "$OUT/guest.elf" "$OUT/second.elf"

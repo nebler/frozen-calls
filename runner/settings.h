@@ -26,8 +26,9 @@ struct settings {
     u join_wait;         // FROZEN_JOIN_WAIT: 1: a call that waits right after a write is saved there in the same commit
     u skip_reads;        // FROZEN_SKIP_READS: 1: a saved call is not saved again after a plain SELECT
     u frames;            // FROZEN_FRAMES: 1 if a call is saved as a frame where its program offers one
-    u examples; // FROZEN_EXAMPLES: so many of an actor's waiting calls are kept as examples for the others; 0: none
-    u page;     // FROZEN_PAGE: saved calls that are read at once when an actor starts
+    u examples;   // FROZEN_EXAMPLES: so many of an actor's waiting calls are kept as examples for the others; 0: none
+    u lock_pages; // FROZEN_LOCK_PAGES: 1: pages that no call wrote to are not looked at (wall.h)
+    u page;       // FROZEN_PAGE: saved calls that are read at once when an actor starts
 };
 enum { SHORT_WAIT = 100000000 };                 // ns: a wait up to this is not saved
 enum { MOST_READS = 64, READS_NS = 1000000000 }; // so many reads, for so long, may stand behind the last save of a call

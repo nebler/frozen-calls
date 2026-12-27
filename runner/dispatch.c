@@ -269,12 +269,10 @@ static void read_failed(struct call *k) {
     else
         step(k, EV_BROKEN, 0);
 }
-// The requests of a call that `serve` answers in any case without anything happening in between, a bit for each: the
-// clocks, Context.info, and an event that is not saved first.
-static u at_once(const struct call *k) {
-    u plain = 1u << 16 | 1u << 21 | 1u << 22 | 1u << 23;
-    return set.effects && (k->kept || k->id) ? plain : plain | 1u << 25;
-}
+// The requests after which a computer stays in the machine, a bit for each: the clocks, Context.info, events and
+// statements. It goes on there if nobody else has run until its answer comes. `frozen` writes its memory down,
+// `displace` only then.
+enum { STAYS = 1u << 16 | 1u << 21 | 1u << 22 | 1u << 23 | 1u << 25 | 1u << 26 };
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {
     struct rd r = {k->c.box, 0, k->c.len};
@@ -312,7 +310,7 @@ static enum served serve(struct call *k) {
             k->at = AT_DIRECT;
             k->sent = k->asking = 1;
             k->a->asking++;
-            frozen(k, 1);
+            lingers(k);
         }
         return WAITING;
     case 25: {
@@ -434,8 +432,9 @@ static void broken(struct call *k) {
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     k->c.frames = set.frames && (k->id || k->kept);
-    k->c.at_once = at_once(k);
+    k->c.at_once = STAYS;
     frozen(k, 0);
+    displace();
     rests(k, 0);
     for (int asked = 1;; asked++) {
         u t = now();
@@ -1030,6 +1029,7 @@ static void handle(const rk_completion *c, struct actor *a) {
     }
     if (c->kind == RK_EV_ACTION && a) {
         const rk_ev_action *v = c->payload;
+        displace(); // how much memory the actor's calls take decides whether this one is let in
         if (v->conn)
             rk_conn_release(rt, v->conn, 0);
         if (watching_is(a)) {
