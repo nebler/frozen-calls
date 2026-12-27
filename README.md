@@ -6,15 +6,17 @@ On an Apple Silicon Mac a server process makes one virtual machine when it start
 
 | | |
 |---|---|
-| One call of Rivet's counter, in a computer of its own | 7.3 µs, of which 3.1 µs are the program's own work. 9.4 µs when the call is written down at its statement, as saving needs it |
-| Making the virtual machine | 1.13 ms, once for each server process, not for each call |
-| A call that divides by zero | costs that one call (3.6 µs). Of 20,000 calls in one virtual machine 2,000 crashed this way, and the other 18,000 answers were right |
+| One call of Rivet's counter, in a computer of its own | 11.0 µs, of which 3.2 µs are the program's own work. 15.4 µs when the call is written down at its statement, as saving needs it |
+| Making the virtual machine | about 1.1 ms, once for each server process, not for each call |
+| A call that divides by zero | costs that one call (7.2 µs). Of 20,000 calls in one virtual machine 2,000 crashed this way, and the other 18,000 answers were right |
 | Memory of a computer | 272 KiB of its own, and 432 KiB of code that all calls share |
 | A call that waits | has no computer. The server keeps what the call changed: 6,824 bytes for a short one, or 334 bytes with `FROZEN_EXAMPLES=8` when many calls wait at the same place |
-| Calls a second with one server process | 40,100 (35,000 to 41,100 in the five rounds), or 21,500 with every call saved; the database was a stand-in in memory |
-| The same with four server processes | 157,400 (155,900 to 159,500), or 81,800 with every call saved |
+| Calls a second with one server process | 35,000 (32,800 to 35,200 in the five rounds), or 19,000 with every call saved; the database was a stand-in in memory |
+| The same with four server processes | 138,000 (121,000 to 139,000), or 74,700 with every call saved |
 
-Beside WebAssembly, on the same Mac: the same counter written in C took 5.6 µs in a computer of its own and 11.4 µs in a fresh instance of Wasmtime 52.0.1 from a pool; the counter in Blood took 7.2 µs. Most of Wasmtime's time went into making and dropping the instance, which on macOS means calls to the system. Linux was not measured, a call that computes for longer pays these costs only once, and Wasmtime runs on systems and for programs that this experiment does not.
+Beside WebAssembly, on the same Mac: the same counter written in C took 9.2 µs in a computer of its own and 12.0 µs in a fresh instance of Wasmtime 52.0.1 from a pool; the counter in Blood took 10.9 µs. Most of Wasmtime's time went into making and dropping the instance, which on macOS means calls to the system. Linux was not measured, a call that computes for longer pays these costs only once, and Wasmtime runs on systems and for programs that this experiment does not.
+
+One setting makes a call cheaper and is off: with `FROZEN_LOCK_PAGES=1` the processor lets a call only read a page of its memory until it first writes there, and the server does not look at the other pages. The counter then took 7.3 µs (5.6 µs in C), and a call that crashes 3.6 µs. A Mac that ran our tests with it reset itself once. The cause is not known, so these numbers come with that warning.
 
 [docs/computer.md](docs/computer.md) has the method, every round, the comparison and what the numbers leave out. These are the costs of the computer alone: through Rivet's engine a call takes milliseconds ([Results](#results)), and there the engine and the database decide the speed. `build/bin/hello` shows one such computer at work right after the build ([Run it](#run-it)).
 
