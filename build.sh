@@ -19,19 +19,25 @@ patch -s -d "$INSIDE" -p1 < patches/inside-kit.patch
 quiet() { local log=build/logs/build-$1.log; shift; "$@" > "$ROOT/$log" 2>&1 || { tail -30 "$ROOT/$log"; exit 1; }; }
 sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; }
 
-# usage: image PACKAGE NAME HEAP : builds one computer
+# usage: image PACKAGE NAME HEAP [OPT] : builds one computer
+# GUEST_OPT=z builds the programs for size, and 1, 2, 3 or s as blood's --opt says (default: as --release does).
+# Every image that is built otherwise is another program: keep the old one for its saved calls, as for any deploy.
+GUEST_OPT=${GUEST_OPT:-}
 FREE="-target aarch64-freestanding-none"
 zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w -c runner/kernel.c -o build/obj/kernel.o
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o
 image() {
-    (cd "$INSIDE" && quiet "$2" blood build "$1" --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$2.a")
-    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$3 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$2.a" -o "$IMG/$2.elf"
+    local heap=$3 opt=${4:-$GUEST_OPT}
+    (cd "$INSIDE" && quiet "$2" blood build "$1" --release ${opt:+--opt "$opt"} --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$2.a")
+    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$heap --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$2.a" -o "$IMG/$2.elf"
     "$NM" "$IMG/$2.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$IMG/$2.elf.map"
+    echo "$heap" > "build/obj/$2.heap" # for whoever links it again
     echo "image $2"
 }
 image counter-inside counter 0x20000
 image waiter-inside waiter 0x20000
 image all-inside all 0x40000
+image waiter-inside waiter-small 0x20000 z # for the tests
 
 # usage: program NAMESPACE NAME : builds one ordinary Mac program with Rivet's kit
 program() { (cd "$KIT" && quiet "$2" blood build "$1" -o "$BIN/$2"); sign "$BIN/$2"; echo "program $2"; }

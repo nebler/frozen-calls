@@ -57,6 +57,22 @@ A value that is not a number in the allowed range stops the server at its start.
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
 
+## Smaller computers
+
+A choice of `build.sh`, off unless you set it.
+
+**`GUEST_OPT=z ./build.sh`** builds the programs for size. Memory that all calls of a program share, on Blood 0.0.23:
+
+| Program | as before | `GUEST_OPT=z` |
+|---|---|---|
+| `counter` | 384 KiB | 256 KiB |
+| `waiter` | 432 KiB | 288 KiB |
+| the program of `tests/calls` | 480 KiB | 320 KiB |
+
+The program then computes a little slower. What a call holds while it waits stays about the same.
+
+That makes another program of it, as any new build does. Calls that are saved go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`).
+
 ## What a caller can hear from the runner
 
 | Error | Meaning |

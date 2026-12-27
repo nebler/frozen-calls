@@ -2,6 +2,7 @@
 """One fault at a time: what callers are told, and what the actor's database says afterwards.
 
 usage: faults.py [NAME]...      runs the tests whose name contains one of the words, all without arguments
+WAITER=waiter-small takes that build of the waiter for all of them (build.sh).
 Each test returns a list of what is wrong. Exits with 1 if any list is not empty.
 """
 import collections, hashlib, json, os, random, shutil, sqlite3, struct, subprocess, sys, tempfile, time
@@ -22,10 +23,11 @@ def test(f):
 
 class Actor:
     """One actor's database and what its callers heard, over several lives of the server."""
-    def __init__(self, folder): self.folder, self.err, self.heard = folder, "", []
+    def __init__(self, folder, image=os.environ.get("WAITER", "waiter")): self.folder, self.err, self.heard, self.image = folder, "", [], image
 
-    def run(self, calls="", image="waiter", program="everypoint-checked", may_miss=False, **env):
+    def run(self, calls="", image=None, program="everypoint-checked", may_miss=False, **env):
         """One life of the server. `heard` is what its callers were told, `err` what it printed. A fault that never happens is an error."""
+        image = image or self.image
         if image.startswith(("probe", "split")): env.setdefault("ACTOR", "probe")
         log = self.folder + "/log"; open(log, "w").close()
         env = {k: str(v) for k, v in {"DURABLE": 1, "FROZEN_JOIN_END": 1, "CALLS": calls, "DB": self.folder + "/db", "LOG": log, **env}.items() if v is not None}
@@ -101,7 +103,7 @@ def every_damaged_byte_of_a_row(a):
     ps = []
     for i, (_, blob) in enumerate(with_saved_calls(a)):
         open(f"{a.folder}/row{i}", "wb").write(blob)
-        ps.append(subprocess.Popen([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+        ps.append(subprocess.Popen([ROOT + "/build/bin/rowtest", f"{ROOT}/build/images/{a.image}.elf", f"{a.folder}/row{i}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
     out = [(p.communicate()[0], p.returncode) for p in ps]
     for o, _ in out: print("     ", o.strip().splitlines()[-1].split("/")[-1])
     return [f"exit {c}: {o[-600:]}" for o, c in out if c]
@@ -247,6 +249,39 @@ def blood_actor_with_a_large_input(a):
             if b"you asked: t" not in open(a.folder + "/log.0", "rb").read(): wrong.append(f"{n} bytes: a wrong answer")
         elif not why[-1].endswith((".too_large", ".out_of_memory")): wrong.append(f"{n} bytes: heard {a.heard}")
     return wrong
+
+
+def small(a):
+    """The waiter as build.sh makes it for size, or None: not every machine has a Blood compiler."""
+    a.image = "waiter-small"
+    if os.path.exists(f"{ROOT}/build/images/{a.image}.elf"): return a
+    print("      no build/images/waiter-small.elf: skipped")
+
+
+@test
+def a_program_built_for_size(a):
+    # What is saved of it is read as strictly, and what a call says and writes is the same at every stop.
+    if not small(a): return []
+    wrong = []
+    for t in (every_damaged_byte_of_a_row, a_damaged_row_harms_nobody_else, blood_actor_with_a_large_input): a.clean(); wrong += [f"{t.__name__}: {w}" for w in t(a)]
+    a.clean(); a.run(CALLS); n = a.moments()
+    for kill in range(1, n + 1, 3): a.clean(); a.run(CALLS, KILL=kill); wrong += after_a_fault(a, 0, f"killed at {kill}")
+    return wrong
+
+
+@test
+def deploys_to_a_program_built_for_size_and_back(a):
+    # Every call goes on in the computer that it began in.
+    if not small(a): return []
+    wrong = []; resumed = 0; store = a.folder + "/images"
+    for first, second in (("waiter", "waiter-small"), ("waiter-small", "waiter")):
+        a.clean(); a.run(CALLS, image=first, FROZEN_IMAGES=store); n = a.moments()
+        for kill in range(1, n + 1, 2):
+            a.clean(); a.run(CALLS, image=first, KILL=kill, FROZEN_IMAGES=store); a.heard = []; open_ = len(a.rows("SELECT 1 FROM _frozen")) if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen'") else 0
+            code = a.run("order:new", image=second, FROZEN_IMAGES=store); where = f"{first} to {second}, killed at {kill}"; resumed += open_
+            if code or a.heard != ["ok new"] or a.recorded() or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{where}: exit {code}, {a.heard}, {a.recorded()}, {a.err[-200:]}")
+            wrong += [f"{where}: {p}" for p in problems(a.folder)]
+    return wrong + ([] if resumed > 50 else [f"only {resumed} calls went on"])
 
 
 CALLS = "order:a,tour:b,order:c"
@@ -2309,7 +2344,7 @@ def a_sealed_row_is_as_its_page_says(a):
         if r[:8] != b"FRZN\6\0\0\0" or judged(r, OLD) != "good": wrong.append(f"row {i}: {r[:8]}, {judged(r, OLD)}")
         # One bit of every byte, and every length: as it is, and with the seal put right.
         open(f"{a.folder}/row{i}", "wb").write(r)
-        p = subprocess.run([ROOT + "/build/bin/rowtest", ROOT + "/build/images/waiter.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)  # half a minute alone; a machine full of other tests needs several
+        p = subprocess.run([ROOT + "/build/bin/rowtest", f"{ROOT}/build/images/{a.image}.elf", f"{a.folder}/row{i}"], env=dict(os.environ, FROZEN_KEY=key(OLD)), capture_output=True, text=True, timeout=600)  # half a minute alone; a machine full of other tests needs several
         if p.returncode: wrong.append(f"row {i}: exit {p.returncode}: {(p.stdout + p.stderr)[-400:]}")
     if any(s in open(a.folder + "/db", "rb").read() + a.err.encode() for s in (OLD, OLD.hex().encode())): wrong.append("the key is in the database or was printed")
     code = a.run(FROZEN_KEY=key(OLD))

@@ -13,8 +13,8 @@ blood --version | grep -q "^blood 0.0.23 " || { echo "run it with tools/blood.sh
 rsync -a --delete --exclude .blood --exclude /wall --exclude /rivet/lib "$KIT/" "$W/"
 patch -s -d "$W" -p1 <patches/inside-kit.patch
 mkdir -p "$W/wall"; rsync -a --delete --exclude .blood packages/ "$W/wall/"
-for n in ${*:-counter waiter all}; do
-    heap=0x20000; [ "$n" != all ] || heap=0x40000
-    (cd "$W" && blood build "$n-inside" --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$n.a")
+for n in ${*:-counter waiter all waiter-small}; do
+    heap=0x20000 opt=${GUEST_OPT:-}; [ "$n" != all ] || heap=0x40000; [ "$n" != waiter-small ] || opt=z # as in build.sh
+    (cd "$W" && blood build "${n%-small}-inside" --release ${opt:+--opt "$opt"} --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$n.a")
     HEAP=$heap tools/server/image.sh "build/obj/$n.a" "build/images/$n.elf"
 done

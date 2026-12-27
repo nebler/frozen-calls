@@ -344,7 +344,7 @@ def one(m):
         for d in ("runner", "calls", "history", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
-        os.makedirs(t + "/build/obj"); shutil.copy(ROOT + "/build/obj/waiter.a", t + "/build/obj/")
+        os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap") if os.path.exists(f"{ROOT}/build/obj/{f}")]
         build = [t + "/tests/everypoint/build.sh"]
         if sys.platform == "linux":
             for d in ("tools/server", "tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
