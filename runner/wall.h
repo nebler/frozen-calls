@@ -25,6 +25,9 @@ struct comp {
     int frames, offered, resumed; // resumed: it was started from a frame, and has not asked for anything since
     char *frame, *late; // late: the answer to its request, until the fresh computer asks for it
     uint32_t nframe, nlate;
+    // Requests that its server answers at once, a bit for each number. After one of them the computer stays in the machine
+    // for its next step, and `n` says nothing about its memory until wall_leave.
+    u at_once;
     u bound; // the last 8 bytes of the frame it was started from: what its request asks for. Only who names it gets `late`
 };
 enum { WALL_FRAME = WALL_BOX - 8 }; // the longest frame: a fresh computer gets it with a number before it
@@ -32,6 +35,7 @@ void wall_boot(const char *elf); // on the thread that will run the computers
 void wall_step(struct comp *, const char *in,
                size_t n); // start (n bytes in) or continue it until it asks, ends, crashes, says more than fits or its turn is over
 void wall_drop(struct comp *);
+void wall_leave(void); // whoever stayed in the machine is written down and leaves it. Before anything but the next step or a drop
 // Whether `n` changes that were read from outside can be continued: only words of the computer's own memory, none in the
 // box, in rising order. A computer in W_DOOR has no others: its registers lie in its memory. `changes` may lie anywhere.
 int wall_check(const void *changes, uint32_t n);
