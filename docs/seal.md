@@ -1,6 +1,6 @@
 # The seal
 
-One secret for each namespace. With it a server proves that it wrote something: a saved call, a line in the table of calls, or a message between the actors of the system. This page is the reference for all of them. The code is `runner/seal.c`; `tests/seal/seal.py` is a second one, written from this page.
+One secret for each namespace. With it a server proves that it wrote something: a saved call, a line in the table of calls, or a message between the actors of the system. This page is the reference for all of them. The code is `runner/seal.c`; `tests/seal/seal.py` is a second one, written from this page. The hash itself is `runner/walls/sha256.c`. It uses the instructions that ARMv8 processors have for it, if the processor says so when the server starts, and plain C otherwise. The bytes are the same.
 
 **Built, with tests:** the seal itself, the reading of `FROZEN_KEY`, and its use in rows (`runner/row.c`), in the table of calls (`calls/calls.c`) and in messages (`calls/letter.c`).
 

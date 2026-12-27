@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""runner/seal.c against seal.py and the examples in docs/seal.md. CC="gcc -fsanitize=address,undefined" for another compiler. `planted`: the same with one mistake at a time in seal.c; each must be noticed."""
+"""runner/seal.c against seal.py and the examples in docs/seal.md, and runner/walls/sha256.c against the published examples (sha.c): by the
+processor's instructions, in plain C, and on a processor that does not have them. CC="gcc -fsanitize=address,undefined" for another compiler.
+`planted`: the same with one mistake at a time in seal.c or sha256.c; each must be noticed."""
 import hashlib, os, random, re, subprocess, sys, tempfile
 import seal
 
@@ -14,6 +16,13 @@ MISTAKES = {
     "the first piece alone is sealed": ("i < n; i++) sha256_add(&s, p[i].p", "i < 1; i++) sha256_add(&s, p[i].p"),
     "a key twice is taken": ('"a key is there twice"', "(const char *)0"),
     "a key of zeros is taken": ("if (!any)", "if (0)"),
+}
+SHA_MISTAKES = {
+    "the instructions are used without asking for them": ("sha256_fast = has_sha2()", "sha256_fast = 1"),
+    "only the first of several blocks counts": ("{ fast(h, p, n); return; }", "{ fast(h, p, 1); return; }"),
+    "four rounds have the constants of others": ("vld1q_u32(K + 4 * i)", "vld1q_u32(K + 4 * (i ^ i / 15))"),
+    "the state is not added after a block": ("a = vaddq_u32(a, a0), ", ""),
+    "the second half takes the new first half": ("vsha256h2q_u32(e, before, k)", "vsha256h2q_u32(e, a, k)"),
 }
 
 
@@ -56,10 +65,29 @@ def wrong(program):
     return bad
 
 
+def sha(folder, change=None):
+    """Returns what is wrong, and what the program says. The second build is for a processor without the instructions."""
+    s = open(ROOT + "/runner/walls/sha256.c").read(); cc = os.environ.get("CC", "clang").split(); bad, said = [], []
+    if change:
+        assert s.count(change[0]) == 1, change[0]
+        s = s.replace(*change)
+    open(folder + "/sha256.c", "w").write(s)
+    for more in ([], ["-DWITHOUT"]):
+        use = [x for x in cc if not (more and x.startswith("-fsanitize"))]  # the address checker itself asks what the processor has
+        subprocess.run([*use, "-O2", *(["-w"] if change else ["-Wall", "-Wextra"]), *more, "-I" + ROOT, "-I" + ROOT + "/runner", "-I" + ROOT + "/runner/walls", ROOT + "/tests/seal/sha.c", folder + "/sha256.c", "-o", folder + "/sha"], check=True)
+        r = subprocess.run([folder + "/sha"], capture_output=True, text=True); said.append(r.stdout.strip())
+        if r.returncode: bad.append(r.stdout.strip() or f"crashed {r.returncode}")
+    return bad, said
+
+
 with tempfile.TemporaryDirectory() as t:
     bad = wrong(build(t))
     print("\n".join(bad[:9]) or "ok   seal.c, seal.py and docs/seal.md agree")
+    worse, said = sha(t); bad += worse; print("\n".join(said)); has = "by the processor's instructions" in said[0]
     if sys.argv[1:] == ["planted"]:
         for name, change in MISTAKES.items():
             found = wrong(build(t, change)); print("ok   noticed:" if found else "FAIL not noticed:", name); bad += [] if found else [name]
+        for name, change in SHA_MISTAKES.items():
+            if not has and "without asking" not in name: print("--   left out, this processor has no instructions for it:", name); continue
+            found = sha(t, change)[0]; print("ok   noticed:" if found else "FAIL not noticed:", name); bad += [] if found else [name]
 sys.exit(bool(bad))
