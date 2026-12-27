@@ -1466,7 +1466,8 @@ def m_inputs():
         if said(FULL_): found.add("stopped with a full actor" if what == "stop" else "the actor held too much")
         s.run([], SETTLE=900, **HOLDS); s.run(first, SETTLE=900, **HOLDS); s.run(again(s, asks[:5]), SETTLE=900, **HOLDS); s.run(again(s, asks[5:]), SETTLE=900, **HOLDS)
         bad = s.judge(asks); s.moment_names = set(s.moment_names) | found; return bad
-    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", 1_000_000), ("rows", 2_000_000)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
+    low = 500_000 if int(os.environ.get("FROZEN_EXAMPLES", 0)) else 1_000_000  # with examples the computer of each takes less than 1 KB, and 9 KB is all
+    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", low), ("rows", 2_000_000)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
     return jobs, play, ["the actor held too much", "stopped with a full actor"]
 
 
