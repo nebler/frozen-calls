@@ -9,6 +9,7 @@ row was measured. build/computer/measured.json keeps every round.
 
 BEFORE=DIR also measures an older version, a row of it right before the same row of this one, for one call, a crash and calls a
 second. DIR holds that version's `cost`, `everypoint` and `waiter.elf`.
+MOST_PROCESSES=n: no row with more server processes. FROZEN_LOCK_PAGES=1 measures with that setting (runner/README.md).
 """
 import collections, json, os, platform, re, shutil, signal, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,7 @@ os.chdir(ROOT)
 KINDS = {"waiter": "as built", "z": "GUEST_OPT=z", "small": "heap of 32 KiB", "both": "both"}
 BEFORE = os.environ.get("BEFORE")
 VERSIONS = [(BEFORE, BEFORE, "before: ")] * bool(BEFORE) + [("build/bin", "build/computer", "")]  # programs, images, the row's name
+COUNTS = [n for n in (1, 4, 8, 12) if n <= int(os.environ.get("MOST_PROCESSES", 12))]
 SHORT, LONG = "order:" + "#" * 7, "order:" + "#" * 200
 rows, loads, units = collections.defaultdict(list), collections.defaultdict(list), {}
 
@@ -135,7 +137,7 @@ def together(processes, calls, saved, version):
 
 def many():
     for saved in (0, 1):
-        for processes in (1, 4, 8, 12):
+        for processes in COUNTS:
             for version in VERSIONS:
                 total, least, most = together(processes, 20000 if saved else 40000, saved, version)
                 name = f"{version[2]}calls a second, {'saved' if saved else 'not saved'}, {processes} process{'es' * (processes > 1)}"
@@ -144,7 +146,7 @@ def many():
 
 def side():
     """Only the computers, without the server: which step gets slower when more processes run, beside plain arithmetic."""
-    for n in (1, 4, 8, 12):
+    for n in COUNTS:
         with ThreadPoolExecutor(n) as pool:
             r = list(pool.map(lambda _: numbers("increment", "build/computer/waiter.elf", 50000), range(n)))
             plain = list(pool.map(lambda _: numbers("spin", "-", 400), range(n)))
