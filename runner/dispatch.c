@@ -18,7 +18,7 @@
 #include "../calls/letter.h"
 #include "../calls/watching.h"
 struct type types[MAX_TYPES];
-int ntypes, durable;
+int ntypes;
 #define BAD_ERROR "the call failed, and Rivet does not accept the text of its error"
 static void tell_error(struct call *k, rk_str g, rk_str c, rk_str m) {
     // Refused, the request would stay open and nobody would ever answer it.
@@ -1046,7 +1046,7 @@ static void handle(const rk_completion *c, struct actor *a) {
         struct call *k = newcall(a, c->reply);
         k->inv = c->invocation;
         k->cancel = c->cancel;
-        if (durable)
+        if (set.durable)
             arc4random_buf(&k->id, 8), k->id = (k->id >> 1) | 1;
         struct buf in = {0};
         num(&in, 4);
@@ -1060,7 +1060,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
         else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
-        else if (durable && !can_wake(a)) {
+        else if (set.durable && !can_wake(a)) {
             raw(&k->pend, in.p, in.n);
             ask_wake_up(k);
         } else
@@ -1077,7 +1077,7 @@ static void handle(const rk_completion *c, struct actor *a) {
             fprintf(stderr, "one: Rivet cannot name the actor yet: it does not start\n");
             rk_reply_error(rt, c->reply, S("wall"), S("no_name"), S("the actor's name is not known yet"), (rk_str){0},
                            0);
-        } else if (durable) // ready when its saved calls are known
+        } else if (set.durable) // ready when its saved calls are known
             beat(a, c->reply);
         else
             calls_opening(a, c->reply);

@@ -34,7 +34,6 @@ int main(int argc, char **argv) {
     // Rust would put a backtrace behind the words that tell a refused commit (store.c). A panic still prints its own.
     // Rust asks this variable first and remembers the answer, so it is set before Rivet's library and any thread start.
     setenv("RUST_LIB_BACKTRACE", "0", 1);
-    durable = getenv("DURABLE") != 0;
     settings_read();
     processes_run(argv);
     letter_keys(); // before any computer starts

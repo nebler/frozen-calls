@@ -8,4 +8,5 @@
 struct call *example_pack(struct call *);   // it waits. Returns where it is now
 struct call *example_unpack(struct call *); // it waits no more. Its memory is as before, or its state is W_BROKEN
 void example_drop(struct call *);           // it is let go: nobody needs its memory
+long examples_hold(const struct actor *); // the examples themselves
 long example_holds(const struct call *);    // for `packed` and `small`

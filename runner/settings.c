@@ -19,6 +19,7 @@ static u number(const char *name, u usual, u least, u most) {
     return v;
 }
 void settings_read(void) {
+    set.durable = number("DURABLE", 0, 0, 1);
     set.cpu_ns = number("FROZEN_CPU_MS", 1000, 1, MOST_CPU_NS / 1000000) * 1000000;
     set.turn_ns = number("FROZEN_TURN_US", 5000, 100, 1000000) * 1000;
     set.max_wait_ns = number("FROZEN_MAX_WAIT_MS", 3600000, 1, 10ull * 365 * 86400000) * 1000000;

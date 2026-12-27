@@ -2,6 +2,7 @@
 #pragma once
 #include "wall.h"
 struct settings {
+    int durable;    // DURABLE: calls are saved
     u cpu_ns;       // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
     u turn_ns;      // FROZEN_TURN_US: computing time before others get their turn
     u max_wait_ns;  // FROZEN_MAX_WAIT_MS: the longest single wait

@@ -53,6 +53,12 @@
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   COUNTED=1      at each event LOG says how many bytes the server counts for the calls that do not run
+//   HELD=1         LOG says how much memory the open calls take, and the whole process, whenever nothing is left to do but
+//                  to wait, and the process also before the first call
+//   LOOP=n LOOP_CALL=action:text   this call n times, one after the other, and LOG says how long all but the first tenth
+//                  took. LOOP_AT=ms: it begins at this time of day. With FROZEN_PROCESSES each process does the same, with
+//                  LOG.pid of its own, and then waits for SIGTERM. DB has to be :memory: then. LOOP_OPEN=1: each begins
+//                  as soon as the one before waits, so in the end all of them wait. Each # in the text is another letter in every call
 //   SLICE=ns       how long a computer may run before it has to let others go first
 //   PAGES=n        a commit may make the database at most n pages larger (Rivet: change 32768 pages)
 //   ACTOR_KEY=x    the key of the actor (default a1), which callers choose. Rivet puts it into the metadata of an error
@@ -70,6 +76,9 @@
 #include <unistd.h>
 #include "rivetkit.h"
 __attribute__((weak)) long counted_bytes(void) { // planned.c, where it is part of the program
+    return 0;
+}
+__attribute__((weak)) long held_bytes(uint64_t actor) { // the same
     return 0;
 }
 static sqlite3 *db;
@@ -517,8 +526,56 @@ enum { READY, START, MIGRATE, WAKE, SEND, REST };
 enum { SLEEP_REPLY = 2 };
 static int phase = -1, answered = 1, asked, open_replies, regions, sleeping, hears_sleep;
 static char *calls;
-static char names[20000][64], waits[20000];
+static char names[100000][64], waits[100000];
 static uint8_t args[200000]; // the longest text a test may ask for
+// The same call again and again, for measuring (tests/computer): real time, and nothing is written for each call.
+static long loop, looped, loop_began;
+static long real_clock(clockid_t id) {
+    struct timespec t;
+    clock_gettime(id, &t);
+    return t.tv_sec * 1000000000 + t.tv_nsec;
+}
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+static void held(long bytes) {
+    task_vm_info_data_t t;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (getenv("HELD") && !task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&t, &n))
+        fprintf(lg, "held %d calls, %ld bytes, process %llu, in use %zu\n", open_replies, bytes, t.phys_footprint, mstats().bytes_used), fflush(lg);
+}
+#else
+static void held(long bytes) {
+}
+#endif
+static char *loop_call(void) {
+    static char s[300];
+    const char *at = getenv("LOOP_AT");
+    if (!looped && at)
+        while (real_clock(CLOCK_REALTIME) / 1000000 < atol(at))
+            usleep(1000);
+    if (looped == loop / 10) // the first ones warm it up
+        loop_began = real_clock(CLOCK_MONOTONIC);
+    if (!asked)
+        held(0);
+    static unsigned seed = 1;
+    snprintf(s, sizeof s, "%s", getenv("LOOP_CALL"));
+    for (char *p = s; *p; p++)
+        if (*p == '#')
+            *p = 'a' + rand_r(&seed) % 26;
+    return s;
+}
+static void loop_done(int ok) {
+    static long bad;
+    bad += !ok;
+    if (++looped < loop)
+        return;
+    fprintf(lg, "looped %ld calls in %ld ns, %ld failed\n", loop - loop / 10,
+            real_clock(CLOCK_MONOTONIC) - loop_began, bad);
+    fflush(lg);
+    if (getenv("FROZEN_PARENT")) // else the first process would start this one again
+        pause();
+}
 static const char *actor;
 static rk_str as_str(const char *s) {
     return (rk_str){s, strlen(s)};
@@ -540,8 +597,28 @@ static size_t cbor_text(uint8_t *p, const char *s) {
     memcpy(p + k, s, n);
     return n + k;
 }
+// A request and its answer, once the server has read them. Only with LOOP: a test may want to see them later.
+static struct op *spent;
+static void let_go(void) {
+    for (struct op *o = spent, *next; o; o = next) {
+        next = o == spent ? o->more : o->next; // a batch, and then its parts
+        for (size_t i = 0; i < o->n; i++)
+            if (o->v[i].kind == RK_SQL_TEXT || o->v[i].kind == RK_SQL_BLOB)
+                free((void *)o->v[i].bytes.ptr);
+        free(o->v), free(o->sql), free(o);
+    }
+    for (size_t i = 0; spent && i < res.column_count; i++)
+        free((void *)res.columns[i].ptr);
+    for (size_t i = 0; spent && i < res.column_count * res.row_count; i++)
+        if (res.cells[i].kind == RK_SQL_TEXT || res.cells[i].kind == RK_SQL_BLOB)
+            free((void *)res.cells[i].bytes.ptr);
+    if (spent)
+        free((void *)res.columns), free((void *)res.cells), memset(&res, 0, sizeof res);
+    spent = 0;
+}
 rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, uint64_t ms, size_t *n, uint64_t *id,
                      rk_error **e) {
+    let_go();
     memset(c, 0, sizeof *c);
     *n = 1;
     c->actor = LIFE + life;
@@ -722,7 +799,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     int quiet = phase == SEND && answered && calls && !strncmp(calls, "quiet:", 6);
     if (quiet && !ops && !sleeping)
         strsep(&calls, ","), quiet = 0;
-    if (fired || phase == SEND && answered && !sleep_next && !quiet && (!calls || strncmp(calls, "pass:", 5))) {
+    int at_once = getenv("LOOP_OPEN") != 0;
+    if (loop && phase == SEND && answered && (at_once ? !ops : !open_replies) && asked < loop)
+        calls = loop_call();
+    if (loop && phase == SEND && open_replies && !(at_once && calls))
+        ;
+    else if (fired || phase == SEND && answered && !sleep_next && !quiet && (!calls || strncmp(calls, "pass:", 5))) {
         char *s = fired ? fired : strsep(&calls, ",");
         if (s && *s) {
             // "action:name" with a wait of 150 ms, long enough to be saved
@@ -909,6 +991,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             fprintf(lg, "a job is deleted under an open call\n"), fflush(lg);
         holds[o->life].tx += o->what == BEGIN && !bad;
         c->kind = RK_EV_OP_COMPLETE, c->user_data = o->user, c->payload = &out;
+        spent = loop ? o : 0;
         return 0;
     }
     if (phase == REST && !open_replies && !regions && !sleeping && !late && !put_off) {
@@ -922,6 +1005,8 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
         c->kind = RK_EV_REGISTRY, ev_reg.event = RK_REGISTRY_SERVE_ENDED, c->payload = &ev_reg;
         return 0;
     }
+    if (getenv("HELD") && open_replies)
+        held(held_bytes(LIFE + life));
     long due = next_due();
     must(ms || due, "the server waits for ever"); // that is what 0 means to Rivet
     clock_ns = due && (!ms || due < clock_ns + ms * 1000000) ? due : clock_ns + ms * 1000000;
@@ -948,6 +1033,8 @@ static rk_status told(uint64_t reply, const char *how, const char *why) {
         return RK_STATUS_STALE_REPLY;
     }
     waits[reply - 100] = 0;
+    if (loop)
+        return open_replies--, loop_done(*how == 'o'), 0;
     point();
     char said[40];
     snprintf(said, sizeof said, "told %s", how);
@@ -965,7 +1052,7 @@ rk_status rk_reply_unit(rk_runtime *r, uint64_t reply, rk_error **e) {
 rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e) {
     char f[999];
     snprintf(f, sizeof f, "%s.%d", getenv("LOG"), (int)(reply - 100));
-    FILE *a = reply < 100 ? 0 : fopen(f, "wb");
+    FILE *a = reply < 100 || loop ? 0 : fopen(f, "wb");
     if (a)
         fwrite(b.ptr, 1, b.len, a), fclose(a);
     return told(reply, "ok", "");
@@ -1100,6 +1187,12 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     pad = atol(getenv("PAD") ?: "0");
     calls = getenv("CALLS") ?: "";
     calls = strdup(calls);
+    loop = atol(getenv("LOOP") ?: "0");
+    must(loop <= (long)sizeof waits, "LOOP is too large");
+    if (loop && getenv("FROZEN_PARENT")) { // one of several server processes: a database and a LOG of its own
+        char path[1000];
+        snprintf(path, sizeof path, "%s.%d", getenv("LOG"), (int)getpid()), setenv("LOG", path, 1);
+    }
     must((lg = fopen(getenv("LOG"), "a")) != 0, "no LOG");
     must(!sqlite3_open(getenv("DB"), &db) && !sqlite3_open(getenv("DB"), &other), "no DB");
     must(!sql("PRAGMA foreign_keys = ON"), "no foreign keys"); // Rivet's library is built with them switched on
@@ -1208,6 +1301,8 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b
     if (getenv("COUNTED") && counted_bytes())
         fprintf(lg, "counted %ld\n", counted_bytes()), fflush(lg);
     point();
+    if (loop)
+        return 0;
     FILE *f = fopen(path, "a");
     fprintf(f, "%.*s ", (int)n.len, n.ptr);
     for (size_t i = 0; i < b.len; i++)

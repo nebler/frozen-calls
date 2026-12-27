@@ -10,6 +10,21 @@
 long counted_bytes(void) { // what the server counts for its frozen calls (rivet.c, COUNTED=1)
     return count.live ? (long)count.frozen_bytes : 0;
 }
+// What the calls of an actor take in this process while they do not run, as the allocator has rounded it (HELD=1): the
+// record, its changes, its box and answer, its place in the heap of waiting calls, and the examples they share.
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#include "example.h"
+#include "life.h"
+long held_bytes(u h) {
+    struct actor *a = *find(h);
+    long n = 0;
+    for (struct call *k = a ? a->all : 0; k; k = k->sister)
+        n += sizeof k + malloc_size(k) + malloc_size(k->c.c) + malloc_size(k->packed) +
+             (k->small ? 0 : malloc_size(k->c.box) + malloc_size(k->pend.p) + malloc_size(k->end.p));
+    return a ? n + examples_hold(a) : 0;
+}
+#endif
 void planned_number(const struct owner *o, const char *call, u own, u counter, char out[PLANNED_NUMBER + 1]) {
     effect_number(o, own, counter, out);
     memcpy(out, "due:", 4), out[PLANNED_NUMBER] = 0;
