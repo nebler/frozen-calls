@@ -194,7 +194,7 @@ int main(int c, char **v) {
     poked("the same in a second program");
     see(one);
     poked("and in the first one again");
-    wall_slice_ns = 1000000;
+    wall_slice_ns = 200000; // well below what the loop of `writes` takes, about 1 ms: it has to lose its turn on any machine
     written(one, one, 0, "what two computers of a program write stays theirs");
     written(one, two, 0, "the same with two programs");
     written(one, one, 1, "the same when a computer stays in place for an answer");

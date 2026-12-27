@@ -2,7 +2,7 @@
 
 Every call runs in a computer of its own: its own memory and registers, without an operating system, kept apart by the processor. A server process makes one virtual machine when it starts and gives it to one call after the other. This page says what that costs and how each number was measured.
 
-Measured on 2026-12-27 on one Mac (Apple M4 Pro, 8 fast and 4 slower cores, 24 GB, macOS 26.6.1) with Blood 0.0.23. Five rounds; a value is the median, the range is the lowest and the highest round. The Mac was not idle: the load before each part was 4.6 to 5.0, and the rows with many processes raise it themselves. Every round, with its load, is in [tests/computer/results-2026-12-27.json](../tests/computer/results-2026-12-27.json).
+Measured on 2026-12-27 on one Mac (Apple M4 Pro, 8 fast and 4 slower cores, 24 GB, macOS 26.6.1) with Blood 0.0.23. Five rounds; a value is the median, the range is the lowest and the highest round. The Mac was not idle: the load before each part was 4.6 to 5.0, and the rows with many processes raise it themselves. It ran on battery for a part of the time; one call measured again on mains power took the same 19.6 to 19.8 µs, and the rows with several processes were not repeated. Every round, with its load, is in [tests/computer/results-2026-12-27.json](../tests/computer/results-2026-12-27.json).
 
 To measure again: `tools/blood.sh ./build.sh`, `tests/computer/build.sh`, then `python3 tests/computer/measure.py`. It takes about seven minutes and needs no engine. A part can be run alone, for example `measure.py 5 call`; the headings below name the parts.
 
@@ -97,7 +97,7 @@ Four processes do four times the work of one. Eight processes need all eight fas
 | 8 | 23.0 µs (20.6 to 30.7) | 5.8 µs | 17.1 µs | 348,100 (260,800 to 388,900) | 7.2 |
 | 12 | 60.2 µs (55.2 to 63.0) | 7.9 µs | 52.3 µs | 199,500 (190,900 to 217,600) | 9.1 |
 
-With more processes than fast cores, plain arithmetic still gains a little. The computers lose: the program's own work becomes 1.5 times as slow, but getting in and out 3.6 times, so 12 processes do less than 8. Why getting in and out suffers that much has not been found. Do not run more server processes than the Mac has fast cores, and leave some for the engine. The direction can be quoted; the numbers for 8 and 12 cannot.
+With more processes than fast cores, plain arithmetic still gains a little. The computers lose: the program's own work becomes 1.5 times as slow, but getting in and out 3.6 times, so 12 processes do less than 8. Why getting in and out suffers that much has not been found. So do not run more server processes than the Mac has fast cores. The direction can be quoted; the numbers for 8 and 12 cannot.
 
 ## A call that crashes costs one call: `crash`
 
