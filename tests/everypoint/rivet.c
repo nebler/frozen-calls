@@ -530,6 +530,11 @@ static char names[100000][64], waits[100000];
 static uint8_t args[200000]; // the longest text a test may ask for
 // The same call again and again, for measuring (tests/computer): real time, and nothing is written for each call.
 static long loop, looped, loop_began;
+static long real_clock(clockid_t id) {
+    struct timespec t;
+    clock_gettime(id, &t);
+    return t.tv_sec * 1000000000 + t.tv_nsec;
+}
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <malloc/malloc.h>
@@ -547,10 +552,10 @@ static char *loop_call(void) {
     static char s[300];
     const char *at = getenv("LOOP_AT");
     if (!looped && at)
-        while (clock_gettime_nsec_np(CLOCK_REALTIME) / 1000000 < strtoull(at, 0, 10))
+        while (real_clock(CLOCK_REALTIME) / 1000000 < atol(at))
             usleep(1000);
     if (looped == loop / 10) // the first ones warm it up
-        loop_began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        loop_began = real_clock(CLOCK_MONOTONIC);
     if (!asked)
         held(0);
     static unsigned seed = 1;
@@ -566,7 +571,7 @@ static void loop_done(int ok) {
     if (++looped < loop)
         return;
     fprintf(lg, "looped %ld calls in %ld ns, %ld failed\n", loop - loop / 10,
-            (long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - loop_began, bad);
+            real_clock(CLOCK_MONOTONIC) - loop_began, bad);
     fflush(lg);
     if (getenv("FROZEN_PARENT")) // else the first process would start this one again
         pause();
