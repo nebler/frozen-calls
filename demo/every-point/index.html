@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Every point is a computer</title>
+<style>
+  :root { --paper: #14171d; --ink: #f2efe6; --dim: #9aa1ad; --line: #2b303a; --divide: #ff4d3d; --loop: #ffd23f; --memory: #46b4ff; --other: #ff5cf0; color-scheme: dark }
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100vh; background: #0b0d11; color: var(--ink); font: 15px/1.45 ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums }
+  #replay { padding: 8px 24px; background: var(--loop); color: #14171d; font-weight: 600 }
+  main { display: grid; grid-template-columns: minmax(0, calc(100vh - 48px)) minmax(330px, 420px); gap: 40px; padding: 24px; justify-content: center; align-items: start }
+  .replay main { grid-template-columns: minmax(0, calc(100vh - 86px)) minmax(330px, 420px) }
+  canvas { display: block; width: 100%; aspect-ratio: 1; background: var(--paper); image-rendering: pixelated }
+  h1 { margin: 0 0 6px; font-size: 30px; line-height: 1.12; letter-spacing: -.02em; font-weight: 650; text-wrap: balance }
+  p { margin: 0; color: var(--dim) }
+  #used { margin-top: 26px; font-size: 62px; line-height: 1; letter-spacing: -.045em; font-weight: 650 }
+  dl { margin: 22px 0 0; border-top: 1px solid var(--line) }
+  dl div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--line) }
+  dl [hidden] { display: none }
+  dt { color: var(--dim) } dd { margin: 0; font-weight: 600; white-space: nowrap }
+  i { display: inline-block; width: 11px; height: 11px; margin-right: 9px; background: var(--c) }
+  #verdict { min-height: 128px; margin-top: 20px }
+  #verdict strong { display: block; margin-bottom: 4px; font-size: 21px; letter-spacing: -.01em }
+  .bad strong { color: var(--divide) }
+  #point { min-height: 44px; margin-top: 12px }
+  footer { margin-top: 12px; font-size: 13px; color: var(--dim) }
+  @media (max-width: 860px) { main { display: block } section { margin-top: 24px } }
+</style>
+<div id="replay" hidden></div>
+<main>
+  <canvas width="1000" height="1000" aria-label="The picture, drawn as the answers come"></canvas>
+  <section>
+    <h1>Every point is one call in a computer of its own</h1>
+    <p id="how">Waiting for the server</p>
+    <div id="used">0</div>
+    <p>computers used</p>
+    <dl>
+      <div><dt><i style="--c:var(--divide)"></i>divided by zero, crashed</dt><dd id="k1">0</dd></div>
+      <div><dt><i style="--c:var(--loop)"></i>looped for ever, <span id="limit">stopped</span></dt><dd id="k2">0</dd></div>
+      <div><dt><i style="--c:var(--memory)"></i>out of memory</dt><dd id="k3">0</dd></div>
+      <div id="others" hidden><dt><i style="--c:var(--other)"></i>any other failure</dt><dd id="k4">0</dd></div>
+      <div><dt>equal to the control</dt><dd id="right">0</dd></div>
+      <div><dt>wrong points</dt><dd id="wrong">0</dd></div>
+      <div><dt>seconds</dt><dd id="seconds">0.0</dd></div>
+      <div><dt>calls a second</dt><dd id="rate">0</dd></div>
+    </dl>
+    <div id="verdict"></div>
+    <p id="point">Point at the picture to see what the server answered there.</p>
+    <footer>Left out: Rivet's engine and a network. The database is a stand-in in memory. The faults are bugs in our own code, not an attack.</footer>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id), number = n => Math.round(n).toLocaleString('en-US')
+const canvas = document.querySelector('canvas'), pen = canvas.getContext('2d')
+const FAILED = [0, [255, 77, 61], [255, 210, 63], [70, 180, 255], [255, 92, 240]]
+// Dark for points that leave at once, light at the edge of the set, ink inside.
+const stops = [[0, 13, 20, 38], [.16, 22, 45, 84], [.34, 30, 108, 125], [.52, 122, 176, 142], [.7, 240, 219, 160], [.86, 226, 122, 66], [1, 122, 32, 48]]
+const shade = Array.from({length: 501}, (_, s) => {
+  if (s >= 500) return [4, 5, 8]
+  const t = Math.min(1, Math.log(1 + s) / Math.log(160)), j = Math.max(1, stops.findIndex(x => x[0] >= t)), [a, b] = [stops[j - 1], stops[j]], f = (t - a[0]) / (b[0] - a[0])
+  return [1, 2, 3].map(k => a[k] + (b[k] - a[k]) * f)
+})
+let side, image, says, answers, count = [0, 0, 0, 0, 0], used = 0, changed = false, now = {}
+function begin(m) {
+  side = canvas.width = canvas.height = m.side
+  image = pen.createImageData(side, side), answers = new Array(side * side)
+  says = Object.fromEntries(Object.entries(m.says).map(([k, text]) => [text, +k]))
+  $('how').textContent = `${number(side * side)} calls of one Blood actor, on ${m.processes} server processes`
+  $('limit').textContent = `stopped after ${m.limit_ms} ms`
+  if (m.replay) $('replay').textContent = `REPLAY of the real run of ${m.date}, from its recording ${m.replay}`, $('replay').hidden = false, document.body.className = 'replay'
+}
+function points(m, bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  for (let at = 0; at < bytes.length; at += 8) {
+    const n = v.getUint32(at, true), how = bytes[at + 4], steps = v.getUint16(at + 6, true), why = how && m.why[how - 1], kind = how && (says[why] || 4)
+    const [r, g, b] = how ? FAILED[kind] : shade[Math.min(500, steps)]
+    image.data[n * 4] = r, image.data[n * 4 + 1] = g, image.data[n * 4 + 2] = b, image.data[n * 4 + 3] = 255
+    answers[n] = how ? why : steps, count[kind]++, used++
+  }
+  now = m, changed = true
+}
+function paint() {
+  if (changed) {
+    changed = false, pen.putImageData(image, 0, 0), $('used').textContent = number(used)
+    for (const k of [1, 2, 3, 4]) $('k' + k).textContent = number(count[k])
+    $('others').hidden = !count[4], $('right').textContent = number(now.right), $('wrong').textContent = number(now.wrong)
+    $('seconds').textContent = now.seconds.toFixed(1), $('rate').textContent = now.seconds > .2 ? number(used / now.seconds) : '0'
+  }
+  requestAnimationFrame(paint)
+}
+function verdict(...lines) {
+  $('verdict').replaceChildren(...lines.map((text, i) => Object.assign(document.createElement(i ? 'p' : 'strong'), {textContent: text})))
+}
+function end(m) {
+  $('seconds').textContent = m.seconds.toFixed(2), $('rate').textContent = number(m.per_second), $('right').textContent = number(m.right), $('wrong').textContent = number(m.wrong)
+  if (m.faults.length) return $('verdict').className = 'bad', verdict('Not right', ...m.faults)
+  verdict(`${number(m.right)} points are right, and only the marked ones failed`,
+    `${number(m.computers)} fresh computers came from ${m.machines} virtual machines, one for each server process.`,
+    `The memory was compared with a fresh computer's ${number(m.looked)} times, after every failed point and every 64th other. Nothing was left in it.`)
+}
+canvas.onmousemove = e => {
+  if (!side) return
+  const x = Math.min(side - 1, Math.floor(e.offsetX * side / canvas.clientWidth)), y = Math.min(side - 1, Math.floor(e.offsetY * side / canvas.clientHeight)), a = answers[y * side + x]
+  $('point').textContent = `Column ${x}, row ${y}: ` + (a === undefined ? 'no answer yet' : typeof a === 'string' ? a : `${a} steps`)
+}
+async function run() {
+  const r = await fetch('/run')
+  if (!r.ok) return verdict('This run was shown already', 'Start run.py again.')
+  paint()
+  const reader = r.body.getReader()
+  let have = new Uint8Array(0)
+  for (;;) {
+    const {done, value} = await reader.read()
+    if (done) break
+    const all = new Uint8Array(have.length + value.length)
+    all.set(have), all.set(value, have.length)
+    let at = 0
+    for (;;) {
+      if (all.length - at < 8) break
+      const v = new DataView(all.buffer, at), n = v.getUint32(0, true), size = v.getUint32(4, true)
+      if (all.length - at < 8 + n + size) break
+      const m = JSON.parse(new TextDecoder().decode(all.subarray(at + 8, at + 8 + n)))
+      if (m.kind === 'begin') begin(m)
+      else if (m.kind === 'points') points(m, all.slice(at + 8 + n, at + 8 + n + size))
+      else if (m.kind === 'proving') verdict('All answered. Checking every point')
+      else ended = m, changed = true, requestAnimationFrame(() => requestAnimationFrame(() => end(m)))
+      at += 8 + n + size
+    }
+    have = all.slice(at)
+  }
+  if (!ended) $('verdict').className = 'bad', verdict('The run stopped before its end')
+}
+let ended = null
+run()
+</script>
+</html>

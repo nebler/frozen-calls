@@ -1,0 +1,45 @@
+/// One point of a picture for each call. Nobody checked what the callers send.
+namespace point
+
+@derive(std.Json)
+pub struct Place { pub column: u64, pub row: u64, pub side: u64, pub mistake: u64 }
+
+@derive(std.Json)
+pub struct Shade { pub steps: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Point {
+    /// How many steps the Mandelbrot formula takes to leave the circle, 500 at most.
+    fn shade(input: Place) -> Shade fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config { migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS points (n INTEGER PRIMARY KEY, steps INTEGER NOT NULL)"] }
+}
+
+pub layer PointLive: Point needs { rivet.Sql } {
+    fn shade(input: Place) -> Shade fails { rivet.Error } {
+        let n = input.row * input.side + input.column
+        // Three bugs that a caller can set off.
+        if input.mistake == 1 { fail rivet.Error.new("point", "divided", "${n / (input.mistake - 1)}") }
+        let turns: u64 = 0
+        while input.mistake == 2 { turns = turns / 3 + n }
+        let pile: Vec<u64> = []
+        while input.mistake == 3 { pile.push(n) }
+
+        let side = input.side.to_f64()
+        let cx = input.column.to_f64() * 3.2 / side - 2.3
+        let cy = input.row.to_f64() * 3.2 / side - 1.6
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        let steps: u64 = 0
+        while steps < 500 && x * x + y * y <= 4.0 {
+            let next = x * x - y * y + cx
+            y = 2.0 * x * y + cy
+            x = next
+            steps += 1
+        }
+        rivet.sql"INSERT INTO points VALUES ($n, $steps)".exec()?
+        Shade { steps }
+    }
+}

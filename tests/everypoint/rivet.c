@@ -526,7 +526,7 @@ enum { READY, START, MIGRATE, WAKE, SEND, REST };
 enum { SLEEP_REPLY = 2 };
 static int phase = -1, answered = 1, asked, open_replies, regions, sleeping, hears_sleep;
 static char *calls;
-static char names[100000][64], waits[100000];
+static char names[1 << 20][64], waits[1 << 20];
 static uint8_t args[200000]; // the longest text a test may ask for
 // The same call again and again, for measuring (tests/computer): real time, and nothing is written for each call.
 static long loop, looped, loop_began;
@@ -565,11 +565,17 @@ static char *loop_call(void) {
             *p = 'a' + rand_r(&seed) % 26;
     return s;
 }
+#ifdef FEED
+static void feed_end(void);
+#endif
 static void loop_done(int ok) {
     static long bad;
     bad += !ok;
     if (++looped < loop)
         return;
+#ifdef FEED
+    feed_end();
+#endif
     fprintf(lg, "looped %ld calls in %ld ns, %ld failed\n", loop - loop / 10,
             real_clock(CLOCK_MONOTONIC) - loop_began, bad);
     fflush(lg);
@@ -597,6 +603,9 @@ static size_t cbor_text(uint8_t *p, const char *s) {
     memcpy(p + k, s, n);
     return n + k;
 }
+#ifdef FEED // a demo sends the calls of LOOP itself, each with arguments of its own, and gets every answer (demo/every-point)
+#include FEED
+#endif
 // A request and its answer, once the server has read them. Only with LOOP: a test may want to see them later.
 static struct op *spent;
 static void let_go(void) {
@@ -814,6 +823,11 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             args[k++] = 0x81, args[k++] = 0xa2;
             int exact = !strncmp(text, "0x", 2);
             k = exact ? 0 : k;
+#ifdef FEED
+            if (loop)
+                k = feed_call(asked, args);
+            else
+#endif
             if (exact)
                 snprintf(names[asked], sizeof names[0], "arg%d", asked);
             else
@@ -1055,9 +1069,21 @@ rk_status rk_reply_bytes(rk_runtime *r, uint64_t reply, rk_bytes b, rk_error **e
     FILE *a = reply < 100 || loop ? 0 : fopen(f, "wb");
     if (a)
         fwrite(b.ptr, 1, b.len, a), fclose(a);
+#ifdef FEED
+    if (reply >= 100 && loop)
+        feed_told(reply - 100, b.ptr, b.len, 0);
+#endif
     return told(reply, "ok", "");
 }
 rk_status rk_reply_error(rk_runtime *r, uint64_t reply, rk_str g, rk_str c, rk_str m, rk_str x, rk_error **e) {
+#ifdef FEED
+    if (reply >= 100 && loop) {
+        char all[120];
+        snprintf(all, sizeof all, "%.*s.%.*s: %.*s", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
+        feed_told(reply - 100, 0, 0, all);
+        return told(reply, "error", "");
+    }
+#endif
     fprintf(stderr, "error reply: %.*s.%.*s %.*s\n", (int)g.len, g.ptr, (int)c.len, c.ptr, (int)m.len, m.ptr);
     char why[200];
     static int refused;
@@ -1188,6 +1214,9 @@ rk_status rk_runtime_new(size_t w, size_t b, rk_runtime **o, rk_error **e) {
     calls = getenv("CALLS") ?: "";
     calls = strdup(calls);
     loop = atol(getenv("LOOP") ?: "0");
+#ifdef FEED
+    feed_open(); // it says how many
+#endif
     must(loop <= (long)sizeof waits, "LOOP is too large");
     if (loop && getenv("FROZEN_PARENT")) { // one of several server processes: a database and a LOG of its own
         char path[1000];
