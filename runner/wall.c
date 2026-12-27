@@ -55,6 +55,7 @@ struct image {
     u *base, regs[RW];          // the data and the registers of a freshly started computer
     char *empty;                // for each BLOCK words of `base`: whether all of them are zero
 };
+static struct comp *stays;        // the computer whose memory is still in place although it does not run
 static struct image **all, *here; // all[0]: the one of wall_boot. here: the one the machine sees
 static int nall;
 static u regs[RW], power_on[RW], *regs0, *W, *base, words; // the last four belong to `here`
@@ -118,6 +119,7 @@ static int run(void) {
 static void see(struct image *im) {
     if (im == here)
         return;
+    wall_leave();
     if (here) {
         OK(hv_vm_unmap(here->at[0], here->ro));
         OK(hv_vm_unmap(here->at[1], here->rw));
@@ -338,6 +340,12 @@ static void out(struct comp *c) {
     }
     memset(W, 0, BOXALL);
 }
+void wall_leave(void) {
+    struct comp *c = stays;
+    stays = 0;
+    if (c)
+        out(c);
+}
 static char *copy(const void *p, size_t n) {
     char *d = malloc(n + 1);
     memcpy(d, p, n);
@@ -378,7 +386,10 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->state = W_TOO_LARGE;
         return;
     }
+    if (stays != c)
+        wall_leave();
     see(c->image ? c->image : all[0]);
+    stays = 0;
     struct mail *m = (void *)W;
     memcpy(regs, regs0, sizeof regs);
     for (uint32_t i = 0; i < c->n; i++) {
@@ -449,7 +460,15 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     }
     if (c->state == W_DOOR && !c->frame) {
         forget_frame(c);
-        out(c);
+        u asks = 0;
+        if (c->len >= 8)
+            memcpy(&asks, c->box, 8);
+        if (asks < 64 && c->at_once >> asks & 1) {
+            stays = c;
+            c->n = 0;
+            memset(W, 0, BOXALL);
+        } else
+            out(c);
     } else {
         out(0);
         if (c->state != W_DOOR)
@@ -460,6 +479,10 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     }
 }
 void wall_drop(struct comp *c) {
+    if (stays == c) {
+        stays = 0;
+        out(0);
+    }
     free(c->c);
     free(c->box);
     forget_frame(c);

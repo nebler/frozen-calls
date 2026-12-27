@@ -1,6 +1,6 @@
 // A guest without Blood for the real boot.S and kernel.c: it fills every register a called function must keep, asks,
 // and says which of them changed. Input: one byte. 'k' keep registers, 'd' ask from deep in the stack, 'l' loop.
-// With five bytes more it writes to its memory: 'w', how it goes on ('a' asks, 'l' loops, 'e' ends, 't' traps), four of a seed.
+// With five bytes more it writes to its memory: 'w', how it goes on ('a' asks, 'l' asks and loops, 't' asks and traps, 'e' ends), four of a seed.
 typedef unsigned long u;
 u wall_door(const char *, u);
 void wall_take(char *, u);
@@ -38,7 +38,8 @@ static u writes(int how, u seed) {
     u bad = 0;
     for (int i = 0; i < 4; i++) {
         places(seed + i, 0);
-        if (how == 'a') wall_door("more", 4);
+        u ask[2] = {25, seed};
+        if (how != 'e') wall_door((char *)ask, 16);
         if (how == 'l')
             for (volatile u k = 0; k < 400000; k++) if (k % 50000 == 0) places(seed + i, 0);
         if (how == 't' && i == 2) *(volatile u *)8 = 1;

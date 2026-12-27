@@ -4,14 +4,26 @@
 # run.sh faults: the same with a guest that leaves a register behind, and with mistakes in the wall. Each must fail.
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
+    C=$(mktemp -d); trap 'rm -rf "$C"' EXIT; cp -R "$H/../../../runner" "$C/runner"; sed -i.old "$3" "$C/runner/$2"
+    ! cmp -s "$C/runner/$2" "$C/runner/$2.old" || { echo "PARK wrong: nothing was planted in $2 ($3)"; exit 1; }
+    if "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "PARK wrong: nobody noticed the fault in $2 ($3)"; exit 1; fi
+    echo "ok   fault in $2 noticed: $(grep -v "^ok" "$C/log" | head -1 | sed 's/.*guest.elf: //')"; exit
+fi
 if [ "${1:-}" = faults ]; then
-    for f in "boot.S s/movi d.r, #0/fmov d\\\\r, #1.0/" "wall.c s/c.i < next || c.i >= end/0/" \
-        "wall.c s/i < BLOCK; i++/i < BLOCK - 1; i++/" "wall.c s/here->empty\\[/all[0]->empty[/" "wall.c s/ && none(W + i)//"; do
-        C=$(mktemp -d); cp -R "$H/../../../runner" "$C/runner"; sed -i.old "${f#* }" "$C/runner/${f%% *}"
-        ! cmp -s "$C/runner/${f%% *}" "$C/runner/${f%% *}.old" || { echo "PARK wrong: nothing was planted in ${f%% *}"; exit 1; }
-        if "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "PARK wrong: nobody noticed the fault in ${f%% *}"; exit 1; fi
-        echo "ok   fault in ${f%% *} noticed: $(grep -v "^ok" "$C/log" | head -1)"; rm -rf "$C"
-    done; exit
+    while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done <<'EOF' | xargs -0 -n 2 -P 4 "$H/run.sh" fault
+boot.S s/movi d.r, #0/fmov d\\r, #1.0/
+wall.c s/c.i < next || c.i >= end/0/
+wall.c s/i < BLOCK; i++/i < BLOCK - 1; i++/
+wall.c s/here->empty\[/all[0]->empty[/
+wall.c s/ && none(W + i)//
+wall.c /stays = c;/,/out(c)/s/memset(W, 0, BOXALL);//
+wall.c s/if (stays != c)/if (0)/
+wall.c /^static void see/,/^}/s/wall_leave();//
+wall.c /^void wall_drop/,/^}/s/out(0);//
+wall.c /^void wall_leave/,/^}/s/out(c);/out(0);/
+EOF
+    exit
 fi
 R=$(cd "${1:-$H/../../../runner}" && pwd)
 cd "$H"; OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT

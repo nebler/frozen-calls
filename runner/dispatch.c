@@ -269,6 +269,12 @@ static void read_failed(struct call *k) {
     else
         step(k, EV_BROKEN, 0);
 }
+// The requests of a call that `serve` answers in any case without anything happening in between, a bit for each: the
+// clocks, Context.info, and an event that is not saved first.
+static u at_once(const struct call *k) {
+    u plain = 1u << 16 | 1u << 21 | 1u << 22 | 1u << 23;
+    return set.effects && (k->id || k->kept) ? plain : plain | 1u << 25;
+}
 enum served { ANSWERED, WAITING }; // WAITING: something else goes on with this call, or it is over
 static enum served serve(struct call *k) {
     struct rd r = {k->c.box, 0, k->c.len};
@@ -428,6 +434,7 @@ static void broken(struct call *k) {
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     k->c.frames = set.frames && (k->id || k->kept);
+    k->c.at_once = at_once(k);
     frozen(k, 0);
     rests(k, 0);
     for (int asked = 1;; asked++) {
@@ -436,6 +443,7 @@ void go(struct call *k, const char *in, size_t n) {
         count.busy_ns += now() - t;
         count.slices++;
         if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > set.cpu_ns) {
+            wall_leave();
             count.crashed++;
             fail(k, S("user"), S("actor_crashed"), S("the call used up its computing time"));
             return;
@@ -451,6 +459,7 @@ void go(struct call *k, const char *in, size_t n) {
             if (asked == 64) { // many small requests are work for the server too: others first
                 k->pend.n = 0;
                 raw(&k->pend, ans.p, ans.n);
+                wall_leave();
                 frozen(k, 1);
                 ready(k);
                 return;
