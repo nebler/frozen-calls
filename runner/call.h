@@ -39,7 +39,9 @@ struct actor {
     int nwas, at;         // while they are read once more: how many there were, and the next one
     struct left *was;     // and which
     long bytes;           // of its frozen calls
-    u last;               // the last saved call that was read while it starts
+    struct example *examples; // of its calls that wait (example.h)
+    int nexamples;
+    u last;                                // the last saved call that was read while it starts
     struct watching *watching;             // only in the watcher of the pool (calls/)
     struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
@@ -86,8 +88,9 @@ struct call {
     struct buf end;
     u end_wait; // the waits that are left until then
     struct comp ahead;
-    u rest_ns;       // how long it waits
-    struct buf pend; // the answer the computer gets when this step is saved, or the outcome of the call
+    struct packed *packed; // the memory of `c`, as what makes it different from an example (example.h)
+    u rest_ns;             // how long it waits
+    struct buf pend;       // the answer the computer gets when this step is saved, or the outcome of the call
 };
 struct counters {
     u live, peak, done, crashed, frozen_bytes, peak_bytes, slices, busy_ns, resumed, handed_on, starts, refused, saves,
