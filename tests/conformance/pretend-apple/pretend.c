@@ -27,6 +27,27 @@ static int same_memory(struct guest *x) {
     *here ^= 1;
     return same;
 }
+// Pages that the guest may only read. The guest here can write to all of its memory, so this finds out afterwards: after each
+// run it compares every such page with what it was, says for one after the other that the guest stopped at its first write
+// there, and only then what really ended the run. For the wall that is the same order as on a Mac. Not the same: when the
+// guest really stops. It also ends the test when the outside wrote to such a page itself, which a Mac would not notice.
+enum { PG = 16384, PGS = 256 };
+static char shut[PGS], as[PGS][PG];
+static int held; // a run is over, and the caller does not know yet
+static hv_vcpu_exit_t over;
+uint64_t pretend_protected; // how often it was asked for
+static char *page_at(int p) { return g->ram + (g->im.data - g->im.base) + (size_t)p * PG; }
+static int written(void) { // the first such page that is not as it was
+    for (int p = 0; p < PGS; p++) if (shut[p] && memcmp(page_at(p), as[p], PG)) return p;
+    return -1;
+}
+hv_return_t hv_vm_protect(uint64_t at, size_t n, uint64_t prot) {
+    pretend_protected++;
+    if (!g || maps != 2 || n != PG || at < g->im.data || at + n > g->im.end || (at - g->im.data) % PG || prot != 1 && prot != 3) return 1;
+    int p = (at - g->im.data) / PG;
+    if ((shut[p] = prot == 1)) memcpy(as[p], page_at(p), PG);
+    return 0;
+}
 hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
     if (maps > 1 || prot != (maps ? 3 : 5)) return 1;
     if (!maps) {
@@ -35,7 +56,7 @@ hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
         if (g == guests + nguests) nguests++;
         else if (!same_memory(g)) end(g);
         g->ram = p, g->im.base = at;
-    } else g->im.end = at + n, g->im.data = at;
+    } else g->im.end = at + n, g->im.data = at, memset(shut, 0, sizeof shut), held = 0;
     maps++;
     return 0;
 }
@@ -54,14 +75,22 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
         // The same pages at the caller's address too. The machine keeps its own view: it needs it to start again after a crash.
         if (mmap(g->ram, all, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ((struct proc *)g->proc)->fd, 0) != g->ram) return 2;
     }
+    if (held) goto say;
+    if (written() >= 0) fprintf(stderr, "pretend: the outside wrote to page %d, which is read-only\n", written()), abort();
     uint64_t cpu;
     int e = process_machine.run(g->proc, &R, !g->started, 0, &stop_now, &cpu);
     computed_ns += cpu;
     if (e == M_HOST) return 3;
     if (e == M_TURN) __atomic_store_n(&stop_now, 0, __ATOMIC_SEQ_CST);
     if (e == 1) g->started = 1;
-    ex.reason = e == M_TURN ? HV_EXIT_REASON_CANCELED : HV_EXIT_REASON_EXCEPTION;
-    ex.exception.syndrome = e >= 0 ? 0x16ull << 26 | 1 << 25 | e : 0x24ull << 26;
+    memset(&over, 0, sizeof over);
+    over.reason = e == M_TURN ? HV_EXIT_REASON_CANCELED : HV_EXIT_REASON_EXCEPTION;
+    over.exception.syndrome = e >= 0 ? 0x16ull << 26 | 1 << 25 | e : 0x24ull << 26;
+say:;
+    int p = written();
+    held = p >= 0;
+    ex = over;
+    if (held) ex.reason = HV_EXIT_REASON_EXCEPTION, ex.exception.syndrome = 0x24ull << 26, ex.exception.physical_address = g->im.data + (uint64_t)p * PG;
     return 0;
 }
 hv_return_t hv_vcpus_exit(hv_vcpu_t *c, uint32_t n) { (void)c, (void)n; __atomic_store_n(&stop_now, 1, __ATOMIC_SEQ_CST); struct guest *now = g; if (now && now->proc) process_machine.kick(now->proc); return 0; }

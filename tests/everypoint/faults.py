@@ -1214,12 +1214,17 @@ def a_waiting_call_comes_back_from_its_example(a):
     return [] if p.returncode == 0 else p.stdout.splitlines() + [l for l in p.stderr.splitlines() if not l.startswith("one:")][:5]
 
 
+# As SLICE: no computer loses its turn by the clock. Two runs of the same calls then go the same way, however busy the machine is. Turns that end
+# early have tests of their own.
+WHOLE = 60 * 10**9
+
+
 @test
 def waiting_calls_share_an_example(a):
     # Ten calls wait at the same place, two in another one. The same stories with and without examples, killed at every 15th moment, and gone on with by a
     # server that has the other setting: what callers hear, what is written, and how much of each row is there is the same. With examples less is held at the last event, when some of the others still write.
     calls = ",".join([f"cries:{i}" for i in range(6)] + ["tale:200", "tale:207", "pass:50"] + [f"cries:{i}" for i in range(6, 10)])
-    def life(a, on, env, **more): return a.run(calls if not more.pop("again", 0) else "", image="probe", COUNTED=1, SEED=3, FROZEN_EXAMPLES=on, **env, **more)
+    def life(a, on, env, **more): return a.run(calls if not more.pop("again", 0) else "", image="probe", COUNTED=1, SEED=3, SLICE=WHOLE, FROZEN_EXAMPLES=on, **env, **more)
     def work(a, job):
         (way, env), most = job; wrong = []; seen = {}; ends = small = large = 0
         for kill in [0, *range(20, 700, 15)]:
@@ -1244,7 +1249,7 @@ def an_actor_ends_while_its_calls_share_an_example(a):
     def work(a, job):
         (way, env), how, at = job; seen = []
         for on in (0, 4):
-            a.clean(); code = a.run("tale:200,tale:207,wait:300,wait:400,tale:214,wait:500", image="probe", SEED=3, FROZEN_EXAMPLES=on, **{how: at}, **env); seen.append((code, sorted(a.heard), sorted(told(a))))
+            a.clean(); code = a.run("tale:200,tale:207,wait:300,wait:400,tale:214,wait:500", image="probe", SEED=3, SLICE=WHOLE, FROZEN_EXAMPLES=on, **{how: at}, **env); seen.append((code, sorted(a.heard), sorted(told(a))))
         return [] if seen[0] == seen[1] and seen[0][0] == 0 else [f"{way}, {how}={at}: {seen}, {a.err[-200:]}"]
     return in_parts(work, [(way, how, at) for way in SAVING for how in ("END", "LEAVE") for at in range(20, 180, 10)])
 

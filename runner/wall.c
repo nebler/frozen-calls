@@ -35,12 +35,6 @@ static u now(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 static hv_vcpu_exit_t *ex;
-#ifdef PRETEND_SYS_REGS_H // the imitation on Linux has no pages of its own: there all of them stay open
-#define hv_vm_protect(at, n, how) 0
-enum { PAGES = 0 };
-#else
-enum { PAGES = 1 };
-#endif
 static const hv_sys_reg_t SR[] = {
     HV_SYS_REG_SP_EL1,    HV_SYS_REG_ELR_EL1,        HV_SYS_REG_SPSR_EL1,     HV_SYS_REG_VBAR_EL1,
     HV_SYS_REG_TTBR0_EL1, HV_SYS_REG_TTBR1_EL1,      HV_SYS_REG_TCR_EL1,      HV_SYS_REG_MAIR_EL1,
@@ -63,19 +57,21 @@ struct image {
     char *ram;                  // code and data; the data is always as at the start while no computer runs
     u *base, regs[RW];          // the data and the registers of a freshly started computer
     char *empty;                // for each BLOCK words of `base`: whether all of them are zero
-    // The computers may only read a page of their memory until one of them writes there. So a page that is not open is
-    // as at the start, and nobody has to look at it. unused: how many computers in a row have left an open page as it
-    // was.
+    // With wall_lock_pages the computers may only read a page of their memory until one of them writes there. So a page
+    // that is not open is as at the start, and nobody has to look at it. Without it all of them are open. unused: how
+    // many computers in a row have left an open page as it was.
     char open[MOST_PAGES];
     uint16_t unused[MOST_PAGES];
 };
-static struct comp *stays;        // the computer whose memory is still in place although it does not run
-static int noted;                 // its changes are written down already
-static u dead[2];                 // the words below its stack in use, which nobody will read again
-static struct image **all, *here; // all[0]: the one of wall_boot. here: the one the machine sees
+static struct comp *stays;              // the computer whose memory is still in place although it does not run
+static int noted;                       // its changes are written down already
+static u dead[2];                       // the words below its stack in use, which nobody will read again
+static char differs[(1 << 19) / BLOCK]; // while `noted`: which blocks behind the box are not as at the start
+static struct image **all, *here;       // all[0]: the one of wall_boot. here: the one the machine sees
 static int nall;
 static u regs[RW], power_on[RW], *regs0, *W, *base, words; // the last four belong to `here`
 static struct chg tmp[1 << 19];
+int wall_lock_pages;
 u wall_image, wall_slice_ns = 5000000, wall_boot_ns, wall_heap_used;
 u wall_private_bytes(void) {
     return all[0]->rw;
@@ -125,9 +121,10 @@ __attribute__((weak)) hv_return_t test_run(hv_vcpu_t c) {
 #define test_run hv_vcpu_run
 #endif
 static void page(struct image *im, u p, int open) {
-    im->open[p] = open || !PAGES;
     im->unused[p] = 0;
-    OK(hv_vm_protect(im->at[1] + p * PAGE, PAGE, HV_MEMORY_READ | (open ? HV_MEMORY_WRITE : 0)));
+    im->open[p] = open || !wall_lock_pages;
+    if (wall_lock_pages) // without it nothing calls hv_vm_protect
+        OK(hv_vm_protect(im->at[1] + p * PAGE, PAGE, HV_MEMORY_READ | (open ? HV_MEMORY_WRITE : 0)));
 }
 static void write_to(u from, u to) { // the outside is about to write to these words
     for (u p = from / PW; p * PW < to; p++)
@@ -351,30 +348,27 @@ int wall_check(const void *changes, uint32_t n) {
 // Writes down in `c` what is different from a freshly started computer.
 static void note(struct comp *c) {
     uint32_t n = 0;
-    if (dead[0] < dead[1])
-        for (u i = dead[0], end; i < dead[1]; i = end) {
-            end = (i / PW + 1) * PW < dead[1] ? (i / PW + 1) * PW : dead[1];
-            if (here->open[i / PW])
-                memset(W + i, 0, (end - i) * 8);
-        }
-    for (u i = BOXALL / 8; i < words; i += 16) {
-        if (i % PW == 0 && !here->open[i / PW]) {
-            i += PW - 16;
+    for (u i = BOXALL / 8, end; i < words; i = end) {
+        end = i + BLOCK;
+        differs[i / BLOCK] = 0;
+        if (!here->open[i / PW] || here->empty[i / BLOCK] && none(W + i))
             continue;
-        }
-        if (i % BLOCK == 0 && here->empty[i / BLOCK] && none(W + i)) {
-            i += BLOCK - 16;
-            continue;
-        }
-        u d = 0;
-        for (int j = 0; j < 16; j++)
-            d |= W[i + j] ^ base[i + j];
-        if (d)
+        u from = i > dead[0] ? i : dead[0], to = end < dead[1] ? end : dead[1];
+        if (from < to)
+            memset(W + from, 0, (to - from) * 8);
+        for (; i < end; i += 16) {
+            u d = 0;
+            for (int j = 0; j < 16; j++)
+                d |= W[i + j] ^ base[i + j];
+            if (!d)
+                continue;
+            differs[i / BLOCK] = 1;
             for (int j = 0; j < 16; j++)
                 if (W[i + j] != base[i + j]) {
                     u x = W[i + j];
                     tmp[n++] = (struct chg){(uint32_t)(i + j), (uint32_t)x, (uint32_t)(x >> 32)};
                 }
+        }
     }
     // Only a computer stopped in the middle of computing has registers of its own. It is never saved.
     if (c->state == W_PREEMPTED) {
@@ -391,7 +385,7 @@ static void note(struct comp *c) {
     memcpy(c->c, tmp, n * sizeof *tmp);
     c->n = n;
 }
-// Puts the machine back to the freshly started one.
+// Puts the machine back to the freshly started one. Right after `note` it is known what is to do.
 static void reset(void) {
     for (u p = 0; p < words / PW; p++) {
         if (!here->open[p])
@@ -399,7 +393,9 @@ static void reset(void) {
         int used = 0;
         for (u i = p * PW; i < (p + 1) * PW; i += BLOCK) {
             int empty = i < BOXALL / 8 || here->empty[i / BLOCK];
-            if (empty ? none(W + i) : !memcmp(W + i, base + i, BLOCK * 8))
+            if (noted && i >= BOXALL / 8 ? !differs[i / BLOCK]
+                : empty                  ? none(W + i)
+                                         : !memcmp(W + i, base + i, BLOCK * 8))
                 continue;
             used = 1;
             if (empty)
@@ -414,11 +410,13 @@ static void reset(void) {
     }
 }
 static void out(struct comp *c) {
-    if (c && !noted)
+    if (c && !noted) {
         note(c);
+        noted = 1;
+    }
+    reset();
     noted = 0;
     dead[0] = dead[1] = 0;
-    reset();
 }
 void wall_leave(void) {
     struct comp *c = stays;

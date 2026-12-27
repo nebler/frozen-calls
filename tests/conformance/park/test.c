@@ -19,6 +19,13 @@ static hv_return_t watched(hv_vcpu_t c) {
     __builtin_memcpy(seen, W, words * 8);
     return r;
 }
+static int protects; // how often the wall asked for a page to be read-only or open
+extern int wall_lock_pages;
+static hv_return_t counted(uint64_t at, size_t n, uint64_t how) { // without the setting nothing may ask, and then nothing gets through either
+    protects++;
+    return wall_lock_pages ? hv_vm_protect(at, n, how) : 0;
+}
+#define hv_vm_protect counted
 #define hv_vcpu_run watched
 #include "wall.c"
 static int failed, checks;
@@ -181,6 +188,7 @@ static u whole(const char *in, int *doors, int *regs_) {
 }
 int main(int c, char **v) {
     int doors, k;
+    wall_lock_pages = getenv("FROZEN_LOCK_PAGES") && atoi(getenv("FROZEN_LOCK_PAGES"));
     wall_boot(v[1]);
     ok(whole("k", &doors, &k) == 0 && doors == 3, "registers a function must keep survive three requests");
     ok(k == 0, "no register in a saved call");
@@ -227,6 +235,7 @@ int main(int c, char **v) {
     written(one, two, 0, "the same with two programs");
     written(one, one, 1, "the same when a computer stays in place for an answer");
     written(one, two, 1, "and with two programs");
+    ok(wall_lock_pages ? protects > 1000 : !protects, wall_lock_pages ? "pages were read-only" : "no page was ever read-only");
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

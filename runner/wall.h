@@ -49,5 +49,8 @@ u wall_image_id(const struct image *);
 void wall_image_place(const struct image *, u at[3]);
 const u *wall_fresh(const struct image *, u *words); // the writable memory of a computer that has just started
 u wall_private_bytes(void), wall_code_bytes(void);
+// 1: the processor stops a program at its first write to a page of its memory, and pages without one are not looked at
+// (hv_vm_protect). To be set before wall_boot. 0, as it is unless a setting says otherwise: every page is looked at.
+extern int wall_lock_pages;
 extern u wall_image, // the number of the image of wall_boot
     wall_slice_ns, wall_boot_ns, wall_heap_used;

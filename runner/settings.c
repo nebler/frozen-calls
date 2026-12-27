@@ -63,5 +63,6 @@ void settings_read(void) {
     }
     row_unsealed = number("FROZEN_UNSEALED", 0, 0, 1);
     set.examples = number("FROZEN_EXAMPLES", 0, 0, 64);
+    set.lock_pages = number("FROZEN_LOCK_PAGES", 0, 0, 1);
     set.page = number("FROZEN_PAGE", 500, 1, 100000);
 }

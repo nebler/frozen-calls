@@ -90,6 +90,8 @@ int main(int n, char **v) {
             x = x * 3 + 1;
         return printf("spin_ns %llu\n", at() - t), 0;
     }
+    const char *lock = getenv("FROZEN_LOCK_PAGES"); // as the setting of the server
+    wall_lock_pages = lock && !strcmp(lock, "1");
     wall_boot(v[2]);
     t = at() - t;
     int kind = !strcmp(v[1], "order")   ? ORDER

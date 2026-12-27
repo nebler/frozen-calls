@@ -259,7 +259,7 @@ MUTANTS = [
     ("a damaged call with a number is saved", "runner/example.c", "            if (k->kept) //", "            if (0) //", [F, "memory is damaged"]),
     ("a computer in place is counted without its memory", "runner/life.c", "    if (yes)\n        wall_note(&k->c);\n", "", [F, "counted in full"]),
     ("a call in the machine is not counted when another comes", "runner/dispatch.c", "        displace(); // how much memory", "        // how much memory", [F, "limits have"]),
-    ("a page that was written to is not opened for good", "runner/wall.c", "    im->open[p] = open || !PAGES;", "    im->open[p] = open && !(p & 1) || !PAGES;", [F, "finds the computer"]),
+    ("a page that was written to is not opened for good", "runner/wall.c", "    im->open[p] = open || !wall_lock_pages;", "    im->open[p] = !(p & 1);", [F, "finds the computer"]),
     ("a computer in place leaves without its memory", "runner/wall.c", "    if (c)\n        out(c);\n", "    if (c)\n        out(0);\n", [F, "finds the computer"]),
     ("a computer in place starts from the beginning", "runner/wall.c", "    if (!same)\n        wr(regs);", "    wr(regs0);", [F, "finds the computer"]),
     ("requests do not give way", "runner/dispatch.c", "if (asked == 64)", "if (0)", [F, "many requests"]),
