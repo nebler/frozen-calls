@@ -1124,6 +1124,65 @@ def a_call_that_lets_others_go_first_is_counted_in_full(a):
 
 
 @test
+def a_waiting_call_comes_back_from_its_example(a):
+    # Byte for byte, for lists that were made up and for real computers: against copies that were never packed (exampletest.c).
+    p = subprocess.run([ROOT + "/build/bin/exampletest", ROOT + "/build/images/probe.elf", ROOT + "/build/images/probe-b.elf"], capture_output=True, text=True)
+    return [] if p.returncode == 0 else p.stdout.splitlines() + [l for l in p.stderr.splitlines() if not l.startswith("one:")][:5]
+
+
+@test
+def waiting_calls_share_an_example(a):
+    # Ten calls wait at the same place, two in another one. The same stories with and without examples, killed at every 15th moment, and gone on with by a
+    # server that has the other setting: what callers hear, what is written, and how much of each row is there is the same. With examples less is held at the last event, when some of the others still write.
+    calls = ",".join([f"cries:{i}" for i in range(6)] + ["tale:200", "tale:207", "pass:50"] + [f"cries:{i}" for i in range(6, 10)])
+    def life(a, on, env, **more): return a.run(calls if not more.pop("again", 0) else "", image="probe", COUNTED=1, SEED=3, FROZEN_EXAMPLES=on, **env, **more)
+    def work(a, job):
+        (way, env), most = job; wrong = []; seen = {}; ends = small = large = 0
+        for kill in [0, *range(20, 700, 15)]:
+            for on in (0, most):
+                a.clean(); code = life(a, on, env, KILL=kill); heard = sorted(a.heard); counted = [int(l.split()[1]) for l in a.log if l.startswith("counted ")]
+                rows = sorted(length for length, in a.rows("SELECT length(computer) FROM _frozen")) if code == 137 and way != "not saved" and "NUMBERED" not in env else []
+                if code == 137 and way != "not saved": code = life(a, most - on, env, again=1)
+                seen[on] = code, heard, rows, sorted(told(a)); size = counted[-1] if counted else 0
+                if not kill and on: small = size
+                elif not kill: large = size
+            if seen[0] != seen[most]: wrong.append(f"{way}, {most} examples, killed at {kill}: {seen[0]} and with examples {seen[most]}")
+            if seen[0][0] not in (0, 137 if way == "not saved" else 0): wrong.append(f"{way}, killed at {kill}: exit {seen[0][0]}, {a.err[-200:]}")
+            ends += seen[0][0] == 0
+        if small * 5 > large * 4 or not small or not ends: wrong.append(f"{way}: {small} bytes with examples, {large} without; {ends} ended")
+        return wrong
+    return in_parts(work, [(way, most) for way in SAVING for most in (1, 4)])
+
+
+@test
+def an_actor_ends_while_its_calls_share_an_example(a):
+    # Or has to leave, or loses the call that gave its list for the example. What it holds is given back to the last byte: `run` checks that.
+    def work(a, job):
+        (way, env), how, at = job; seen = []
+        for on in (0, 4):
+            a.clean(); code = a.run("tale:200,tale:207,wait:300,wait:400,tale:214,wait:500", image="probe", SEED=3, FROZEN_EXAMPLES=on, **{how: at}, **env); seen.append((code, sorted(a.heard), sorted(told(a))))
+        return [] if seen[0] == seen[1] and seen[0][0] == 0 else [f"{way}, {how}={at}: {seen}, {a.err[-200:]}"]
+    return in_parts(work, [(way, how, at) for way in SAVING for how in ("END", "LEAVE") for at in range(20, 180, 10)])
+
+
+@test
+def a_waiting_call_whose_memory_is_damaged(a):
+    # One byte of what it was packed to has changed. No call goes on with other memory: a saved one goes on from its row, and the caller of one that is not
+    # saved hears that. The row of a call with a number has its own rules, so there the server ends, and the next one goes on from the rows.
+    def work(a, job):
+        (way, env), n = job
+        code = a.run("tale:200,tale:207,tale:214,tale:221", image="probe", FROZEN_EXAMPLES=2, SPOIL=n, **env); heard, err = a.heard, a.err
+        if "is damaged in this server" not in err: return [f"{way}, {n}: nothing was damaged"]
+        if "NUMBERED" in env:
+            if code != 1: return [f"{way}, {n}: exit {code}"]
+            code = a.run(image="probe", FROZEN_EXAMPLES=2, **env)
+        lines = told(a); starts = [l for l in lines if l.startswith("A0")]; want = 12 if way != "not saved" else None
+        good = code == 0 and len(starts) == 4 and (len(lines) == 12 if way != "not saved" else len(lines) < 12 and sum("wall.unknown" in h for h in heard) == 1)
+        return [] if good else [f"{way}, {n}: exit {code}, heard {heard}, {lines}"]
+    return in_parts(work, [(way, n) for way in SAVING for n in (1, 2)])
+
+
+@test
 def an_actor_that_has_ended_waits_for_no_answer(a):
     # One request of it is never answered, or only long after its end. What Rivet gave us goes back at the end: the actor's handle, its transaction and what
     # keeps it awake. The next life does the work. Only a small record stays for the answer, and the log counts the actors for which none came.

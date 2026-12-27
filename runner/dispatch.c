@@ -1137,6 +1137,12 @@ void event(const rk_completion *c) {
         settled(a);
 }
 static void run_due(struct call *k) {
+    if (k->c.state == W_BROKEN && !k->again) { // its memory did not survive the wait (example.c)
+        frozen(k, 0);
+        rests(k, 0);
+        broken(k);
+        return;
+    }
     if (k->kept && k->at == AT_READ && k->again) { // Rivet's queue was full
         k->again = 0;
         submit(k, AT_READ);

@@ -15,6 +15,7 @@
 | `owner.c` | which actor in which namespace this is, as Rivet says |
 | `life.c` | actors and calls in memory, from first to last |
 | `queue.c` | who runs next, and who may ask the database next. Knows no clock |
+| `example.c` | a call that waits, held as what makes it different from an example of its actor (`FROZEN_EXAMPLES`) |
 | `query.c` | finds what a saved call may not ask of the database connection ("The connection", below) |
 | `answer.c`, `codec.c` | what goes back into a computer; reading and writing it |
 | `clock.c`, `settings.c` | the two clocks; the limits |
@@ -51,6 +52,7 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_FRAMES` | 0 | 1: where a program offers a frame of a few bytes, the call is saved as that and not as changed memory (`docs/frames.md`). Saved calls of both kinds are continued with either value. This holds for calls with a number of their caller too |
 | `FROZEN_KEY` | none | the secret of this namespace, 64 hex digits, or up to four of them with commas between: every saved call gets a seal that only somebody with the secret can make (`docs/seal.md`). The first one seals, all are accepted. Without it a row has only a sum against accidents, and the server says so when it starts. It is also the secret for messages between servers, so every server needs the same one |
 | `FROZEN_UNSEALED` | 0 | 1, together with a key: saved calls without a seal are still continued. Only while a key is introduced |
+| `FROZEN_EXAMPLES` | 0 | so many waiting calls of an actor, 64 at most, are kept as examples: another call that waits for more than 100 ms is held in memory only as what makes it different from one of them, usually much less when it waits at the same place of the program. Nothing changes in what is saved. Examples and differences count for `FROZEN_ACTOR_BYTES`. 0: every call keeps its whole memory |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.

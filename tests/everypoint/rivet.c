@@ -45,6 +45,7 @@
 //   READ_MS=n      every statement without a transaction that changes nothing takes n ms
 //   DEAF=1         Rivet never says that serving has ended
 //   WALL=n[:times]  the machine under the computers fails at the n-th run of one, and `times`-1 more after it
+//   SPOIL=n        the n-th waiting call that comes back from its example (runner/example.c) has been damaged in between
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
 //   NUMBERED=1     the actions of probe have a number of their caller: their text. NUMBERED=some: only those that begin
 //                  with #
@@ -82,6 +83,11 @@ static void stop_actor(void) {
 }
 static int notx;
 int hv_vcpu_run(uint64_t);
+void test_packed(uint8_t *p, size_t n) {
+    static long calls_;
+    if (n && getenv("SPOIL") && ++calls_ == atol(getenv("SPOIL")))
+        p[n / 2] ^= 255;
+}
 int test_run(uint64_t c) {
     static long runs, first, last;
     if (!runs++ && getenv("WALL"))
