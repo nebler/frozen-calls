@@ -1,6 +1,6 @@
 # Frozen calls
 
-An experiment: every call of a [Rivet](https://github.com/rivet-dev/rivet) actor written in [Blood](https://github.com/anomalyco/blood) runs in a tiny computer of its own. The computer has no operating system. When the call waits, it is frozen: only the memory it changed is kept, about 4.4 KB for a small call. That frozen call can be saved in the actor's own database as a row of about 5 to 7 KB, so it survives the server being killed and continues at the line where it stopped.
+An experiment: every call of a [Rivet](https://github.com/rivet-dev/rivet) actor written in [Blood](https://github.com/anomalyco/blood) runs in a tiny computer of its own. The computer has no operating system. When the call waits, it is frozen: only the memory it changed is kept, about 4.4 KB for a small call. That frozen call can be saved in the actor's own database as a row of about 5 to 7 KB, so it survives the server being killed and continues right after its last saved write or wait.
 
 The actor code is ordinary Blood code for Rivet's kit. It isn't split into steps, and it doesn't know that it was frozen, with one exception: a few statements that depend on the database connection are refused ([Limits](#limits)).
 
@@ -227,16 +227,38 @@ Fixed on 2026-12-24. The tests are in `tests/everypoint/faults.py` unless named 
 
 ## Run it
 
-You need an Apple Silicon Mac, [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Rust, Zig 0.16, LLVM and LLD (`brew install llvm lld`), Python 3 and about 10 GB of free disk space.
+You need an Apple Silicon Mac, [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Rust, Zig 0.16 or 0.17 (`build.sh` refuses others), LLVM and LLD (`brew install llvm lld`), Python 3 and about 10 GB of free disk space.
 
 ```sh
 tools/blood.sh install    # installs the compiler and verify in build/blood-0.0.23
 ./setup.sh                # downloads Rivet's kit and builds its Rust library
 tools/blood.sh ./build.sh
-tools/blood.sh ./check.sh
+build/bin/hello           # needs no engine and no database
+```
 
-build/bin/standalone calls 1e5     # needs no engine
-build/bin/standalone frozen 1e6    # needs about 4 GB of memory
+The last command shows one call that stops in the middle of its function and goes on, and one that crashes among a thousand others. The time in the first line differs from run to run:
+
+```
+One virtual machine, made in 2.8 ms. Every call below gets a computer of its own in it.
+
+A call begins: order("coffee")
+  it writes: INSERT INTO started (name) VALUES (?) RETURNING ...
+  it waits for 2 s, in the middle of its function. Its computer is gone; 5944 bytes of it are kept.
+
+Meanwhile 1001 other calls run in the same machine. One divides by zero.
+  1 crashed (trap 1), and 1000 of the other 1000 got the right answer.
+
+The 2 s are over. The first call gets its memory back, in another computer:
+  it writes: INSERT INTO finished (name, first) VALUES (?, ?)...
+  it answers: "order coffee was number 1"
+```
+
+It exits with 1 if anything else happens. [docs/computer.md](docs/computer.md) says what such a computer costs, and how that was measured. Then, still without an engine:
+
+```sh
+tools/blood.sh ./check.sh          # everything that can be checked without Rivet, about five minutes
+build/bin/standalone calls 1e5     # a counter: look for "wrong 0" and "crashed: 0"
+build/bin/standalone frozen 1e6    # a million calls that wait at the same time; needs about 4 GB of memory
 ```
 
 Start in a fresh checkout when changing compilers. Keep the previous checkout and its saved images for calls still in progress. Run Blood commands through `tools/blood.sh` so they use the local compiler and model checker. The installer checks the release archive's SHA-256 and leaves your usual Blood installation alone. It also supports Linux ARM64 for the [stand-in tests](tools/server/README.md).
@@ -249,6 +271,8 @@ DURABLE=1 python3 tests/chaos.py server 600 20 3       # terminal 2: 600 orders,
 python3 tests/chaos.py waiter-plain 600 20 3           # the same with Rivet's kit
 ```
 
+At the end `chaos.py` asks every actor for its orders. If one gives no answer, the count is not complete: the last line says so, and it exits with 1.
+
 For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http://127.0.0.1:6420 RIVET_TOKEN=default RIVET_POOL=all-walled build/bin/risky-client`. Use `all-plain` to see Rivet's kit. `python3 tests/everypoint/run.py` stops the server at each moment and again after each restart, and needs no engine (about 4 minutes; `STEP=9` is shorter). `tests/load.py` and `tests/latency.py` describe their use in the first line.
 
 ## Where things are
@@ -258,7 +282,8 @@ For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http:
 | `runner/wall.c` | starts, freezes and continues computers |
 | `runner/kernel.c`, `boot.S`, `link.ld` | the little that runs inside a computer besides the actor |
 | `runner/server.files` | the files of the Rivet server with one thread and saved calls; [runner/README.md](runner/README.md) says what each does, and lists the settings and errors |
-| `runner/standalone.c` | the test without Rivet |
+| `runner/hello.c`, `standalone.c` | the first thing to run, and the test without Rivet |
+| `tests/computer` | measures what a computer costs, for [docs/computer.md](docs/computer.md) |
 | `packages/inside` | Rivet's services inside a computer, as requests to the outside |
 | `packages/outside` | runs calls in computers under Rivet's own server |
 | other `packages/` | test actors and the programs that host them |

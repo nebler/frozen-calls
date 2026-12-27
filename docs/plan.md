@@ -1,5 +1,7 @@
 # Tightening the primitive
 
+> **History.** This is the plan from the first days, kept for its reasons. It is not a description of what is here now: since then calls have got numbers and answers that can be fetched later ([calls/README.md](../calls/README.md)), a server loads the programs of older builds, and saved calls move between machines. For the present state read the [README](../README.md) and [runner/README.md](../runner/README.md).
+
 ## The promise
 
 > Once a call is accepted, it finishes. Each of its writes happens once. It runs on the version it started on, and its answer can be collected later.

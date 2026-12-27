@@ -5,6 +5,10 @@ cd "$(dirname "$0")"
 ROOT=$PWD; KIT=$ROOT/build/rivet/rivetkit-blood; INSIDE=$ROOT/build/inside; IMG=$ROOT/build/images; BIN=$ROOT/build/bin
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS="${BLOOD_JOBS:-2}"
 for t in blood zig ld.lld clang codesign; do command -v $t >/dev/null || { echo "missing: $t"; exit 1; }; done
+case "$(zig version)" in
+    0.16.* | 0.17.*) ;;
+    *) [ "${ANY_ZIG:-}" = 1 ] || { echo "Zig $(zig version) is not known to work here, 0.16 and 0.17 are. ANY_ZIG=1 builds anyway."; exit 1; } ;;
+esac
 NM=$(command -v llvm-nm || ls /opt/homebrew/opt/llvm*/bin/llvm-nm 2>/dev/null | head -1 || true)
 [ -n "$NM" ] || { echo "missing: llvm-nm"; exit 1; }
 [ -e "$KIT/rivet/lib/librivetkit_ffi.a" ] || { echo "run ./setup.sh first"; exit 1; }
@@ -52,6 +56,8 @@ program risky_client.main risky-client
 
 clang -O3 -mcpu=native -w runner/standalone.c runner/wall.c -framework Hypervisor -o "$BIN/standalone"
 sign "$BIN/standalone"
+clang -O3 -mcpu=native -w runner/hello.c runner/wall.c -framework Hypervisor -o "$BIN/hello"
+sign "$BIN/hello"
 clang -O3 -mcpu=native -w $(cat runner/server.files) -Irunner -I"$KIT/rivet/native" "$KIT/rivet/lib/librivetkit_ffi.a" \
     -framework Hypervisor -framework CoreFoundation -framework Security -framework SystemConfiguration \
     -o "$BIN/server" 2> build/logs/build-server.log || { cat build/logs/build-server.log; exit 1; }
