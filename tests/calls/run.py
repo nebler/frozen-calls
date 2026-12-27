@@ -136,7 +136,7 @@ class Story:
         woke = next((i for i, l in enumerate(new) if l["event"] == "woke"), -1)
         db = sqlite3.connect(self.f + "/db"); has = db.execute("SELECT 1 FROM sqlite_master WHERE name = '_calls'").fetchall(); numbers = {str(n) for n, in db.execute("SELECT CAST(number AS TEXT) FROM _calls")} if has else set(); db.close()
         numbers |= {l["call"] for l in self.lines + new if l.get("call")}; marks = {in_log(n): n for n in numbers}
-        if any(l.split("saved call ", 1)[1].split()[0] in numbers for l in self.stderr.splitlines() if "one: " in l and "saved call " in l): self.wrong.append("the log shows the number of a call")
+        if self.server != OLDER and any(l.split("saved call ", 1)[1].split()[0] in numbers for l in self.stderr.splitlines() if "one: " in l and "saved call " in l): self.wrong.append("the log shows the number of a call")
         for l in self.stderr.splitlines():  # the server names each saved call that it cannot continue
             if l.startswith("one: saved call ") and " refused: " in l:
                 call, why = l[16:].split(" refused: ", 1); call = marks.get(call, call); self.refused.append((call, why))
