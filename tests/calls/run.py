@@ -1457,10 +1457,10 @@ def m_inputs():
         if what == "twins":  # the same before the call is accepted: once it is, one input is enough
             s.run([s.send(asks[0]) for _ in range(31)] + [s.send(asks[1], "+51")], SETTLE=900, FROZEN_ACTOR_BYTES=40 * INPUT)
             return ["those who sent one input together fill the actor"] * bool(said(FULL_)) + s.judge(asks[:2])
-        if what == "rows":  # 100 small calls that wait: about 6 KB of each is its computer, and 14 KB is all
+        if what == "rows":  # 100 small calls that wait: about 6 KB of each is its computer, and 8.7 KB is all: its saved place is not there a second time
             many = [Ask(f"s-{i}", "order", str(i), wait_ms=60_000) for i in range(100)]
             s.run(again(s, many) + [s.send(small, "+50000")], SETTLE=900, FROZEN_ACTOR_BYTES=k)
-            if (said(FULL_) == 1) != (k < 1_440_000): bad.append("their rows do not count" if k < 1_440_000 else "they count for more than they need")
+            if (said(FULL_) == 1) != (k < 870_000): bad.append("their rows do not count" if k < 870_000 else "they count for more than they need")
             return bad + s.judge(many)
         first = again(s, asks) + waves(s)
         if what == "stop": s.run(first, k, **HOLDS)
@@ -1470,7 +1470,7 @@ def m_inputs():
         if said(FULL_): found.add("stopped with a full actor" if what == "stop" else "the actor held too much")
         s.run([], SETTLE=900, **HOLDS); s.run(first, SETTLE=900, **HOLDS); s.run(again(s, asks[:5]), SETTLE=900, **HOLDS); s.run(again(s, asks[5:]), SETTLE=900, **HOLDS)
         bad = s.judge(asks); s.moment_names = set(s.moment_names) | found; return bad
-    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", 1_000_000), ("rows", 2_000_000)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
+    jobs = [("fill",), ("known",), ("many",), ("twins",), ("rows", 750_000), ("rows", 1_000_000)] + [(h, k) for h in ("stop", "leave", "full") for k in range(1, n + 1, 1 if h == "stop" else 3)] + [(h, k) for h in ("lost", "refused", "lostdead", "refuseddead") for k in range(1, commits + 1)]
     return jobs, play, ["the actor held too much", "stopped with a full actor"]
 
 

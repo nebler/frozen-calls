@@ -1174,6 +1174,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     int wish = intent && !slept && !going && (!getenv("ALARMLOST") || getenv("TAKEN")); // the engine has not read it yet
     if (phase == REST && !left && !open_replies && !regions && !wish && (!settle || (number("SELECT count(*) FROM _sim_jobs") == 0 && next_visit() < 0 && !letters) || clock_ns > limit)) {
     over:
+        if (getenv("FOR") && awake_actor()) fprintf(lg, "held %ld\n", awake_actor()->bytes); // what its calls count for, those that wait too
         fprintf(lg, "moments %ld\ncommits %ld\njobs %lld\n", moment, commits, number("SELECT count(*) FROM _sim_jobs")), fprintf(lg, "watched %d\n", next_visit() >= 0);
 #ifdef COUNT
         fprintf(lg, "branches %llu\n", branches);

@@ -337,6 +337,22 @@ static struct call *computer(struct actor *a, struct kept *e) { // from its save
     return k;
 }
 
+// While a call waits for a time, its saved place would be in memory twice: in its row and as its computer. So the row in memory gives it
+// up, but only if the computer gives exactly these bytes again. It has them back before the computer runs: then the row is what is left
+// if the machine fails.
+static void place_lend(struct table *t, struct kept *e) {
+    struct buf again = {0}, *p = &e->row.text[C_PLACE];
+    if (e->row.n[C_STATE] != ROW_OPEN || !e->row.n[C_DUE] || !p->n || asked_is(p)) return; // a request is sent again from its row
+    place_save(e->k, e->row.n[C_STEP], e->row.n[C_DUE], 0, &again);
+    if (again.n == p->n && !memcmp(again.p, p->p, p->n)) free(p->p), *p = (struct buf){0}, kept_counts(t, e);
+    free(again.p);
+}
+static void place_back(struct table *t, struct kept *e) {
+    struct buf *p = &e->row.text[C_PLACE];
+    if (!e->k || p->n || e->row.n[C_STATE] != ROW_OPEN || !e->row.n[C_DUE]) return;
+    place_save(e->k, e->row.n[C_STEP], e->row.n[C_DUE], 0, p), kept_counts(t, e);
+}
+
 // ---- rows
 static void line_read(struct line *l, const rk_sql_value *v) {
     l->blob = v[C_NUMBER].kind == RK_SQL_BLOB, l->no_step = v[C_STEP].kind != RK_SQL_INTEGER;
@@ -941,6 +957,7 @@ static void pump(struct actor *a) {
         case A_RUN: {
             if (e->rests) { e->run = x->n, on_effect(t->d, e->number, e->run, (struct change){WAIT, .payload = "p"}); break; } // its computer is at the wait already
             struct call *k = computer(a, e);
+            place_back(t, e);
             send_event(a, e);
             struct buf in = e->in;
             e->in = (struct buf){0}, e->run = x->n, kept_counts(t, e);
@@ -964,6 +981,7 @@ static void pump(struct actor *a) {
         case A_WAKE_AT: {
             struct call *k = computer(a, e);
             k->due = k->wake = x->n, k->again = 0, k->at = AT_SLEEP;
+            place_lend(t, e);
             frozen(k, 1), later(k);
             break;
         }
