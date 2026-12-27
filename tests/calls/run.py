@@ -852,6 +852,10 @@ def m_cancel():
             if a.number in open_ and "call.cancelled" not in str([l.get("fault") for l in s.heard(a.number)]): return ["a call without its image cannot be cancelled"]
             if a.number not in open_: s.judge(ORDERS); return s.wrong
         elif how in ("lost", "refused"): s.run(again(s, ORDERS) + [s.send(a, at, "cancel")], LOSE=f"{k}:{how}"); s.run([end()] + again(s, ORDERS), SETTLE=1)
+        elif how == "twice":  # two people cancel one call, and a new call comes too: the second cancel arrives while the commit of the first is on its way, with another commit behind it
+            s.run([s.send(a), s.send(a, k, "cancel"), s.send(rest[0], k + at), s.send(a, k + at, "cancel")], SETTLE=1); said = [l.get("fault") or l["value_hash"] for l in s.heard(a.number)]
+            bad = (["somebody got no answer to a cancel"] if len(said) != 3 else []) + (["a cancelled call has two outcomes"] if len(set(said)) != 1 else []) + s.judge([rest[0]] if word(said[0]) == "cancelled" else [a, rest[0]], plain={x: v for x, v in known.items() if x == rest[0].number})
+            s.moment_names = set(s.moment_names) | {"cancelled twice"}; return bad
         elif how == "when": s.run(again(s, ORDERS) + [s.send(a, k, "cancel")], SETTLE=1)  # nothing is stopped: everybody gets an answer in this server
         else: s.run(again(s, ORDERS) + [s.send(a, at, "cancel")], k); s.run([end()] + again(s, ORDERS)); s.run(again(s, ORDERS) + [end()], SETTLE=1)
         said = {l.get("fault") or l["value_hash"] for l in s.heard(a.number)}; bad = []
@@ -863,8 +867,8 @@ def m_cancel():
         judged = s.judge(rest if gone else ORDERS, plain={x: v for x, v in known.items() if x != a.number or not gone})
         early = data(s, a) if gone else 0; s.moment_names = set(s.moment_names) | ({"cancelled before it came"} if how == "first" else {"cancelled after a write"} if early else {"cancelled before a write"} if gone else {"it had ended"})
         return bad + judged
-    return ([("no image", k, k % 3) for k in range(20, n + 1, 5)] + [("when", k, i) for k in range(1, n + 1) for i in range(3)] + [("first", k, i, t) for k in range(0, 40, 2) for i in (0, 1) for t in (0, 1)] + [("stop", k, k % 3, t) for t in (3, 8, 15, 25, 40, 60) for k in range(t, n + 1, 3)]
-            + [(h, c, c % 3, t) for h in ("lost", "refused") for c in range(1, commits + 2) for t in (8, 25, 60)]), play, ["cancelled before it came", "cancelled after a write", "cancelled before a write", "it had ended"]
+    return ([("no image", k, k % 3) for k in range(20, n + 1, 5)] + [("when", k, i) for k in range(1, n + 1) for i in range(3)] + [("twice", k, 0, d) for k in range(10, 60, 4) for d in (1, 2, 3, 4, 6, 8)] + [("first", k, i, t) for k in range(0, 40, 2) for i in (0, 1) for t in (0, 1)] + [("stop", k, k % 3, t) for t in (3, 8, 15, 25, 40, 60) for k in range(t, n + 1, 3)]
+            + [(h, c, c % 3, t) for h in ("lost", "refused") for c in range(1, commits + 2) for t in (8, 25, 60)]), play, ["cancelled before it came", "cancelled after a write", "cancelled before a write", "it had ended", "cancelled twice"]
 
 
 ACTOR_ID = "a1"  # what the stand-in calls its actor

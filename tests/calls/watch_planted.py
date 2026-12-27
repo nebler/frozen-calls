@@ -25,7 +25,7 @@ def one(name):
     old, new = FAULTS[name]; s = open(ROOT + "/calls/watch.c").read()
     if s.count(old) != 1: return name, False, f"its place occurs {s.count(old)} times"
     with tempfile.TemporaryDirectory() as t:
-        for f in ("pipe.c", "decide.c", "decide.h", "watch.h"): open(f"{t}/{f}", "w").write(open(f"{ROOT}/calls/{f}").read())
+        for f in ("pipe.c", "decide.c", "decide.h", "names.h", "watch.h"): open(f"{t}/{f}", "w").write(open(f"{ROOT}/calls/{f}").read())
         open(t + "/watch.c", "w").write(s.replace(old, new))
         if subprocess.run(["cc", "-O1", "-w", "-o", t + "/p", t + "/pipe.c", t + "/decide.c"]).returncode: return name, False, "does not build"
         r = subprocess.run([sys.executable, ROOT + "/tests/calls/watch.py", "1", t + "/p"], env=dict(os.environ, JOBS="1", ONLY="dance"), capture_output=True, text=True)

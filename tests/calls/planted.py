@@ -170,7 +170,7 @@ FAULTS = {
     # ending a call by its number
     "a call that is cancelled before it comes leaves no row": ("cancel", [(C, "    if (insert(t, a, &e, w, me)) op_refused(me);\n    line_free(n);", "    struct buf o[4] = {{0}, n->text[C_GROUP], n->text[C_CODE], n->text[C_MESSAGE]};\n    outcome(w, 1, o), a->calls--, free((void *)(me & ~1ull));")]),
     "who cancels a call that ends in the meantime hears nothing": ("cancel", [(C, "for (struct name *w; (w = names_find(&t->ends, e->number));)", "for (struct name *w; 0;)")]),
-    "an answer goes to somebody else who asked for the same number": ("cancel", [(C, "    while (n && conn && strcmp(WANT(n)->conn, conn)) n = names_again(n);\n", "")]),
+    "an answer goes to somebody else who asked for the same number": ("other", [(C, "    while (n && conn && strcmp(WANT(n)->conn, conn)) n = names_again(n);\n", "")]),
     "a cancel does not wait for the commit on its way": ("cancel", [(C, "(t->d->ticket || t->d->queue.n || t->d->alarm != SET)", "0")]),
     "a cancelled call goes on computing": ("cancel", [(D, "        if (is_running(d, call)) ACT(A_KILL, d->run, .call = (char *)call), stop_running(d);\n        struct pair *p = take(&d->ready, call);\n        if (p) drop(p);", "")]),
     "a cancel is recorded without its reason": ("cancel", [(C, "if (!strcmp(c->fault ? c->fault : \"\", CANCELLED_FAULT)) e->failed", "if (0) e->failed")]),
