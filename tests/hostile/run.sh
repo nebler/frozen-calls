@@ -23,7 +23,7 @@ if [ "${1:-}" = faults ]; then
     [ "$code" = 1 ] && echo "red    codec.c, the server: $(grep ^FOUND "$S/log" | head -1)" || echo "MISSED codec.c, the server ($code)"
     # The test itself: a register is written without a line in the trace. It has to stop before that.
     mkdir "$S/tests"; cp -R "$H" "$S/tests/hostile"; cp -R "$H/../../runner" "$S/runner"; ln -s "$(cd "$H/../conformance" && pwd)" "$S/tests/conformance"
-    sed -i.old 's/trace_step(&r, how);$/if (kind != WRITE) &/' "$S/tests/hostile/test.c"; code=0
+    sed -i.old 's/WAY\[way\]), trace_step(&r, how);/WAY[way]), kind == WRITE ? (void)0 : trace_step(\&r, how);/' "$S/tests/hostile/test.c"; code=0
     HOSTILE_PARTS=registers "$S/tests/hostile/run.sh" >"$S/log" 2>&1 || code=$?
     [ "$code" = 2 ] && grep -q '^FOUND THE TEST: "write register' "$S/log" && echo "red    test.c: $(grep "^FOUND" "$S/log" | head -1)" || echo "MISSED test.c, a write without its line ($code)"
     cat <<'EOF' | while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done | xargs -0 -n 2 -P "${JOBS:-2}" "$H/run.sh" fault
