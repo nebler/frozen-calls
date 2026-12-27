@@ -954,6 +954,29 @@ void need_job(struct actor *a) {
     k->job = 1;
     ask_wake_up(k);
 }
+// Its calls stop here; what is saved may go on elsewhere.
+static void has_ended(struct actor *a) {
+    a->ended = 1;
+    calls_closing(a);
+    watching_closing(a);
+    for (struct call *k = a->all, *n; k; k = n) {
+        n = k->sister;
+        drop(k);
+    }
+}
+// Rivet starts an actor again beside a life of it that had not finished in time, and never reports the end of that one.
+// It cannot write any more, so its calls would only go on for nothing.
+static void ended_unheard(struct actor *a) {
+    fprintf(stderr,
+            "one: an actor starts here again, and Rivet has not reported the end of its last life: it is over\n");
+    a->busy++;
+    for (struct call *k = a->all; k; k = k->sister)
+        if (k->reply && !k->dead)
+            tell_error(k, S("wall"), S("unknown"), S("the actor has started again: the call may still finish"));
+    has_ended(a);
+    a->busy--;
+    actor_gone(a);
+}
 static void handle(const rk_completion *c, struct actor *a) {
     if (c->kind == RK_EV_OP_COMPLETE) {
         if ((c->user_data & 3) == 3)
@@ -966,6 +989,8 @@ static void handle(const rk_completion *c, struct actor *a) {
     }
     if (c->kind == RK_EV_ACTOR_STARTING) {
         const rk_ev_actor_starting *s = c->payload;
+        if ((a = *life_of(s->actor_id)))
+            ended_unheard(a);
         a = calloc(1, sizeof *a);
         count.starts++;
         a->h = c->actor;
@@ -973,6 +998,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             if (types[i].name.len == s->name.len && !memcmp(types[i].name.ptr, s->name.ptr, s->name.len))
                 a->t = types + i;
         *find(a->h) = a;
+        raw(&a->id, s->actor_id.ptr, s->actor_id.len);
+        *life_of(s->actor_id) = a;
         letter_own(s->name, s->key_json, a->named);
         struct buf key = {0};
         u parts = key_parts(s->key_json, &key);
@@ -1059,14 +1086,8 @@ static void handle(const rk_completion *c, struct actor *a) {
         a->leaving = now();
         return;
     }
-    if (c->kind == RK_EV_ACTOR_ENDED && a) { // its calls stop here; what is saved may go on elsewhere
-        a->ended = 1;
-        calls_closing(a);
-        watching_closing(a);
-        for (struct call *k = a->all, *n; k; k = n) {
-            n = k->sister;
-            drop(k);
-        }
+    if (c->kind == RK_EV_ACTOR_ENDED && a) {
+        has_ended(a);
         return;
     }
     if (c->kind == RK_EV_REGISTRY) {
