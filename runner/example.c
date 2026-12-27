@@ -42,6 +42,12 @@ static void charge(struct actor *a, const struct example *x, int sign) {
 long example_holds(const struct call *k) {
     return (k->packed ? (long)sizeof *k->packed + k->packed->len : 0) + (k->small ? (long)HEAD + k->small : 0);
 }
+long examples_hold(const struct actor *a) {
+    long n = 0;
+    for (const struct example *x = a->examples; x; x = x->next)
+        n += sizeof *x + x->n * sizeof *x->c;
+    return n;
+}
 // The sum of a list, or 0 if it is not exactly what the wall writes: rising places in the memory of the computer, each
 // with a value that a fresh one does not have. Only such a list comes back the same.
 static u exact(const struct comp *c, const u *fresh) {

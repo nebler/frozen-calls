@@ -45,8 +45,9 @@ static void books(void) {
     for (int a = 0; a < 2; a++) {
         long n = 0;
         int many = 0, refs = 0, packed = 0;
+        long all_ = 0;
         for (struct example *x = actor[a].examples; x; x = x->next)
-            n += sizeof *x + x->n * 12l, many++, refs += x->refs, ok(x->refs > 0, "an example that nobody uses");
+            n += sizeof *x + x->n * 12l, all_ += sizeof *x + x->n * 12l, many++, refs += x->refs, ok(x->refs > 0, "an example that nobody uses");
         for (int i = 0; i < CALLS; i++)
             if (calls[i] && calls[i]->a == actor + a) {
                 n += calls[i]->counted ? holds(calls[i]) : 0;
@@ -58,6 +59,7 @@ static void books(void) {
                     x = x->next;
                 ok(x != 0, "a call that uses another actor's example, or one that is gone");
             }
+        ok(all_ == examples_hold(actor + a), "the bytes of its examples");
         ok(n == actor[a].bytes, "the bytes of an actor");
         ok(many == actor[a].nexamples && many <= (int)set.examples && refs == packed, "the number of examples");
         all += n;
