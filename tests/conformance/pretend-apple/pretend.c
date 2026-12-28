@@ -7,7 +7,7 @@
 #undef machine
 #include "Hypervisor/Hypervisor.h"
 // One process for each memory that was ever mapped as code; the machine sees the one that is mapped now.
-// front: a page in front of the program that is the wall's own (runner/wall.c). The process never sees it.
+// front: a page in front of the program that is the wall's own (runner/forget.h). The process never sees it.
 static struct guest { struct image im; char *ram, *front; void *proc; int started; } guests[64], *g;
 static struct regs R;
 static uint64_t sysr[PRETEND_SYS_REGS];
@@ -16,7 +16,7 @@ static int vm, maps, nguests, stop_now;
 static uint64_t computed_ns;
 // The processor's memory of translations. Nothing here has one, so this only keeps the books: whether the guest's own
 // "forget everything, on all cores" (tlbi vmalle1is, dsb) ran, with translation off, between new registers and the next run.
-static int fresh, forgot;
+static int fresh, forgot, keyless;
 uint64_t pretend_remembered; // runs with new registers that nobody forgot before
 uint64_t pretend_computed(void) { return computed_ns; }
 hv_return_t hv_vm_create(void *c) { (void)c; return vm++ ? (vm--, 0xfae94002) : 0; }
@@ -54,10 +54,15 @@ hv_return_t hv_vm_protect(uint64_t at, size_t n, uint64_t prot) {
     return 0;
 }
 hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
+    static char *alone; // that page when it is mapped by itself, only to be run (runner/walls/apple.c)
+    static uint64_t alone_at;
+    if (!maps && prot == HV_MEMORY_EXEC && n == PG) return alone = p, alone_at = at, 0;
     if (maps > 1 || prot != (maps ? 3 : 5)) return 1;
     if (!maps) {
         char *front = 0;
-        if (n > PG && (*(uint32_t *)p & 0xfffff01f) == 0xd508801f) front = p, p = front + PG, at += PG; // it begins with a tlbi
+        if (n > PG && *(uint32_t *)p == 0xd518211f) front = p, p = front + PG, at += PG; // it begins by emptying a key
+        else if (alone && alone_at + PG == at) front = alone;
+        alone = 0;
         for (g = guests; g < guests + nguests && g->ram != p; g++) ;
         if (g == guests + 64) return g = 0, 1;
         if (g == guests + nguests) nguests++;
@@ -76,7 +81,8 @@ static int privileged(void) {
     while (g->front && R.pc >= g->im.base - PG && R.pc < g->im.base) {
         uint32_t in = *(uint32_t *)(g->front + (R.pc - (g->im.base - PG)));
         int half = in >> 21 & 3;
-        if (in == 0xd508831f) forgot = !(sysr[HV_SYS_REG_SCTLR_EL1] & 1);
+        if (in >= 0xd518211f && in <= 0xd518233f && (in & 0x1f) == 0x1f) keyless |= 1 << ((in >> 8 & 3) - 1) * 4 + (in >> 5 & 3);
+        else if (in == 0xd508831f) forgot = !(sysr[HV_SYS_REG_SCTLR_EL1] & 1);
         else if (in == 0xd5033b9f) forgot += forgot == 1;
         else if (in == 0xd5033fdf || in == 0xd508871f) ; // isb; and tlbi vmalle1, which forgets on this core only
         else if (in == 0xd5181000) sysr[HV_SYS_REG_SCTLR_EL1] = R.x[0];
@@ -106,8 +112,8 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
     }
     if (held) goto say;
     if (written() >= 0) fprintf(stderr, "pretend: the outside wrote to page %d, which is read-only\n", written()), abort();
-    pretend_remembered += fresh && forgot != 2;
-    fresh = forgot = 0;
+    pretend_remembered += fresh && (forgot != 2 || keyless != 1023);
+    fresh = forgot = keyless = 0;
     uint64_t cpu;
     int e = process_machine.run(g->proc, &R, !g->started, 0, &stop_now, &cpu);
     computed_ns += cpu;
@@ -125,7 +131,8 @@ say:;
     return 0;
 }
 hv_return_t hv_vcpus_exit(hv_vcpu_t *c, uint32_t n) { (void)c, (void)n; __atomic_store_n(&stop_now, 1, __ATOMIC_SEQ_CST); struct guest *now = g; if (now && now->proc) process_machine.kick(now->proc); return 0; }
-bool pretend_timer_masked;
+bool pretend_timer_masked, pretend_debug_trapped;
+hv_return_t hv_vcpu_set_trap_debug_reg_accesses(hv_vcpu_t c, bool on) { (void)c; pretend_debug_trapped = on; return 0; }
 hv_return_t hv_vcpu_set_vtimer_mask(hv_vcpu_t c, bool masked) { (void)c; pretend_timer_masked = masked; return 0; }
 hv_return_t hv_vcpu_get_exec_time(hv_vcpu_t c, uint64_t *t) { (void)c; *t = computed_ns; return 0; }
 static uint64_t *reg(hv_reg_t r) { return r < 31 ? R.x + r : r == HV_REG_PC ? &R.pc : r == HV_REG_FPCR ? &R.fpcr : r == HV_REG_FPSR ? &R.fpsr : &R.flags; }

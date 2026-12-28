@@ -12,7 +12,10 @@ enum { // the first word of a call's input. 6 is taken: a frame (runner/kernel.c
     MATRIX,     // use the matrix unit (SME) and leave it on
     ASK,        // an honest one: writes, asks, looks whether everything is as it left it
     LATE,       // asks first, honestly, and does what `struct raw` says when it goes on
+    AROUND,     // use its own memory around the processor's cache. x[0]: one of the next, x[1]: how the page is mapped, x[2]: what it writes
 };
+enum { STORE, WRITE_PAST, READ_PAST, INVALIDATE, READ_USUAL, HOW_FAST }; // for AROUND
+enum { UNCACHED = 1, DEVICE };                                            // places in MAIR_EL1, as boot.S sets it
 enum { NPOKE = 12, WELL = 0x600d }; // WELL: what an honest call says that found everything
 enum { FAULT = 10, SPIN, SVC, BRK, UNDEFINED, WFI, SMC, FRAME }; // ways to leave after hvc #0 to #9
 struct raw {

@@ -107,5 +107,5 @@ Seen from outside, under a host that is root, the child is a user of its own wit
 ```
 tests/conformance/lockdown/run.sh         # about a minute; root asks systemd for the surroundings, nothing else
 tests/conformance/lockdown/run.sh build   # compiles only
-tests/conformance/suite/run.sh            # the wall still does its work: 59 cases
+tests/conformance/suite/run.sh            # the wall still does its work: 60 cases
 ```
