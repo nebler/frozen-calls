@@ -44,6 +44,8 @@ A call without a number works as before and has none of these promises.
 
 **A number is a secret.** Whoever knows it may fetch the answer or cancel the call, and whoever uses it first owns it: if a stranger sends `_cancel ["order-17"]` before order 17 comes, that order is told that it was cancelled and never runs; if they send another input under it, the order hears `call.conflict`. So take a number that nobody can guess, for example 16 random bytes as hex, and save it with the order before the first request. If the numbers can be guessed, something in front of the actor has to decide who gets through. The server does not know one caller from another.
 
+So the server's log never shows a number. It names a call by the first 12 hex digits of the number's SHA-256. To find the lines of a call whose number you have: `printf %s "$NUMBER" | sha256sum | cut -c1-12` (on a Mac `shasum -a 256`). Nobody can go the other way, except by trying numbers that can be guessed.
+
 ## Who waits
 
 Waiting costs a caller one small request, but it takes one of the actor's places (`FROZEN_ACTOR_CALLS`). So that one caller cannot shut out the others:

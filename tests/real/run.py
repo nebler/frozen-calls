@@ -4,7 +4,7 @@
 usage: run.py [SCENARIO]...     all of them without a name; * and ? stand for anything; !NAME leaves out; needs lab/build.sh first
        run.py --judge FOLDER    judges the histories of an earlier run again
 """
-import re, asyncio, collections, fnmatch, json, os, random, signal, subprocess, sys, time, urllib.parse
+import re, asyncio, collections, fnmatch, hashlib, json, os, random, signal, subprocess, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/lab")
 from lab import ROOT, Engine, Kept, Lab, Server, Wire, http, now
 import judge, lab, planned
@@ -1498,7 +1498,8 @@ def stages(steps, how="stop", secs=42, wait=50, n=3, tail=45, held=(), older=Non
                 if s.name not in still: continue
                 came = {c for c, at in opened.items() if ord(at) == ord(s.name) - 1 and where.get(c) != at}
                 log = open(f"{l.folder}/{l.name}.{s.name}.log", errors="replace").read()
-                named = {x: why for x, why in re.findall(r"one: saved call (\S+) refused: (.*)", log)} | {back[x]: why for why, x in re.findall(r"one: refused a saved call: (.*) \(number (\d+)\)", log) if x in back}
+                marks = {hashlib.sha256(c.encode()).hexdigest()[:12]: c for c in opened if c}  # calls/README.md: the log never shows a number
+                named = {marks.get(x, x): why for x, why in re.findall(r"one: saved call (\S+) refused: (.*)", log)} | {back[x]: why for why, x in re.findall(r"one: refused a saved call: (.*) \(number (\d+)\)", log) if x in back}
                 mine = {c: named[c] for c in named if c in opened}
                 l.h.write("facts", key=k, server=s.name, came=len(came), ended_there=sorted(c[:7] for c in came if where.get(c) == s.name), named={c[:7]: w[:70] for c, w in mine.items()})
                 bad += [f"C {c} did not go on on {s.name}, and its log does not name it" for c in came if where.get(c) != s.name and c not in named]

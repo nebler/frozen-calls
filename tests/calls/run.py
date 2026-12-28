@@ -102,6 +102,9 @@ LONGER = [Ask(a.number, a.action, a.input["text"], wait_ms=200_000) for a in LON
 def job(number, text, after, how): return Ask(number, "work", text, after=after, how=how)
 
 
+def in_log(number): return hashlib.sha256(number.encode(errors="surrogateescape")).hexdigest()[:12]  # how the server's log names a call
+
+
 class Story:
     """One actor, one database, and one process of the server after another."""
     def __init__(self, folder, actor="waiter"):
@@ -131,9 +134,12 @@ class Story:
         if "stuck" in text: self.wrong.append("a caller never got an answer, or a job was never removed")
         self.clock = max([self.clock] + [l["wall_ns"] for l in new]) + 1_000_000_000
         woke = next((i for i, l in enumerate(new) if l["event"] == "woke"), -1)
+        db = sqlite3.connect(self.f + "/db"); has = db.execute("SELECT 1 FROM sqlite_master WHERE name = '_calls'").fetchall(); numbers = {str(n) for n, in db.execute("SELECT CAST(number AS TEXT) FROM _calls")} if has else set(); db.close()
+        numbers |= {l["call"] for l in self.lines + new if l.get("call")}; marks = {in_log(n): n for n in numbers}
+        if self.server != OLDER and any(l.split("saved call ", 1)[1].split()[0] in numbers for l in self.stderr.splitlines() if "one: " in l and "saved call " in l): self.wrong.append("the log shows the number of a call")
         for l in self.stderr.splitlines():  # the server names each saved call that it cannot continue
             if l.startswith("one: saved call ") and " refused: " in l:
-                call, why = l[16:].split(" refused: ", 1); self.refused.append((call, why))
+                call, why = l[16:].split(" refused: ", 1); call = marks.get(call, call); self.refused.append((call, why))
                 if why.startswith("damaged"): new.insert(woke + 1, dict(writer="server", event="refused_row", server=name, call=call, life=new[woke]["life"], wall_ns=new[woke]["wall_ns"], fault="damaged"))
         left = re.search(r"one: ended;.*?(?:, (\d+) actors counted wrong, (\d+) copies left)?$", self.stderr, re.M)
         if not stopped and left and (left[2] or "0" * (self.server != SERVER)) != "0" and "a copy of a call was never freed" not in self.wrong: self.wrong.append("a copy of a call was never freed")  # runner/ahead.h: every call has ended or left by then
