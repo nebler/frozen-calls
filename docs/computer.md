@@ -69,6 +69,24 @@ Method: `cost increment`, `cost saved`, `cost away` and `cost order`, 10,000 cal
 
 **A smaller box was tried and left out.** With 1 KiB for each request in place of 64 KiB, a stack of 16 KiB and a heap of 8 KiB, the same call took 0.3 to 0.4 µs less (one trial with `FROZEN_LOCK_PAGES=1`, load 4 to 6, not to be quoted). That is not worth a limit of 1 KiB for every statement and answer.
 
+## Forgetting translations
+
+The processor remembers how a program's addresses lead to memory. A program that loads page tables of its own could leave such translations behind, and the next call was then run with them ([tests/hostile](../tests/hostile/README.md)). So before every computer the processor now forgets all of them, on all cores. The rows above were measured before that. This is what it adds:
+
+| | Before | Now | Range | A variant, **not safe** |
+|---|---|---|---|---|
+| `increment`, not saved | 10.5 µs | **11.4 µs** | 11.2 to 11.6 | 10.5 µs |
+| `increment`, written down at its statement | 14.8 µs | 15.7 µs | 15.5 to 15.9 | 14.8 µs |
+| `order`, not saved | 19.5 µs | 21.1 µs | 20.9 to 21.7 | 20.4 µs |
+| calls a second, 4 processes, not saved | 145,000 | 140,000 | 134,000 to 144,000 | 144,000 |
+| calls a second, 4 processes, saved | 76,800 | 76,500 | 75,000 to 78,400 | 77,800 |
+
+Measured on 2026-12-28 on the same Mac, on mains power with low power mode on, pages not locked, load 2.3 to 3.0. Eight rounds, all versions in turn within each round; a value is the median. Can be quoted, with these words. The Mac was quieter than for the tables above, so compare only within this table. Every round is in [results-2026-12-28-translations.json](../tests/computer/results-2026-12-28-translations.json).
+
+It costs about 0.85 µs each time a computer is started. `order` pays twice, because it leaves the machine once and starts again. A call that stays in place while it asks doesn't pay again. The time is spent in the program, which has to look its addresses up anew: forgetting on this core only was not faster.
+
+**The variant** forgets only when another program ran before, or when the call before did not end well. It is not safe: a program can load its own page tables, put the usual ones back, and end well. The test shows that the next call of the same program then runs with the wrong memory. The variant would only keep different programs apart, not two calls of one program.
+
 ## Beside Wasmtime: `tests/computer/wasm/run.sh`
 
 The same counter written in C, compiled once for the computer and once for WebAssembly. Wasmtime 52.0.1 makes an instance of its own for each call from a pool, with fresh memory (copy-on-write, imports linked beforehand).

@@ -33,7 +33,7 @@ These are the ones that macOS 11 documents. The wall puts 25 back before every c
 
 | What | Can a program change it? | Does it reach the next call? | What putting back would cost |
 |---|---|---|---|
-| **Translations of memory** | Yes, with page tables of its own | **It did, on a real Mac.** Fixed: `forget` in `runner/wall.c` | See [computer.md](computer.md) |
+| **Translations of memory** | Yes, with page tables of its own | **It did, on a real Mac.** Fixed: `forget` in `runner/wall.c` | About 0.85 µs each time a computer is started ([computer.md](computer.md)) |
 | **The matrix unit's mode and contents** (`SVCR`, `ZA`, `ZT0`, the wide vectors) | Yes. The wall switches the unit off again in `CPACR_EL1`, but that only blocks access: what it holds stays | Probably, and this is the most serious open row. A program that turns the unit on again would read what an earlier one left. And if the unit's vector mode stays on, many ordinary vector instructions are illegal, so **an honest next call could crash** | `hv_vcpu_set_sme_state` with both parts off (macOS 15.2). Its time is not measured. It could be limited to calls after which `hv_vcpu_get_sme_state` says that something is on |
 | The virtual timer: `CNTV_CTL`, `CNTV_CVAL` | Yes | No, both are among the 25. Its mask in the hypervisor is taken off when it rang | Done |
 | The physical timer: `CNTP_CTL`, `CNTP_CVAL` | Unknown. Apple offers them from outside only with an interrupt controller, which the wall doesn't make | If they can be written, they could be read | Unknown. Not possible from outside today |
