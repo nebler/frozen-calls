@@ -139,6 +139,7 @@ static int opened(void) {
     page(here, a / PAGE, 1);
     return 1;
 }
+enum { TIMER = -200 };
 static int run(void) {
     hv_return_t r;
     started = now();
@@ -150,6 +151,10 @@ static int run(void) {
         return -3; // not the call's doing: it starts from memory alone, never with registers of its own
     if (ex->reason == HV_EXIT_REASON_CANCELED)
         return -1;
+    if (ex->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) { // only a program that set its own timer gets here: its crash
+        hv_vcpu_set_vtimer_mask(cpu, 0);                 // or the next one that rings would not be heard
+        return TIMER;
+    }
     if (ex->reason != HV_EXIT_REASON_EXCEPTION)
         return -2;
     u s = ex->exception.syndrome;
@@ -561,10 +566,11 @@ void wall_step(struct comp *c, const char *in, size_t n) {
         c->state = W_BROKEN;
         c->why = e;
     } else {
+        // The program says what its trap is. It stays a positive number, so that none passes for a reason of ours.
         c->state = W_CRASHED;
         c->why = m->no_memory           ? WHY_NO_MEMORY
                  : e == 6 && c->resumed ? (m->len == 1 ? WHY_OTHER_FRAME : WHY_BAD_FRAME)
-                 : e == 3               ? (int)m->trap
+                 : e == 3               ? (int)(m->trap < 0x7fffffff ? m->trap : 0x7fffffff)
                                         : e;
     }
     if (c->state == W_DOOR && !c->frame) {

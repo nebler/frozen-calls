@@ -358,6 +358,10 @@ u cell_call(const char *in, u n, char *out, u cap) {
     } else if (is(act, alen, "trap")) {
         note("before", 0);
         __builtin_trap();
+    } else if (is(act, alen, "claim")) { // ends with a trap of its own choice: one of the wall's numbers, which are negative
+        note("before", 0);
+        threads[WORDS - 1] = -v;
+        v = 8;
     } else if (is(act, alen,
                   "thread")) { // keeps the thread's own words over a write and a wait, and traps if v is not 0
         for (u i = 0; i < WORDS - 1; i++)

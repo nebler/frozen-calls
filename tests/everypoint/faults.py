@@ -387,7 +387,7 @@ def saved_calls_that_cannot_be_read_are_not_none(a):
     return wrong
 
 
-ENDS = {"trap": "user.actor_crashed", "loop": "user.actor_crashed", "fail": "shop.sold_out", "answer:99999": "wall.too_large", "wait:3600001": "wall.wait_too_long"}
+ENDS = {"trap": "user.actor_crashed", **{f"claim:{n}": "user.actor_crashed" for n in (1000, 1001, 1002)}, "loop": "user.actor_crashed", "fail": "shop.sold_out", "answer:99999": "wall.too_large", "wait:3600001": "wall.wait_too_long"}
 
 
 @test

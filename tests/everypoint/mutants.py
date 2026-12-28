@@ -254,6 +254,7 @@ MUTANTS = [
     ("more examples than the setting allows", "runner/example.c", "a->nexamples >= (int)set.examples", "0", [F, "comes back from its example"]),
     ("DURABLE=0 saves", "runner/settings.c", 'number("DURABLE", 0, 0, 1)', 'getenv("DURABLE") != 0', [F, "saving is a choice"]),
     ("missing memory is told as a bug", "runner/wall.c", "c->why = m->no_memory           ? WHY_NO_MEMORY", "c->why = 0                      ? WHY_NO_MEMORY", [F, "small heap ends"]),
+    ("a trap passes for a reason of the wall", "runner/wall.c", "(m->trap < 0x7fffffff ? m->trap : 0x7fffffff)", "m->trap", [F, "fails after a write"]),
     ("a program gets more than its heap", "runner/kernel.c", "k > (u)(__ram_end - r)", "0", [F, "small heap ends"]),
     ("a damaged call goes on", "runner/dispatch.c", "k->c.state == W_BROKEN && !k->again", "0", [F, "memory is damaged"]),
     ("a damaged call with a number is saved", "runner/example.c", "            if (k->kept) //", "            if (0) //", [F, "memory is damaged"]),
