@@ -65,5 +65,10 @@ static inline hv_return_t no_debug_registers(hv_vcpu_t cpu) {
     HV_SYS_REG_APIAKEYLO_EL1, HV_SYS_REG_APIAKEYHI_EL1, HV_SYS_REG_APIBKEYLO_EL1, HV_SYS_REG_APIBKEYHI_EL1,            \
         HV_SYS_REG_APDAKEYLO_EL1, HV_SYS_REG_APDAKEYHI_EL1, HV_SYS_REG_APDBKEYLO_EL1, HV_SYS_REG_APDBKEYHI_EL1,        \
         HV_SYS_REG_APGAKEYLO_EL1, HV_SYS_REG_APGAKEYHI_EL1
-// The same, known to macOS 15.2 and later. An older one refuses them by name; there nobody can put them back from here.
+// The same, known to macOS 15.2 and later: TPIDR2_EL0, SCXTNUM_EL0, SCXTNUM_EL1. As numbers, so that an older SDK can
+// build this. An older macOS refuses them by name; there nobody can put them back from here.
+#ifdef __APPLE__
+#define NEWER 0xde85, 0xde87, 0xc687
+#else
 #define NEWER HV_SYS_REG_TPIDR2_EL0, HV_SYS_REG_SCXTNUM_EL0, HV_SYS_REG_SCXTNUM_EL1
+#endif
