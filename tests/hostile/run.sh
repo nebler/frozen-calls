@@ -5,15 +5,24 @@
 # ROUNDS=n: so many lies (1500). SANITIZE=1: with the address and undefined-behaviour checkers.
 # HOSTILE_PARTS=a,b: only these of leave, lies, timer, tables, matrix, registers, pages, server. On a Mac matrix and registers run
 # only if they are named, and need HOSTILE_TRACE=FILE. HOSTILE_REGISTERS=from-to: a slice of the sweep. See README.md.
-# run.sh faults: the same with mistakes planted in the wall, only on Linux. Each must be found.
+# run.sh faults: the same with mistakes planted in the wall. Each must be found. On a Mac only those in forgetting translations.
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
     C=$(mktemp -d); trap 'rm -rf "${C:?}"' EXIT; cp -R "$H/../../runner" "$C/runner"; sed -i.old "$3" "$C/runner/$2"
     ! cmp -s "$C/runner/$2" "$C/runner/$2.old" || { echo "MISSED nothing was planted in $2 ($3)"; exit 1; }
-    if ROUNDS=${ROUNDS:-400} HOSTILE_FIRST=1 HOSTILE_PARTS=leave,lies,timer,tables,matrix,pages "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
+    PARTS=leave,lies,timer,tables,matrix,pages; [ "$(uname -s)" != Darwin ] || PARTS=tables # what the imitation cannot show
+    if ROUNDS=${ROUNDS:-400} HOSTILE_FIRST=1 HOSTILE_PARTS=$PARTS "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
     ! grep -q "error:" "$C/log" || { echo "MISSED it does not build: $2 ($3)"; exit 1; }
     echo "red    $2 $3: $(grep "^FOUND" "$C/log" | head -1 || true)$(grep "^FOUND" "$C/log" >/dev/null || tail -1 "$C/log")"; exit
+fi
+if [ "${1:-}" = faults ] && [ "$(uname -s)" = Darwin ]; then # one after the other, each in a machine of its own
+    while IFS= read -r f; do "$H/run.sh" fault "${f%% *}" "${f#* }"; done <<'EOF'
+wall.c /^static void enter_through_us/,/^}/s/at\[n++\] = TLBI_VMALLE1IS/at[n++] = ISB/
+wall.c s/ || forget();/ || 1;/
+wall.c s/sctlr & ~1ull/sctlr/
+EOF
+    exit
 fi
 if [ "${1:-}" = faults ]; then
     S=$(mktemp -d); trap 'rm -rf "${S:?}"' EXIT # the whole server: a length that a program names is believed

@@ -7,12 +7,17 @@
 #undef machine
 #include "Hypervisor/Hypervisor.h"
 // One process for each memory that was ever mapped as code; the machine sees the one that is mapped now.
-static struct guest { struct image im; char *ram; void *proc; int started; } guests[64], *g;
+// front: a page in front of the program that is the wall's own (runner/wall.c). The process never sees it.
+static struct guest { struct image im; char *ram, *front; void *proc; int started; } guests[64], *g;
 static struct regs R;
 static uint64_t sysr[PRETEND_SYS_REGS];
 static hv_vcpu_exit_t ex;
 static int vm, maps, nguests, stop_now;
 static uint64_t computed_ns;
+// The processor's memory of translations. Nothing here has one, so this only keeps the books: whether the guest's own
+// "forget everything, on all cores" (tlbi vmalle1is, dsb) ran, with translation off, between new registers and the next run.
+static int fresh, forgot;
+uint64_t pretend_remembered; // runs with new registers that nobody forgot before
 uint64_t pretend_computed(void) { return computed_ns; }
 hv_return_t hv_vm_create(void *c) { (void)c; return vm++ ? (vm--, 0xfae94002) : 0; }
 static void end(struct guest *x) { if (x->proc) process_machine.close(x->proc); memset(x, 0, sizeof *x); }
@@ -51,11 +56,13 @@ hv_return_t hv_vm_protect(uint64_t at, size_t n, uint64_t prot) {
 hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
     if (maps > 1 || prot != (maps ? 3 : 5)) return 1;
     if (!maps) {
+        char *front = 0;
+        if (n > PG && (*(uint32_t *)p & 0xfffff01f) == 0xd508801f) front = p, p = front + PG, at += PG; // it begins with a tlbi
         for (g = guests; g < guests + nguests && g->ram != p; g++) ;
         if (g == guests + 64) return g = 0, 1;
         if (g == guests + nguests) nguests++;
         else if (!same_memory(g)) end(g);
-        g->ram = p, g->im.base = at;
+        g->ram = p, g->im.base = at, g->front = front;
     } else g->im.end = at + n, g->im.data = at, memset(shut, 0, sizeof shut), held = 0;
     maps++;
     return 0;
@@ -63,9 +70,31 @@ hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
 hv_return_t hv_vm_unmap(uint64_t at, size_t n) { (void)at, (void)n; if (!maps) return 1; maps--; return 0; }
 hv_return_t hv_vcpu_create(hv_vcpu_t *c, hv_vcpu_exit_t **e, void *q) { (void)q; *c = 0; *e = &ex; memset(&R, 0, sizeof R); memset(sysr, 0, sizeof sysr); return 0; }
 hv_return_t hv_vcpu_destroy(hv_vcpu_t c) { (void)c; while (nguests) end(guests + --nguests); g = 0; return 0; }
+// The instructions on the wall's own page. A process could not run them, so they are played here.
+// Says 1 if they left with an hvc.
+static int privileged(void) {
+    while (g->front && R.pc >= g->im.base - PG && R.pc < g->im.base) {
+        uint32_t in = *(uint32_t *)(g->front + (R.pc - (g->im.base - PG)));
+        int half = in >> 21 & 3;
+        if (in == 0xd508831f) forgot = !(sysr[HV_SYS_REG_SCTLR_EL1] & 1);
+        else if (in == 0xd5033b9f) forgot += forgot == 1;
+        else if (in == 0xd5033fdf || in == 0xd508871f) ; // isb; and tlbi vmalle1, which forgets on this core only
+        else if (in == 0xd5181000) sysr[HV_SYS_REG_SCTLR_EL1] = R.x[0];
+        else if ((in & 0xff80001f) == 0xd2800000) R.x[0] = (uint64_t)(in >> 5 & 0xffff) << 16 * half;
+        else if ((in & 0xff80001f) == 0xf2800000) R.x[0] = (R.x[0] & ~(0xffffull << 16 * half)) | (uint64_t)(in >> 5 & 0xffff) << 16 * half;
+        else if (in >> 26 == 5) { R.pc += (uint64_t)((int64_t)(int32_t)(in << 6) >> 4); continue; }
+        else if ((in & 0xffe0001f) == 0xd4000002) {
+            memset(&ex, 0, sizeof ex), ex.reason = HV_EXIT_REASON_EXCEPTION, ex.exception.syndrome = 0x16ull << 26 | 1 << 25 | (in >> 5 & 0xffff);
+            return R.pc += 4, 1;
+        } else return 0;
+        R.pc += 4;
+    }
+    return 0;
+}
 hv_return_t hv_vcpu_run(hv_vcpu_t c) {
     (void)c;
     if (!g || maps != 2) return 4;
+    if (!held && privileged()) return 0;
     if (!g->proc) {
         char err[256], *mem;
         size_t all = g->im.end - g->im.base;
@@ -77,6 +106,8 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
     }
     if (held) goto say;
     if (written() >= 0) fprintf(stderr, "pretend: the outside wrote to page %d, which is read-only\n", written()), abort();
+    pretend_remembered += fresh && forgot != 2;
+    fresh = forgot = 0;
     uint64_t cpu;
     int e = process_machine.run(g->proc, &R, !g->started, 0, &stop_now, &cpu);
     computed_ns += cpu;
@@ -103,7 +134,7 @@ static void give_up(void) {
     for (int p = 0; held && p < PGS; p++) if (shut[p]) memcpy(page_at(p), as[p], PG);
     held = 0;
 }
-hv_return_t hv_vcpu_set_reg(hv_vcpu_t c, hv_reg_t r, uint64_t v) { (void)c; give_up(); *reg(r) = v; return 0; }
+hv_return_t hv_vcpu_set_reg(hv_vcpu_t c, hv_reg_t r, uint64_t v) { (void)c; give_up(); fresh = 1; *reg(r) = v; return 0; }
 hv_return_t hv_vcpu_get_reg(hv_vcpu_t c, hv_reg_t r, uint64_t *v) { (void)c; *v = *reg(r) | (r == HV_REG_CPSR ? 0x3c5 : 0); return 0; }
 static uint64_t *sreg(hv_sys_reg_t r) { return r == HV_SYS_REG_SP_EL1 ? &R.sp : r == HV_SYS_REG_TPIDR_EL0 ? &R.thread : sysr + r; }
 hv_return_t hv_vcpu_set_sys_reg(hv_vcpu_t c, hv_sys_reg_t r, uint64_t v) { (void)c; *sreg(r) = v; return 0; }

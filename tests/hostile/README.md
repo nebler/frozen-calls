@@ -6,11 +6,11 @@
 |---|---|
 | `tests/hostile/run.sh` | All parts on Linux, the mild ones on a Mac (see below). On a Mac it uses Apple's hypervisor, with one process and pages not locked; on Linux the imitation of it, once more with `FROZEN_LOCK_PAGES=1`. If the test server is built (`tests/everypoint/build.sh`, on Linux `tools/server/everypoint.sh`), also `server.py`, with at most four servers at a time |
 | `SANITIZE=1 tests/hostile/run.sh` | The same under the address and undefined-behaviour checkers |
-| `tests/hostile/run.sh faults` | On Linux: mistakes planted in the wall, the server and the test's own trace. Each must be found |
+| `tests/hostile/run.sh faults` | Mistakes planted in the wall, and on Linux also in the server and the test's own trace. Each must be found. On a Mac only three, in forgetting translations |
 
 ## On a Mac: which parts, the trace, and slices
 
-No run on a Mac has been made yet. `HOSTILE_PARTS=` names the parts to run, with commas. On Linux all of them run. **On a Mac `matrix` and `registers` run only if you name them**; the others do what any guest system does.
+The mild parts have run on a Mac; `matrix` and `registers` have not. `HOSTILE_PARTS=` names the parts to run, with commas. On Linux all of them run. **On a Mac `matrix` and `registers` run only if you name them**; the others do what any guest system does.
 
 | Part | What | On a Mac by default |
 |---|---|---|
@@ -45,7 +45,7 @@ Without `registers`, the test on a Mac reads from outside only registers that ma
 
 `HOSTILE_AS_MAC=1` goes the way of a Mac on Linux, to try the test itself.
 
-It exits with 1 if it finds something that is not listed below; what is listed is printed as `known`.
+It exits with 1 if it finds something.
 
 ## How it judges
 
@@ -57,7 +57,7 @@ Before the first instruction of the next call, the test compares every general a
 - **Leaving something:** it fills all of its memory and sets the registers. It writes to code, constants, page tables and places around the computer.
 - **Lies:** the lengths, `used`, `low`, `parked`, the parked word and the stack pointer hold values at the edges of what is allowed, or nonsense. Honest calls wait beside it and check their memory. After each step the test works out by itself what the wall may have cleared, and compares what it wrote down.
 - **System registers, one by one:** each one a program may name is written with four values, by a call that ends and by one that is displaced, and read by the next call.
-- **Only on a Mac:** a timer that rings, page tables of its own (does the next call see memory through an old translation?), and the matrix unit left on.
+- **Only on a Mac:** a timer that rings, page tables of its own, and the matrix unit left on. The page tables swap two pages of the program and put other code where the wall's own page lies. The next call must see none of that, nor a call that was stopped in the middle and goes on. Many pairs of calls run directly one after the other, with one line in the trace for all of them: a write to the disk in between can make the processor forget by chance and hide the fault.
 - **Locked pages:** pages that close after 1,000 computers, then a call that comes back into them and a long input from outside.
 - **The whole server** (`server.py`): an actor sends damaged requests and answers in five settings, two of them with locked pages (not on a Mac). Honest calls beside it must be answered and have written what they always write.
 
@@ -65,10 +65,11 @@ Before the first instruction of the next call, the test compares every general a
 
 (a) breaks the promise for honest code with a bug, (b) only for a program that attacks on purpose, (c) the server's own memory is read or written wrongly.
 
-| Kind | What | Shown by | A fix |
+| Kind | What | Shown by | Fixed |
 |---|---|---|---|
-| b | A program chooses the reason of its own crash: trap -1000, -1001 or -1002 is taken for "out of memory", "damaged frame" or "another program's frame". With saved calls, -1002 leaves the call's row for good, and each start reads it again | `run.sh`, `server.py` | `wall_step` takes a trap of the program as a reason only if it isn't one of the wall's own numbers |
-| b | A program that lets its virtual timer ring leaves in a way that the wall takes for a failure of the machine. The server then tries the call again, and for calls with numbers it finally stops the actor. On Linux the test only says that the timer rang; a Mac has to show the rest | `run.sh` | `run()` treats a timer as the call's crash, not as a failure of the machine |
+| b | A program chose the reason of its own crash: trap -1000, -1001 or -1002 was taken for "out of memory", "damaged frame" or "another program's frame". With saved calls, -1002 left the call's row for good, and each start read it again | `lies`, `server` | in df41f84: a program's trap stays a positive number |
+| b | A program that let its virtual timer ring left in a way that the wall took for a failure of the machine. The server then tried the call again, and for calls with numbers it finally stopped the actor | `timer` | in df41f84: that is the call's own crash |
+| b | **Translations survived.** A program loaded page tables of its own and left. The next call could then find other memory at its addresses than its own page tables say, and so other code too On an Apple M4 Pro 94 to 99.6 % of 5,760 calls after such a one did, in five runs. | `tables`, only on a Mac | the processor forgets all translations before every computer (`forget` in `runner/wall.c`) |
 
 Nothing of kind (a) or (c) was found on Linux.
 

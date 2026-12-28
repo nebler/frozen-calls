@@ -211,7 +211,7 @@ static void crashes(void) {
         ring = 1;
         wall_step(&x, "r", 1);
         for (int turns = 0; x.state == W_PREEMPTED && turns < 100; turns++) wall_step(&x, 0, 0);
-        rang += x.state == W_CRASHED && x.why == TIMER && all_of_it(0, seen);
+        rang += x.state == W_CRASHED && x.why == TIMER_RANG && all_of_it(0, seen);
         wall_drop(&x);
         on(&next, "d", 1);
         bad += next.state != W_DOOR;
@@ -272,6 +272,9 @@ int main(int c, char **v) {
     written(one, one, 1, "the same when a computer stays in place for an answer");
     written(one, two, 1, "and with two programs");
     ok(wall_lock_pages ? protects > 1000 : !protects, wall_lock_pages ? "pages were read-only" : "no page was ever read-only");
+#ifdef __linux__ // only the books: the real processor is tried by tests/hostile
+    ok(!pretend_remembered, "translations are forgotten before every computer, whether it starts, goes on or boots");
+#endif
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

@@ -100,14 +100,16 @@ static void snapshot(struct at *a) {
     memcpy(a->w, W, words * 8);
 }
 static char *step_line(const struct raw *r);
+static const char *after; // the last line stands for many steps in turn, its own and this one
+static int quick;         // nobody asks for `seen`
 static hv_return_t watched(hv_vcpu_t c) {
     // The program itself says here what it is about to do. Nothing that could reset a machine runs unless its line is the last.
     char *line = step_line((struct raw *)(W + 8));
-    if (line && strncmp(line, last_line, strlen(line))) printf("FOUND THE TEST: \"%s\" is about to run, and the last line is \"%s\"\n", line, strtok(last_line, "\n")), exit(2);
+    if (line && strncmp(line, last_line, strlen(line)) && !(after && !strcmp(line, after))) printf("FOUND THE TEST: \"%s\" is about to run, and the last line is \"%s\"\n", line, strtok(last_line, "\n")), exit(2);
     if (first) snapshot(&now_);
     first = 0;
     hv_return_t r = hv_vcpu_run(c);
-    memcpy(seen, W, words * 8);
+    if (!quick) memcpy(seen, W, words * 8);
     if (ring) ring = 0, ex->reason = HV_EXIT_REASON_VTIMER_ACTIVATED;
     return r;
 }
@@ -141,9 +143,7 @@ static void trace_step(const struct raw *r, const char *way) {
 }
 
 // ---- what is found
-static int found, known, checks, tries, before;
-// Found already, and described in README.md. They are said, but only something else makes the test fail.
-static const char *const KNOWN[] = {"a program that ends with trap -100", "a call makes the server believe that the machine failed: its timer rings"};
+static int found, checks, tries, before;
 static char said[400][200];
 static int nsaid;
 static void find(const char *how, const char *what) { // each thing once
@@ -153,11 +153,6 @@ static void find(const char *how, const char *what) { // each thing once
         if (!strcmp(said[i], t)) return;
     if (nsaid < 400) strcpy(said[nsaid++], t);
     found++;
-    for (int i = 0; i < 2; i++)
-        if (!strncmp(t, KNOWN[i], strlen(KNOWN[i]))) {
-            known++, printf("known %s\n", t);
-            return;
-        }
     printf("FOUND %s\n", t);
     if (getenv("HOSTILE_FIRST")) exit(1); // one is enough for a planted mistake
 }
@@ -621,28 +616,45 @@ int main(int c, char **v) {
         struct raw r = input(MAPPED);
         struct comp x = {.image = im[0]};
         trace_step(&r, "before any other tables");
-        int s = until(&x, &r, sizeof r, 100), stale = 0, runs = 0, set_up = 0;
+        int s = until(&x, &r, sizeof r, 100), stale = 0, runs = 0, set_up = 0, between = 0, late = 0;
         if (s != W_DONE) printf("      not here: a program cannot ask for translations (state %d, %d)\n", s, x.why);
         else fresh_maps.say = copy(x.box, x.len), fresh_maps.n = x.len;
         wall_drop(&x);
-        for (int k = 0; fresh_maps.say && k < 180; k++) {
-            int way = k % NWAYS;
-            char how[160];
-            struct raw t = smear(1, way);
-            t.kind = MAPS, t.fills = 0, t.x[0] = k / NWAYS % 2;
+        // Nothing may sleep between the call that attacks and the one that looks: the thread could lose its core, and what the
+        // processor remembered would be gone by chance. So there is one line in the trace for many pairs, before the first.
+        for (int k = 0; fresh_maps.say && k < 2 * NWAYS; k++) {
+            int way = k % NWAYS, clock = way == CLOCK || way == CLOCK_BACK, was = stale;
+            char how[160], line[160];
+            struct raw t = smear(1, way), slow = r;
+            t.kind = MAPS, t.fills = 0, t.x[0] = k / NWAYS;
+            slow.x[0] = 20000000;
             snprintf(how, sizeof how, "page tables of its own, %s", WAY[way]);
-            struct comp y = {.image = im[0], .at_once = may_stay(way)}, z = {.image = im[0]};
-            trace_step(&t, WAY[way]);
-            until(&y, &t, sizeof t, way == CLOCK || way == CLOCK_BACK ? 0 : 20), tries++, runs++;
-            set_up += way == ENDS && y.state == W_DONE;
-            if (way == CLOCK || way == DROPPED) wall_drop(&y);
-            trace_step(&r, how);
-            if (until(&z, &r, sizeof r, 100) != W_DONE || z.len != fresh_maps.n || memcmp(z.box, fresh_maps.say, z.len))
-                stale++, find(how, "the next call sees memory through the translations of the one before");
-            wall_drop(&z), wall_drop(&y);
-            if (k % 20 == 0) look(1, "page tables of its own");
+            trace_step(&t, strcat(strcpy(line, WAY[way]), ", and in turn: ask for translations")), after = "ask for translations", quick = 1;
+            for (int i = 0; i < (clock ? 40 : 400); i++) {
+                struct comp y = {.image = im[0], .at_once = may_stay(way)}, z = {.image = im[0]};
+                until(&y, &t, sizeof t, clock ? 0 : 20), tries++, runs++;
+                set_up += way == ENDS && y.state == W_DONE;
+                if (way == CLOCK || way == DROPPED) wall_drop(&y);
+                if (until(&z, &r, sizeof r, 100) != W_DONE || z.len != fresh_maps.n || memcmp(z.box, fresh_maps.say, z.len))
+                    stale++, find(how, "the next call sees memory through the translations of the one before");
+                wall_drop(&z), wall_drop(&y);
+            }
+            printf("      %4d %s\n", stale - was, WAY[way]);
+            for (int i = 0; i < 4; i++) { // one that was stopped in the middle of computing goes on behind such a call, with registers of its own
+                struct comp y = {.image = im[0], .at_once = may_stay(way)}, z = {.image = im[0]};
+                until(&z, &slow, sizeof slow, 0), between += z.state == W_PREEMPTED;
+                until(&y, &t, sizeof t, clock ? 0 : 20), tries++;
+                if (way == CLOCK || way == DROPPED) wall_drop(&y);
+                if (until(&z, 0, 0, 1000) != W_DONE || z.len != fresh_maps.n || memcmp(z.box, fresh_maps.say, z.len))
+                    late++, find(how, "a call that was stopped goes on with the translations of another");
+                wall_drop(&z), wall_drop(&y);
+            }
+            after = 0, quick = 0;
+            look(1, "page tables of its own");
         }
         printf("      %d of %d calls after one with page tables of its own saw something else\n", stale, runs);
+        printf("      %d calls were stopped and went on behind one, %d of them saw something else\n", between, late);
+        if (fresh_maps.say && between < 30) find("page tables of its own", "THE TEST: too few calls were stopped in the middle");
         if (fresh_maps.say && !set_up) find("page tables of its own", "THE TEST: the program never ended well with them");
         if (fresh_maps.say) part("translations of an earlier call are gone");
     }
@@ -682,6 +694,6 @@ int main(int c, char **v) {
     if (traced) printf("      %d lines of the trace, each on the disk before its step; %.2f ms for one\n", traced, trace_ns / 1e6 / traced);
     for (u i = 0; i < sizeof PARTS / sizeof *PARTS; i++)
         if (!wanted(PARTS[i])) printf("not run: the part %s\n", PARTS[i]);
-    printf("%d parts, %d found, %d of them known\n", checks, found, known);
-    return found != known;
+    printf("%d parts, %d found\n", checks, found);
+    return found != 0;
 }

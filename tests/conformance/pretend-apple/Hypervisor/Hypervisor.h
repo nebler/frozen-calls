@@ -32,6 +32,7 @@ typedef struct { uint32_t reason; struct { uint64_t syndrome, virtual_address, p
 hv_return_t hv_vm_create(void *), hv_vm_destroy(void), hv_vm_map(void *, uint64_t, size_t, uint64_t), hv_vm_unmap(uint64_t, size_t), hv_vm_protect(uint64_t, size_t, uint64_t);
 hv_return_t hv_vcpu_create(hv_vcpu_t *, hv_vcpu_exit_t **, void *), hv_vcpu_destroy(hv_vcpu_t), hv_vcpu_run(hv_vcpu_t);
 hv_return_t hv_vcpus_exit(hv_vcpu_t *, uint32_t), hv_vcpu_get_exec_time(hv_vcpu_t, uint64_t *);
+extern uint64_t pretend_remembered; // runs with new registers before which the guest did not forget all translations
 extern bool pretend_timer_masked; // the guest here has no timer; a test may say that it rang, which masks it as on a Mac
 hv_return_t hv_vcpu_set_vtimer_mask(hv_vcpu_t, bool);
 hv_return_t hv_vcpu_set_reg(hv_vcpu_t, hv_reg_t, uint64_t), hv_vcpu_get_reg(hv_vcpu_t, hv_reg_t, uint64_t *);

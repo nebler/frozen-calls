@@ -34,7 +34,7 @@ def life(elf, calls, **settings):
 
 
 def main():
-    seeds = int(sys.argv[1]) if sys.argv[1:] else 60; found, known = {}, {}  # known: README.md describes it
+    seeds = int(sys.argv[1]) if sys.argv[1:] else 60; found = {}
     if not os.path.exists(SERVER): print(f"NOT RUN: {os.path.relpath(SERVER, ROOT)} is not there"); return 2
     if os.environ.get("HOSTILE_TRACE"):
         with open(os.environ["HOSTILE_TRACE"], "a") as t: t.write("part server\n"); t.flush(); os.fsync(t.fileno()); getattr(fcntl, "F_FULLFSYNC", None) and fcntl.fcntl(t, fcntl.F_FULLFSYNC)
@@ -55,8 +55,7 @@ def main():
             for reason in (1002, 1001, 1000, 7):
                 bad, heard, rows, left = life(elf, f"trap:{reason},honest:5", **SETTINGS[name])
                 if bad or "ok 5" not in heard: found[f"{name}, trap -{reason}"] = f"{name}, trap -{reason}: {bad or heard}"
-                elif not any(want in h for h in heard) or left != "0 rows left": known[reason, name] = f"{name}: a program that ends with trap -{reason} crashed, and its caller hears {[h for h in heard if h != 'ok 5']}, {left}"
-    for f in known.values(): print("known", f)
+                elif not any(want in h for h in heard) or left != "0 rows left": found[f"{name}, trap -{reason}"] = f"{name}: a program that ends with trap -{reason} crashed, and its caller hears {[h for h in heard if h != 'ok 5']}, {left}"
     for f in found.values(): print("FOUND", f)
     return bool(found)
 
