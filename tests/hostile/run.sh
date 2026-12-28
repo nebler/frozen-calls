@@ -3,24 +3,27 @@
 # On a Mac in Apple's hypervisor, one process, pages not locked; on Linux against the imitation, once more with locked pages.
 # Then the whole server (server.py), if it is built. Exit 1 if something was found that README.md does not say.
 # ROUNDS=n: so many lies (1500). SANITIZE=1: with the address and undefined-behaviour checkers.
-# HOSTILE_PARTS=a,b: only these of leave, lies, timer, tables, matrix, registers, pages, server. On a Mac matrix and registers run
+# HOSTILE_PARTS=a,b: only these of leave, lies, timer, tables, debug, keys, matrix, registers, pages, server. On a Mac matrix and registers run
 # only if they are named, and need HOSTILE_TRACE=FILE. HOSTILE_REGISTERS=from-to: a slice of the sweep. See README.md.
-# run.sh faults: the same with mistakes planted in the wall. Each must be found. On a Mac only those in forgetting translations.
+# run.sh faults: the same with mistakes planted in the wall. Each must be found. On a Mac only what the imitation cannot show.
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
     C=$(mktemp -d); trap 'rm -rf "${C:?}"' EXIT; cp -R "$H/../../runner" "$C/runner"; sed -i.old "$3" "$C/runner/$2"
     ! cmp -s "$C/runner/$2" "$C/runner/$2.old" || { echo "MISSED nothing was planted in $2 ($3)"; exit 1; }
-    PARTS=leave,lies,timer,tables,matrix,pages; [ "$(uname -s)" != Darwin ] || PARTS=tables # what the imitation cannot show
+    PARTS=leave,lies,timer,tables,debug,keys,matrix,pages; [ "$(uname -s)" != Darwin ] || PARTS=tables,debug,keys # what the imitation cannot show
     if ROUNDS=${ROUNDS:-400} HOSTILE_FIRST=1 HOSTILE_PARTS=$PARTS "$H/run.sh" "$C/runner" >"$C/log" 2>&1; then echo "MISSED $2 ($3)"; exit 1; fi
     ! grep -q "error:" "$C/log" || { echo "MISSED it does not build: $2 ($3)"; exit 1; }
     echo "red    $2 $3: $(grep "^FOUND" "$C/log" | head -1 || true)$(grep "^FOUND" "$C/log" >/dev/null || tail -1 "$C/log")"; exit
 fi
 if [ "${1:-}" = faults ] && [ "$(uname -s)" = Darwin ]; then # one after the other, each in a machine of its own
     while IFS= read -r f; do "$H/run.sh" fault "${f%% *}" "${f#* }"; done <<'EOF'
-wall.c /^static void enter_through_us/,/^}/s/at\[n++\] = TLBI_VMALLE1IS/at[n++] = ISB/
+forget.h s/code\[n++\] = TLBI_VMALLE1IS/code[n++] = ISB/
 wall.c s/ || forget();/ || 1;/
 wall.c s/sctlr & ~1ull/sctlr/
+wall.c s/OK(no_debug_registers(cpu));//
+forget.h s/i < 10; i++/i < 9; i++/
+wall.c s/, *NEWER}/}/
 EOF
     exit
 fi

@@ -34,11 +34,11 @@ enum { REAL = 0, FIRST = 0, LAST = PRETEND_SYS_REGS - 1 };
 static int mac = REAL; // HOSTILE_AS_MAC=1: goes the way of a Mac on the imitation too, to try the test itself
 
 // ---- which parts run
-static const char *const PARTS[] = {"leave", "lies", "timer", "tables", "matrix", "registers", "pages", "server"}; // server: run.sh starts it
+static const char *const PARTS[] = {"leave", "lies", "timer", "tables", "debug", "keys", "matrix", "registers", "pages", "server"}; // server: run.sh starts it
 static int wanted(const char *name) {
     const char *list = getenv("HOSTILE_PARTS");
     char all[200], one[40];
-    if (!list || !*list) list = mac ? "leave,lies,timer,tables,pages,server" : "leave,lies,timer,tables,matrix,registers,pages,server";
+    if (!list || !*list) list = mac ? "leave,lies,timer,tables,debug,keys,pages,server" : "leave,lies,timer,tables,debug,keys,matrix,registers,pages,server";
     snprintf(all, sizeof all, ",%s,", list), snprintf(one, sizeof one, ",%s,", name);
     return strstr(all, one) != 0;
 }
@@ -131,6 +131,7 @@ static char *step_line(const struct raw *r) { // 0: a step of any ordinary progr
     case TIMER: return "start the timer";
     case MAPS: return "switch to page tables of its own";
     case MAPPED: return "ask for translations";
+    case AROUND: return "use its own memory past the cache";
     case MATRIX: return r->x[0] ? "turn the matrix unit on and leave it on" : "turn the matrix unit on and read it";
     default: return 0;
     }
@@ -190,6 +191,8 @@ static void clean(const char *how) { // nobody is in the machine
         }
 }
 // Runs one that looks. Whatever is not as in a new machine was left by somebody.
+// The keys for signed pointers are emptied by the wall's own page, inside. From outside they are as the last call left them.
+static int emptied_inside(int which) { return mac && which >= 0xc108 && which < 0xc11a && (which & 7) < 4; }
 static void look(int i, const char *how) {
     struct raw r = input(LOOK);
     struct comp c = {.image = im[i]};
@@ -203,7 +206,7 @@ static void look(int i, const char *how) {
             find(how, t);
         }
     for (int k = 0; k < nnames; k++)
-        if (now_.s[k] != a->s[k]) {
+        if (now_.s[k] != a->s[k] && !emptied_inside(names[k])) {
             char t[120];
             snprintf(t, sizeof t, "system register %s is %llx and was %llx", name(names[k]), now_.s[k], a->s[k]);
             find(how, t), of[0].s[k] = of[1].s[k] = now_.s[k];
@@ -496,6 +499,58 @@ static void pages(void) {
     part("pages that are read-only until the first write");
 }
 
+// ---- its own memory, past the processor's cache
+static int past(u what, u how, u secret, u *out) {
+    struct raw r = input(AROUND);
+    struct comp c = {.image = im[0]};
+    r.x[0] = what, r.x[1] = how, r.x[2] = secret;
+    int s = until(&c, &r, sizeof r, 1000);
+    if (s == W_DONE && (c.len == 16 || c.len == 24)) memcpy(out, c.box, c.len);
+    wall_drop(&c);
+    return s == W_DONE;
+}
+static void past_the_cache(void) {
+    static const char *const HOW[] = {0, "uncached", "as a device"};
+    struct raw line = input(AROUND);
+    u o[2];
+    trace_step(&line, "many times, in several ways");
+    if (!past(READ_USUAL, UNCACHED, 0, o)) {
+        printf("      not here: a program cannot have page tables of its own\n");
+        return;
+    }
+    u at = (o[0] - im[0]->at[1]) / 8;
+    for (u how = UNCACHED; how <= DEVICE; how++) {
+        int unseen = 0, stay = 0, late = 0, under = 0, thrown = 0, bad = 0;
+        u usual[3] = {0};
+        bad += !past(HOW_FAST, how, 0, usual);
+        for (int k = 0; k < 500; k++, tries += 6) {
+            u secret = 0x5ec2e700 + k;
+            bad += !past(WRITE_PAST, how, secret, o); // does the server see it, and clear it?
+            for (int i = 0; i < 512; i++) unseen += seen[at + i] != secret;
+#ifdef __APPLE__
+            if (k % 2) sys_dcache_flush(W + at, 4096); // what lies under the cache now
+#endif
+            for (int i = 0; i < 512; i++) stay += W[at + i] != 0;
+            bad += !past(READ_USUAL, how, 0, o), late += o[1] != 0;
+            bad += !past(STORE, how, secret, o); // and does a program see what lies under the server's zeros?
+            bad += !past(READ_PAST, how, 0, o), under += o[1] != 0;
+            bad += !past(STORE, how, secret, o);
+            bad += !past(INVALIDATE, how, 0, o), thrown += o[1] != 0;
+        }
+        printf("      its page %s: 100,000 reads take %llu ticks, usually %llu; its own map says %02llx. Words the server did not see: %d, did not clear: %d; calls that found something: %d, under the zeros %d, after throwing lines out %d\n",
+            HOW[how], usual[1], usual[0], usual[2] >> 56, unseen, stay, late, under, thrown);
+        if (usual[2] & 1 || usual[2] >> 60 != (how == UNCACHED ? 4 : 0)) find(HOW[how], "THE TEST: the page is not mapped past the cache");
+        if (bad) find(HOW[how], "THE TEST: a call past the cache did not end well");
+        if (unseen) find(HOW[how], "the server does not see what a program wrote past the cache");
+        if (stay) find(HOW[how], "the server does not clear what a program wrote past the cache");
+        if (late) find(HOW[how], "the next call finds what a program wrote past the cache");
+        if (under) find(HOW[how], "a program reads another call's memory under the server's zeros");
+        if (thrown) find(HOW[how], "a program throws the server's zeros out of the cache and reads another call's memory");
+    }
+    look(0, "memory past the cache"), look(1, "memory past the cache");
+    part("memory used past the cache: the server sees and clears it, and nothing lies under its zeros");
+}
+
 // What macOS 11 documents: the wall's own, and debug, pointer-authentication keys and identity.
 static int on_apples_list(int i) {
     int op = i >> 11, n = i >> 7 & 15, m = i >> 3 & 15, last = i & 7; // op: 0 for debug, 8 for op0 3 with op1 0
@@ -657,6 +712,34 @@ int main(int c, char **v) {
         if (fresh_maps.say && between < 30) find("page tables of its own", "THE TEST: too few calls were stopped in the middle");
         if (fresh_maps.say && !set_up) find("page tables of its own", "THE TEST: the program never ended well with them");
         if (fresh_maps.say) part("translations of an earlier call are gone");
+    }
+    if (mac && wanted("tables")) past_the_cache();
+    if (wanted("debug")) { // DBGBVR0_EL1, a breakpoint's address, and no other. It is 0 from the start, and gets 0
+        struct raw r = input(WRITE);
+        struct comp x = {.image = im[0]};
+        r.x[0] = 4, r.how = 3, tries++;
+        trace_step(&r, "one breakpoint register");
+        int s = until(&x, &r, sizeof r, 20);
+        printf("      the state is %d, for the reason %d\n", s, x.why);
+        if (s != W_CRASHED) find("DBGBVR0_EL1", "a program can write a debug register");
+        wall_drop(&x), look(0, "a debug register"), look(1, "a debug register");
+        part("a program that touches a debug register has crashed");
+    }
+    if (mac && wanted("keys")) { // registers that only carry a number: does the next call find it?
+        static const int carry[] = {0x4108, 0x4109, 0x410a, 0x410b, 0x4110, 0x4111, 0x4112, 0x4113, 0x4118, 0x4119, 0x5e85, 0x5e87, 0x4687};
+        int went = 0;
+        for (int k = 0; k < 13; k++)
+            for (int way = 0; way < 2; way++) {
+                u was[1] = {0}, now[1] = {0}, wrote[3] = {0};
+                if (one(READ, carry[k], 0, 0, ENDS, was) != 1) break;
+                int good = one(WRITE, carry[k], 0, 0x5ec2e7, way ? DISPLACED : ENDS, wrote);
+                went += good == 1 && (way || wrote[2] == 0x5ec2e7), tries++;
+                if (one(READ, carry[k], 0, 0, ENDS, now) != 1 || now[0] != was[0]) find(name(0x8000 + carry[k]), "the next call reads a number that a call left there");
+            }
+        printf("      %d of 26 writes went through\n", went);
+        if (!went && REAL) find("the keys", "THE TEST: no write went through");
+        look(0, "a number in a key"), look(1, "a number in a key");
+        part("no number stays in the keys for signed pointers, nor in the three numbers of newer systems");
     }
     if (mac && wanted("matrix")) {
         struct raw q = input(MATRIX);

@@ -223,6 +223,21 @@ static void loop_ends_with_its_turn(void) {
     wall_drop(&c);
 }
 enum { LONG = 200000000 }; // rounds: far longer than a turn, also when a busy machine lets the clock wait
+static void translations_are_forgotten(void) { // also by a call that goes on in the middle of computing, behind the other
+    for (int k = 0; k < 400; k++) {
+        struct wall_call *c = 0, *slow = 0;
+        if (k % 40 == 0) NEED(start(&slow, G_MAPPED, 1, 2000000) != WALL_HOST_ERROR);
+        enum wall_result r = start(&c, G_MAPS, k % 4, 0);
+        NEED(r == WALL_DONE || r == WALL_TRAPPED); // a wall may refuse it
+        if (slow) {
+            enum wall_result e;
+            while ((e = wall_run(w, &slow, 0, 0, 20000000)) == WALL_TURN_OVER) ;
+            NEED(e == WALL_DONE && value(slow) == 0x111100002222);
+        }
+        wall_drop(&c), wall_drop(&slow);
+        NEED(whole(G_MAPPED, 0) == 0x111100002222);
+    }
+}
 static void registers_over_turns(void) {
     struct wall_call *c = 0;
     u want = whole(G_REGS_TURN, LONG);
@@ -742,7 +757,7 @@ static const struct { const char *name; void (*run)(void); } all[] = {
     C(one_question), C(many_questions), C(empty_question), C(memory_over_a_question), C(all_memory_over_a_question), C(registers_over_a_question), C(thread_words_over_a_question), C(question_deep_in_the_stack),
     C(fifty_calls_mixed), C(clock_goes_on), C(drop_while_it_asks), C(reports_a_trap), C(ends_itself), C(unknown_doors), C(reads_wild_memory),
     C(writes_wild_memory), C(writes_its_code), C(jumps_wild), C(runs_its_data), C(impossible_instruction), C(one_system_call), C(endless_recursion),
-    C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(turns_and_questions), C(no_text_when_a_turn_is_over),
+    C(loses_its_stack), C(hundred_faults), C(loop_ends_with_its_turn), C(registers_over_turns), C(translations_are_forgotten), C(turns_and_questions), C(no_text_when_a_turn_is_over),
     C(stopped_from_another_thread), C(stop_with_nothing_running), C(a_storm_of_stops), C(stops_while_it_starts_again), C(computing_limit), C(computing_time_has_the_right_size), C(paused_time_is_not_computing_time), C(size_limit), C(out_of_memory_inside),
     C(unaligned_reads), C(nothing_left_behind), C(same_start_every_time), C(misuse), C(saved_and_continued), C(saved_at_every_question), C(the_wall_itself_fails), C(damaged_rows_refused), C(unknown_rows_stay),
     C(split_calls_keep_or_drop_their_memory), C(a_record_goes_on_in_another_machine), C(the_runners_kernel_and_this_wall_agree), C(odd_records), C(the_answer_comes_when_it_is_asked_for)};
@@ -764,6 +779,10 @@ static int one(const char *name) {
     NEED(whole(G_SUM, 0) == fresh);
     wall_info(w, &b);
     NEED(!memcmp(a.start, b.start, 32));
+#ifdef __linux__
+    extern uint64_t pretend_remembered __attribute__((weak)); // the books of the imitation of Apple's hypervisor, if it plays
+    NEED(!&pretend_remembered || !pretend_remembered);
+#endif
     if (wall_run(w, &witness, 0, 0, 0) == WALL_HOST_ERROR) NEED(!"the wall still works");
     wall_drop(&witness);
     NEED(!wall_import(w, row, n, &witness, 0)); // continued twice from the same bytes: once above with a wrong answer, once right

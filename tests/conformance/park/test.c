@@ -273,7 +273,8 @@ int main(int c, char **v) {
     written(one, two, 1, "and with two programs");
     ok(wall_lock_pages ? protects > 1000 : !protects, wall_lock_pages ? "pages were read-only" : "no page was ever read-only");
 #ifdef __linux__ // only the books: the real processor is tried by tests/hostile
-    ok(!pretend_remembered, "translations are forgotten before every computer, whether it starts, goes on or boots");
+    ok(!pretend_remembered, "translations and keys are forgotten before every computer, whether it starts, goes on or boots");
+    ok(pretend_debug_trapped, "a program that touches the debug registers leaves its computer");
 #endif
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;

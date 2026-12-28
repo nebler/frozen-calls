@@ -155,14 +155,6 @@ writes:
 .endr
 #endif
 
-// A page that a program can put where the wall's own page is, for its successor: whoever comes there goes straight back.
-.balign 4096
-.globl elsewhere
-elsewhere:
-.rept 1024
-  ret
-.endr
-
 // matrix(from): turns the matrix unit on, both its modes, fills one row of it, and a predicate. How it was found: matrix_was().
 .globl matrix, matrix_was
 matrix_open:              // lets this level use it
