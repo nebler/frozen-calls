@@ -30,12 +30,12 @@ Once for each server process, not for each call.
 
 | What | Median | Range | Can be quoted |
 |---|---|---|---|
-| all of it, with reading the program from its file | 1.13 ms | 1.06 to 1.17 | yes |
-| the virtual machine (`hv_vm_create`) | 45 µs | 44 to 48 | yes |
-| its processor (`hv_vcpu_create`) | 557 µs | 531 to 588 | yes |
-| the program's first start, whose state every call then begins with | 60 µs | 59 to 63 | yes |
+| all of it, with reading the program from its file | 0.85 ms | 0.82 to 0.91 | yes |
+| the virtual machine (`hv_vm_create`) | 40 µs | 38 to 41 | yes |
+| its processor (`hv_vcpu_create`) | 446 µs | 442 to 498 | yes |
+| the program's first start, whose state every call then begins with | 43 µs | 41 to 45 | yes |
 
-Load 4.0 to 4.1. These times are from the run with `FROZEN_LOCK_PAGES=1`; when they were measured again with the default, the Mac was too busy.
+Load 4.9 to 5.0. Unlike the rest of this page, measured on 2026-12-28 on battery with low power mode off. In low power mode, and with `FROZEN_LOCK_PAGES=1`, all of it took 1.13 ms (1.06 to 1.17).
 
 Method: `cost boot` in a fresh process, 20 processes a round, the median of the 20. The clock is around Apple's calls. The start of the process itself is not included.
 
