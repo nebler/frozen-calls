@@ -16,7 +16,7 @@ mkdir -p "$IMG" "$BIN" build/logs build/obj
 
 # The kit is used twice: once as it is, for programs on the Mac, and once without its C parts, for inside a computer.
 rsync -a --delete --exclude .blood packages/ "$KIT/wall/"
-cp runner/wall.c runner/wall.h runner/elf.h "$KIT/wall/outside/"
+cp runner/wall.c runner/wall.h runner/elf.h runner/forget.h "$KIT/wall/outside/"
 rsync -a --delete --exclude .blood --exclude /rivet/lib "$KIT/" "$INSIDE/"
 patch -s -d "$INSIDE" -p1 < patches/inside-kit.patch
 

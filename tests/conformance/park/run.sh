@@ -39,8 +39,9 @@ wall.c /^void wall_leave/,/^}/s/out(c);/out(0);/
 wall.c s/(m->trap < 0x7fffffff ? m->trap : 0x7fffffff)/m->trap/
 wall.c s/return TIMER_RANG;/return -2;/
 wall.c s/hv_vcpu_set_vtimer_mask(cpu, 0);/;/
-linux wall.c /^static void enter_through_us/,/^}/s/at\[n++\] = TLBI_VMALLE1IS/at[n++] = ISB/
-linux wall.c s/0xd508831f/0xd508871f/
+linux forget.h s/code\[n++\] = TLBI_VMALLE1IS/code[n++] = ISB/
+linux forget.h s/0xd508831f/0xd508871f/
+linux wall.c s/OK(no_debug_registers(cpu));//
 linux wall.c s/ || forget();/ || 1;/
 linux wall.c s/if (!forget())/if (0)/
 EOF

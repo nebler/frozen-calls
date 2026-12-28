@@ -13,6 +13,7 @@ void _exit(int);
 int raise(int);
 u regs_turn(u rounds), regs_ask(void);
 __attribute__((noreturn)) void lost_stack(void), jump_to(u);
+#include "../../hostile/maps.h"
 static int trap;
 // A thread's own words, as many bytes as Blood's runtime and library have there. The last one can be the reason of a trap.
 enum { WORDS = 4144 / 8 };
@@ -264,6 +265,14 @@ u cell_call(const char *in, u n, char *out, u cap) {
         break;
     }
     case G_DEEP_ASK: r = deep(arg); break;
+    case G_MAPS: // leaves translations behind, where a program may have page tables of its own
+        maps(arg & 1);
+        if (arg & 2) *(volatile char *)8 = 1;
+        break;
+    case G_MAPPED: // what it finds at the two places, at once or after losing its turn
+        if (arg) regs_turn(TURNS);
+        r = here[0] << 32 | there[0];
+        break;
     case G_WHERE: {
         u w[] = {(u)_start, (u)__rw, (u)__ram_end, (u)&in_data};
         for (u i = 0; i < sizeof w; i++) out[i] = ((char *)w)[i];

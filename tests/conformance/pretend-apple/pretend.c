@@ -125,7 +125,8 @@ say:;
     return 0;
 }
 hv_return_t hv_vcpus_exit(hv_vcpu_t *c, uint32_t n) { (void)c, (void)n; __atomic_store_n(&stop_now, 1, __ATOMIC_SEQ_CST); struct guest *now = g; if (now && now->proc) process_machine.kick(now->proc); return 0; }
-bool pretend_timer_masked;
+bool pretend_timer_masked, pretend_debug_trapped;
+hv_return_t hv_vcpu_set_trap_debug_reg_accesses(hv_vcpu_t c, bool on) { (void)c; pretend_debug_trapped = on; return 0; }
 hv_return_t hv_vcpu_set_vtimer_mask(hv_vcpu_t c, bool masked) { (void)c; pretend_timer_masked = masked; return 0; }
 hv_return_t hv_vcpu_get_exec_time(hv_vcpu_t c, uint64_t *t) { (void)c; *t = computed_ns; return 0; }
 static uint64_t *reg(hv_reg_t r) { return r < 31 ? R.x + r : r == HV_REG_PC ? &R.pc : r == HV_REG_FPCR ? &R.fpcr : r == HV_REG_FPSR ? &R.fpsr : &R.flags; }

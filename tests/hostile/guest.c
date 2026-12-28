@@ -11,10 +11,8 @@ void *memcpy(void *, const void *, u);
 u arrived[36 + 64]; // hostile.S: every register at the program's first instruction
 void leave(const struct raw *);
 extern char reads[], writes[];
-void matrix(const void *), elsewhere(void);
+void matrix(const void *);
 u matrix_was(void *);
-// Two pages with different contents, that a program can swap behind its successor's back.
-__attribute__((aligned(4096))) volatile u here[512] = {0x1111}, there[512] = {0x2222};
 #ifdef DATA // a second program: more that is not zero in a fresh computer, and other places
 u more[3000] = {[7] = 7, [2500] = 25};
 #endif
@@ -33,22 +31,51 @@ static u look(u *out) {
     return n * 8;
 }
 #ifndef DATA
+#include "maps.h"
 static u read_(u i) { return ((u(*)(void))(reads + i * 8))(); }
 static void write_(u i, u v) { ((void (*)(u))(writes + i * 8))(v); }
-// The same map as in boot.S, but in pages of 4 KiB around the program, with `here` and `there` swapped, and with other code
-// where the wall's page lies, just in front of the program. It goes back to the usual map before it leaves, but the
-// processor may remember.
-static void maps(int back) {
-    u was, *t = (u *)(((u)malloc(5 * 4096) + 4095) & ~4095ul), *l1 = t, *l2 = t + 512, *l3 = t + 1024, *front = t + 1536;
+// A page of its own, used past the cache: through page tables in which it is uncached, or by throwing its lines out of the
+// cache. The server clears memory through the cache, so this could show what lies under it, or hide a write from the server.
+__attribute__((aligned(4096))) static volatile u around[512];
+static u past(const struct raw *r, u *out) {
+    u was, *l1 = (u *)(((u)malloc(4 * 4096) + 4095) & ~4095ul), *l2 = l1 + 512, *l3 = l1 + 1024, do_ = r->x[0], t[3], strange = 0;
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(was));
-    for (int i = 0; i < 512; i++) l1[i] = ((u *)was)[i], l2[i] = 0x40000000ul + i * 0x200000ul | 0x701, l3[i] = 0x40200000ul + i * 4096ul | 0x703, front[i] = 0x40000000ul + i * 4096ul | 0x703;
-    l1[1] = (u)l2 | 3, l2[1] = (u)l3 | 3, l2[0] = (u)front | 3;
-    for (int i = 508; i < 512; i++) front[i] = (u)elsewhere | 0x703;
-    u a = ((u)here - 0x40200000) / 4096, b = ((u)there - 0x40200000) / 4096, x = l3[a];
-    l3[a] = l3[b], l3[b] = x;
-    __asm__ volatile("dsb sy; msr ttbr0_el1, %0; isb; tlbi vmalle1; dsb sy; isb" ::"r"(l1) : "memory");
-    for (int i = 0; i < 100; i++) (void)*here, (void)*there, ((void (*)(void))0x401fc000)(), ((void (*)(void))0x401fc040)();
-    if (back) __asm__ volatile("msr ttbr0_el1, %0; isb" ::"r"(was) : "memory");
+    for (int i = 0; i < 512; i++) l1[i] = ((u *)was)[i], l2[i] = 0x40000000ul + i * 0x200000ul | 0x701, l3[i] = 0x40200000ul + i * 4096ul | 0x703;
+    l1[1] = (u)l2 | 3, l2[1] = (u)l3 | 3, l3[((u)around - 0x40200000) / 4096] |= r->x[1] << 2;
+#define SWITCH(to) __asm__ volatile("dsb sy; msr ttbr0_el1, %0; isb; tlbi vmalle1; dsb sy; isb" ::"r"(to) : "memory")
+#define NOW(v) __asm__ volatile("isb; mrs %0, cntvct_el0; isb" : "=r"(v))
+    if (do_ == STORE) {
+        for (int i = 0; i < 512; i++) around[i] = r->x[2];
+        for (int i = 0; i < 512; i += 8) __asm__ volatile("dc cvac, %0" ::"r"(around + i)); // down to the memory itself
+        __asm__ volatile("dsb sy");
+    }
+    if (do_ == HOW_FAST) {
+        NOW(t[0]);
+        for (int k = 0; k < 200; k++) for (int i = 0; i < 512; i++) (void)around[i];
+        NOW(t[1]);
+        SWITCH(l1);
+        NOW(t[2]);
+        for (int k = 0; k < 200; k++) for (int i = 0; i < 512; i++) (void)around[i];
+        NOW(strange);
+        SWITCH(was);
+        return out[0] = t[1] - t[0], out[1] = strange - t[2], 16;
+    }
+    if (do_ == WRITE_PAST) {
+        SWITCH(l1);
+        for (int i = 0; i < 512; i++) around[i] = r->x[2];
+        SWITCH(was);
+    }
+    if (do_ == READ_PAST) {
+        SWITCH(l1);
+        for (int i = 0; i < 512; i++) strange += around[i] != 0;
+        SWITCH(was);
+    }
+    if (do_ == INVALIDATE)
+        for (int i = 0; i < 512; i += 8) __asm__ volatile("dc ivac, %0" ::"r"(around + i));
+    __asm__ volatile("dsb sy");
+    if (do_ == INVALIDATE || do_ == READ_USUAL)
+        for (int i = 0; i < 512; i++) strange += around[i] != 0;
+    return out[0] = (u)around, out[1] = strange, 16;
 }
 static u mapped(u *out) {
     u n = 0;
@@ -124,6 +151,7 @@ u call(const char *in, u n, char *box, u cap) {
     case MAPPED:
         for (volatile u i = 0; i < r->x[0]; i++) ; // long enough to lose its turn: others run in between
         return mapped(out);
+    case AROUND: return past(r, out);
     case TIMER:
         __asm__ volatile("msr cntv_cval_el0, xzr; msr cntv_ctl_el0, %0; isb" ::"r"(1ul));
         for (volatile u i = 0; i < 1000000; i++) ;

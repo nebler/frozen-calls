@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "elf.h"
+#include "forget.h"
 #include "wall.h"
 #define OK(x)                                                                                                          \
     do {                                                                                                               \
@@ -35,14 +36,33 @@ static u now(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 static hv_vcpu_exit_t *ex;
-static const hv_sys_reg_t SR[] = {
-    HV_SYS_REG_SP_EL1,    HV_SYS_REG_ELR_EL1,        HV_SYS_REG_SPSR_EL1,     HV_SYS_REG_VBAR_EL1,
-    HV_SYS_REG_TTBR0_EL1, HV_SYS_REG_TTBR1_EL1,      HV_SYS_REG_TCR_EL1,      HV_SYS_REG_MAIR_EL1,
-    HV_SYS_REG_SCTLR_EL1, HV_SYS_REG_TPIDR_EL0,      HV_SYS_REG_TPIDR_EL1,    HV_SYS_REG_TPIDRRO_EL0,
-    HV_SYS_REG_CPACR_EL1, HV_SYS_REG_SP_EL0,         HV_SYS_REG_ESR_EL1,      HV_SYS_REG_FAR_EL1,
-    HV_SYS_REG_PAR_EL1,   HV_SYS_REG_CONTEXTIDR_EL1, HV_SYS_REG_AFSR0_EL1,    HV_SYS_REG_AFSR1_EL1,
-    HV_SYS_REG_AMAIR_EL1, HV_SYS_REG_CNTKCTL_EL1,    HV_SYS_REG_CNTV_CTL_EL0, HV_SYS_REG_CNTV_CVAL_EL0,
-    HV_SYS_REG_CSSELR_EL1};
+static const hv_sys_reg_t SR[] = {HV_SYS_REG_SP_EL1,
+                                  HV_SYS_REG_ELR_EL1,
+                                  HV_SYS_REG_SPSR_EL1,
+                                  HV_SYS_REG_VBAR_EL1,
+                                  HV_SYS_REG_TTBR0_EL1,
+                                  HV_SYS_REG_TTBR1_EL1,
+                                  HV_SYS_REG_TCR_EL1,
+                                  HV_SYS_REG_MAIR_EL1,
+                                  HV_SYS_REG_SCTLR_EL1,
+                                  HV_SYS_REG_TPIDR_EL0,
+                                  HV_SYS_REG_TPIDR_EL1,
+                                  HV_SYS_REG_TPIDRRO_EL0,
+                                  HV_SYS_REG_CPACR_EL1,
+                                  HV_SYS_REG_SP_EL0,
+                                  HV_SYS_REG_ESR_EL1,
+                                  HV_SYS_REG_FAR_EL1,
+                                  HV_SYS_REG_PAR_EL1,
+                                  HV_SYS_REG_CONTEXTIDR_EL1,
+                                  HV_SYS_REG_AFSR0_EL1,
+                                  HV_SYS_REG_AFSR1_EL1,
+                                  HV_SYS_REG_AMAIR_EL1,
+                                  HV_SYS_REG_CNTKCTL_EL1,
+                                  HV_SYS_REG_CNTV_CTL_EL0,
+                                  HV_SYS_REG_CNTV_CVAL_EL0,
+                                  HV_SYS_REG_CSSELR_EL1,
+                                  KEYS,
+                                  NEWER};
 enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = WALL_BOX };
 struct mail {
     u len, trap, used, no_memory;
@@ -139,22 +159,6 @@ static int opened(void) {
     page(here, a / PAGE, 1);
     return 1;
 }
-// Forgetting. The processor remembers translations, and a program can load page tables of its own: without this the
-// next call would find its memory, and its code, where the last one wanted them. Apple's framework has no function for
-// it, so a few instructions of ours do it inside. They lie on a page of our own in front of each program, which no
-// program can write, and they run with translation off: their address is then the place itself, whatever the processor
-// remembers. The "is" is needed: the processor's memory is one for each core, and macOS moves this thread between them.
-enum {
-    TLBI_VMALLE1IS = 0xd508831f,
-    DSB_ISH = 0xd5033b9f,
-    ISB = 0xd5033fdf,
-    MSR_SCTLR_X0 = 0xd5181000,
-    HVC_8 = 0xd4000102,
-    MOV_X0 = 0xd2800000,  // x0 = 16 bits
-    KEEP_X0 = 0xf2800000, // the same, and the other bits stay
-    B = 0x14000000,
-    ENTER = 16, // the word at which the way into a computer starts. In front of it: only forget, and leave
-};
 static void set_sys(u *r, hv_sys_reg_t which, u v) {
     for (int i = 0; i < NS; i++)
         if (SR[i] == which)
@@ -166,37 +170,15 @@ static u get_sys(const u *r, hv_sys_reg_t which) {
             return r[RG + 64 + i];
     return 0;
 }
-static void our_page(struct image *im) {
-    static const uint32_t only[] = {TLBI_VMALLE1IS, DSB_ISH, ISB, HVC_8};
-    memcpy(im->ram - PAGE, only, sizeof only);
-    sys_icache_invalidate(im->ram - PAGE, PAGE);
-}
-// From now on every computer of this program starts on our page: it forgets, turns translation on as the program had
-// it, and goes to where the program waits. x0 is 0 again then, as all of them are.
+// From now on every computer of this program starts on our page, and goes on from there to where the program waits.
 static void enter_through_us(struct image *im) {
-    uint32_t *at = (uint32_t *)(im->ram - PAGE) + ENTER, n = 0;
-    u here_is = im->at[0] - PAGE + ENTER * 4, sctlr = get_sys(im->regs, HV_SYS_REG_SCTLR_EL1), to = im->regs[PC];
-    at[n++] = TLBI_VMALLE1IS, at[n++] = DSB_ISH, at[n++] = ISB;
-    for (int i = 0; i < 4; i++)
-        at[n++] = (i ? KEEP_X0 : MOV_X0) | i << 21 | (uint32_t)(sctlr >> 16 * i & 0xffff) << 5;
-    at[n++] = MSR_SCTLR_X0, at[n++] = ISB, at[n++] = MOV_X0;
-    at[n] = B | (uint32_t)((to - (here_is + n * 4)) / 4 & 0x3ffffff);
-    sys_icache_invalidate(im->ram - PAGE, PAGE);
+    u sctlr = get_sys(im->regs, HV_SYS_REG_SCTLR_EL1);
+    im->regs[PC] = forget_and_enter(im->ram - PAGE, im->at[0] - PAGE, sctlr, im->regs[PC]);
     set_sys(im->regs, HV_SYS_REG_SCTLR_EL1, sctlr & ~1ull);
-    im->regs[PC] = here_is;
 }
 // For a computer that does not start there: one that boots, and one that goes on in the middle of computing.
 static int forget(void) {
-    hv_return_t r = hv_vcpu_set_reg(cpu, HV_REG_PC, here->at[0] - PAGE);
-    r |= hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3c5);
-    r |= hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, 0x30d00980);
-    r |= hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_CNTV_CTL_EL0, 0); // or the last program's timer could ring here
-    for (int i = 0; !r && i < 1000; i++) { // a stop that was meant for an earlier turn may come first
-        r = test_run(cpu);
-        if (!r && ex->reason == HV_EXIT_REASON_EXCEPTION)
-            return ex->exception.syndrome >> 26 == 0x16 && (ex->exception.syndrome & 0xffff) == 8;
-    }
-    return 0;
+    return forget_now(cpu, ex, here->at[0] - PAGE, test_run);
 }
 enum { TIMER_RANG = -200 };
 static int run(void) {
@@ -263,7 +245,7 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     im->ram = im->ram == MAP_FAILED ? 0 : im->ram + PAGE;
     if (!im->base || !im->empty || !im->ram)
         return "there is no memory for it";
-    our_page(im);
+    forget_page(im->ram - PAGE);
     for (int i = 0; i < h.e_phnum; i++) {
         Elf64_Phdr p;
         memcpy(&p, elf + h.e_phoff + i * sizeof p, sizeof p);
@@ -290,7 +272,7 @@ static const char *warm(struct image *im) {
     memcpy(regs, power_on, sizeof regs);
     regs[PC] = im->regs[PC];
     regs[CPSR] = 0x3c5;
-    set_sys(regs, HV_SYS_REG_SCTLR_EL1, 0x30d00980);
+    set_sys(regs, HV_SYS_REG_SCTLR_EL1, NO_TRANSLATION);
     if (!forget())
         return "the processor does not forget the programs before it";
     wr(regs);
@@ -367,6 +349,7 @@ void wall_image_place(const struct image *im, u at[3]) {
 void wall_boot(const char *f) {
     OK(hv_vm_create(NULL));
     OK(hv_vcpu_create(&cpu, &ex, NULL));
+    OK(no_debug_registers(cpu));
     rd(power_on);
     char sym[999], *elf = 0;
     long n = 0;
