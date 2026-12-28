@@ -15,7 +15,8 @@ if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
 fi
 if [ "${1:-}" = faults ]; then
     P=cat; [ "$(uname -s)" = Linux ] || [ "${FROZEN_LOCK_PAGES:-}" = 1 ] || P='sed /^pages/d' # these mistakes only show with such pages
-    $P <<'EOF' | sed 's/^pages //' | while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done | xargs -0 -n 2 -P 4 "$H/run.sh" fault
+    L=cat; [ "$(uname -s)" = Linux ] || L='sed /^linux/d' # and these only in the books of the imitation; tests/hostile has one for a Mac
+    $P <<'EOF' | $L | sed 's/^pages //; s/^linux //' | while IFS= read -r f; do printf '%s\0' "${f%% *}" "${f#* }"; done | xargs -0 -n 2 -P 4 "$H/run.sh" fault
 boot.S s/movi d.r, #0/fmov d\\r, #1.0/
 wall.c s/c.i < next || c.i >= end/0/
 wall.c s/i < BLOCK; i++/i < BLOCK - 1; i++/
@@ -36,8 +37,12 @@ wall.c /^static void see/,/^}/s/wall_leave();//
 wall.c /^void wall_drop/,/^}/s/out(0);//
 wall.c /^void wall_leave/,/^}/s/out(c);/out(0);/
 wall.c s/(m->trap < 0x7fffffff ? m->trap : 0x7fffffff)/m->trap/
-wall.c s/return TIMER;/return -2;/
+wall.c s/return TIMER_RANG;/return -2;/
 wall.c s/hv_vcpu_set_vtimer_mask(cpu, 0);/;/
+linux wall.c /^static void enter_through_us/,/^}/s/at\[n++\] = TLBI_VMALLE1IS/at[n++] = ISB/
+linux wall.c s/0xd508831f/0xd508871f/
+linux wall.c s/ || forget();/ || 1;/
+linux wall.c s/if (!forget())/if (0)/
 EOF
     exit
 fi

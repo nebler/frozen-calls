@@ -54,9 +54,9 @@ struct mail {
 enum { PC = 31, CPSR = 34, BLOCK = 128, PAGE = 16384, PW = PAGE / 8, MOST_PAGES = (4 << 20) / PAGE };
 struct image {
     u id, at[3], ro, rw, words; // at: where it lies, where its data starts, where its memory ends
-    char *ram;                  // code and data; the data is always as at the start while no computer runs
-    u *base, regs[RW];          // the data and the registers of a freshly started computer
-    char *empty;                // for each BLOCK words of `base`: whether all of them are zero
+    char *ram; // code and data, behind a page of ours (`forget`). The data is as at the start while no computer runs
+    u *base, regs[RW]; // the data and the registers of a freshly started computer
+    char *empty;       // for each BLOCK words of `base`: whether all of them are zero
     // With wall_lock_pages the computers may only read a page of their memory until one of them writes there. So a page
     // that is not open is as at the start, and nobody has to look at it. Without it all of them are open. unused: how
     // many computers in a row have left an open page as it was.
@@ -139,7 +139,66 @@ static int opened(void) {
     page(here, a / PAGE, 1);
     return 1;
 }
-enum { TIMER = -200 };
+// Forgetting. The processor remembers translations, and a program can load page tables of its own: without this the
+// next call would find its memory, and its code, where the last one wanted them. Apple's framework has no function for
+// it, so a few instructions of ours do it inside. They lie on a page of our own in front of each program, which no
+// program can write, and they run with translation off: their address is then the place itself, whatever the processor
+// remembers. The "is" is needed: the processor's memory is one for each core, and macOS moves this thread between them.
+enum {
+    TLBI_VMALLE1IS = 0xd508831f,
+    DSB_ISH = 0xd5033b9f,
+    ISB = 0xd5033fdf,
+    MSR_SCTLR_X0 = 0xd5181000,
+    HVC_8 = 0xd4000102,
+    MOV_X0 = 0xd2800000,  // x0 = 16 bits
+    KEEP_X0 = 0xf2800000, // the same, and the other bits stay
+    B = 0x14000000,
+    ENTER = 16, // the word at which the way into a computer starts. In front of it: only forget, and leave
+};
+static void set_sys(u *r, hv_sys_reg_t which, u v) {
+    for (int i = 0; i < NS; i++)
+        if (SR[i] == which)
+            r[RG + 64 + i] = v;
+}
+static u get_sys(const u *r, hv_sys_reg_t which) {
+    for (int i = 0; i < NS; i++)
+        if (SR[i] == which)
+            return r[RG + 64 + i];
+    return 0;
+}
+static void our_page(struct image *im) {
+    static const uint32_t only[] = {TLBI_VMALLE1IS, DSB_ISH, ISB, HVC_8};
+    memcpy(im->ram - PAGE, only, sizeof only);
+    sys_icache_invalidate(im->ram - PAGE, PAGE);
+}
+// From now on every computer of this program starts on our page: it forgets, turns translation on as the program had
+// it, and goes to where the program waits. x0 is 0 again then, as all of them are.
+static void enter_through_us(struct image *im) {
+    uint32_t *at = (uint32_t *)(im->ram - PAGE) + ENTER, n = 0;
+    u here_is = im->at[0] - PAGE + ENTER * 4, sctlr = get_sys(im->regs, HV_SYS_REG_SCTLR_EL1), to = im->regs[PC];
+    at[n++] = TLBI_VMALLE1IS, at[n++] = DSB_ISH, at[n++] = ISB;
+    for (int i = 0; i < 4; i++)
+        at[n++] = (i ? KEEP_X0 : MOV_X0) | i << 21 | (uint32_t)(sctlr >> 16 * i & 0xffff) << 5;
+    at[n++] = MSR_SCTLR_X0, at[n++] = ISB, at[n++] = MOV_X0;
+    at[n] = B | (uint32_t)((to - (here_is + n * 4)) / 4 & 0x3ffffff);
+    sys_icache_invalidate(im->ram - PAGE, PAGE);
+    set_sys(im->regs, HV_SYS_REG_SCTLR_EL1, sctlr & ~1ull);
+    im->regs[PC] = here_is;
+}
+// For a computer that does not start there: one that boots, and one that goes on in the middle of computing.
+static int forget(void) {
+    hv_return_t r = hv_vcpu_set_reg(cpu, HV_REG_PC, here->at[0] - PAGE);
+    r |= hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3c5);
+    r |= hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, 0x30d00980);
+    r |= hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_CNTV_CTL_EL0, 0); // or the last program's timer could ring here
+    for (int i = 0; !r && i < 1000; i++) { // a stop that was meant for an earlier turn may come first
+        r = test_run(cpu);
+        if (!r && ex->reason == HV_EXIT_REASON_EXCEPTION)
+            return ex->exception.syndrome >> 26 == 0x16 && (ex->exception.syndrome & 0xffff) == 8;
+    }
+    return 0;
+}
+enum { TIMER_RANG = -200 };
 static int run(void) {
     hv_return_t r;
     started = now();
@@ -153,7 +212,7 @@ static int run(void) {
         return -1;
     if (ex->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) { // only a program that set its own timer gets here: its crash
         hv_vcpu_set_vtimer_mask(cpu, 0);                 // or the next one that rings would not be heard
-        return TIMER;
+        return TIMER_RANG;
     }
     if (ex->reason != HV_EXIT_REASON_EXCEPTION)
         return -2;
@@ -165,13 +224,13 @@ static void see(struct image *im) {
         return;
     wall_leave();
     if (here) {
-        OK(hv_vm_unmap(here->at[0], here->ro));
+        OK(hv_vm_unmap(here->at[0] - PAGE, PAGE + here->ro));
         OK(hv_vm_unmap(here->at[1], here->rw));
     }
     here = im;
     if (!im)
         return;
-    OK(hv_vm_map(im->ram, im->at[0], im->ro, HV_MEMORY_READ | HV_MEMORY_EXEC));
+    OK(hv_vm_map(im->ram - PAGE, im->at[0] - PAGE, PAGE + im->ro, HV_MEMORY_READ | HV_MEMORY_EXEC));
     OK(hv_vm_map(im->ram + im->ro, im->at[1], im->rw, HV_MEMORY_READ | HV_MEMORY_WRITE));
     for (u p = 0; p < im->rw / PAGE; p++)
         if (im->id && !im->open[p])
@@ -185,7 +244,7 @@ static void see(struct image *im) {
 static const char *place(struct image *im, const char *elf, size_t n) {
     const u *at = im->at;
     Elf64_Ehdr h;
-    if (at[0] % 16384 || at[1] % 16384 || at[2] % 16384 || at[0] >= at[1] || at[1] >= at[2] ||
+    if (at[0] % 16384 || at[1] % 16384 || at[2] % 16384 || at[0] < PAGE || at[0] >= at[1] || at[1] >= at[2] ||
         at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || at[2] - at[1] > MOST_PAGES * PAGE ||
         (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
         return "its layout is not supported";
@@ -200,11 +259,11 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     im->words = im->rw / 8;
     im->base = malloc(im->rw);
     im->empty = malloc(im->words / BLOCK);
-    im->ram = mmap(0, im->ro + im->rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    if (!im->base || !im->empty || im->ram == MAP_FAILED) {
-        im->ram = 0;
+    im->ram = mmap(0, PAGE + im->ro + im->rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    im->ram = im->ram == MAP_FAILED ? 0 : im->ram + PAGE;
+    if (!im->base || !im->empty || !im->ram)
         return "there is no memory for it";
-    }
+    our_page(im);
     for (int i = 0; i < h.e_phnum; i++) {
         Elf64_Phdr p;
         memcpy(&p, elf + h.e_phoff + i * sizeof p, sizeof p);
@@ -231,9 +290,9 @@ static const char *warm(struct image *im) {
     memcpy(regs, power_on, sizeof regs);
     regs[PC] = im->regs[PC];
     regs[CPSR] = 0x3c5;
-    for (int i = 0; i < NS; i++)
-        if (SR[i] == HV_SYS_REG_SCTLR_EL1)
-            regs[RG + 64 + i] = 0x30d00980;
+    set_sys(regs, HV_SYS_REG_SCTLR_EL1, 0x30d00980);
+    if (!forget())
+        return "the processor does not forget the programs before it";
     wr(regs);
     u t = now();
     int e;
@@ -265,6 +324,7 @@ static const char *warm(struct image *im) {
     for (u i = 0; i < (im->ro + im->rw) / 8; i++)
         hh = (hh ^ ((u *)im->ram)[i]) * 1099511628211ull;
     im->id = hh;
+    enter_through_us(im);
     memset(W, 0, BOXALL);
     for (u p = 0; p < im->rw / PAGE; p++)
         page(im, p, 0);
@@ -286,7 +346,7 @@ struct image *wall_image_load(const void *elf, size_t n, const u at[3], const ch
     if (here == im)
         see(before);
     if (im->ram)
-        munmap(im->ram, im->ro + im->rw);
+        munmap(im->ram - PAGE, PAGE + im->ro + im->rw);
     free(im->base);
     free(im->empty);
     free(im);
@@ -537,10 +597,11 @@ void wall_step(struct comp *c, const char *in, size_t n) {
     free(c->box);
     c->box = 0;
     c->len = 0;
+    int ready = c->state != W_PREEMPTED || forget();
     if (!same)
         wr(regs);
     u t = worked();
-    int e = run_on(c, m);
+    int e = ready ? run_on(c, m) : -3;
     c->cpu += worked() - t;
     c->why = 0;
     if (e == -1) {
