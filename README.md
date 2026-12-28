@@ -7,7 +7,7 @@ On an Apple Silicon Mac a server process makes one virtual machine when it start
 | | |
 |---|---|
 | One call of Rivet's counter, in a computer of its own | 11.0 µs, of which 3.2 µs are the program's own work. 15.4 µs when the call is written down at its statement, as saving needs it |
-| Making the virtual machine | about 1.1 ms, once for each server process, not for each call |
+| Making the virtual machine | about 1.1 ms, once for each server process, not for each call (0.85 ms with low power mode off) |
 | A call that divides by zero | costs that one call (7.2 µs). Of 20,000 calls in one virtual machine 2,000 crashed this way, and the other 18,000 answers were right |
 | Memory of a computer | 272 KiB of its own, and 432 KiB of code that all calls share |
 | A call that waits | has no computer. The server keeps what the call changed: 6,824 bytes for a short one, or 334 bytes with `FROZEN_EXAMPLES=8` when many calls wait at the same place |
@@ -18,7 +18,7 @@ Beside WebAssembly, on the same Mac: the same counter written in C took 9.2 µs 
 
 One setting makes a call cheaper and is off: with `FROZEN_LOCK_PAGES=1` the processor lets a call only read a page of its memory until it first writes there, and the server does not look at the other pages. The counter then took 7.3 µs (5.6 µs in C), and a call that crashes 3.6 µs. A Mac that ran our tests with it reset itself once. The cause is not known, so these numbers come with that warning.
 
-[docs/computer.md](docs/computer.md) has the method, every round, the comparison and what the numbers leave out. These are the costs of the computer alone: through Rivet's engine a call takes milliseconds ([Results](#results)), and there the engine and the database decide the speed. `build/bin/hello` shows one such computer at work right after the build ([Run it](#run-it)).
+[docs/computer.md](docs/computer.md) has the method, every round, the comparison and what the numbers leave out. These are the costs of the computer alone: through Rivet's engine a call takes milliseconds ([Results](#results)), and there the engine and the database decide the speed. `build/bin/hello` shows one such computer at work right after the build ([Run it](#run-it)), and [demo/every-point/](demo/every-point/) shows a million of them ([Demo](#demo)).
 
 **What so small a computer makes possible.** When a call waits, it is frozen: only the memory it changed is kept, and no thread is held. That frozen call can be saved in the actor's own database as a row of about 5 to 7 KB, so it survives the server being killed and continues right after its last saved write or wait. The code isn't split into steps, and it doesn't know that it was frozen, with one exception: a few statements that depend on the database connection are refused ([Limits](#limits)).
 
@@ -54,6 +54,14 @@ The kit has changed since commit `cfa0e60`, and Blood and the engine have newer 
 Without Rivet, with a stand-in database: 1,000,000 calls frozen at the same time all finished correctly. That test adds up the memory it keeps (3.8 GB) and does not measure the process. Measured later at 100,000 and 500,000 calls, the process used 4,356 bytes per frozen call, which would be about 4.4 GB for a million. 100,000 frozen calls also continued in a different process.
 
 ## Demo
+
+[demo/every-point/](demo/every-point/) is the computer itself: a picture of 1,000,000 points in which every point is one call of a Blood actor in a tiny computer of its own. The words in the picture are made of calls that go wrong on purpose: 21,200 divide by zero, 8,330 ask for memory until there is none, and 1,450 compute for ever and are stopped after 5 ms. Each costs its own point and nothing else.
+
+![The page at the end of a run: the picture, the three words made of failed calls, and the counters of that run](demo/every-point/page.png)
+
+In five runs on one Mac the million points took a median of 5.0 s (5.0 to 8.1 s), which is 199,000 calls a second with four server processes (M4 Pro, on battery, low power mode off, load 7.2 to 8.3; the costs at the top of this page were measured in low power mode and with another program, so the two are not to be compared). In every run the program checked it at the end: 969,020 points equal to a control that an ordinary program computed, none wrong, and exactly the marked points failed, each with its own reason; 1,000,000 fresh computers came from 4 virtual machines; and the computer's memory, compared with a fresh one's after every failed point and every 64th other (46,098 times), was never different. Rivet's engine and a network are not in it, the database is a stand-in in memory, and the faults are bugs in our own code, not an attack. The screenshot is from a slower run with the page open (9.45 s, low power mode).
+
+The three demos below are about what such a computer makes possible: a call that is frozen, saved and continued.
 
 [demo/still-here/](demo/still-here/) turns a picture into 3,072 dots. Each dot is one Blood call that waits in the middle of its function, with its brightness and its place only in local variables; the calls run as 48 actors on Rivet's engine. The actor server is killed with SIGKILL and a fresh one started. In three runs all 3,072 saved calls came back each time and 3,071 dots matched the picture; the one dot that was clicked had been marked to divide by zero, and only that call crashed. With the saved calls deleted before the kill, none came back and the picture stayed noise. Every original caller got an error after the kill. Measured on 2026-12-25 with a generated test picture on one Mac (Rivet 3.1.4, Blood 0.0.19); the page was not yet checked in a browser.
 
