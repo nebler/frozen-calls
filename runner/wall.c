@@ -36,33 +36,19 @@ static u now(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 static hv_vcpu_exit_t *ex;
-static const hv_sys_reg_t SR[] = {HV_SYS_REG_SP_EL1,
-                                  HV_SYS_REG_ELR_EL1,
-                                  HV_SYS_REG_SPSR_EL1,
-                                  HV_SYS_REG_VBAR_EL1,
-                                  HV_SYS_REG_TTBR0_EL1,
-                                  HV_SYS_REG_TTBR1_EL1,
-                                  HV_SYS_REG_TCR_EL1,
-                                  HV_SYS_REG_MAIR_EL1,
-                                  HV_SYS_REG_SCTLR_EL1,
-                                  HV_SYS_REG_TPIDR_EL0,
-                                  HV_SYS_REG_TPIDR_EL1,
-                                  HV_SYS_REG_TPIDRRO_EL0,
-                                  HV_SYS_REG_CPACR_EL1,
-                                  HV_SYS_REG_SP_EL0,
-                                  HV_SYS_REG_ESR_EL1,
-                                  HV_SYS_REG_FAR_EL1,
-                                  HV_SYS_REG_PAR_EL1,
-                                  HV_SYS_REG_CONTEXTIDR_EL1,
-                                  HV_SYS_REG_AFSR0_EL1,
-                                  HV_SYS_REG_AFSR1_EL1,
-                                  HV_SYS_REG_AMAIR_EL1,
-                                  HV_SYS_REG_CNTKCTL_EL1,
-                                  HV_SYS_REG_CNTV_CTL_EL0,
-                                  HV_SYS_REG_CNTV_CVAL_EL0,
-                                  HV_SYS_REG_CSSELR_EL1,
-                                  KEYS,
-                                  NEWER};
+static const hv_sys_reg_t SR[] = {HV_SYS_REG_SP_EL1,       HV_SYS_REG_ELR_EL1,
+                                  HV_SYS_REG_SPSR_EL1,     HV_SYS_REG_VBAR_EL1,
+                                  HV_SYS_REG_TTBR0_EL1,    HV_SYS_REG_TTBR1_EL1,
+                                  HV_SYS_REG_TCR_EL1,      HV_SYS_REG_MAIR_EL1,
+                                  HV_SYS_REG_SCTLR_EL1,    HV_SYS_REG_TPIDR_EL0,
+                                  HV_SYS_REG_TPIDR_EL1,    HV_SYS_REG_TPIDRRO_EL0,
+                                  HV_SYS_REG_CPACR_EL1,    HV_SYS_REG_SP_EL0,
+                                  HV_SYS_REG_ESR_EL1,      HV_SYS_REG_FAR_EL1,
+                                  HV_SYS_REG_PAR_EL1,      HV_SYS_REG_CONTEXTIDR_EL1,
+                                  HV_SYS_REG_AFSR0_EL1,    HV_SYS_REG_AFSR1_EL1,
+                                  HV_SYS_REG_AMAIR_EL1,    HV_SYS_REG_CNTKCTL_EL1,
+                                  HV_SYS_REG_CNTV_CTL_EL0, HV_SYS_REG_CNTV_CVAL_EL0,
+                                  HV_SYS_REG_CSSELR_EL1,   NEWER};
 enum { NS = sizeof SR / sizeof *SR, RG = 35, RW = RG + 64 + NS, BOXALL = 65536, BOXCAP = WALL_BOX };
 struct mail {
     u len, trap, used, no_memory;

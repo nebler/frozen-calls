@@ -16,7 +16,7 @@ static int vm, maps, nguests, stop_now;
 static uint64_t computed_ns;
 // The processor's memory of translations. Nothing here has one, so this only keeps the books: whether the guest's own
 // "forget everything, on all cores" (tlbi vmalle1is, dsb) ran, with translation off, between new registers and the next run.
-static int fresh, forgot;
+static int fresh, forgot, keyless;
 uint64_t pretend_remembered; // runs with new registers that nobody forgot before
 uint64_t pretend_computed(void) { return computed_ns; }
 hv_return_t hv_vm_create(void *c) { (void)c; return vm++ ? (vm--, 0xfae94002) : 0; }
@@ -60,7 +60,7 @@ hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
     if (maps > 1 || prot != (maps ? 3 : 5)) return 1;
     if (!maps) {
         char *front = 0;
-        if (n > PG && (*(uint32_t *)p & 0xfffff01f) == 0xd508801f) front = p, p = front + PG, at += PG; // it begins with a tlbi
+        if (n > PG && *(uint32_t *)p == 0xd518211f) front = p, p = front + PG, at += PG; // it begins by emptying a key
         else if (alone && alone_at + PG == at) front = alone;
         alone = 0;
         for (g = guests; g < guests + nguests && g->ram != p; g++) ;
@@ -81,7 +81,8 @@ static int privileged(void) {
     while (g->front && R.pc >= g->im.base - PG && R.pc < g->im.base) {
         uint32_t in = *(uint32_t *)(g->front + (R.pc - (g->im.base - PG)));
         int half = in >> 21 & 3;
-        if (in == 0xd508831f) forgot = !(sysr[HV_SYS_REG_SCTLR_EL1] & 1);
+        if (in >= 0xd518211f && in <= 0xd518233f && (in & 0x1f) == 0x1f) keyless |= 1 << ((in >> 8 & 3) - 1) * 4 + (in >> 5 & 3);
+        else if (in == 0xd508831f) forgot = !(sysr[HV_SYS_REG_SCTLR_EL1] & 1);
         else if (in == 0xd5033b9f) forgot += forgot == 1;
         else if (in == 0xd5033fdf || in == 0xd508871f) ; // isb; and tlbi vmalle1, which forgets on this core only
         else if (in == 0xd5181000) sysr[HV_SYS_REG_SCTLR_EL1] = R.x[0];
@@ -111,8 +112,8 @@ hv_return_t hv_vcpu_run(hv_vcpu_t c) {
     }
     if (held) goto say;
     if (written() >= 0) fprintf(stderr, "pretend: the outside wrote to page %d, which is read-only\n", written()), abort();
-    pretend_remembered += fresh && forgot != 2;
-    fresh = forgot = 0;
+    pretend_remembered += fresh && (forgot != 2 || keyless != 1023);
+    fresh = forgot = keyless = 0;
     uint64_t cpu;
     int e = process_machine.run(g->proc, &R, !g->started, 0, &stop_now, &cpu);
     computed_ns += cpu;

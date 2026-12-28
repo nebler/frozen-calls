@@ -19,22 +19,31 @@ enum {
     MOV_X0 = 0xd2800000,  // x0 = 16 bits
     KEEP_X0 = 0xf2800000, // the same, and the other bits stay
     B = 0x14000000,
-    ENTER = 16, // the word at which the way into a computer starts. In front of it: only forget, and leave
+    NO_KEY = 0xd518211f, // the first of ten: one half of a key for signed pointers becomes 0
+    ENTER = 16,          // the word at which the way into a computer starts. In front of it: only forget, and leave
     OUR_PAGE = 16384,
     NO_TRANSLATION = 0x30d00980, // SCTLR_EL1 of a processor that has just started
 };
+// Forgets. The ten halves of the keys for signed pointers go too: an honest program has none, but two others could pass
+// numbers in them. From inside that takes 0.03 us, from outside 0.4. A call that goes on finds them empty as well.
+static inline int forget_code(uint32_t *code) {
+    int n = 0;
+    for (int i = 0; i < 10; i++)
+        code[n++] = NO_KEY + ((i / 4) << 8 | (i % 4) << 5); // APIAKEYLO_EL1 to APGAKEYHI_EL1
+    code[n++] = TLBI_VMALLE1IS, code[n++] = DSB_ISH, code[n++] = ISB;
+    return n;
+}
 // `ours`: that page, as we see it.
 static inline void forget_page(char *ours) {
-    static const uint32_t only[] = {TLBI_VMALLE1IS, DSB_ISH, ISB, HVC_8};
-    memcpy(ours, only, sizeof only);
+    uint32_t *code = (uint32_t *)ours;
+    code[forget_code(code)] = HVC_8;
     sys_icache_invalidate(ours, OUR_PAGE);
 }
 // Writes the way into a computer behind it: forget, turn translation on as `sctlr` says, and go to `to`. x0 is 0 again
 // then. `at`: the page's address inside. Gives back where to start, with translation off.
 static inline uint64_t forget_and_enter(char *ours, uint64_t at, uint64_t sctlr, uint64_t to) {
-    uint32_t *code = (uint32_t *)ours + ENTER, n = 0;
+    uint32_t *code = (uint32_t *)ours + ENTER, n = forget_code(code);
     uint64_t start = at + ENTER * 4;
-    code[n++] = TLBI_VMALLE1IS, code[n++] = DSB_ISH, code[n++] = ISB;
     for (int i = 0; i < 4; i++)
         code[n++] = (i ? KEEP_X0 : MOV_X0) | i << 21 | (uint32_t)(sctlr >> 16 * i & 0xffff) << 5;
     code[n++] = MSR_SCTLR_X0, code[n++] = ISB, code[n++] = MOV_X0;
@@ -60,13 +69,9 @@ static inline int forget_now(hv_vcpu_t cpu, hv_vcpu_exit_t *ex, uint64_t at, hv_
 static inline hv_return_t no_debug_registers(hv_vcpu_t cpu) {
     return hv_vcpu_set_trap_debug_reg_accesses(cpu, true);
 }
-// Registers that change nothing for an honest program, but could carry numbers from one call to the next.
-#define KEYS                                                                                                           \
-    HV_SYS_REG_APIAKEYLO_EL1, HV_SYS_REG_APIAKEYHI_EL1, HV_SYS_REG_APIBKEYLO_EL1, HV_SYS_REG_APIBKEYHI_EL1,            \
-        HV_SYS_REG_APDAKEYLO_EL1, HV_SYS_REG_APDAKEYHI_EL1, HV_SYS_REG_APDBKEYLO_EL1, HV_SYS_REG_APDBKEYHI_EL1,        \
-        HV_SYS_REG_APGAKEYLO_EL1, HV_SYS_REG_APGAKEYHI_EL1
-// The same, known to macOS 15.2 and later: TPIDR2_EL0, SCXTNUM_EL0, SCXTNUM_EL1. As numbers, so that an older SDK can
-// build this. An older macOS refuses them by name; there nobody can put them back from here.
+// Registers that change nothing for an honest program, but could carry numbers from one call to the next. The outside
+// puts them back. Known to macOS 15.2 and later: TPIDR2_EL0, SCXTNUM_EL0, SCXTNUM_EL1. As numbers, so that an older SDK
+// can build this. An older macOS refuses them by name; there nobody can put them back from here.
 #ifdef __APPLE__
 #define NEWER 0xde85, 0xde87, 0xc687
 #else

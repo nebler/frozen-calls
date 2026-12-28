@@ -34,11 +34,11 @@ enum { REAL = 0, FIRST = 0, LAST = PRETEND_SYS_REGS - 1 };
 static int mac = REAL; // HOSTILE_AS_MAC=1: goes the way of a Mac on the imitation too, to try the test itself
 
 // ---- which parts run
-static const char *const PARTS[] = {"leave", "lies", "timer", "tables", "debug", "matrix", "registers", "pages", "server"}; // server: run.sh starts it
+static const char *const PARTS[] = {"leave", "lies", "timer", "tables", "debug", "keys", "matrix", "registers", "pages", "server"}; // server: run.sh starts it
 static int wanted(const char *name) {
     const char *list = getenv("HOSTILE_PARTS");
     char all[200], one[40];
-    if (!list || !*list) list = mac ? "leave,lies,timer,tables,debug,pages,server" : "leave,lies,timer,tables,debug,matrix,registers,pages,server";
+    if (!list || !*list) list = mac ? "leave,lies,timer,tables,debug,keys,pages,server" : "leave,lies,timer,tables,debug,keys,matrix,registers,pages,server";
     snprintf(all, sizeof all, ",%s,", list), snprintf(one, sizeof one, ",%s,", name);
     return strstr(all, one) != 0;
 }
@@ -191,6 +191,8 @@ static void clean(const char *how) { // nobody is in the machine
         }
 }
 // Runs one that looks. Whatever is not as in a new machine was left by somebody.
+// The keys for signed pointers are emptied by the wall's own page, inside. From outside they are as the last call left them.
+static int emptied_inside(int which) { return mac && which >= 0xc108 && which < 0xc11a && (which & 7) < 4; }
 static void look(int i, const char *how) {
     struct raw r = input(LOOK);
     struct comp c = {.image = im[i]};
@@ -204,7 +206,7 @@ static void look(int i, const char *how) {
             find(how, t);
         }
     for (int k = 0; k < nnames; k++)
-        if (now_.s[k] != a->s[k]) {
+        if (now_.s[k] != a->s[k] && !emptied_inside(names[k])) {
             char t[120];
             snprintf(t, sizeof t, "system register %s is %llx and was %llx", name(names[k]), now_.s[k], a->s[k]);
             find(how, t), of[0].s[k] = of[1].s[k] = now_.s[k];
@@ -722,6 +724,22 @@ int main(int c, char **v) {
         if (s != W_CRASHED) find("DBGBVR0_EL1", "a program can write a debug register");
         wall_drop(&x), look(0, "a debug register"), look(1, "a debug register");
         part("a program that touches a debug register has crashed");
+    }
+    if (mac && wanted("keys")) { // registers that only carry a number: does the next call find it?
+        static const int carry[] = {0x4108, 0x4109, 0x410a, 0x410b, 0x4110, 0x4111, 0x4112, 0x4113, 0x4118, 0x4119, 0x5e85, 0x5e87, 0x4687};
+        int went = 0;
+        for (int k = 0; k < 13; k++)
+            for (int way = 0; way < 2; way++) {
+                u was[1] = {0}, now[1] = {0}, wrote[3] = {0};
+                if (one(READ, carry[k], 0, 0, ENDS, was) != 1) break;
+                int good = one(WRITE, carry[k], 0, 0x5ec2e7, way ? DISPLACED : ENDS, wrote);
+                went += good == 1 && (way || wrote[2] == 0x5ec2e7), tries++;
+                if (one(READ, carry[k], 0, 0, ENDS, now) != 1 || now[0] != was[0]) find(name(0x8000 + carry[k]), "the next call reads a number that a call left there");
+            }
+        printf("      %d of 26 writes went through\n", went);
+        if (!went && REAL) find("the keys", "THE TEST: no write went through");
+        look(0, "a number in a key"), look(1, "a number in a key");
+        part("no number stays in the keys for signed pointers, nor in the three numbers of newer systems");
     }
     if (mac && wanted("matrix")) {
         struct raw q = input(MATRIX);
