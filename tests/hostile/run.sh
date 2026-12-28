@@ -3,9 +3,9 @@
 # On a Mac in Apple's hypervisor, one process, pages not locked; on Linux against the imitation, once more with locked pages.
 # Then the whole server (server.py), if it is built. Exit 1 if something was found that README.md does not say.
 # ROUNDS=n: so many lies (1500). SANITIZE=1: with the address and undefined-behaviour checkers.
-# HOSTILE_PARTS=a,b: only these of leave, lies, timer, tables, debug, matrix, registers, pages, server. On a Mac matrix and registers run
+# HOSTILE_PARTS=a,b: only these of leave, lies, timer, tables, debug, keys, matrix, registers, pages, server. On a Mac matrix and registers run
 # only if they are named, and need HOSTILE_TRACE=FILE. HOSTILE_REGISTERS=from-to: a slice of the sweep. See README.md.
-# run.sh faults: the same with mistakes planted in the wall. Each must be found. On a Mac only those in forgetting translations.
+# run.sh faults: the same with mistakes planted in the wall. Each must be found. On a Mac only what the imitation cannot show.
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = fault ]; then # one of them: FILE and what sed does to it
