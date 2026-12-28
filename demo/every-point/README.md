@@ -8,9 +8,13 @@ A picture of 1,000,000 points. Every point is one call of an actor written in Bl
 | OUT OF MEMORY | ask for memory until there is none | 8,330 | `the actor needed more memory than its computer has` |
 | LOOP | compute for ever | 1,450 | `the call used up its computing time`, after 5 ms of it |
 
+![A recorded run: the points appear as the calls are answered, and three words form from the calls that fail](film.gif)
+
+This film is drawn from the recording of one real run and shows it at its own speed ([how it is made](#the-film)). Each of the failing calls costs its own point and nothing else. The colour of a point is what the server answered, not what the page expected.
+
 ![The page at the end of a run: the picture, the three words, and the counters of that run](page.png)
 
-The page at the end of one run, in low power mode at a load of 10.2: 9.45 s, slower than the runs measured below. Each of them costs its own point and nothing else. The colour of a point is what the server answered, not what the page expected.
+The page at the end of one run, in low power mode at a load of 10.2: 9.45 s, slower than the runs measured below.
 
 ## Run it
 
@@ -24,6 +28,18 @@ python3 demo/every-point/run.py
 It opens a page on this machine and draws the points as the answers come, with the counters of this run beside them. Point at the picture to read the answer for one point. `--no-page` does the same without a page. `--side 200` makes a small picture, `--processes` and `--limit` change the number of server processes (4) and the computing time (5 ms).
 
 Every run with a page leaves a recording. `run.py --replay FILE` shows it again at its own speed, with a line on top that says which run it was.
+
+## The film
+
+```sh
+python3 demo/every-point/film.py build/every-point/runs/NAME.run.gz
+```
+
+[film.py](film.py) makes `film.gif` from a recording in a few seconds, on a Mac and with nothing but Python. Points, times and counters are those of the recording; the script only draws them. Four points make one dot, in their mean colour, and a point without an answer counts as the dark ground. The stripes on the way come from the order in which the points are asked for. The end stays for 4 seconds. A run longer than 8 seconds is shown faster, and the line at the bottom says so.
+
+It is a GIF because GitHub plays one in a README and gives the reader a button to stop it.
+
+The film here was made from `20261228-070505.run.gz` (3.9 MB, so not in this repository; SHA-256 `b90bec01f7fed68773796513fe36d35c9f3358278407b28148f224509775b504`): 1,000,000 points in 6.45 s, 155,124 calls a second, on an M4 Pro on mains power with low power mode on, load 2.8. Every point was right. It is one run, not a measurement; those are [below](#measured).
 
 ## What is checked at the end
 

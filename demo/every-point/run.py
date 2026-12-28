@@ -8,13 +8,24 @@ usage: run.py                     opens the page and begins when it is there
   --processes N   server processes, 1 to 8 (4)
   --limit MS      computing time of a call, after which the server stops it (5)
 """
-import argparse, glob, gzip, http.server, json, os, shutil, signal, struct, subprocess, sys, tempfile, threading, time, webbrowser
+import argparse, glob, gzip, http.server, json, os, platform, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import picture
 from picture import BUILD, HERE, POINT, START
 
 PORT = int(os.environ.get("POINT_PORT", 7940))
+
+
+def machine():
+    """What this ran on, for the recording: the processor, and on a Mac where the power comes from and its power mode."""
+    def said(*a):
+        try: return subprocess.run(a, capture_output=True, text=True).stdout
+        except OSError: return ""
+    if platform.system() != "Darwin": return platform.system() + " " + platform.machine(), ""
+    mode = re.search(r"^ *(?:low)?powermode +(\d)", said("pmset", "-g"), re.M)
+    source = "mains power" if "AC Power" in said("pmset", "-g", "batt") else "battery"
+    return said("sysctl", "-n", "machdep.cpu.brand_string").strip(), source + (", low power mode " + ("on" if mode[1] == "1" else "off") if mode else "")
 
 
 class Run:
@@ -107,8 +118,9 @@ def live(run, keep):
         f = frame(*a)
         keep.write(f)
         return f
+    on, power = machine()
     run.begin()
-    yield out({"kind": "begin", "side": run.side, "processes": run.processes, "limit_ms": run.limit, "date": run.date, "says": picture.SAYS})
+    yield out({"kind": "begin", "side": run.side, "processes": run.processes, "limit_ms": run.limit, "date": run.date, "machine": on, "power": power, "load": round(run.load, 1), "says": picture.SAYS})
     over = False
     while not over:
         over = run.over()  # asked first, so that what comes after it is complete
