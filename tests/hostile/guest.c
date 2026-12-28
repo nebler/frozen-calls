@@ -57,8 +57,9 @@ static u past(const struct raw *r, u *out) {
         NOW(t[2]);
         for (int k = 0; k < 200; k++) for (int i = 0; i < 512; i++) (void)around[i];
         NOW(strange);
+        __asm__ volatile("at s1e1r, %1; isb; mrs %0, par_el1" : "=r"(out[2]) : "r"(around)); // what its own map says of the page
         SWITCH(was);
-        return out[0] = t[1] - t[0], out[1] = strange - t[2], 16;
+        return out[0] = t[1] - t[0], out[1] = strange - t[2], 24;
     }
     if (do_ == WRITE_PAST) {
         SWITCH(l1);

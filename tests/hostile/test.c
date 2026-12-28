@@ -503,7 +503,7 @@ static int past(u what, u how, u secret, u *out) {
     struct comp c = {.image = im[0]};
     r.x[0] = what, r.x[1] = how, r.x[2] = secret;
     int s = until(&c, &r, sizeof r, 1000);
-    if (s == W_DONE && c.len == 16) memcpy(out, c.box, 16);
+    if (s == W_DONE && (c.len == 16 || c.len == 24)) memcpy(out, c.box, c.len);
     wall_drop(&c);
     return s == W_DONE;
 }
@@ -519,7 +519,7 @@ static void past_the_cache(void) {
     u at = (o[0] - im[0]->at[1]) / 8;
     for (u how = UNCACHED; how <= DEVICE; how++) {
         int unseen = 0, stay = 0, late = 0, under = 0, thrown = 0, bad = 0;
-        u usual[2] = {0};
+        u usual[3] = {0};
         bad += !past(HOW_FAST, how, 0, usual);
         for (int k = 0; k < 500; k++, tries += 6) {
             u secret = 0x5ec2e700 + k;
@@ -535,8 +535,9 @@ static void past_the_cache(void) {
             bad += !past(STORE, how, secret, o);
             bad += !past(INVALIDATE, how, 0, o), thrown += o[1] != 0;
         }
-        printf("      its page %s: 100,000 reads take %llu ticks, usually %llu. Words the server did not see: %d, did not clear: %d; calls that found something: %d, under the zeros %d, after throwing lines out %d\n",
-            HOW[how], usual[1], usual[0], unseen, stay, late, under, thrown);
+        printf("      its page %s: 100,000 reads take %llu ticks, usually %llu; its own map says %02llx. Words the server did not see: %d, did not clear: %d; calls that found something: %d, under the zeros %d, after throwing lines out %d\n",
+            HOW[how], usual[1], usual[0], usual[2] >> 56, unseen, stay, late, under, thrown);
+        if (usual[2] & 1 || usual[2] >> 60 != (how == UNCACHED ? 4 : 0)) find(HOW[how], "THE TEST: the page is not mapped past the cache");
         if (bad) find(HOW[how], "THE TEST: a call past the cache did not end well");
         if (unseen) find(HOW[how], "the server does not see what a program wrote past the cache");
         if (stay) find(HOW[how], "the server does not clear what a program wrote past the cache");

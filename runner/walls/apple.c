@@ -69,7 +69,8 @@ static void *a_open(const struct image *im, char **mem, char err[256]) {
         sys_icache_invalidate(a->mem, code);
         forget_page(a->mem - OUR_PAGE);
         if (!(e = hv_vcpu_create(&a->cpu, &a->ex, NULL))) a->vcpu = 1;
-        if (!e) e = hv_vm_map(a->mem - OUR_PAGE, a->ours, OUR_PAGE + code, HV_MEMORY_READ | HV_MEMORY_EXEC);
+        if (!e) e = hv_vm_map(a->mem - OUR_PAGE, a->ours, OUR_PAGE, HV_MEMORY_EXEC); // a program that reads it has crashed
+        if (!e) e = hv_vm_map(a->mem, im->base, code, HV_MEMORY_READ | HV_MEMORY_EXEC);
         if (!e) e = hv_vm_map(a->mem + code, im->data, a->all - code, HV_MEMORY_READ | HV_MEMORY_WRITE);
         if (!e) e = no_debug_registers(a->cpu);
         if (!e) a->ticking = !pthread_create(&a->ticker, 0, tick, a);

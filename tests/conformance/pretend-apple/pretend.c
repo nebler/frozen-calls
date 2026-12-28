@@ -7,7 +7,7 @@
 #undef machine
 #include "Hypervisor/Hypervisor.h"
 // One process for each memory that was ever mapped as code; the machine sees the one that is mapped now.
-// front: a page in front of the program that is the wall's own (runner/wall.c). The process never sees it.
+// front: a page in front of the program that is the wall's own (runner/forget.h). The process never sees it.
 static struct guest { struct image im; char *ram, *front; void *proc; int started; } guests[64], *g;
 static struct regs R;
 static uint64_t sysr[PRETEND_SYS_REGS];
@@ -54,10 +54,15 @@ hv_return_t hv_vm_protect(uint64_t at, size_t n, uint64_t prot) {
     return 0;
 }
 hv_return_t hv_vm_map(void *p, uint64_t at, size_t n, uint64_t prot) {
+    static char *alone; // that page when it is mapped by itself, only to be run (runner/walls/apple.c)
+    static uint64_t alone_at;
+    if (!maps && prot == HV_MEMORY_EXEC && n == PG) return alone = p, alone_at = at, 0;
     if (maps > 1 || prot != (maps ? 3 : 5)) return 1;
     if (!maps) {
         char *front = 0;
         if (n > PG && (*(uint32_t *)p & 0xfffff01f) == 0xd508801f) front = p, p = front + PG, at += PG; // it begins with a tlbi
+        else if (alone && alone_at + PG == at) front = alone;
+        alone = 0;
         for (g = guests; g < guests + nguests && g->ram != p; g++) ;
         if (g == guests + 64) return g = 0, 1;
         if (g == guests + nguests) nguests++;
