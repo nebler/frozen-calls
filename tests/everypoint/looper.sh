@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# looper.sh: builds build/images/looper.elf, an actor in Blood that works in a long loop (actor/looper), for memory.py.
+# looper.sh: builds build/images/looper*.elf, an actor in Blood that works in a long loop (actor/looper), for memory.py. On a Mac.
+# looper.sh link: only links them again, after a change of runner/kernel.c. Needs no Blood; tests/everypoint/build.sh does it.
 # KIT=folder is Rivet's Blood kit at the commit of setup.sh (default build/rivet/rivetkit-blood). It is copied, not changed.
 set -euo pipefail
 cd "$(dirname "$0")/../.."; ROOT=$PWD
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS="${BLOOD_JOBS:-2}"; ulimit -c 0
-KIT=${KIT:-build/rivet/rivetkit-blood}; W=$ROOT/build/looper-kit; mkdir -p "$W/wall" build/images build/obj
-[ -e "$KIT/workspace.blood" ] || { echo "no kit at $KIT: run ./setup.sh, or set KIT"; exit 1; }
-rsync -a --delete --exclude .blood --exclude /wall --exclude /rivet/lib "$KIT/" "$W/"
-patch -s -d "$W" -p1 <patches/inside-kit.patch
-rsync -a --delete packages/inside tests/everypoint/actor/looper tests/everypoint/actor/looper-inside "$W/wall/"
-(cd "$W" && blood build looper-inside --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/looper.a")
+if [ "${1:-}" != link ]; then
+    export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS="${BLOOD_JOBS:-2}"; ulimit -c 0
+    KIT=${KIT:-build/rivet/rivetkit-blood}; W=$ROOT/build/looper-kit; mkdir -p "$W/wall" build/images build/obj
+    [ -e "$KIT/workspace.blood" ] || { echo "no kit at $KIT: run ./setup.sh, or set KIT"; exit 1; }
+    rsync -a --delete --exclude .blood --exclude /wall --exclude /rivet/lib "$KIT/" "$W/"
+    patch -s -d "$W" -p1 <patches/inside-kit.patch
+    rsync -a --delete packages/inside tests/everypoint/actor/looper tests/everypoint/actor/looper-inside "$W/wall/"
+    (cd "$W" && blood build looper-inside --release --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/looper.a")
+fi
 # As it is, and with GIVE_BACK=1; each also with a count of who asks for memory (count.c)
 GIVE_BACK=0 tools/server/image.sh build/obj/looper.a build/images/looper.elf
 GIVE_BACK=1 tools/server/image.sh build/obj/looper.a build/images/looper-back.elf

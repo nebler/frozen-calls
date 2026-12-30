@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R = "tests/everypoint/faults.py", "tests/everypoint/run.py"
+F, R, M = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -340,19 +340,48 @@ MUTANTS = [
     ("a table is asked for again whatever failed", "runner/dispatch.c", "if ((not_tried(c) || not_taken(c)) && ++k->failures", "if (++k->failures", [F, "table that is refused"]),
     ("a table that waits is forgotten", "runner/dispatch.c", "if (k->mig != ~0ull) { // a table that was not even tried", "if (0) { // a table that was not even tried", [F, "table that is refused"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "        n = k->sister;\n        drop(k);", "            n = k->sister;", [F, "ends here"]),
+    ("freed memory keeps its text", "runner/memory.h", "    memset(s, 0, n);\n", "", [M, "allocator"]),
+    ("freed memory keeps its text, in a row", "runner/memory.h", "    memset(s, 0, n);\n", "", [M, "old text"]),
+    ("a hole does not grow", "runner/memory.h", "int touches = h && (char *)h + h->size == s;", "int touches = 0;", [M, "allocator"]),
+    ("a hole does not take in the next one", "runner/memory.h", "if (behind && (char *)behind == end) {", "if (0) {", [M, "allocator"]),
+    ("the last block does not lower the top", "runner/memory.h", "    if (end == top)\n        top = s, *at = 0;\n    else\n", "", [M, "allocator"]),
+    ("the rest of a hole is lost", "runner/memory.h", "hole(s + n, end, next)", "next", [M, "allocator"]),
+    ("the rest of a hole is lost, in a long loop", "runner/memory.h", "hole(s + n, end, next)", "next", [M, "long loop"]),
+    ("what lies before an aligned block is lost", "runner/memory.h", "    *at = hole(top, s, 0);\n", "", [M, "allocator"]),
+    ("a hole that is too small is taken", "runner/memory.h", "n <= (u)(end - s)", "n <= (u)(end - s) + 16", [M, "allocator"]),
+    ("a hole that is too small is taken, by a program", "runner/memory.h", "n <= (u)(end - s)", "n <= (u)(end - s) + 16", [M, "every moment"]),
+    ("the 16 bytes before an aligned block are forgotten", "runner/memory.h", "round_up((u)top + head, al) - head", "round_up((u)top, al)", [M, "allocator"]),
+    ("the same in a hole", "runner/memory.h", "round_up((u)h + head, al) - head", "round_up((u)h, al)", [M, "allocator"]),
+    ("a block may end behind the memory", "runner/memory.h", "n > (u)(__ram_end - s)", "n > (u)(__ram_end - s) + 16", [M, "allocator"]),
+    ("the start of a hole stays in new memory", "runner/memory.h", "            *h = (struct hole){0, 0};\n            *at", "            *at", [M, "allocator"]),
+    ("a block can be given back twice", "runner/memory.h", "    if (behind && (char *)behind < s + n)\n        not_in_use();\n", "", [M, "allocator"]),
+    ("any address is a block", "runner/memory.h", "    if ((w ^ mark(p)) >> 32)\n        not_in_use();\n", "", [M, "allocator"]),
+    ("any place can be given back", "runner/memory.h", "s < __heap || s > top || n > (u)(top - s) || ((u)s | n) % 16", "0", [M, "allocator"]),
+    ("realloc keeps the old block", "runner/memory.h", "        free(p);\n", "", [M, "allocator"]),
+    ("realloc copies too much", "runner/memory.h", "o < k ? o : k", "k", [M, "allocator"]),
+    ("a product overflows", "runner/memory.h", "b && a > ~0ul / b ? ~0ul : a * b", "a * b", [M, "allocator"]),
+    ("a size overflows", "runner/memory.h", "        return 0;\n    }\n    u n = 16", "    }\n    u n = 16", [M, "allocator"]),
+    ("nobody hears that the memory is full", "runner/memory.h", "n > (u)(__ram_end - s)) {\n        no_memory();", "n > (u)(__ram_end - s)) {", [M, "one time"]),
+    ("pages lie anywhere", "runner/memory.h", "round_up(k, 4096), 65536, 0", "round_up(k, 4096), 4096, 0", [M, "allocator"]),
+    ("the runtime keeps small pieces", "runner/memory.h", '"__asan_init"', '"__asan_other"', [M, "every piece"]),
+    ("the runtime keeps small pieces, in a row", "runner/memory.h", '"__asan_init"', '"__asan_other"', [M, "old text"]),
+    ("free does nothing", "runner/memory.h", "    if (p)\n        give(", "    if (0)\n        give(", [M, "long loop"]),
+    ("free does nothing, over many servers", "runner/memory.h", "    if (p)\n        give(", "    if (0)\n        give(", [M, "many servers"]),
+    ("a call goes on in the new image, with memory given back", "runner/store.c", "    k->c.image = r.image;\n", "", [M, "as it began"]),
 ]
 
 
 def one(m):
     name, file, old, new, how = m
     with tempfile.TemporaryDirectory() as t:
-        for d in ("runner", "calls", "history", "tests/everypoint", "tests/seal"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+        for d in ("runner", "calls", "history", "tests/everypoint", "tests/seal", "tools/server"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
-        os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap") if os.path.exists(f"{ROOT}/build/obj/{f}")]
+        os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap", *["looper.a"] * (how[0] == M)) if os.path.exists(f"{ROOT}/build/obj/{f}")]
         build = [t + "/tests/everypoint/build.sh"]
+        if how[0] == M and sys.platform != "darwin" or how[0] == M and not os.path.exists(ROOT + "/build/obj/looper.a"): print(f"--  {name}: skipped: no program looper.a (looper.sh, on a Mac)"); return None
         if sys.platform == "linux":
-            for d in ("tools/server", "tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
+            for d in ("tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")
             build = [t + "/tools/server/everypoint.sh", t + "/build/obj/waiter.a"]
         s = open(f"{t}/{file}").read()
         if s.count(old) != 1: print(f"BAD {name}: its place occurs {s.count(old)} times in {file}"); return False

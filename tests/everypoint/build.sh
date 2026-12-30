@@ -52,6 +52,7 @@ fi
 [ ! "$order" ] || image order 0x20000 build/obj/bridge.o "$ORDER_PROGRAM/waiter.a"
 # The actors are only linked again here. Compiling them is the work of build.sh in the root.
 for n in waiter waiter-small nosy nosy-planted; do [ ! -e build/obj/$n.a ] || image $n "$(cat build/obj/$n.heap 2>/dev/null || echo 0x20000)" build/obj/$n.a; done # nosy: tests/everypoint/nosy.sh
+[ ! -e build/obj/looper.a ] || tests/everypoint/looper.sh link # tests/everypoint/memory.py
 for o in boot kernel guest1 guest2 guest3 $splits $order; do [ -e build/obj/$o.o ]; done
 # The real server, all of it; only its clock and Rivet are stand-ins. wall.c keeps the real clock, for its turns.
 PLANNED='-DPLANNED="../tests/everypoint/planned.h"'

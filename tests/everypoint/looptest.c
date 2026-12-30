@@ -56,7 +56,12 @@ int main(int argc, char **v) {
         said = 0, num(0);
         if (what == 26) { // the statement; its only value; the answer is one row: n, text
             u s = hear(&p);
+            int last = s > 17 && !memcmp(p, "INSERT INTO ended", 17); // no answer, and no round
             p += s;
+            if (last) {
+                num(0), num(0);
+                continue;
+            }
             if (hear(&p) != 1 || hear(&p) != 3)
                 return puts("another statement than expected"), 2;
             u t = hear(&p);
