@@ -3,10 +3,11 @@
 
 usage: memory.py [NAME]...             the tests whose name contains one of the words, all without arguments. Also needs build.sh
        memory.py measure [ROUNDS]      the table of docs/memory.md, for the program as it is and with GIVE_BACK=1
+       memory.py cost [PAIRS]          what a call of the usual programs costs both ways, in turn. Also needs tests/computer/build.sh
 Each round is a statement with a text of so many bytes and the same text back, a little work and a wait; 200 bytes are kept.
 The answers come from looptest.c, not from a database, so 10,000 rounds take less than a second.
 """
-import os, re, struct, subprocess, sys, tempfile, time
+import os, re, statistics, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from faults import Actor
 
@@ -36,6 +37,25 @@ def measure(rounds):
     for image in ("looper-count", "looper-back-count"):
         if not os.path.exists(f"{IMAGES}{image}.elf"): continue
         for size in (1000, 3500): print(f"\n{image}: who asked for memory, 10 rounds of {size:,} bytes\n" + "\n".join(l for l in loop(image, "talk", 10, size, True)["out"].splitlines() if l.startswith("  ")))
+
+
+def cost(pairs):
+    """One way, then the other, `pairs` times: other work on this Mac slows both. The difference is taken within each pair."""
+    images = [f"{IMAGES}waiter-give{g}.elf" for g in (0, 1)]
+    for kind, name in (("increment", "counter, not saved"), ("saved", "counter, saved at its statement"), ("order", "write, wait, write")):
+        got = [[], []]
+        for i in range(pairs + 1):
+            for g in ((0, 1), (1, 0))[i % 2]:
+                p = subprocess.run([ROOT + "/build/bin/cost", kind, images[g], "3000"], capture_output=True, text=True)
+                if p.returncode: raise SystemExit(p.stdout + p.stderr)
+                w = p.stdout.split(); got[g].append({k: float(v) / 1000 for k, v in zip(w[::2], w[1::2])})
+        for key, what in (("all_ns", "the whole call"), ("guest_ns", "of it computing")):
+            old, new = ([r[key] for r in x[1:]] for x in got); diff = sorted(b - a for a, b in zip(old, new)); slower = sum(d > 0 for d in diff)
+            print(f"{name}, {what}: {statistics.median(old):.2f} µs before, {statistics.median(new):.2f} after; difference in a pair {statistics.median(diff):+.2f} (middle half {diff[pairs // 4]:+.2f} to {diff[-1 - pairs // 4]:+.2f}), slower in {slower} of {pairs}")
+    for g in (0, 1):
+        with tempfile.TemporaryDirectory() as f:
+            a = Actor(f); a.run("order:a", image=f"waiter-give{g}", program="everypoint", STORY=1)
+            print(f"rows of `order`, GIVE_BACK={g}: {[len(r) for r, in a.rows("SELECT row FROM _trace WHERE what = 'save' ORDER BY seq")]} bytes")
 
 
 TESTS = {}
@@ -175,7 +195,11 @@ def a_call_goes_on_as_it_began(a):
 def too_much_at_one_time_ends_only_that_call(a):
     code = server(a, ",".join((call("talk", 4, 500), call("talk", 4, 40000), call("join", 4, 500))))
     ended = a.rows("SELECT n, summary FROM ended"); said = sorted(l.split()[0] + " " + l.split()[-1] if l.startswith("error") else "ok" for l in a.heard)
-    return [] if code == 0 and said == ["error wall.out_of_memory", "ok", "ok"] and len(ended) == 2 and not a.rows("SELECT 1 FROM _frozen") else [f"exit {code}, heard {a.heard}, {ended}"]
+    good = code == 0 and said == ["error wall.out_of_memory", "ok", "ok"] and len(ended) == 2 and not a.rows("SELECT 1 FROM _frozen") 
+    wrong = [] if good else [f"exit {code}, heard {a.heard}, {ended}"]
+    a.clean(); code = server(a, call("talk", 4, 18000)) # it has enough for the first round and not for the second
+    late = (code, a.heard, a.rows("SELECT n FROM page"), a.recorded(), a.rows("SELECT 1 FROM _frozen"))
+    return wrong + ([] if late == (0, ["error arg0 wall.out_of_memory"], [(1,)], ["wall.out_of_memory"], []) else [f"after a write: {late}"])
 
 
 def one(name):
@@ -189,6 +213,7 @@ def one(name):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["measure"]: sys.exit(measure(int((sys.argv[2:] or [10000])[0])))
+    if sys.argv[1:2] == ["cost"]: sys.exit(cost(int((sys.argv[2:] or [40])[0])))
     names = [n for n in TESTS if not sys.argv[1:] or any(w in n for w in sys.argv[1:])]
     if not names: sys.exit("no such test")
     with ThreadPoolExecutor(3) as pool: done = list(pool.map(one, names))

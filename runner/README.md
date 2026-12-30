@@ -21,6 +21,7 @@
 | `clock.c`, `settings.c` | the two clocks; the limits |
 | `../calls/` | calls with a number of their caller: one recorded answer for as many requests as you like |
 | `wall.c`, `kernel.c`, `boot.S`, `link.ld` | the computers |
+| `memory.h` | memory that a call gives back is used again, for `GIVE_BACK=1` (`docs/memory.md`) |
 
 ## Settings
 
@@ -75,13 +76,31 @@ The program then computes a little slower. What a call holds while it waits stay
 
 **`HEAPS="waiter=0x8000" ./build.sh`** gives a program another heap, in bytes, here 32 KiB in place of 128. The computer's own memory goes from 272 to 176 KiB. The server looks through all of it when a call is written down or ends, so that gets a little faster too. It is a choice for **bounded calls** only:
 
-- **Nothing is ever given back.** `free` does nothing inside, and a buffer that grows is copied and leaves its old place behind. So what has to fit is everything that a call allocates from its start to its end, over all its waits, not what it holds at one time.
+- **Large pieces are never given back.** Blood uses pieces of up to about 4 KB again by itself. For larger ones `free` does nothing inside, and a buffer that grows is copied and leaves its old place behind, unless the program is built with `GIVE_BACK=1` (next section). So what has to fit is everything that a call allocates from its start to its end, over all its waits, not what it holds at one time.
 - A call is bounded when its input, the answers of the database, and the number of rounds of its loops all have a limit that you know. A loop over rows or messages without a limit is not bounded.
 - As a measure: `order` of `packages/waiter`, two writes and a wait, takes 7 KB with a short text, 9 KB with 100 letters, 23 KB with 1,000 and 37 KB with 2,000, most of it copies of the text. One request may have 64 KB, which a heap of 32 KiB can never take.
 
 A call that needs more ends as it does today: its caller hears `wall.out_of_memory`, what it has written before stays, and other calls go on.
 
 Either choice makes another program of it, as any new build does. Calls that are saved go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`).
+
+## Long loops
+
+A call that waits, works a little and waits again keeps the same 128 KB until it ends. Measured with an actor that sends and reads a text in each round and keeps 200 bytes ([docs/memory.md](../docs/memory.md)):
+
+| Text in a round | As it is | Row at a wait after 100 rounds | `GIVE_BACK=1` | Row at a wait after 100 rounds |
+|---|---|---|---|---|
+| 100 bytes | 10,000 rounds and no end | 10.5 KB | 10,000 rounds and no end | 5.9 KB |
+| 1,000 | the same | 23.2 KB | the same | 5.9 KB |
+| 3,000 | the same | 52.3 KB | the same | 5.9 KB |
+| 4,000 | `wall.out_of_memory` after 6 rounds | | the same | 5.9 KB |
+| 10,000 | after 1 round | | the same | 5.9 KB |
+
+**`GIVE_BACK=1 ./build.sh`** builds programs that use memory again which the call has given back, and fill it with zeros: it costs nothing in the row then, and old text does not lie in the actor's database. It is off unless you set it. It costs about 2 µs of computing in a short call, whose row does not get smaller.
+
+**As an author:** Blood gives a value back at its last use. Without the switch keep each text in a long loop below 4,000 bytes. With it, what is in use at one time has to fit: a round can send and read back about 16,000 bytes. Either way everything that is still needed after a wait is saved each time, so keep a summary and not the conversation, and build a long text in one buffer (`std.bytes.Bytes`), not with `"$text $word"`.
+
+**When you deploy it:** it is another program, as any new build. Saved calls go on in their old image and in the old way, so set `FROZEN_IMAGES` first. The server and the form of a row do not change.
 
 ## What a caller can hear from the runner
 
@@ -174,4 +193,4 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 
 ## Tests
 
-`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).

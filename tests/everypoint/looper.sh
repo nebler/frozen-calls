@@ -16,6 +16,8 @@ fi
 # As it is, and with GIVE_BACK=1; each also with a count of who asks for memory (count.c)
 GIVE_BACK=0 tools/server/image.sh build/obj/looper.a build/images/looper.elf
 GIVE_BACK=1 tools/server/image.sh build/obj/looper.a build/images/looper-back.elf
+# The usual programs in both ways, for memory.py cost
+for a in 0 1; do [ ! -e build/obj/waiter.a ] || GIVE_BACK=$a tools/server/image.sh build/obj/waiter.a build/images/waiter-give$a.elf; done
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 clang --target=aarch64-none-elf -c runner/boot.S -o "$T/boot.o"
 for n in looper looper-back; do
