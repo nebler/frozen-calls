@@ -7,12 +7,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 typedef uint64_t u;
 static _Alignas(1 << 20) char ram[(1 << 20) + 64]; // the last 64 bytes belong to nobody
 static u ram_n;
-static int failed, crashes;
+static int failed, expected;
 static jmp_buf out;
-static void crashed(int c) { crashes++, longjmp(out, c); }
+static void crashed(int c) {
+    if (!expected)
+        puts("  it refuses what is right"), exit(1);
+    longjmp(out, c);
+}
 #define __heap ram
 #define __ram_end (ram + ram_n)
 #define _exit crashed
@@ -119,8 +124,6 @@ static void add(char *p, u k, u al, u most) {
 }
 static void one(u memory, int count) {
     memset(ram, 0, sizeof ram), holes = 0, top = 0, used = 0, n = 0, ram_n = memory;
-    if (setjmp(out))
-        return bad("it refuses what is right", crashes, 0);
     for (int i = 0; i < count && wrong < 9; i++, steps++) {
         u what = upto(100), most = look(i % 16 == 0), k = size();
         failed = 0;
@@ -183,12 +186,14 @@ static void fresh(u memory) { memset(ram, 0, sizeof ram), holes = 0, top = 0, us
 #define REFUSED(what, ...)                                                                                             \
     do {                                                                                                               \
         static char before[sizeof ram];                                                                                \
-        memcpy(before, ram, sizeof ram);                                                                               \
-        int had = crashes;                                                                                               \
+        int refused = 1;                                                                                               \
+        memcpy(before, ram, sizeof ram), expected = 1;                                                                 \
         if (!setjmp(out)) {                                                                                            \
             __VA_ARGS__;                                                                                               \
+            refused = 0;                                                                                               \
         }                                                                                                              \
-        if (crashes == had)                                                                                            \
+        expected = 0;                                                                                                  \
+        if (!refused)                                                                                                  \
             bad("not refused: " what, 0, 0);                                                                           \
         else if (memcmp(before, ram, sizeof ram))                                                                      \
             bad("refused, but something was changed: " what, 0, 0);                                                    \
@@ -226,8 +231,6 @@ static void misuse(void) {
 static void sizes(void) { // nothing here may overflow
     static const u big[] = {131072, 131057, 1ull << 32, ~0ull, ~0ull - 15, ~0ull - 31, 1ull << 63};
     fresh(131072);
-    if (setjmp(out))
-        return bad("a size that is too large crashes", 0, 0);
     for (int i = 0; i < 7; i++) {
         void *p = 0;
         failed = 0;
@@ -247,8 +250,6 @@ static void sizes(void) { // nothing here may overflow
 // not is refused. When their neighbours go too, all of it is one piece again.
 static void fragments(void) {
     fresh(131072);
-    if (setjmp(out))
-        return bad("holes: it refuses what is right", 0, 0);
     static char *p[4000];
     int k = 0, again = 0;
     while (k < 4000 && (p[k] = its_malloc(48)))
@@ -281,6 +282,7 @@ static void fragments(void) {
 }
 int main(int c, char **v) {
     u seeds = c > 1 ? strtoull(v[1], 0, 10) : 60;
+    setrlimit(RLIMIT_CPU, &(struct rlimit){60, 60}); // a list that goes round
     misuse(), sizes(), fragments();
     long all = 0;
     for (seed = c > 2 ? strtoull(v[2], 0, 10) : 1, seeds += seed; seed < seeds && wrong < 9; seed++) {
