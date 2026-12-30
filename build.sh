@@ -30,7 +30,9 @@ sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; }
 GUEST_OPT=${GUEST_OPT:-} HEAPS=${HEAPS:-}
 for h in $HEAPS; do [[ $h =~ ^(counter|waiter|all)=(0x[0-9a-fA-F]+|[0-9]+)$ ]] || { echo "HEAPS: not a program and its bytes: $h"; exit 1; }; done
 FREE="-target aarch64-freestanding-none"
-zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w -c runner/kernel.c -o build/obj/kernel.o
+# GIVE_BACK=1: memory that a call has given back is used again and is not in its row (docs/memory.md). Also other programs.
+GIVE=; [ "${GIVE_BACK:-0}" = 0 ] || GIVE=-DGIVE_BACK
+zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w $GIVE -c runner/kernel.c -o build/obj/kernel.o
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o
 image() {
     local heap=$3 opt=${4:-$GUEST_OPT} h

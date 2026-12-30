@@ -96,6 +96,9 @@ size_t strlen(const char *p) {
         k++;
     return k;
 }
+#ifdef GIVE_BACK
+#include "memory.h"
+#else
 static char *top;
 static u used;
 static void no_memory(void);
@@ -142,6 +145,7 @@ void *mmap(void *a, size_t k, int p, int f, int d, long o) {
 int munmap(void *a, size_t k) {
     return 0;
 }
+#endif
 int mprotect(void *a, size_t k, int p) {
     return 0;
 }
@@ -241,9 +245,11 @@ int sigprocmask(int h, const void *a, void *b) {
 int atexit(void (*f)(void)) {
     return 0;
 }
+#ifndef GIVE_BACK
 void *dlsym(void *h, const char *p) {
     return 0;
 }
+#endif
 // There is no dynamic loader. Blood drains its error after a missing optional symbol.
 char *dlerror(void) {
     return 0;
