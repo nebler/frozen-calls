@@ -201,10 +201,44 @@ int dprintf(int d, const char *f, ...) {
     s(f);
     return 0;
 }
+// Blood writes down with this why its program has crashed, and only that is carried out here: "trap: ..." with %s, %.*s,
+// %d and %llu. Any other text stays empty.
 int snprintf(char *b, size_t k, const char *f, ...) {
+    size_t at = 0;
+    va_list v;
     if (k)
         *b = 0;
-    return 0;
+    if (!k || memcmp(f, "trap: ", 6))
+        return 0;
+    va_start(v, f);
+    for (; *f; f++) {
+        char d[21];
+        const char *p = f;
+        size_t m = 1;
+        if (*f == '%') {
+            int most = -1;
+            if (*++f == '.' && f[1] == '*')
+                most = va_arg(v, int), f += 2;
+            if (*f == 's') {
+                p = va_arg(v, const char *);
+                for (m = 0; m != (size_t)most && p[m]; m++)
+                    ;
+            } else { // no number in these texts is negative
+                u x = *f == 'd' ? va_arg(v, unsigned) : va_arg(v, u);
+                f += *f == 'd' ? 0 : 2;
+                m = 0;
+                do
+                    d[20 - m++] = '0' + x % 10;
+                while (x /= 10);
+                p = d + 21 - m;
+            }
+        }
+        while (m-- && at + 1 < k)
+            b[at++] = *p++;
+    }
+    va_end(v);
+    b[at] = 0;
+    return at;
 }
 int printf(const char *f, ...) {
     s(f);
@@ -270,7 +304,7 @@ void *pthread_getspecific(unsigned k) {
 u pthread_self(void) {
     return 1;
 }
-int blood_last_trap_msg(char *, size_t) __attribute__((weak));
+const char *blood_last_trap_msg(void) __attribute__((weak)); // up to 1 KiB, or empty
 
 // ---- One call in one computer. The box is the only memory shared with the outside.
 // hvc 1: ready for a call. hvc 2: a request is in the box, freeze me until the answer is there. hvc 3: done.
@@ -427,6 +461,11 @@ void kmain(void) {
     }
     u r = cell_call(in, n, (char *)mail.box, BOX);
     mail.trap = blood_cdylib_last_trap();
+    if (mail.trap && blood_last_trap_msg) { // for the server's record of the crash. The box holds nothing else then
+        const char *why = blood_last_trap_msg();
+        r = strlen(why);
+        memcpy((char *)mail.box, why, r);
+    }
     mail.len = r;
     mail.used = used;
     __asm__ volatile("hvc #3" ::: "memory");
