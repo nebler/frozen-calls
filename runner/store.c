@@ -34,14 +34,25 @@ static rk_status save(struct call *k, const struct comp *c, int answered) {
     room(&blob, row_size(&r));
     row_write(&r, blob.p);
     blob.n = row_size(&r);
-    rk_sql_value v[3] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id},
+    uint8_t times[NOTED];
+    rk_sql_value v[4] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id},
                          {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->due},
-                         {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)blob.p, blob.n}}};
+                         {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)blob.p, blob.n}},
+                         {.kind = RK_SQL_BLOB, .bytes = {times, NOTED}}};
     rk_str q = S("INSERT INTO _frozen (id, due, computer) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET due = "
                  "excluded.due, computer = excluded.computer");
+    if (set.admin) {
+        u at = wallclock();
+        memcpy(times, &k->started, 8);
+        memcpy(times + 8, &at, 8);
+        memcpy(times + 16, blob.p + blob.n - 8, 8);
+        q = S("INSERT INTO _frozen (id, due, computer, noted) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET due = "
+              "excluded.due, computer = excluded.computer, noted = excluded.noted");
+    }
     count.saves++;
     count.saved_bytes += blob.n;
-    return k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, 3, (u)k, 0) : rk_sql_execute(rt, k->a->h, q, v, 3, (u)k, 0);
+    int n = set.admin ? 4 : 3;
+    return k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, n, (u)k, 0) : rk_sql_execute(rt, k->a->h, q, v, n, (u)k, 0);
 }
 #define GONE S("DELETE FROM _frozen WHERE id = ?")
 // The call is over. Its row goes, and in the same transaction the reason stays, if it failed.
@@ -147,7 +158,9 @@ enum event store_send(struct call *k, enum place p) {
             k->a->planned++;
         s = rk_sql_tx_commit(rt, k->tx, (u)k, 0);
     } else if (p == AT_READ_BACK)
-        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id = ?"), &id, 1, (u)k, 0);
+        s = rk_sql_execute(rt, k->a->h, S(set.admin ? "SELECT id, due, computer, noted FROM _frozen WHERE id = ?"
+                                       : "SELECT id, due, computer FROM _frozen WHERE id = ?"),
+                           &id, 1, (u)k, 0);
     else if (p == AT_RECORD)
         s = record(k);
     else if (p == AT_WAKE_UP || p == AT_WAKE_UP_AGAIN || p == AT_BEAT)
@@ -165,7 +178,8 @@ enum event store_send(struct call *k, enum place p) {
     else if (p == AT_LOAD) {
         rk_sql_value page[2] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->a->last},
                                 {.kind = RK_SQL_INTEGER, .integer = (int64_t)set.page}};
-        s = rk_sql_execute(rt, k->a->h, S("SELECT id, due, computer FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"),
+        s = rk_sql_execute(rt, k->a->h, S(set.admin ? "SELECT id, due, computer, noted FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"
+                                       : "SELECT id, due, computer FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"),
                            page, 2, (u)k, 0);
     }
     return s == RK_STATUS_INVALID_ARG ? EV_NEVER : s ? EV_BROKEN : e;
@@ -243,17 +257,32 @@ const char *commit_refused(const rk_completion *c) {
             return known[i].says;
     return 0;
 }
-// Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
-const char *from_row(struct call *k, const rk_sql_value *v) {
-    struct row r = {
-        .owner = k->a->owner, .id = (u)v[0].integer, .due = (u)v[1].integer, .takes_frames = 1, .takes_effects = 1};
+void noted(const rk_sql_value *v, u *started, u *saved) {
+    *started = *saved = 0;
+    if (v[3].kind != RK_SQL_BLOB || v[3].bytes.len != NOTED)
+        return;
+    memcpy(started, v[3].bytes.ptr, 8);
+    if (v[2].kind == RK_SQL_BLOB && v[2].bytes.len >= 8 &&
+        !memcmp(v[3].bytes.ptr + 16, v[2].bytes.ptr + v[2].bytes.len - 8, 8))
+        memcpy(saved, v[3].bytes.ptr + 8, 8);
+}
+const char *row_judge(const struct actor *a, const rk_sql_value *v, struct row *r) {
+    *r = (struct row){
+        .owner = a->owner, .id = (u)v[0].integer, .due = (u)v[1].integer, .takes_frames = 1, .takes_effects = 1};
     const void *p = v[2].bytes.ptr;
     size_t n = v[2].bytes.len;
     const char *why = v[0].integer <= 0 || v[1].kind != RK_SQL_INTEGER || v[1].integer < 0 ? "number"
                       : v[2].kind != RK_SQL_BLOB ? "not_bytes"
-                                                 : row_read(p, n, MOST_CPU_NS, &r);
+                                                 : row_read(p, n, MOST_CPU_NS, r);
     if (why && !strcmp(why, "other_build") && images_get(row_image(p, n)))
-        why = row_read(p, n, MOST_CPU_NS, &r);
+        why = row_read(p, n, MOST_CPU_NS, r);
+    return why;
+}
+const char *from_row(struct call *k, const rk_sql_value *v) {
+    struct row r;
+    const char *why = row_judge(k->a, v, &r);
+    const void *p = v[2].bytes.ptr;
+    size_t n = v[2].bytes.len;
     if (why) { // the caller decides what becomes of it
         count.refused++;
         if (!strcmp(why, "other_build") || !strcmp(why, "format"))
@@ -278,6 +307,10 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->sending = r.answered == 2;
     k->clock_at = r.clock_at;
     k->clock_up = 0;
+    if (set.admin) {
+        u saved;
+        noted(v, &k->started, &saved);
+    }
     k->c.n = k->c.cap = r.n;
     k->c.c = malloc(r.n * sizeof(struct chg) + 1);
     memcpy(k->c.c, r.change, r.n * sizeof(struct chg));

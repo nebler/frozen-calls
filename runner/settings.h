@@ -29,6 +29,7 @@ struct settings {
     u examples;   // FROZEN_EXAMPLES: so many of an actor's waiting calls are kept as examples for the others; 0: none
     u lock_pages; // FROZEN_LOCK_PAGES: 1: pages that no call wrote to are not looked at (wall.h)
     u page;       // FROZEN_PAGE: saved calls that are read at once when an actor starts
+    u admin;      // FROZEN_ADMIN: 1: whoever has the key can list saved calls (admin.h)
 };
 enum { SHORT_WAIT = 100000000 };                 // ns: a wait up to this is not saved
 enum { MOST_READS = 64, READS_NS = 1000000000 }; // so many reads, for so long, may stand behind the last save of a call

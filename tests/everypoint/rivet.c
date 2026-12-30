@@ -26,6 +26,7 @@
 //                  comes LATE_MS (300000) later, also after the end of the actor. held: carried out only HELD_MS
 //                  (300000) later, and what was sent after it goes first; never, if the actor ends before that
 //   A begin that is late or never answered holds up the others until Rivet ends it after 60 s; they hear "expired"
+//   SQL=file       every request to the database: what it is, its text, and the kind and length of its values
 //   NOEND=n        the server does not hear of the first n ends of the actor, which starts again as always
 //   STOP=n         at the n-th moment only this actor is told to stop. It ends as soon as nothing of it is open. If that
 //                  takes longer than GRACE ms, the next life starts beside the old one, and its end is never told
@@ -367,6 +368,14 @@ static rk_status no_text(void) {
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
     if (!good_texts(q, v, n))
         return no_text();
+    if (getenv("SQL")) {
+        FILE *f = fopen(getenv("SQL"), "a");
+        fprintf(f, "%d%s %.*s |", what, tx ? " tx" : "", (int)q.len, q.ptr);
+        for (size_t i = 0; i < n; i++)
+            fprintf(f, " %d:%zu", (int)v[i].kind,
+                    v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB ? (size_t)v[i].bytes.len : 0);
+        fprintf(f, "\n"), fclose(f);
+    }
     struct op *o = calloc(1, sizeof *o), **e = &ops;
     must(tx || ctx > LIFE && ctx <= LIFE + life && holds[ctx - LIFE].handle, "a handle is used that is given back");
     o->life = tx ? tx >> 32 : ctx - LIFE;

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R = "tests/everypoint/faults.py", "tests/everypoint/run.py"
+F, R, A = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/admin.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -340,6 +340,16 @@ MUTANTS = [
     ("a table is asked for again whatever failed", "runner/dispatch.c", "if ((not_tried(c) || not_taken(c)) && ++k->failures", "if (++k->failures", [F, "table that is refused"]),
     ("a table that waits is forgotten", "runner/dispatch.c", "if (k->mig != ~0ull) { // a table that was not even tried", "if (0) { // a table that was not even tried", [F, "table that is refused"]),
     ("calls run on after their actor ended", "runner/dispatch.c", "        n = k->sister;\n        drop(k);", "            n = k->sister;", [F, "ends here"]),
+    ("the time of an older save counts", "runner/store.c", "        !memcmp(v[3].bytes.ptr + 16, v[2].bytes.ptr + v[2].bytes.len - 8, 8))", "        1)", [A, "the age"]),
+    ("the start of a call is forgotten with its first server", "runner/store.c", "        noted(v, &k->started, &saved);\n", "", [A, "keeps its start"]),
+    ("a time that nobody knows is 1970", "runner/admin.c", "    if (value > 0)\n        cbor_count(b, value);", "    if (value >= 0)\n        cbor_count(b, value);", [A, "the age"]),
+    ("anybody gets the list", "runner/admin.c", "!= GOOD_LETTER", "== BAD_LETTER", [A, "only the key"]),
+    ("the list goes on without a key", "runner/server.c", "if (set.admin && !letter_ready()) {", "if (0) {", [A, "only the key"]),
+    ("the column is added at each start", "runner/dispatch.c", "o->sql->row_count ? 2 : 1", "0 ? 2 : 1", [A, "added once"]),
+    ("the times are written with the setting off", "runner/store.c", "    if (set.admin) {\n        u at", "    if (1) {\n        u at", [A, "setting off"]),
+    ("the list tells the numbers of calls", "calls/calls.c", 'said_hex(b, "number", h, 32);', 'cbor_text(b, "number", 6), cbor_text(b, l.text[C_NUMBER].p, l.text[C_NUMBER].n);', [A, "hides their numbers"]),
+    ("only the first page is there", "runner/admin.c", "r->row_count > q->limit ? last : 0", "0", [A, "pages"]),
+    ("a call whose program is missing looks fine", "runner/admin.c", "    if (why)\n        return row_stays(why) ? why : \"damaged\";\n", "", [A, "why a call"]),
 ]
 
 
@@ -350,6 +360,8 @@ def one(m):
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap") if os.path.exists(f"{ROOT}/build/obj/{f}")]
+        os.makedirs(t + "/tools"); shutil.copy(ROOT + "/tools/saved.py", t + "/tools/")
+        if os.path.exists(ROOT + "/build/bin/everypoint-older"): os.makedirs(t + "/build/bin"); shutil.copy(ROOT + "/build/bin/everypoint-older", t + "/build/bin/") # tests/everypoint/older.sh
         build = [t + "/tests/everypoint/build.sh"]
         if sys.platform == "linux":
             for d in ("tools/server", "tests/conformance", "build/include"): shutil.copytree(f"{ROOT}/{d}", f"{t}/{d}")

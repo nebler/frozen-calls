@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "admin.h"
 #include "ahead.h"
 #include "answer.h"
 #include "calls.h"
@@ -1184,6 +1185,40 @@ static void enter(struct actor *a, struct want *w) {
     if (t->phase == READY) { begin(a, w); return; }
     want_add(&t->early, w);
     if (t->phase == CLOSED && !a->stopping) opening(a, 1);
+}
+
+// ---- for an operator (runner/admin.h)
+rk_status calls_page(struct actor *a, int64_t after, int64_t most, u user_data) { // the inner question needs only the index, so rows that have ended are not read
+    rk_sql_value v[2] = {count_(after), count_(most)};
+    return rk_sql_execute(rt, a->h, S("SELECT rowid, " COLS " FROM _calls WHERE rowid IN (SELECT rowid FROM _calls WHERE state NOT IN (1, 2, 3) AND rowid > ? ORDER BY rowid LIMIT ?) ORDER BY rowid"), v, 2, user_data, 0);
+}
+static void state_of(struct line *l, uint8_t out[32]) { // whether a row is still the one that was shown
+    struct piece t = sealed_text(l);
+    struct buf b = {0};
+    raw(&b, t.p, t.n), raw(&b, l->text[C_SEAL].p, l->text[C_SEAL].n), sha256(b.p, b.n, out), free(b.p);
+}
+static const char *here(struct actor *a, const rk_sql_value *v, struct line *l) { // in one word: can this call go on here
+    struct kept e = {.number = line_name(v), .row = *l};
+    char input[65];
+    struct entry r = known(a, &e, input);
+    const char *stays = e.stays, *word = !r.mine ? "other_actor" : stays ? (!strcmp(stays, "state") || !strcmp(stays, "kind_of_seal") || !strcmp(stays, "place") ? "format" : stays)
+                                         : r.state == DAMAGED ? "damaged" : r.runnable || l->n[C_STATE] == ROW_PLANNED ? "yes" : "other_build"; // a planned call starts on the program that is here
+    free(e.number), free(e.to.p);
+    for (int i = 0; i < 4; i++) free(e.out[i].p);
+    return word;
+}
+void calls_say(struct actor *a, struct buf *b, const rk_sql_value *v) {
+    struct line l = {0};
+    uint8_t h[32];
+    char build[17] = "";
+    line_read(&l, v + 1);
+    for (size_t i = 0; i < 16 && i < l.text[C_BUILD].n && l.text[C_BUILD].p[i] > 32 && l.text[C_BUILD].p[i] < 127; i++) build[i] = l.text[C_BUILD].p[i];
+    raw(b, "\xaa", 1), said_time(b, "id", v[0].integer);
+    sha256(l.text[C_NUMBER].p, l.text[C_NUMBER].n, h), said_hex(b, "number", h, 32); // whoever has the number can fetch the answer
+    said_time(b, "started", l.n[C_ACCEPTED]), said_time(b, "saved", l.n[C_SAVED]), said_time(b, "due", l.n[C_DUE]), said_text(b, "build", build);
+    cbor_text(b, "size", 4), cbor_count(b, l.text[C_PLACE].n), cbor_text(b, "planned", 7), raw(b, l.n[C_STATE] == ROW_PLANNED ? "\xf5" : "\xf4", 1);
+    state_of(&l, h), said_hex(b, "state", h, STATE_BYTES), said_text(b, "here", here(a, v + 1, &l));
+    line_free(&l);
 }
 
 // ---- the number in a request: the second argument of the action, {"frozen_call": "the number"}

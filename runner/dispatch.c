@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "admin.h"
 #include "ahead.h"
 #include "answer.h"
 #include "clock.h"
@@ -553,7 +554,7 @@ static void go_on(struct call *k) {
 // One page of saved calls. They are held until all pages are there and the actor has started. Returns 1 at the last.
 static int hold_page(struct actor *a, const rk_sql_result *q) {
     for (size_t i = 0; i < q->row_count; i++) {
-        const rk_sql_value *v = q->cells + i * 3;
+        const rk_sql_value *v = q->cells + i * q->column_count;
         a->last = v[0].integer;
         if (a->up) { // read once more: only those that were left are nobody's, the others run here or have ended
             while (a->at < a->nwas && a->was[a->at].id < a->last)
@@ -846,7 +847,7 @@ static void completed_one(struct call *k, const rk_completion *c) {
             fail(k, S("sql"), S("migration"), S("a migration failed"));
             return;
         }
-        k->mig++;
+        k->mig += k->a->t->looks && k->mig == k->a->t->looks && o->sql->row_count ? 2 : 1;
         migrate(k);
         return;
     }
@@ -991,6 +992,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             watching_done(c);
         else if (c->user_data & 1)
             calls_done(c);
+        else if (c->user_data & 2)
+            admin_done(c);
         else if (c->user_data)
             completed((void *)c->user_data, c);
         return;
@@ -1041,6 +1044,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             woken(a, c);
             return;
         }
+        if (set.admin && admin_action(c, a, v))
+            return;
         if (calls_action(c, a, v))
             return;
         struct call *k = newcall(a, c->reply);
@@ -1048,6 +1053,8 @@ static void handle(const rk_completion *c, struct actor *a) {
         k->cancel = c->cancel;
         if (set.durable)
             arc4random_buf(&k->id, 8), k->id = (k->id >> 1) | 1;
+        if (set.admin)
+            k->started = wallclock();
         struct buf in = {0};
         num(&in, 4);
         txt(&in, a->t->name.ptr, a->t->name.len);
@@ -1127,6 +1134,7 @@ void event(const rk_completion *c) {
     u what = c->kind == RK_EV_OP_COMPLETE ? c->user_data : 0;
     struct actor *a = (what & 3) == 3 ? watching_actor(what)
                       : what & 1      ? calls_actor(what)
+                      : what & 2      ? admin_actor(what)
                       : what          ? ((struct call *)what)->a
                       : c->actor      ? *find(c->actor)
                                       : 0;
