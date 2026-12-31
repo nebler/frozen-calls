@@ -319,6 +319,7 @@ For the crash test, run `./servers.sh all-walled` and then `RIVET_ENDPOINT=http:
 | `runner/server.files` | the files of the Rivet server with one thread and saved calls; [runner/README.md](runner/README.md) says what each does, and lists the settings and errors |
 | `runner/hello.c`, `standalone.c` | the first thing to run, and the test without Rivet |
 | `tests/computer` | measures what a computer costs, for [docs/computer.md](docs/computer.md) |
+| `tools/inside` | shows where a saved call waits, with file and line, and the values that are sure; needs a build with `GUEST_SYMBOLS=1` |
 | `packages/inside` | Rivet's services inside a computer, as requests to the outside |
 | `packages/outside` | runs calls in computers under Rivet's own server |
 | other `packages/` | test actors and the programs that host them |

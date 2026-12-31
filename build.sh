@@ -29,17 +29,43 @@ sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; }
 # Every image that is built otherwise is another program: keep the old one for its saved calls, as for any deploy.
 GUEST_OPT=${GUEST_OPT:-} HEAPS=${HEAPS:-}
 for h in $HEAPS; do [[ $h =~ ^(counter|waiter|all)=(0x[0-9a-fA-F]+|[0-9]+)$ ]] || { echo "HEAPS: not a program and its bytes: $h"; exit 1; }; done
+# GUEST_SYMBOLS=1 keeps what tools/inside/inside.py needs to show a waiting call, in build/debug/<image number>/ (tools/inside/README.md).
+GUEST_SYMBOLS=${GUEST_SYMBOLS:-0} DEBUG=$ROOT/build/debug
+case "$GUEST_SYMBOLS" in
+    0) ;;
+    1)
+        for t in objcopy objdump dwarfdump symbolizer; do [ -x "$(dirname "$NM")/llvm-$t" ] || { echo "missing: llvm-$t, which GUEST_SYMBOLS=1 needs beside $NM"; exit 1; }; done
+        clang -O2 -w -Irunner tools/inside/start.c runner/wall.c -framework Hypervisor -o "$BIN/start"
+        sign "$BIN/start"
+        ;;
+    *) echo "GUEST_SYMBOLS: 0 or 1, not $GUEST_SYMBOLS"; exit 1 ;;
+esac
 FREE="-target aarch64-freestanding-none"
 # GIVE_BACK=1: memory that a call has given back is used again and is not in its row (docs/memory.md). Also other programs.
 GIVE=; [ "${GIVE_BACK:-0}" = 0 ] || GIVE=-DGIVE_BACK
 zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w $GIVE -c runner/kernel.c -o build/obj/kernel.o
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o
+link() { # NAME HEAP [FLAG]
+    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$1.a" ${3:-} -o "$IMG/$1.elf"
+    "$NM" "$IMG/$1.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$IMG/$1.elf.map"
+}
+# Keeps the program as it is, and then takes the names and lines out of the library too, because tests/everypoint/build.sh links it again.
+keep_symbols() { # NAME HEAP OPT
+    local full there t
+    full=$(python3 tools/inside/keep.py "$IMG/$1.elf" "$DEBUG" "$BIN/start" program "$1" blood "$(blood --version | awk '{print $2}')" opt "$3")
+    "$(dirname "$NM")/llvm-objcopy" --strip-debug "build/obj/$1.a"
+    link "$1" "$2" --strip-debug
+    t=$(mktemp -d) && there=$("$BIN/start" "$IMG/$1.elf" "$t") && rm -r "$t"
+    [ "$full" = "$there" ] || { echo "$1 without its symbols is another program ($there) than with them ($full)"; exit 1; }
+    echo "symbols of $1 in build/debug/$full"
+}
 image() {
-    local heap=$3 opt=${4:-$GUEST_OPT} h
+    local heap=$3 opt=${4:-$GUEST_OPT} h symbols=
+    [ "$GUEST_SYMBOLS" = 0 ] || symbols=--symbols
     for h in $HEAPS; do [ "${h%%=*}" != "$2" ] || heap=${h#*=}; done
-    (cd "$INSIDE" && quiet "$2" blood build "$1" --release ${opt:+--opt "$opt"} --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$2.a")
-    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$heap --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$2.a" -o "$IMG/$2.elf"
-    "$NM" "$IMG/$2.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$IMG/$2.elf.map"
+    (cd "$INSIDE" && quiet "$2" blood build "$1" --release $symbols ${opt:+--opt "$opt"} --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$2.a")
+    link "$2" "$heap"
+    [ "$GUEST_SYMBOLS" = 0 ] || keep_symbols "$2" "$heap" "${opt:-release}"
     echo "$heap" > "build/obj/$2.heap" # for whoever links it again
     echo "image $2"
 }
