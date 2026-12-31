@@ -191,7 +191,7 @@ A saved call names the image of its program, by the number that `wall.c` compute
 
 A file in the store is `<number>.image`: the letters, where the program lies, the ELF file, and a SHA-256 of all before. It is checked before anything in it runs, and its number is computed anew after loading. A file that is missing or damaged leaves the call where it is, with a line in the log. The repeating job looks again, so the call goes on once the right file is there. Whoever can write to the folder decides which programs run, inside the wall.
 
-Not there yet: nothing deletes an image, neither from the folder nor from memory, a new call always starts on the server's own image, and nothing checks that the tables still fit an old program.
+Not there yet: nothing deletes an image, neither from the folder nor from memory, and a new call always starts on the server's own image. The server does not check that the tables still fit an old program either: try that before a deploy, on copies ([docs/deploy.md](../docs/deploy.md)).
 
 **Before the first server seals rows or plans calls** (`FROZEN_KEY`, `FROZEN_PLANS`), every server has to run at least the build with the rule that a row it cannot judge stays as it is. After that, do not go back below that build: an older server ends the sealed calls and the planned calls that it meets as damaged, and that is for good. Going back to a build that has the rule is safe: such calls wait there until a newer server has the actor again.
 
@@ -210,3 +210,5 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 `tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time), `admin.py` (what an operator can do, crashed calls, the limits; some of it next to an older server, which `older.sh` builds) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
 
 `stuck.sh`, then `inside.py`: the reader of saved calls ([tools/inside](../tools/inside/README.md)) against what the program itself says, and `inside.py planted` with a mistake in the reader.
+
+`till.sh`, then `rehearse.py`: the rehearsal of a deploy ([tools/rehearse](../tools/rehearse/README.md)) against ten new versions of an actor, and `rehearse.py planted` with a mistake in the tool.
