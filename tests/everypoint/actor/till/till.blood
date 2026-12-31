@@ -25,6 +25,7 @@ pub shareable service Till {
     fn escape(input: Question) -> str fails { rivet.Error };
     fn trap(input: Question) -> str fails { rivet.Error };
     fn look(input: Question) -> str fails { rivet.Error };
+    fn ask(input: Question) -> str fails { rivet.Error };
 }
 
 pub fn config() -> rivet.Config {
@@ -40,7 +41,7 @@ fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(
 
 fn note(what: str) needs { rivet.Sql } fails { rivet.Error } { rivet.sql"INSERT INTO log (what) VALUES (${what})".exec()? }
 
-pub layer TillLive: Till needs { rivet.Sql, rivet.Events, rivet.Schedule, rivet.Context, std.sys.Clock } {
+pub layer TillLive: Till needs { rivet.Sql, rivet.Events, rivet.Schedule, rivet.Context, rivet.Actors, std.sys.Clock } {
     /// Adds 5 euros after the wait.
     fn pay(input: Question) -> str fails { rivet.Error } {
         note("${input.text} begins")?
@@ -105,5 +106,11 @@ pub layer TillLive: Till needs { rivet.Sql, rivet.Events, rivet.Schedule, rivet.
         pause(input.wait_ms)
         let me = rivet.Context.info()?
         "${me.id} ${me.name}"
+    }
+    /// Asks another till.
+    fn ask(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let row: Row = rivet.sql"SELECT total FROM accounts WHERE name = 'cash'".one()?
+        Till.at("other").pay(Question { text: "${input.text} ${row.total}", wait_ms: 400 })?
     }
 }

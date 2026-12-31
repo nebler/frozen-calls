@@ -7,7 +7,7 @@
 #   drop     (c) that column is gone                        cents    (d) it counts cents now, and the rows are converted once
 #   silent   (d) it counts cents now, and only the new code knows
 #   again    converts the rows at every start, a mistake    move     the table has a new name; the old one is empty
-#   gone     has no action `pay` any more
+#   gone     has no action `pay` any more                  reach    a migration that opens a file beside the database
 set -euo pipefail
 cd "$(dirname "$0")/../.."; ROOT=$PWD
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_JOBS="${BLOOD_JOBS:-2}"; ulimit -c 0
@@ -30,11 +30,12 @@ version() {
     silent) sed 's/total + 5/total + 500/' "$SOURCE" ;;
     again) more "UPDATE accounts SET total = total * 100" | sed 's/total + 5/total + 500/' ;;
     move) more "CREATE TABLE IF NOT EXISTS tills (name TEXT PRIMARY KEY, amount INTEGER)" "INSERT OR IGNORE INTO tills SELECT name, total FROM accounts" "DROP TABLE accounts" ;;
+    reach) more "ATTACH DATABASE 'reached.db' AS beside" ;;
     gone) sed 's/fn pay(/fn pay_now(/; s/\.pay(/.pay_now(/' "$SOURCE" ;;
     *) echo "no version $1" >&2; exit 1 ;;
     esac
 }
-for v in "${@:-old same more add rename drop cents silent again move gone}"; do for v in $v; do
+for v in "${@:-old same more add rename drop cents silent again move gone reach}"; do for v in $v; do
     version "$v" >"$W/wall/till/till.blood"
     [ "$v" = old ] || ! cmp -s "$SOURCE" "$W/wall/till/till.blood" || { echo "till-$v is the same as the old one"; exit 1; }
     (cd "$W" && blood build till-inside --release --emit staticlib --target aarch64-unknown-linux-musl -o "$OUT/$v.a")

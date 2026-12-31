@@ -175,7 +175,7 @@ class Run:
             if why == "core.internal_error" and last: return f"it fails: {why}, because SQLite says: {sqlite_words(last[0], hide)}"
             return f"it fails: {why}" + ("" if hide or not e.get("message") else f" ({plain(text(e['message']))[:200]})")
         if self.how == "ended": return "it ends without an outcome"
-        if self.how == "asks": return f"it asks another actor ({asked(self.lines['ask'][-1:], hide)}). Nobody was asked, so what comes after that is not known"
+        if self.how == "asks": return f"it asks another actor ({', '.join(map(asked, self.lines['ask'][-1:]))}). Nobody was asked, so what comes after that is not known"
         if self.how == "rounds": return f"it waits again and again: after {self.waits} waits, {span(e['passed_ns'])} from now, nobody looked on"
         if self.how == "start_failed": return "it never goes on, because the actor cannot start"
         if self.how == "timeout": return "it took too long to be followed to an end (--seconds)"
@@ -186,6 +186,9 @@ class Run:
     def last(self):
         said = [l[5:] for l in self.log.splitlines() if re.match(r"one: (refused|saved call|the image|the storage|a computer|the actor)", l)] or [l for l in self.log.splitlines() if l.startswith("rehearse:")]
         return plain(said[-1]) if said else f"the stand-in ended with {self.code}"
+
+
+def asked(x): return plain(f"{text(x['name'])}.{text(x['action'])}")
 
 
 def count(n, what): return f"{n} {what}" + ("" if n == 1 else "s")
@@ -202,17 +205,6 @@ def plain(s): return inside.plain(s)
 
 
 def sqlite_words(s, hide): return re.sub(r'"[^"]*"|\'[^\']*\'', "(hidden)", plain(s)) if hide else plain(s)
-
-
-def asked(x, hide):
-    """The name and the action of a request (calls/other.h). The key can be a value."""
-    if not x: return "?"
-    b = bytes.fromhex(x[0]["bytes"]); at = 0; out = []
-    def one():
-        nonlocal at; n, = struct.unpack_from("<Q", b, at); at += 8 + n; return b[at - n:at].decode("utf8", "replace")
-    def number(): nonlocal at; at += 8; return struct.unpack_from("<Q", b, at - 8)[0]
-    try: name = one(); [one() for _ in range(number())]; one(); number(); return plain(f"{name}.{one()}")
-    except struct.error: return "?"
 
 
 # --- comparing the two ---
@@ -245,7 +237,7 @@ def compare(old, new, hide):
     fails = collections.Counter(new.refused()); fails.subtract(old.refused())
     for (sql, code, said), n in fails.items():
         if n > 0: out.append(("a statement fails now", [f"{plain(sql)[:300]}: {code}" + (f", SQLite says: {sqlite_words(said, hide)}" if said else "")]))
-    for kind, what, show in (("event", "the events it would send", lambda x: f"{plain(text(x['name']))} {value(x['args'], hide)}"), ("plan", "the calls it would plan", lambda x: f"{plan(x, hide)}"), ("ask", "what it asks other actors", lambda x: asked([x], hide))):
+    for kind, what, show in (("event", "the events it would send", lambda x: f"{plain(text(x['name']))} {value(x['args'], hide)}"), ("plan", "the calls it would plan", lambda x: f"{plan(x, hide)}"), ("ask", "whom it asks", asked), ("asking", "what it asks", lambda x: f"a request with the sum {x['sum']}")):
         a, b = [[{k: v for k, v in x.items() if k != "k"} for x in r.lines[kind]] for r in (old, new)]
         if a != b: out.append((what, [f"today: {', '.join(map(show, a[:5])) or 'none'}", f"new version: {', '.join(map(show, b[:5])) or 'none'}"]))
     if old.fine() and new.fine() and any(old.end[k] != new.end[k] for k in ("waits", "passed_ns")): out.append(("how long it waits", [f"today: {count(old.end['waits'], 'more wait')}, {span(old.end['passed_ns'])}", f"new version: {count(new.end['waits'], 'more wait')}, {span(new.end['passed_ns'])}"]))

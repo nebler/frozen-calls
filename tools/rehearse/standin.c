@@ -384,7 +384,7 @@ void seen_step(struct comp *c, const char *in, size_t n) { // what runner/dispat
             say("wait"), say_number("ns", ns > INT64_MAX ? INT64_MAX : ns), said();
         enough |= waits > rounds;
     } else if (asked_for == 28)
-        say("ask"), say_text("bytes", r.p + r.at, r.n - r.at), said();
+        say("asking"), say_sum("sum", r.p + r.at, r.n - r.at), said();
     else if (asked_for == 16)
         say("info"), said();
 }
@@ -394,7 +394,10 @@ void post(enum post_to to, rk_str whom, const char *action, const uint8_t *args,
           void (*then)(void *, int, const uint8_t *, size_t), void *me) {
     if (!then) // thanks, and questions about answers that others keep: they belong to no open call
         return;
+    struct rd r = {whom.ptr, 0, whom.len};
+    rk_str name = to == TO_ACTOR ? whom : rt_(&r); // an ID, or a name. The parts of its key can be data
     went_out = 1;
+    say("ask"), say_text("name", name.ptr, name.len), say_word("action", action), said();
 }
 void post_drop(void *me) {
 }
@@ -599,6 +602,7 @@ static int phase, answered = 1, pass, servers, migration, start_failed, gave_up;
 static struct name *names; // of the program's actors
 static rk_ev_registry ev_reg;
 static rk_ev_actor_starting ev_start;
+static const char *actor_id(void);
 static rk_str as_str(const char *s) {
     return (rk_str){s, strlen(s)};
 }
@@ -759,7 +763,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
     }
     if (phase == START) {
         phase = MIGRATE, c->kind = RK_EV_ACTOR_STARTING, c->payload = &ev_start;
-        ev_start = (rk_ev_actor_starting){.actor_id = as_str(getenv("ACTOR_ID") ?: "unknown"), .name = as_str(want),
+        ev_start = (rk_ev_actor_starting){.actor_id = as_str(actor_id()), .name = as_str(want),
                                           .key_json = as_str(getenv("KEY_JSON") ?: "[]"), .region = as_str("here")};
         return 0;
     }
@@ -947,11 +951,18 @@ rk_status rk_conn_release(rk_runtime *r, uint64_t c, rk_error **e) {
 rk_status rk_tracing_init(rk_str f, rk_tracing_format o) {
     return 0;
 }
-rk_status rk_actor_ctx_actor_id(rk_runtime *r, uint64_t a, rk_buffer **o, rk_error **e) { // only owner.c asks
-    return RK_STATUS_ERROR;
+struct rk_buffer {
+    const char *text;
+};
+static const char *actor_id(void) {
+    return getenv("ACTOR_ID") ?: "unknown";
+}
+rk_status rk_actor_ctx_actor_id(rk_runtime *r, uint64_t a, rk_buffer **o, rk_error **e) { // for questions to other actors
+    static rk_buffer id;
+    return id.text = actor_id(), *o = &id, 0;
 }
 rk_bytes rk_buffer_bytes(const rk_buffer *b) {
-    return (rk_bytes){0, 0};
+    return (rk_bytes){(const uint8_t *)b->text, strlen(b->text)};
 }
 void rk_buffer_free(rk_buffer *b) {
 }
