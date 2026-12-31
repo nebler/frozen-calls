@@ -42,6 +42,7 @@ if [ -e "$ORDER_PROGRAM/waiter.a" ]; then
     zig cc $FREE -c "$ORDER_PROGRAM/bridge.c" -o build/obj/bridge.o &
 else echo "no Blood actor with frames: its tests will be skipped"; fi
 wait
+rm -f build/images/gives-back; [ "${GIVE_BACK:-0}" = 0 ] || touch build/images/gives-back # for faults.py: what the waiters below are
 image probe 0x60000 build/obj/guest1.o   # build A of the test actor
 image probe-b 0x60000 build/obj/guest2.o # the same actor, two deploys later: other local variables, other replies
 image probe-c 0x80000 build/obj/guest3.o # and with more memory

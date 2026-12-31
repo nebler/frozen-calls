@@ -309,6 +309,8 @@ def a_small_heap_ends_only_the_call_that_needs_more(a):
         for pad in (3000, 30000, 60000):
             a.clean(); code = a.run("order:near,order:far", PAD=pad, **env); lost = [l for l in a.heard if l.endswith("wall.out_of_memory")]; done = a.rows("SELECT count(*) FROM finished")[0][0]; begun = a.rows("SELECT count(*) FROM started")[0][0]
             if code or len(a.heard) != 2 or begun != 2 or done != 2 - len(lost) or len(lost) != (pad > 3000): wrong.append(f"an answer of {pad} bytes {env}: exit {code}, {a.heard}, {begun} begun, {done} done")
+    if os.path.exists(ROOT + "/build/images/gives-back"): # GIVE_BACK=1: what a call needs after its write has room in what it gave back before (docs/memory.md)
+        return wrong + ([] if early and fits and not late else [f"with GIVE_BACK=1: {early} ended before their write, {late} after it, {fits} had enough"])
     if not early or not late or not fits or not after: return wrong + [f"{early} ended before their write, {late} after it, {fits} had enough"]
     calls = f"order:near,order:t*{after},order:far"; a.clean(); a.run(calls)
     for kill in range(1, a.moments() + 1, 3):
