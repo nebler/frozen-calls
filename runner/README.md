@@ -83,6 +83,14 @@ A call that needs more ends as it does today: its caller hears `wall.out_of_memo
 
 Either choice makes another program of it, as any new build does. Calls that are saved go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`).
 
+## Looking into a call that waits
+
+**`GUEST_SYMBOLS=1 ./build.sh`**, off unless you set it, keeps what [tools/inside](../tools/inside/README.md) needs to show where a saved call waits and with which values: for each program a folder `build/debug/<image number>/` with the whole program, its memory at the start and a list with the SHA-256 of each file. The program that the servers get is the same one without the names. `build.sh` works out both numbers and stops if they differ.
+
+- **A program that is built with this has another image number than one that is built without.** Blood writes slightly different code then. For calls that sleep already this is a deploy like any other: they go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`). There are no debug files for those calls. Building again with this switch does not make them, because that gives another number.
+- So decide it before calls begin, and keep the folder of each build for as long as a call of it can wait. It holds your program and its names: keep it where your source is, not where the images are.
+- With `GUEST_OPT=0` as well the reader can show many more values, and the program is slower and its saved calls are larger.
+
 ## What a caller can hear from the runner
 
 | Error | Meaning |
@@ -175,3 +183,5 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 ## Tests
 
 `tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
+
+`stuck.sh`, then `inside.py`: the reader of saved calls ([tools/inside](../tools/inside/README.md)) against what the program itself says, and `inside.py planted` with a mistake in the reader.
