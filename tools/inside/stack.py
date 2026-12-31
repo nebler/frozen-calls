@@ -227,7 +227,9 @@ def named(t, deep=0):
     return {t.name}.union(*(named(m.type(), deep + 1) for m in t.below if m.tag == "member"))
 
 
-def loan_name(die): return re.sub(r"<.*", "", die.name).split(".")[-1]
+def loan(die):
+    """What the notes of keep.py call this function."""
+    return re.sub(r"<.*", "", die.name).split(".")[-1], int(die.get("decl_line") or 0), (die.get("decl_file") or "").strip('"')
 
 
 def lent(program, inner):
@@ -237,7 +239,7 @@ def lent(program, inner):
     for s in inner:
         if s.file.endswith((".S", ".c")): continue  # the way out of the computer (runner/kernel.c): it writes only what `ask` gives it
         if not s.die: sure = False; continue
-        known = program.loans.get((loan_name(s.die), int(s.die.get("decl_line") or 0)))
+        known = program.loans.get(loan(s.die))
         if known is None and not (s.die.get("decl_file") or "").strip('"').startswith("std/"): sure = False
         for x in s.die.below:
             if x.tag == "formal_parameter" and x.type() and (known is None or known.get(x.name) != "read"): out.add(x.type().name)
@@ -257,18 +259,23 @@ def variables(program, memory, scopes, i, reader):
     def one(x):
         t, e = x.type(), x.place(pc); size = t.size if t else 0
         if not e or not size: return Unknown(GONE)
-        known = program.loans.get((loan_name(scope.die), int(scope.die.get("decl_line") or 0))); how = "?" if known is None else known.get(x.name, "own") if x.tag != "formal_parameter" else known.get(x.name, "?")
+        me = loan(scope.die); known = program.loans.get(me); how = "?" if known is None else known.get(x.name, "own") if x.tag != "formal_parameter" else known.get(x.name, "?")
         # Optimised code moves a variable from its place in memory into registers and back, and the debug files do not follow all of it: they
         # name old memory, or the value from before it was changed through its address. What is in a register and never changes is right.
         if how == "called" and t.tag == "base_type": how = "own"
         if not plain and (how not in ("own", "read") or "*" in known): return Unknown("optimised code, and the function changes it or lends it" if known else "optimised code of a function whose source was not there")
         out = not sure or named(t) & changed
-        cells = places(frame, memory, e, size, whole.said.get("frame_base"), plain); begin = cells[0][1] if cells[0] and cells[0][0] == "at" else None
+        if any(a <= scope.line <= b and x.name in names for a, b, names in program.blocks.get(me, [])): out = True
+        # What a function was lent by its caller is whole in memory before the call, and nobody may change it until the function ends. Its
+        # address is in a register that a wait keeps. A function that was put into its caller has no such border.
+        lent_here = how == "read" and scope.die.tag == "subprogram" and "[" in x.said.get("location", "") and re.fullmatch(r"DW_OP_breg(19|2[0-8]) \w+\+0", e)
+        cells = places(frame, memory, e, size, whole.said.get("frame_base"), plain or lent_here); begin = cells[0][1] if cells[0] and cells[0][0] == "at" else None
         if x.tag != "formal_parameter": how = "own"
-        away = "DW_OP_deref" in e  # the variable holds an address only: it was lent to this function, or it is a view of something else
+        if not any(cells) and any(places(frame, memory, e, size, whole.said.get("frame_base"))): return Unknown("optimised code: its memory may hold an older value")
+        away = lent_here or "DW_OP_deref" in e  # the variable holds an address only: it was lent to this function, or it is a view of something else
         if how == "own" and away and not (plain and still_needed(program, memory, frame, *slot(frame, memory, e, whole))): return Unknown("a view that is over: what it showed may have changed")
         reader.taken = how != "read"
-        if plain and how == "read" and away: reader.owned = lambda at: True  # lent for as long as the function runs, and nobody may change it
+        if how == "read" and away and (plain or lent_here): reader.owned = lambda at: True  # lent for as long as the function runs, and nobody may change it
         elif not plain or out or away and how != "own": reader.owned = lambda at: False
         else: reader.owned = lambda at: begin is not None and (away or still_needed(program, memory, frame, at, begin, begin + size))
         return reader.value(t, cells)

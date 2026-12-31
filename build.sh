@@ -43,8 +43,8 @@ esac
 FREE="-target aarch64-freestanding-none"
 zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w -c runner/kernel.c -o build/obj/kernel.o
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o
-link() { # NAME HEAP
-    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$1.a" -o "$IMG/$1.elf"
+link() { # NAME HEAP [FLAG]
+    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$1.a" ${3:-} -o "$IMG/$1.elf"
     "$NM" "$IMG/$1.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$IMG/$1.elf.map"
 }
 # Keeps the program as it is, and then takes the names and lines out of the library too, because tests/everypoint/build.sh links it again.
@@ -52,7 +52,7 @@ keep_symbols() { # NAME HEAP OPT
     local full there t
     full=$(python3 tools/inside/keep.py "$IMG/$1.elf" "$DEBUG" "$BIN/start" program "$1" blood "$(blood --version | awk '{print $2}')" opt "$3")
     "$(dirname "$NM")/llvm-objcopy" --strip-debug "build/obj/$1.a"
-    link "$1" "$2"
+    link "$1" "$2" --strip-debug
     t=$(mktemp -d) && there=$("$BIN/start" "$IMG/$1.elf" "$t") && rm -r "$t"
     [ "$full" = "$there" ] || { echo "$1 without its symbols is another program ($there) than with them ($full)"; exit 1; }
     echo "symbols of $1 in build/debug/$full"

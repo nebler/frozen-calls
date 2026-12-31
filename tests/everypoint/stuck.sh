@@ -27,5 +27,6 @@ if [ "${1:-}" = other ]; then
 fi
 for o in 0 3; do
     image stuck-$o $o
-    echo "stuck-$o $(python3 tools/inside/keep.py "$OUT/stuck-$o.elf" "$OUT/debug" "$OUT/start" program stuck blood "$(blood --version | awk '{print $2}')" opt $o)"
+    id=$(python3 tools/inside/keep.py "$OUT/stuck-$o.elf" "$OUT/debug" "$OUT/start" program stuck blood "$(blood --version | awk '{print $2}')" opt $o)
+    echo "stuck-$o $id"
 done

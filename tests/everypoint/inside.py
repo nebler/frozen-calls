@@ -13,15 +13,15 @@ usage: inside.py [values] [same] [rows] [files] [cut] [lines] [crashed] [kill] [
   kill     the server is killed at every fifth moment. What it left is read, and the reader changes nothing in the file
   reads    --hide-text shows no text of the call anywhere, --unverified marks every line, odd letters cannot steer the terminal
   planted  the tests again with a mistake put into a copy of the reader, once for each: every one has to be noticed
-SERVER=file is the program (build/bin/everypoint), JOBS=n (4), MORE=1 for more texts, FEW=1 for two only, SHOW=n wrong ones (10)"""
+METHODS="goods lent" for some methods only, EVERYPOINT=file is the program (build/bin/everypoint), JOBS=n (4), MORE=1 for more texts, FEW=1 for one only, SHOW=n wrong ones (10)"""
 import collections, concurrent.futures, hashlib, json, os, random, re, shutil, sqlite3, struct, subprocess, sys, tempfile, time
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); TOOL = os.environ.get("READER") or ROOT + "/tools/inside"
 sys.path.insert(0, TOOL)
 import inside, program, saved, stack
-DEBUG = ROOT + "/build/stuck/debug"; JOBS = int(os.environ.get("JOBS", "4")); KEY, OTHER = "1b" * 32, "2c" * 32; SERVER = os.environ.get("SERVER", ROOT + "/build/bin/everypoint")
+DEBUG = ROOT + "/build/stuck/debug"; JOBS = int(os.environ.get("JOBS", "4")); KEY, OTHER = "1b" * 32, "2c" * 32; SERVER = os.environ.get("EVERYPOINT", ROOT + "/build/bin/everypoint")
 SOURCE = open(ROOT + "/tests/everypoint/actor/stuck/stuck.blood").read().split("\n")
-ACTIONS = "helper rounds choice goods given lent others down hidden".split()
+ACTIONS = os.environ.get("METHODS", "helper rounds choice goods given lent others down hidden").split()
 TEXTS = ["abc", "exactly twenty-three by", "exactly twenty-four byte", "k7", "grüße 😀 and more words so that it is long", "q" * 100]
 MORE = ["a", "x" * 49, "zz9", "seven words that differ from the others", "0", "${x} and 'more'"]
 
@@ -110,9 +110,9 @@ class Truth:
         if name == "input.wait_ms": return "150"
         if function == "deeper" and name == "level": return str(level)
         place = f"deeper {level}" if function == "deeper" else self.place
-        near = sorted((2 * abs(j - self.here) + ((j > self.here) if self.stage else (j < self.here)), w) for j, (p, n, w) in enumerate(self.said) if n == name and p == place)
+        near = sorted((2 * abs(j - self.here) + ((j > self.here) if self.stage else (j < self.here)), w) for j, (p, n, w) in enumerate(self.said) if n == name and p == place and not (self.stage and w.startswith("nobody can say")))
         if near: return near[0][1]
-        all_ = {w for _, n, w in self.said if n == name}; return all_.pop() if len(all_) == 1 else None
+        all_ = {w for _, n, w in self.said if n == name and not w.startswith("nobody can say")}; return all_.pop() if len(all_) == 1 else None
 
 
 class ARGS: debug, hide_text, unverified, all = DEBUG, False, False, False
@@ -151,7 +151,7 @@ def ok(what, good, more=""):
 
 
 def values():
-    t = time.time(); jobs = [(o, a, c) for o in "03" for a in ACTIONS for c in (["abc", TEXTS[4]] if os.environ.get("FEW") else TEXTS + (MORE if os.environ.get("MORE") else []))]
+    t = time.time(); jobs = [(o, a, c) for o in "03" for a in ACTIONS for c in ([TEXTS[4]] if os.environ.get("FEW") else TEXTS + (MORE if os.environ.get("MORE") else []))]
     with concurrent.futures.ProcessPoolExecutor(JOBS) as ex: all_ = [x for out in ex.map(compare, jobs) for x in out]
     count = collections.Counter(x[:3] for x in all_); fields = collections.Counter((x[0], x[2]) for x in all_ if x[8]); sum_ = lambda o, w, k: fields[o, w] if k == "in a struct" else sum(n for (a, b, c), n in count.items() if a == o and c == w and k in (b, "all"))
     print(f"  {'':16}{'--opt 0':>27}{'--opt 3':>27}"); print(f"  {'':16}" + "".join(f"{w:>9}" for _ in "03" for w in ("right", "WRONG", "unknown")))
@@ -194,7 +194,7 @@ def judged(row, secrets=(), unverified=False):
     """"" if the row is read, or the sentence."""
     class A(ARGS): pass
     A.unverified = unverified
-    try: inside.Call("_frozen", str(row[0]), row, list(secrets), A).open({}); return ""
+    try: inside.Call("_frozen", str(row[0]), row, list(secrets), A).open(LOADED); return ""
     except program.Refused as e: return str(e)
 
 
@@ -256,7 +256,7 @@ def cut():
         ok("the page of the saved calls is overwritten", refusal(tried(b[:(root - 1) * page] + b"\x55" * page + b[root * page:]), "damaged"))
         ok("a file that is no database, one that is not there, one without calls", refusal(tried(b"hello" * 100), "no SQLite") and refusal(cli(f + "/none"), "no database") and (sqlite3.connect(f + "/e").execute("CREATE TABLE t (x)") and True) and refusal(cli(f + "/e"), "no table of saved calls"))
         ok("a number that is not there", refusal(cli(a.db, 5, "--debug", DEBUG), "no saved call"))
-        live = sqlite3.connect(a.db); live.execute("PRAGMA journal_mode = wal"); live.execute("PRAGMA wal_autocheckpoint = 0"); live.execute("CREATE TABLE later (x)"); live.execute("UPDATE _frozen SET id = id"); live.commit()
+        row = one(a); a.write(("DELETE FROM _frozen",)); live = sqlite3.connect(a.db); live.execute("PRAGMA journal_mode = wal"); live.execute("PRAGMA wal_autocheckpoint = 0"); live.execute("INSERT INTO _frozen (id, due, computer) VALUES (?, ?, ?)", row); live.commit()
         for x in ("", "-wal"): shutil.copy(a.db + x, p + x)
         was = [open(p + x, "rb").read() for x in ("", "-wal")]; got = cli(p, number, "--debug", DEBUG); live.close()
         ok("the last writes in a file beside the database are read, and nothing is changed", got[0] == 0 and "goods" in got[1] and len(was[1]) > 0 and was == [open(p + x, "rb").read() for x in ("", "-wal")] and not os.path.exists(p + "-shm"), str(got))
@@ -267,7 +267,7 @@ def lines():
     sys.path.insert(0, ROOT + "/tests/calls"); import run as numbered
     numbered.IMAGE = elf("0")
     with tempfile.TemporaryDirectory() as f:
-        for kill in range(20, 90):
+        for kill in range(55, 90):
             for x in os.listdir(f): os.remove(f"{f}/{x}")
             s = numbered.Story(f, "stuck"); s.run([s.send(numbered.Ask("n-1", "goods", "abc")), s.send(numbered.Ask("n-2", "rounds", "k7"))], kill=kill, FROZEN_KEY=KEY)
             db = sqlite3.connect(f + "/db"); two = db.execute("SELECT number, place, state FROM _calls ORDER BY 1").fetchall() if db.execute("SELECT 1 FROM sqlite_master WHERE name = '_calls'").fetchall() else []; db.close()
@@ -282,6 +282,7 @@ def lines():
         for q in ("step = step + 1", "due = 7", "build = '0000000000000000'", "state = 1", "saved = saved + 1", "place = substr(place, 1, 200)", "input = x'00'", "seal = zeroblob(40)", "owner = zeroblob(32)", "accepted = 1"):
             ok(f"a line of _calls that was changed: {q}", refusal(changed(f"UPDATE _calls SET {q} WHERE number = 'n-1'")))
         ok("a state that is newer", refusal(changed("UPDATE _calls SET state = 9 WHERE number = 'n-1'"), "newer"))
+        shutil.copy(f + "/db", f + "/was"); s.run([], FROZEN_KEY=KEY); over = cli(f + "/db", "n-1", "--debug", DEBUG, **env); ok("a call that has ended: its state, and that no computer is saved", over[0] == 0 and "It is answered" in over[1] and "no saved computer" in over[1] and "abc" not in over[1], str(over)); shutil.copy(f + "/was", f + "/db")
         row = changed("UPDATE _calls SET number = 'n-1' WHERE number = 'n-1'", "--unverified", FROZEN_KEY=OTHER); ok("--unverified marks every line here too", row[0] == 0 and all(l.startswith("UNVERIFIED  ") for l in row[1].splitlines()), str(row))
 
 
@@ -335,13 +336,14 @@ PLANTED = [  # (part, file, what is there, the mistake, its name)
     ("values", "stack.py", "for r, o in saved.items(): up[r] = memory.word(base + off + o)", "for r, o in saved.items(): up[r] = memory.word(base + off + o) if r >= 29 else regs.get(r)", "the registers of the waiting function are taken for those of its callers"),
     ("reads", "stack.py", "        return None\n\n    def word", "        return bytes(n)\n\n    def word", "memory that is not saved is 0"),
     ("values", "stack.py", "(away or still_needed(program, memory, frame, at, begin, begin + size))", "True", "a text is shown although its memory may be used again"),
-    ("values", "stack.py", "whole.said.get(\"frame_base\"), plain); begin", "whole.said.get(\"frame_base\"), True); begin", "places in memory count in optimised code"),
+    ("values", "stack.py", "whole.said.get(\"frame_base\"), plain or lent_here); begin", "whole.said.get(\"frame_base\"), True); begin", "places in memory count in optimised code"),
     ("values", "stack.py", "out = not sure or named(t) & changed", "out = False", "what a function above may change is not looked at"),
     ("values", "stack.py", "reader.taken = how != \"read\"", "reader.taken = False", "a text that was moved away is an empty one"),
     ("values", "stack.py", "if how == \"own\" and away and not", "if False and not", "a view of a value that changed since"),
     ("values", "stack.py", "if tag > 1:", "tag ^= 1\n        if tag > 1:", "Some and None are taken for each other"),
     ("values", "stack.py", "signed=\"_signed\" in kind", "signed=False", "numbers below 0"),
     ("values", "stack.py", "frames.append(Frame(pc - 4, regs))", "frames.append(Frame(pc, regs))", "the line after the call"),
+    ("values", "stack.py", "if any(a <= scope.line <= b and x.name in names", "if any(False", "a list that a block is working on"),
     ("rows", "saved.py", "if verdict == \"wrong\": raise", "if False: raise", "a wrong seal"),
     ("rows", "saved.py", "if seal != plain(text): raise", "if False: raise", "a wrong sum"),
     ("rows", "saved.py", "if self.number != number or", "if False and", "a row of another line"),

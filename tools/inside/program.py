@@ -3,9 +3,10 @@
 A folder of build.sh with GUEST_SYMBOLS=1 is build/debug/<image number>/: full.elf, full.elf.map, start, loans, about, SHA256SUMS.
 loans: for each function whose source was there, which parameters it may change (mut)
 and which it took over (move), and which of its variables it changes after they are made (=)
-or calls a function on whose source was not there (~)."""
+or calls a function on whose source was not there (~), and the lines of each block that it gives to a function."""
 import glob, hashlib, json, os, re, shutil, subprocess
 from struct import unpack_from
+from urllib.parse import unquote
 
 MASK = (1 << 64) - 1
 FILES = ("full.elf", "full.elf.map", "start", "loans", "about")
@@ -51,8 +52,10 @@ class Program:
         self.sections(); self.code = self.loaded()
         if len(self.start) != self.end - self.rw or image_number((self.low, self.rw, self.end), self.sym["wall_resume"], self.code + self.start) != image:
             raise Refused(f"the debug files in {path} are those of another program: they do not give the number of its folder")
-        self.loans = {}
-        for line in data["loans"].decode().splitlines(): name, at, *words = line.split(); self.loans[name, int(at)] = {w[1:]: {"=": "changed", "~": "called"}[w[0]] for w in words if w[0] in "=~"} | dict(w.split(":") for w in words if w[0] not in "=~")
+        self.loans, self.blocks = {}, {}
+        for line in data["loans"].decode().splitlines():
+            name, at, file, *words = line.split(); one = name, int(at), unquote(file); self.loans[one] = {w[1:]: {"=": "changed", "~": "called"}[w[0]] for w in words if w[0] in "=~"} | dict(w.split(":") for w in words if ":" in w)
+            self.blocks[one] = [(*map(int, w.split(",")[0].split("-")), w.split(",")[1:]) for w in words if w[0].isdigit()]
         self.unwinding(); self._lines = {}; self._dies()
 
     # --- the ELF file ---

@@ -4,13 +4,15 @@
 FULL.elf is the program with its symbols, with its .map beside it; START is build/bin/start (start.c), which runs it up to where every
 call begins and keeps its memory from there. The words and values go into `about`. Prints the name of the new folder: the image number."""
 import hashlib, os, re, shutil, subprocess, sys
+from urllib.parse import quote
 from program import FILES, Program, Refused, run
 
 
 def loans(elf):
-    """"name line parameter:how ... =variable ... ~variable ..." for each function whose source file is on this computer. how: read, mut or
+    """"name line file parameter:how ... =variable ... ~variable ..." for each function whose source file is on this computer. how: read, mut or
     move. =variable: the function changes it after it was made, or lends it to somebody who may. ~variable: a function whose source is not
-    here is called on it, which may change it if it is no number."""
+    here is called on it, which may change it if it is no number. first-last,name,...: the lines of a block, and the names in the statement
+    that it belongs to. While the block runs, what these hold may be half changed."""
     said = run("llvm-dwarfdump", "--debug-info", elf); found = []; files = {}
     for one in re.findall(r"DW_TAG_subprogram\n(.*?)\n\n", said, re.S):
         get = lambda k: (re.findall(rf'DW_AT_{k}\s+\("?(.*?)"?\)$', one, re.M) or [""])[0]
@@ -25,9 +27,9 @@ def loans(elf):
         words = [f"{p}:{how or 'read'}" for how, p in re.findall(r"(?:^|,)\s*(?:view\s+)?(?:(mut|move)\s+)?(\w+)\s*(?=[:,]|$)", flat(text[m.end():end - 1]))]
         first = text[:m.end()].count("\n") + int(line) - 1; indent = re.match(r"\s*", files[file][first])[0]; body = files[file][first:]
         last = 0 if body[0].rstrip().endswith("}") else next((i for i, l in enumerate(body) if i and l.startswith(indent + "}")), None)  # as Blood's own formatter leaves it
-        found.append((name, line, words, None if last is None else "\n".join(body[:last + 1])))
-    changing = {n for n, _, w, _ in found if w and w[0].endswith(":mut")}  # called as x.name(...), these change x
-    return "".join(sorted({" ".join([n, line, *w, *(["=*"] if body is None else changed(body, changing, {n for n, *_ in found}))]) + "\n" for n, line, w, body in found}))
+        found.append((name, f"{line} {quote(file)}", words, None if last is None else "\n".join(body[:last + 1]), first + 1))
+    changing = {n for n, _, w, *_ in found if w and w[0].endswith(":mut")}  # called as x.name(...), these change x
+    return "".join(sorted({" ".join([n, line, *w, *(["=*"] if body is None else (changed(body, changing, {n for n, *_ in found}) + blocks(body, first)))]) + "\n" for n, line, w, body, first in found}))
 
 
 def changed(body, changing, known):
@@ -37,6 +39,22 @@ def changed(body, changing, known):
     out = {*re.findall(r"(?<![\w.])([a-z_]\w*)(?:\.\w+|\[[^\]\n]*\])*\s*(?:[-+*/%&|^]|<<|>>)?=(?![=>])", body), *re.findall(r"\b(?:mut|move)\s+(\w+)", body),
            *(x for x, f in called if f in changing)}
     return sorted("=" + x for x in out) + sorted({"~" + x for x, f in called if x not in out and f not in known})
+
+
+def blocks(body, first):
+    """The blocks that a statement gives to a function, by their lines. `if`, `for`, `match` and their like only run theirs."""
+    out, all_ = [], [re.sub(r"\.?[A-Z]\w*\s*\{[^{}]*\}", "", re.sub(r'"(\\.|[^"\\])*"|//.*', "", l)).rstrip() for l in body.split("\n")]  # no texts, and no values and patterns like Pack { .. }
+    for i, l in enumerate(all_[1:], 1):
+        given = False
+        for m in re.finditer(r"\{", l):
+            before = re.split(r"[;{}]", l[:m.start()])[-1].strip(); own = re.search(r"\b(if|else|for|while|loop|match|try|catch|provide|unsafe)\b|=>$|^$", before)
+            given = given or not own or re.match(r"\{\s*(\w+|\([^)]*\))?\s*=>", l[m.start():])
+        if not given: continue
+        a = i
+        while a and all_[a].lstrip().startswith("."): a -= 1  # a chain of calls, one on each line
+        indent = re.match(r"\s*", l)[0]; end = i if l.count("{") == l.count("}") else next((j for j in range(i + 1, len(all_)) if re.match(re.escape(indent) + r"\S", all_[j])), len(all_) - 1)
+        out.append(",".join([f"{first + i}-{first + end}", *sorted(set(re.findall(r"\b[a-z_]\w*", " ".join(all_[a:i + 1]))))]))
+    return out
 
 
 def flat(text):

@@ -329,6 +329,36 @@ pub layer StuckLive: Stuck needs { rivet.Sql, std.sys.Clock } {
             say(input.text, "block", "tally.last", tally.last)?
         }?
         say(input.text, "after", "count", "$count")?
+        let order = Order.Named { text: "bound to ${input.text} for a moment", many: 5 }
+        match order {
+            .Named { text, many } => {
+                say(input.text, "bound", "text", text)?
+                say(input.text, "bound", "many", "$many")?
+                say(input.text, "bound", "count", "$count")?
+                say(input.text, "bound", "tally.last", tally.last)?
+                order = Order.Named { text: "this is not what was bound before", many: 6 }
+                pause(1006)
+                say(input.text, "bound", "seed", "$seed")?
+            },
+            _ => {},
+        }
+        let several: Vec<str> = ["one of them, longer than others", "two", "three of them, longer than others"]
+        several.retain { x =>
+            pause(1007)
+            x.len() > 5
+        }
+        say(input.text, "sifting", "several", "nobody can say while it waits")?
+        say(input.text, "sifting", "count", "$count")?
+        say(input.text, "sifting", "tally.last", tally.last)?
+        say(input.text, "sifted", "several", "${several[0]}|${several[1]}")?
+        let others: Vec<str> = ["the first of the others", "the second one, longer than others", "the third one, as long as others"]
+        sift(mut others)
+        say(input.text, "lent sifting", "others", "nobody can say while it waits")?
+        say(input.text, "lent sifting", "count", "$count")?
+        say(input.text, "lent sifting", "tally.last", tally.last)?
+        say(input.text, "sifted", "others", "${others[0]}")?
+        say(input.text, "sifted", "count", "$count")?
+        say(input.text, "sifted", "tally.last", tally.last)?
         say(input.text, "after", "tally.last", tally.last)?
         count
     }
@@ -397,6 +427,13 @@ fn empty(call: str, mut tally: Tally) needs { rivet.Sql, std.sys.Clock } fails {
     say(call, "full", "same", same)?
     say(call, "full", "tally.last", tally.last)?
     say(call, "full", "size", "$size")?
+}
+
+fn sift(mut all: Vec<str>) needs { std.sys.Clock } {
+    all.retain { x =>
+        pause(1008)
+        x.len() < 24
+    }
 }
 
 fn drop(move text: str) { }
