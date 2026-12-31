@@ -227,7 +227,7 @@ def a_count_can_stop_anywhere(w):
         open(w.f + "/count", "wb").write(whole[:cut]); w.asked.clear(); have = {json.loads(l)["actor"] for l in whole[:cut].split(b"\n")[:-1] if b'"actor"' in l}
         if cut and cut < len(whole) and b"\n" in whole[:cut] and programs.Count(w.f + "/count").complete(): wrong.append(f"cut at {cut}: complete")
         code, out = w.count(); c = programs.Count(w.f + "/count")
-        if code or set(w.asked) != set(w.actors) - have or len(w.asked) != len(set(w.asked)) or c.needs()[id_of(OLD_PROGRAM)]["calls"] != 2 or set(c.answers) != set(full.answers): wrong.append(f"cut at {cut}: exit {code}, asked {w.asked}, had {have}")
+        if code or set(w.asked) != set(w.actors) - have or len(w.asked) != len(set(w.asked)) or c.needs()[id_of(OLD_PROGRAM)]["calls"] != 2 or set(c.answers) != set(full.answers): wrong.append(f"cut at {cut}: exit {code}, asked {w.asked}, had {have}, {out[-300:]}")
     open(w.f + "/count", "wb").write(b"x\n" + whole); code, out = w.count()
     if code != 1 or "damaged" not in out: wrong.append(f"damaged: exit {code}, {out}")
     return wrong

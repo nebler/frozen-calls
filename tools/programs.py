@@ -140,6 +140,8 @@ class Count:
         except OSError: raise Wrong(f"another run is at work on {self.path}")
         self.file.truncate(getattr(self, "whole", 0))
 
+    def unlock(self): fcntl.flock(self.file, fcntl.LOCK_UN); self.file.close()  # closing alone is not enough: a process that was just started may still hold it
+
     def add(self, **x): self.take(x); self.file.write(json.dumps(x).encode() + b"\n"); self.file.flush()
 
     def complete(self): return bool(self.done and not self.failed)
@@ -162,6 +164,11 @@ class Count:
 
 def count(env, store, path, names, skip, pause):
     rivet = Rivet(env); c = Count(path); c.lock()
+    try: return fill(c, rivet, store, path, names, skip, pause)
+    finally: c.unlock()
+
+
+def fill(c, rivet, store, path, names, skip, pause):
     if not c.began: c.add(began=store.now(), namespace=rivet.space)
     if c.space != rivet.space: raise Wrong(f"{path} is a count of the namespace {plain(c.space)}")
     known = rivet.names() | {n for spaces in store.notes().values() if rivet.space in spaces for n in spaces[rivet.space][1]} | set(names) | c.names
