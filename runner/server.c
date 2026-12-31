@@ -102,6 +102,13 @@ int main(int argc, char **argv) {
         for (u h = rn(&r); h--;)
             rt_(&r);
     }
+    static struct buf names;
+    for (int i = 0; i < ntypes; i++) {
+        raw(&names, types[i].name.ptr, types[i].name.len);
+        raw(&names, "\n", 1);
+    }
+    if (set.admin && set.images && images_note(argc > 1 ? argv[1] : "build/images/waiter.elf", &names))
+        return 1;
     if (set.watcher)
         types[ntypes++] = watching_type();
     for (struct type *t = types; t < types + ntypes; t++) {

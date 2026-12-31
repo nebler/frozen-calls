@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R, M, A, L = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py", "tests/everypoint/admin.py", "tests/everypoint/large.py"
+F, R, M, A, L, G = (f"tests/everypoint/{x}.py" for x in ("faults", "run", "memory", "admin", "large", "programs"))
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -436,6 +436,27 @@ MUTANTS = [
     ("an event with a number has no limit", "calls/calls.c", "    if (ends_large(k, 16 + CHILD + e->request.n)) return 0;\n", "", [L, "is not sent"]),
     ("the lower mark ends the call", "runner/store.c", "    return set.save_most && size > set.save_most && !k->large;", "    return size > (set.save_warn ? set.save_warn : set.save_most ? set.save_most : ~0ull) && !k->large;", [L, "only writes a line"]),
     ("every large save is a line in the log", "runner/store.c", "    if (last && now() - last < 1000000000) {", "    if (0) {", [L, "only writes a line"]),
+    # Which program is needed, and moving one aside
+    ("a copied row counts as a call of this actor", "runner/admin.c", "v[8].integer == 1 && *id ?", "0 ?", [G, "what its calls need"]),
+    ("a row of an unknown form is somebody else's", "runner/admin.c", "v[8].integer == 1 && *id ?", "v[8].integer == 1 ?", [G, "what its calls need"]),
+    ("a row of a newer state is not counted", "runner/admin.c", "FROM _calls WHERE state NOT IN (1, 2, 3, 4)", "FROM _calls WHERE state = 0", [G, "with a number"]),
+    ("kept rows are not counted", "runner/admin.c", "crashed ? S(NEEDS NEEDS_CRASHED) : S(NEEDS)", "S(NEEDS)", [G, "kept rows of crashed"]),
+    ("a server does not see that its image is gone", "runner/images.c", "        if (access(note.image, F_OK) && errno == ENOENT) {", "        if (0) {", [G, "leaves a note"]),
+    ("a server says only once that it runs", "runner/images.c", "        int bad = utimensat(AT_FDCWD, note.path, 0, 0) && note_write();", "        int bad = 0;", [G, "leaves a note"]),
+    ("a server leaves a note unasked", "runner/server.c", "    if (set.admin && set.images && images_note(", "    if (set.images && images_note(", [G, "leaves a note"]),
+    ("silence is zero", "tools/programs.py", '"    no saved call needs it" if full else', '"    no saved call needs it" if True else', [G, "is not zero"]),
+    ("who is missing in a list is gone", "tools/programs.py", "if i not in listed and rivet.gone(i)]", "if i not in listed]", [G, "is not zero"]),
+    ("one list is enough", "tools/programs.py", "        if not todo: break\n", "        if not todo or turn: break\n", [G, "come during the count"]),
+    ("the count runs after every new actor", "tools/programs.py", "(turn < 3 or listed", "(True or listed", [G, "come during the count"]),
+    ("two counts write one file", "tools/programs.py", "fcntl.LOCK_EX | fcntl.LOCK_NB", "fcntl.LOCK_SH | fcntl.LOCK_NB", [G, "only one count"]),
+    ("a program goes although it ran a moment ago", "tools/programs.py", "QUIET = 600 * S", "QUIET = 0 * S", [G, "somebody needs stays"]),
+    ("a program goes although kept rows need it", "tools/programs.py", "        if x and x[\"crashed\"]:", "        if 0:", [G, "somebody needs stays"]),
+    ("a program goes although a row may need any", "tools/programs.py", "        if \"\" in needs: out.append(", "        if 0: out.append(", [G, "somebody needs stays"]),
+    ("a program goes although another namespace has it", "tools/programs.py", "        if space not in by: out.append((f\"it has run", "        if space not in by: continue; out.append((f\"it has run", [G, "somebody needs stays"]),
+    ("nobody looks again whether a server has come", "tools/programs.py", "    if why: os.rename(to, image); return refused(program, why)\n", "", [G, "starts while its program"]),
+    ("new actors are not looked for", "tools/programs.py", "    if rivet and rivet.space in by:", "    if 0:", [G, "somebody needs stays"]),
+    ("a program is deleted at once", "tools/programs.py", "    if left > 0:", "    if 0:", [G, "deleting takes"]),
+    ("the first count is enough to delete it", "tools/programs.py", "    if any(c.began < aside[1] for c in counts):", "    if 0:", [G, "deleting takes"]),
 ]
 
 
@@ -446,7 +467,7 @@ def one(m):
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap", *["looper.a"] * (how[0] == M)) if os.path.exists(f"{ROOT}/build/obj/{f}")]
-        os.makedirs(t + "/tools", exist_ok=True); shutil.copy(ROOT + "/tools/saved.py", t + "/tools/")
+        os.makedirs(t + "/tools", exist_ok=True); [shutil.copy(f"{ROOT}/tools/{x}.py", t + "/tools/") for x in ("saved", "programs")]
         if os.path.exists(ROOT + "/build/bin/everypoint-older"): os.makedirs(t + "/build/bin", exist_ok=True); shutil.copy(ROOT + "/build/bin/everypoint-older", t + "/build/bin/") # tests/everypoint/older.sh
         build = [t + "/tests/everypoint/build.sh"]
         if how[0] == M and sys.platform != "darwin" or how[0] == M and not os.path.exists(ROOT + "/build/obj/looper.a"): print(f"--  {name}: skipped: no program looper.a (looper.sh, on a Mac)"); return None

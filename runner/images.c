@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,82 @@ int images_keep_own(const char *elf) {
     free(b);
     free(e);
     return !done;
+}
+// ---- that this program runs. Whoever moves its image away looks at the time of this file before that and after it
+// (tools/programs.py). So the file is there before anybody looks whether the image is, here and each minute again: then
+// either the image is still missing here, and comes back, or the other one sees this file.
+#ifndef NOTE_MS
+#define NOTE_MS 60000
+#endif
+static struct {
+    char path[1200], beside[1230], image[1100];
+    const char *elf;
+    const struct buf *names;
+} note;
+static int note_write(void) {
+    int f = open(note.beside, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    int good = f >= 0 && write(f, note.names->p, note.names->n) == (ssize_t)note.names->n && !fsync(f);
+    if (f >= 0)
+        close(f);
+    if (good && !rename(note.beside, note.path))
+        return 0;
+    unlink(note.beside);
+    return 1;
+}
+// In a thread of its own: a folder in a network can hang, and calls go on without it.
+static void *note_again(void *_) {
+    for (int told = 0;;) {
+        usleep(NOTE_MS * 1000);
+        int bad = utimensat(AT_FDCWD, note.path, 0, 0) && note_write();
+        if (access(note.image, F_OK) && errno == ENOENT) {
+            fprintf(stderr, "one: this server's image was gone from %s: it is put back\n", note.image);
+            images_keep_own(note.elf);
+        }
+        if (bad && !told)
+            fprintf(stderr, "one: cannot say in %s that this program runs: %s\n", note.path, strerror(errno));
+        told = bad;
+    }
+    return 0;
+}
+// As Rivet's library reads them: https://namespace:token@host, or a variable of its own. Rivet's names of namespaces are
+// 1 to 63 small letters, digits and hyphens.
+static int namespace(char out[64]) {
+    const char *e = getenv("RIVET_ENDPOINT"), *s = e ? strstr(e, "://") : 0, *at = 0;
+    size_t n;
+    if (s)
+        for (s += 3, n = strcspn(s, "/"); n && !at;)
+            if (s[--n] == '@')
+                at = s + n;
+    if (at)
+        n = strcspn(s, ":@");
+    if (!at || !n) {
+        s = getenv("RIVET_NAMESPACE");
+        s = s && *s ? s : "default";
+        n = strlen(s);
+    }
+    if (n > 63 || strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-") < n)
+        return 1;
+    memcpy(out, s, n);
+    out[n] = 0;
+    return 0;
+}
+int images_note(const char *elf, const struct buf *names) {
+    char space[64];
+    pthread_t t;
+    if (namespace(space)) {
+        fprintf(stderr, "one: this server does not know the name of its namespace\n");
+        return 1;
+    }
+    note.elf = elf;
+    note.names = names;
+    snprintf(note.path, sizeof note.path, "%s/%016llx.%s.names", set.images, wall_image, space);
+    snprintf(note.beside, sizeof note.beside, "%s.%d", note.path, (int)getpid());
+    name(note.image, wall_image, "");
+    if (note_write()) {
+        fprintf(stderr, "one: cannot say in %s that this program runs: %s\n", note.path, strerror(errno));
+        return 1;
+    }
+    return images_keep_own(elf) || pthread_create(&t, 0, note_again, 0);
 }
 void images_look_again(void) {
     nbad = 0;

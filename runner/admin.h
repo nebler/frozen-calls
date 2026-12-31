@@ -2,6 +2,7 @@
 // whoever has FROZEN_KEY can send them. tools/saved.py is their other end; docs/saved-calls.md has their form.
 //   _saved       one page of the list. It reads and changes nothing
 //   _end_saved   ends one call, if its row is still the one that was shown
+//   _programs    how many of them need which program, for tools/programs.py. It reads and changes nothing
 #pragma once
 #include "call.h"
 enum { ADMIN_TABLES = 2, STATE_BYTES = 16 };
