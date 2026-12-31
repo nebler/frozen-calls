@@ -201,9 +201,10 @@ static void refusals(void) {
         if (kind == 6) k->again = 1;
         if (kind == 7) k->c.n = 0;
         if (kind == 9) k->c.state = W_PREEMPTED;
+        uint32_t said = k->c.len; // a small call has no such field
         frozen(k, 1), later(k), k = calls[kind];
         ok(!k->packed == (kind != 0), what[kind]);
-        ok(!k->small == (kind == 5 || kind == 6 || k->c.len > 256), what[kind]); // a long answer stays where it is
+        ok(!k->small == (kind == 5 || kind == 6 || said > 256), what[kind]); // a long answer stays where it is
     }
     for (int i = 0; i < 10; i++)
         leaves_(i);
