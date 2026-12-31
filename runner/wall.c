@@ -602,6 +602,11 @@ void wall_step(struct comp *c, const char *in, size_t n) {
                  : e == 6 && c->resumed ? (m->len == 1 ? WHY_OTHER_FRAME : WHY_BAD_FRAME)
                  : e == 3               ? (int)(m->trap < 0x7fffffff ? m->trap : 0x7fffffff)
                                         : e;
+        u k = m->len;
+        if (e == 3 && k <= WALL_REASON) { // what it says of its trap (kernel.c). An older one leaves nothing there
+            c->box = copy(m->box, k);
+            c->len = k;
+        }
     }
     if (c->state == W_DOOR && !c->frame) {
         forget_frame(c);

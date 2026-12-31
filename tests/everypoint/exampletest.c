@@ -201,9 +201,10 @@ static void refusals(void) {
         if (kind == 6) k->again = 1;
         if (kind == 7) k->c.n = 0;
         if (kind == 9) k->c.state = W_PREEMPTED;
+        uint32_t said = k->c.len; // a small call has no such field
         frozen(k, 1), later(k), k = calls[kind];
         ok(!k->packed == (kind != 0), what[kind]);
-        ok(!k->small == (kind == 5 || kind == 6), what[kind]);
+        ok(!k->small == (kind == 5 || kind == 6 || said > 256), what[kind]); // a long answer stays where it is
     }
     for (int i = 0; i < 10; i++)
         leaves_(i);
@@ -223,7 +224,7 @@ static void refusals(void) {
         if (kind == 9) k->c.frame = (void *)k;
         if (kind == 10) k->c.late = (void *)k;
         frozen(k, 1), later(k);
-        ok(!calls[0]->small == (kind != 0), "a call that somebody else knows is small");
+        ok(!calls[0]->small == (kind != 0 || o.c.len > 256), "a call that somebody else knows is small");
         if (kind) calls[0]->ahead = o.ahead, calls[0]->c.frame = calls[0]->c.late = 0;
         actor->setting = 0;
         leaves_(0);

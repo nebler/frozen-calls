@@ -2623,9 +2623,12 @@ def one(name):
     return not wrong
 
 
-if __name__ == "__main__":
+def main():
     names = [n for n in TESTS if not sys.argv[1:] or any(w in n for w in sys.argv[1:])]
     if not names: sys.exit("no such test")
     with ThreadPoolExecutor(int(os.environ.get("WORKERS", 6))) as pool: done = list(pool.map(one, names))
     skipped = done.count(None); ran = [d for d in done if d is not None]
     print(f"{sum(ran)} of {len(ran)} passed" + f", {skipped} skipped" * bool(skipped)); sys.exit(not all(ran))
+
+
+if __name__ == "__main__": main()

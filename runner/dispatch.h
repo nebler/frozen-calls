@@ -6,6 +6,9 @@ extern struct type types[MAX_TYPES]; // the kinds of actor in the image
 extern int ntypes;
 void event(const rk_completion *);
 void go(struct call *, const char *in, size_t n); // lets its computer go on. The call can be over and gone after this
+// An operator ends the call of this row, which was judged a moment ago. 0: it is on its way, and `ender` hears of it (admin_ended).
+// Otherwise why not now: nothing has happened then.
+const char *end_saved(struct actor *, u id, u due, struct ask *ender);
 void planned_now(struct call *); // a step that planned a call is committed, or perhaps: the job has to be in time for it
 void need_job(struct actor *);                    // answers with calls_job
 void started(struct actor *);                     // Rivet knows that the actor has started: its saved calls go on

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "admin.h"
 #include "ahead.h"
 #include "answer.h"
 #include "calls.h"
@@ -27,7 +28,8 @@
 #define COLS "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended, seal"
 enum { C_NUMBER, C_INPUT, C_OWNER, C_STATE, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_BUILD, C_ACCEPTED, C_SAVED, C_ENDED, C_SEAL, C_ALL };
 enum { ROW_OPEN, ROW_ANSWERED, ROW_FAILED, ROW_FORGOTTEN, ROW_PLANNED }; // `state` in the database
-enum { O_LIFE = 1, O_ROWS, O_SWEEP, O_LOOK, O_ONE, O_BEGIN, O_SAVE, O_COMMIT, O_THANKS, O_KNOWN, O_PLANNED };
+enum { O_LIFE = 1, O_ROWS, O_SWEEP, O_LOOK, O_ONE, O_BEGIN, O_SAVE, O_COMMIT, O_THANKS, O_KNOWN, O_PLANNED, O_ENDING };
+#define BY_OPERATOR "ended_by_operator"
 enum { NEEDED_AFTER_MS = 600000, NEEDED_MOST_MS = 86400000 }; // when an actor that asked is asked whether it still needs an old answer, and the longest pause
 enum { MANY_DOUBTS = 7 }; // so many commits in a row whose result nobody knows: the actor stops, and starts again
 static bool over(struct entry *r) { return r->state == ENDED || r->state == FORGOTTEN; }
@@ -86,6 +88,7 @@ struct kept { // a call in memory
     const char *stays; // its row cannot be judged here: of a kind that this server does not know, or under another key (calls/README.md). And why
     int early;         // its end is in the commit of its last write, also one on its way
     int rests;         // the wait after its last write is in that commit
+    int by_operator;   // who ends it, when its end was not its own
     struct buf out[4]; // its end: answer, or group, code, message
     int failed;
     struct buf request;      // what its computer asks of another actor, or the event that it makes, until that is saved
@@ -98,13 +101,14 @@ struct kept { // a call in memory
     struct kept *look; // the next in the table's `look`
     int looked;        // it is in there
 };
-enum { SEND, ATTACH, PEEK, THANKS, NEEDED, CANCEL };
+enum { SEND, ATTACH, PEEK, THANKS, NEEDED, CANCEL, ENDING };
 struct want { // somebody who waits for a reply
     char conn[24], input[65], *number;
     int kind, value; // value: the outcome is told as a value, also an error
     int sealed;      // it came from a server: `letter` seals the reply
     struct letter letter;
     char *from, *call; // SEND between actors: the asker's ID and its call. NEEDED: the ID of who asks, and the request it asks about
+    struct ask *ender; int64_t step; // ENDING: the operator who ends a call, and the step at which it was shown. It gets no answer of the call
     struct actor *a; // counts as one of its calls
     u reply, inv, cancel;
     u until; // Rivet has told it by then that its time is over, so nobody is there any more. 0: never
@@ -218,7 +222,10 @@ static void reply_marked(u reply, struct want *w, int value, rk_str g, rk_str c,
     snprintf(x, sizeof x, "{\"frozen_call\":\"%s\"}", word);
     rk_reply_error(rt, reply, g, c, m, S(x), 0);
 }
-static void reply_word(struct want *w, const char *code, const char *message) { reply_marked(w->reply, w, w->value, S("call"), S(code), S(message), code); }
+static void reply_word(struct want *w, const char *code, const char *message) {
+    if (w->kind == ENDING) { admin_ended(w->ender, code); return; }
+    reply_marked(w->reply, w, w->value, S("call"), S(code), S(message), code);
+}
 // ---- what they hold (FROZEN_ACTOR_BYTES)
 // The memory behind the texts, also what lies unused, or a caller could take more of it than we say. The computer of a call counts itself (frozen).
 static void counts(struct actor *a, long *counted, long now) { a->bytes += now - *counted, *counted = now; }
@@ -240,9 +247,10 @@ static void want_done(struct want *w) {
     free(w->start.p), free(w->number), free(w->from), free(w->call), free(w);
 }
 static void unknown(struct want *w) { reply_word(w, "unknown", "not known now; ask again with this number"), want_done(w); }
-static void gone(struct want *w) { reply_word(w, "gone", "this call has ended, and its answer is no longer kept"), want_done(w); }
+static void gone(struct want *w) { reply_word(w, w->kind == ENDING ? "changed" : "gone", "this call has ended, and its answer is no longer kept"), want_done(w); }
 static void outcome(struct want *w, int failed, const struct buf *o) {
 #define T_(b) ((rk_str){(b).p, (b).n})
+    if (w->kind == ENDING) { reply_word(w, failed && o[2].n == strlen(BY_OPERATOR) && !memcmp(o[2].p, BY_OPERATOR, o[2].n) ? "ended" : "changed", 0), want_done(w); return; } // else it has ended by itself
     if (failed) reply_marked(w->reply, w, w->value, T_(o[1]), T_(o[2]), T_(o[3]), "failed");
     else if (w->value) {
         struct buf b = {0};
@@ -477,28 +485,30 @@ static rk_status insert(struct table *t, struct actor *a, struct kept *e, struct
     return rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("INSERT INTO _askers (number, whom, call, again, pause) SELECT ?, ?, ?, ?, ? WHERE (SELECT life FROM _life) = ? "
                                                                   "AND NOT EXISTS (SELECT 1 FROM _calls WHERE number = ?) ON CONFLICT (number) DO NOTHING"), x, 7}, {q, v, C_ALL + 1}}, 2, me, 0);
 }
-static rk_status update_once(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+static rk_status update_once(struct table *t, struct actor *a, struct kept *e, u tx, u me, int64_t later) { // later: not 0: only a planned one that is due after that
     static const int I[] = {C_STATE, C_BUILD, C_STEP, C_DUE, C_PLACE, C_ANSWER, C_GROUP, C_CODE, C_MESSAGE, C_LIFE, C_SAVED, C_ENDED, C_OWNER, C_SEAL};
-    rk_sql_value v[18];
+    rk_sql_value v[19];
     for (int i = 0; i < 14; i++) v[i] = cell(&e->next, I[i]);
     v[14] = cell(&e->row, C_NUMBER), v[15] = cell(&e->row, C_STEP), v[16] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = e->row.no_step}, v[17] = (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = t->life};
     // Only from the place this call started from, only while it is open, only in the newest life. A step that is no number was read as 0: it
     // equals nothing, so it is asked for by its kind. Otherwise nobody could end such a row, and every life would stop at it.
-    rk_str q = S("UPDATE _calls SET state = ?, build = ?, step = ?, due = ?, place = ?, answer = ?, fault_group = ?, fault_code = ?, fault_message = ?, life = ?, saved = ?, ended = ?, owner = ?, "
-                 "seal = ? WHERE number = ? AND (step = ? OR (? AND typeof(step) <> 'integer')) AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ? RETURNING step");
+    v[18] = count_(later);
+#define UPDATE "UPDATE _calls SET state = ?, build = ?, step = ?, due = ?, place = ?, answer = ?, fault_group = ?, fault_code = ?, fault_message = ?, life = ?, saved = ?, ended = ?, owner = ?, " \
+               "seal = ? WHERE number = ? AND (step = ? OR (? AND typeof(step) <> 'integer')) AND state NOT IN (1, 2, 3) AND (SELECT life FROM _life) = ?"
+    rk_str q = later ? S(UPDATE " AND state = 4 AND due > ? RETURNING step") : S(UPDATE " RETURNING step");
     count.saves++, count.saved_bytes += e->next.text[C_PLACE].n;
-    return tx ? rk_sql_tx_execute(rt, tx, q, v, 18, me, 0) : rk_sql_execute(rt, a->h, q, v, 18, me, 0);
+    return tx ? rk_sql_tx_execute(rt, tx, q, v, 18, me, 0) : rk_sql_execute(rt, a->h, q, v, later ? 19 : 18, me, 0);
 }
 static void end_line(struct kept *);
 static void finish_line(struct kept *);
 // Rivet refuses the texts of a failure at once: it would each time, and the call could never end. So it ends without them, and the actor's
 // other calls do not notice. What it wrote before stays. utf8_raw leaves no reason that is known (docs/rivet-errors.md, story 1).
 static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
-    rk_status bad = update_once(t, a, e, tx, me);
+    rk_status bad = update_once(t, a, e, tx, me, 0);
     if (bad != RK_STATUS_INVALID_ARG || e->next.n[C_STATE] != ROW_FAILED || a->ended) return bad;
     put(&e->out[1], "wall", 4), put(&e->out[2], "bad_error", 9), put(&e->out[3], "the call failed, and Rivet does not accept the text of its error", 64); // as in runner/dispatch.c
     end_line(e), finish_line(e);
-    return update_once(t, a, e, tx, me);
+    return update_once(t, a, e, tx, me, 0);
 }
 // The row after the next commit: a step further, nothing waits. The caller fills in the rest and seals it.
 static struct line *after(struct table *t, struct kept *e, int steps) {
@@ -517,7 +527,13 @@ static void end_line(struct kept *e) { // the end of the call: its outcome inste
     n->n[C_STATE] = e->failed ? ROW_FAILED : ROW_ANSWERED, n->n[C_ENDED] = n->n[C_SAVED];
     for (int i = 0; i < 4; i++) put(&n->text[C_ANSWER + i], e->out[i].p, !i == !e->failed ? e->out[i].n : 0);
 }
-
+static void end_by_operator(struct table *t, struct actor *a, struct kept *e) { // also a row that could not be judged: from here on this server answers for it
+    struct line *n = &e->next;
+    e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], BY_OPERATOR, strlen(BY_OPERATOR)), put(&e->out[3], "an operator ended this call; its earlier writes stay", 52);
+    put(&n->text[C_OWNER], &a->owner, 32);
+    if (n->text[C_BUILD].n != 16) put(&n->text[C_BUILD], place_build(), 16);
+    if (n->text[C_INPUT].n != 32) n->text[C_INPUT].n = 0;
+}
 
 // ---- carrying out what decide.c wants
 struct asking { struct actor *a; struct letter letter; }; // 0: nobody waits for this answer any more
@@ -720,21 +736,40 @@ void calls_woken(struct actor *a) { // open calls must not wait for a visitor
     if (a->table->phase == CLOSED) opening(a, 1);
     else if (a->table->phase == READY && !a->table->pumping) images_back(a);
 }
+// Limits for the records of failed and crashed calls without a number, a few at a time, so that no commit gets large. Without a limit nothing is sent.
+static int limited(void) { return set.failed_ns || set.failed || set.crashed_ns || set.crashed; }
+enum { CLEANS = 4 };
+#define OLD(t, most) "DELETE FROM " t " WHERE id IN (SELECT id FROM " t " WHERE at <= ? ORDER BY at LIMIT " most ") AND (SELECT life FROM _life) = ?"
+#define MANY(t, most) "DELETE FROM " t " WHERE id IN (SELECT id FROM " t " ORDER BY at DESC, id DESC LIMIT " most " OFFSET ?) AND (SELECT life FROM _life) = ?"
+static int cleans(rk_sql_statement *s, rk_sql_value (*v)[2], u now, u life) {
+    int n = 0;
+    if (set.failed_ns && now > set.failed_ns) v[n][0] = count_(now - set.failed_ns), s[n++].sql = S(OLD("_frozen_failed", "500"));
+    if (set.failed) v[n][0] = count_(set.failed), s[n++].sql = S(MANY("_frozen_failed", "500"));
+    if (set.crashed_ns && now > set.crashed_ns) v[n][0] = count_(now - set.crashed_ns), s[n++].sql = S(OLD("_frozen_crashed", "10"));
+    if (set.crashed) v[n][0] = count_(set.crashed), s[n++].sql = S(MANY("_frozen_crashed", "10")); // the setting may have been higher
+    for (int i = 0; i < n; i++) v[i][1] = count_(life), s[i].params = v[i], s[i].param_count = 2;
+    return n;
+}
 static int sweep(struct actor *a) { // answers that were kept long enough go; their numbers stay. 0: not now. Those for other actors stay until these have said thanks: whoever has not is asked
     struct table *t = a->table;
     u w = wallclock();
-    if (w <= keep_ns() || (t->swept && w - t->swept < 60000000000ull)) return 0;
+    if ((w <= keep_ns() && !limited()) || (t->swept && w - t->swept < 60000000000ull)) return 0;
     t->swept = w;
     int64_t ms = w / 1000000;
     uint8_t ids[SEAL_KEYS * SEAL_ID];
-    rk_sql_value v[4] = {count_(w - keep_ns()), count_(t->life), count_(!row_keys.n || row_unsealed), key_ids(ids)}, x[4] = {count_(ms), count_(NEEDED_MOST_MS), count_(set.asks ? ms : 0), count_(t->life)}, life = count_(t->life);
-    u me = op_new(a, O_SWEEP, 0);
-    if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
+    rk_sql_value v[4] = {count_(w > keep_ns() ? w - keep_ns() : 0), count_(t->life), count_(!row_keys.n || row_unsealed), key_ids(ids)}, x[4] = {count_(ms), count_(NEEDED_MOST_MS), count_(set.asks ? ms : 0), count_(t->life)}, life = count_(t->life);
+    rk_sql_statement s[CLEANS + 3];
+    rk_sql_value old[CLEANS][2];
+    int n = cleans(s, old, w, t->life);
+    memcpy(s + n, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
                                    "WHERE state IN (1, 2) AND ended <= ? AND number NOT GLOB '" ASKED "*' AND (SELECT life FROM _life) = ? AND " JUDGED), v, 4}, {S(OLD_KNOWN), &life, 1},
                                    {S("UPDATE _askers SET again = ? + pause, pause = min(2 * pause, ?) WHERE number IN (SELECT number FROM _askers JOIN _calls USING (number) "
-                                      "WHERE state IN (1, 2) AND again <= ? ORDER BY again LIMIT 20) AND (SELECT life FROM _life) = ? RETURNING number, whom, call"), x, 4}}, 3, me, 0)) op_refused(me);
+                                      "WHERE state IN (1, 2) AND again <= ? ORDER BY again LIMIT 20) AND (SELECT life FROM _life) = ? RETURNING number, whom, call"), x, 4}}, 3 * sizeof *s);
+    u me = op_new(a, O_SWEEP, 0);
+    if (rk_sql_execute_batch(rt, a->h, s, n + 3, me, 0)) op_refused(me); // what the last one returns is read
     return 1;
 }
+void calls_clean(struct actor *a) { if (limited() && a->table && a->table->phase == READY && !a->stopping && !a->ended && !a->leaving) sweep(a); }
 static void ask_needed(struct actor *a, const rk_sql_result *q) { // is an old answer still needed? [its number, the call that asked, who has it]
     for (size_t i = 0; q && i < q->row_count; i++) {
         const rk_sql_value *v = q->cells + 3 * i;
@@ -879,12 +914,14 @@ static void commit(struct actor *a, struct todo *x) {
         }
         e->rests = 0; // cancelled before it began to wait: this end is not there yet
         if (!strcmp(c->fault ? c->fault : "", DAMAGED_FAULT)) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "damaged", 7), put(&e->out[3], "the saved call was damaged; its earlier writes stay", 51);
-        if (!strcmp(c->fault ? c->fault : "", CANCELLED_FAULT)) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "cancelled", 9), put(&e->out[3], "somebody cancelled this call; its earlier writes stay", 53);
+        int cancelled = !strcmp(c->fault ? c->fault : "", CANCELLED_FAULT);
+        if (cancelled && !e->by_operator) e->failed = 1, put(&e->out[1], "call", 4), put(&e->out[2], "cancelled", 9), put(&e->out[3], "somebody cancelled this call; its earlier writes stay", 53);
         struct line *n = after(t, e, 1);
         if (!strcmp(c->fault ? c->fault : "", DAMAGED_FAULT)) { // any column can be the damaged one, also cut to nothing. Whose it is and who ends it is known here
             put(&n->text[C_OWNER], &a->owner, 32);
             if (n->text[C_BUILD].n != 16) put(&n->text[C_BUILD], place_build(), 16);
         }
+        if (cancelled && e->by_operator) end_by_operator(t, a, e);
         end_line(e), finish_line(e);
     } else if (c->kind == WAIT) {
         if (e->rests) { // it is in the database since the last write
@@ -944,6 +981,9 @@ static void end_calls(struct actor *a) { // only the first: each of them is a co
     struct table *t = a->table;
     while (t->ends.n && !t->d->over && (t->d->draining || !(t->d->ticket || t->d->queue.n || t->d->alarm != SET))) {
         struct want *w = want_take(&t->ends, 0, 0);
+        struct kept *e = kept_find(t, w->number);
+        if (w->kind == ENDING && (!e || e->row.n[C_STEP] != w->step)) { reply_word(w, "changed", 0), want_done(w); continue; }
+        if (e) e->by_operator = w->kind == ENDING;
         want_add(&t->wants, w), on_cancel(t->d, w->conn, w->number);
     }
 }
@@ -1036,7 +1076,7 @@ static void pump(struct actor *a) {
             for (struct name *w; (w = names_find(&t->ends, e->number));) names_drop(&t->ends, w), want_add(&gone_, WANT(w));
             decide_drop(t->d, e->number), kept_drop(t, e);
         }
-        for (struct want *w; (w = want_take(&gone_, 0, 0));) t->phase == READY && !t->d->over ? end_unknown(a, w) : unknown(w); // they fetch its outcome
+        for (struct want *w; (w = want_take(&gone_, 0, 0));) w->kind == ENDING ? gone(w) : t->phase == READY && !t->d->over ? end_unknown(a, w) : unknown(w); // they fetch its outcome
     }
     a->calls--, actor_gone(a);
 }
@@ -1184,6 +1224,70 @@ static void enter(struct actor *a, struct want *w) {
     if (t->phase == READY) { begin(a, w); return; }
     want_add(&t->early, w);
     if (t->phase == CLOSED && !a->stopping) opening(a, 1);
+}
+
+// ---- for an operator (runner/admin.h)
+rk_status calls_page(struct actor *a, int64_t after, int64_t most, u user_data) { // the inner question needs only the index, so rows that have ended are not read
+    rk_sql_value v[2] = {count_(after), count_(most)};
+    return rk_sql_execute(rt, a->h, S("SELECT rowid, " COLS " FROM _calls WHERE rowid IN (SELECT rowid FROM _calls WHERE state NOT IN (1, 2, 3) AND rowid > ? ORDER BY rowid LIMIT ?) ORDER BY rowid"), v, 2, user_data, 0);
+}
+static const char *judge(struct actor *a, const rk_sql_value *v, struct line *l, uint8_t state[32], uint8_t number[32]) {
+    struct piece t = sealed_text(l);
+    struct buf b = {0};
+    raw(&b, t.p, t.n), raw(&b, l->text[C_SEAL].p, l->text[C_SEAL].n), sha256(b.p, b.n, state), free(b.p); // whether a row is still the one that was shown
+    sha256(l->text[C_NUMBER].p, l->text[C_NUMBER].n, number); // whoever has the number itself can fetch the answer
+    struct kept e = {.number = line_name(v), .row = *l};
+    char input[65];
+    struct entry r = known(a, &e, input);
+    const char *stays = e.stays, *word = !r.mine ? "other_actor" : stays ? (!strcmp(stays, "state") || !strcmp(stays, "kind_of_seal") || !strcmp(stays, "place") ? "format" : stays)
+                                         : r.state == DAMAGED ? "damaged" : r.runnable || l->n[C_STATE] == ROW_PLANNED ? "yes" : "other_build"; // a planned call starts on the program that is here
+    free(e.number), free(e.to.p);
+    for (int i = 0; i < 4; i++) free(e.out[i].p);
+    return word;
+}
+const char *calls_judge(struct actor *a, const rk_sql_value *v, uint8_t state[32], uint8_t number[32]) {
+    struct line l = {0};
+    line_read(&l, v + 1);
+    const char *word = judge(a, v + 1, &l, state, number);
+    line_free(&l);
+    return word;
+}
+void calls_say(struct actor *a, struct buf *b, const rk_sql_value *v) {
+    struct line l = {0};
+    uint8_t state[32], number[32];
+    char build[17] = "";
+    line_read(&l, v + 1);
+    const char *word = judge(a, v + 1, &l, state, number);
+    for (size_t i = 0; i < 16 && i < l.text[C_BUILD].n && l.text[C_BUILD].p[i] > 32 && l.text[C_BUILD].p[i] < 127; i++) build[i] = l.text[C_BUILD].p[i];
+    raw(b, "\xaa", 1), said_time(b, "id", v[0].integer), said_hex(b, "number", number, 32);
+    said_time(b, "started", l.n[C_ACCEPTED]), said_time(b, "saved", l.n[C_SAVED]), said_time(b, "due", l.n[C_DUE]), said_text(b, "build", build);
+    cbor_text(b, "size", 4), cbor_count(b, l.text[C_PLACE].n), cbor_text(b, "planned", 7), raw(b, l.n[C_STATE] == ROW_PLANNED ? "\xf5" : "\xf4", 1);
+    said_hex(b, "state", state, STATE_BYTES), said_text(b, "here", word);
+    line_free(&l);
+}
+// Its row was judged and compared a moment ago. A call in memory ends like a cancelled one, but only from the same step (end_calls), and
+// also one that nobody can judge here. A planned one that is not due yet is only in its row. One whose time is near is left alone: it may
+// have been read to start it already, and Rivet keeps no order between that question and this end.
+enum { NEAR_NS = 60000000000 };
+void calls_end(struct actor *a, const rk_sql_value *v, struct ask *ender) {
+    struct table *t = a->table;
+    if (!t || t->phase != READY || t->d->over || a->leaving || a->stopping || a->ended) { admin_ended(ender, "busy"); return; }
+    struct want *w = calloc(1, sizeof *w);
+    w->a = a, a->calls++, w->kind = ENDING, w->ender = ender, w->number = line_name(v + 1), w->step = v[1 + C_STEP].kind == RK_SQL_INTEGER ? v[1 + C_STEP].integer : 0; // as line_read has it
+    snprintf(w->conn, sizeof w->conn, "%llu", (unsigned long long)++t->conns);
+    fprintf(stderr, "one: an operator ends saved call %s\n", in_log(w->number));
+    if (kept_find(t, w->number)) { want_add(&t->ends, w), pump(a); return; }
+    struct kept e = {.number = w->number};
+    int64_t from = wallclock() + NEAR_NS;
+    line_read(&e.row, v + 1);
+    if (e.row.n[C_STATE] != ROW_PLANNED || e.row.n[C_DUE] <= from) reply_word(w, "busy", 0), want_done(w);
+    else {
+        after(t, &e, 1), end_by_operator(t, a, &e), end_line(&e), finish_line(&e);
+        u me = op_new(a, O_ENDING, w);
+        if (update_once(t, a, &e, 0, me, from)) op_refused(me);
+    }
+    line_free(&e.row), line_free(&e.next);
+    for (int i = 0; i < 4; i++) free(e.out[i].p);
 }
 
 // ---- the number in a request: the second argument of the action, {"frozen_call": "the number"}
@@ -1337,6 +1441,7 @@ static void take_outcome(struct kept *e, int failed, const struct buf *b) { // a
     struct rd r = {b->p, 0, b->n};
     for (int i = 1; i < 4; i++) { rk_str s = rt_(&r); e->out[i].n = 0, utf8_raw(&e->out[i], s); } // here they leave the program: what is saved and what is told are the same
 }
+void calls_said(struct call *k, rk_str why) { fprintf(stderr, "one: call %s crashed: %.*s\n", in_log(k->kept->number), (int)why.len, why.ptr); }
 void calls_over(struct call *k) {
     struct kept *e = k->kept;
     struct actor *a = k->a;
@@ -1501,6 +1606,7 @@ void calls_done(const rk_completion *c) {
     const rk_sql_result *q = !r ? 0 : r->kind == RK_OP_SQL_RESULTS && r->sql_count ? r->sql + r->sql_count - 1 : r->kind == RK_OP_SQL_RESULT ? r->sql : 0;
     int rows = q ? q->row_count : 0;
     if (o.what == O_LOOK) looked(a, o.w, c), looked_one(a);
+    else if (o.what == O_ENDING) reply_word(o.w, !r ? "unknown" : rows ? "ended" : "changed", 0), want_done(o.w);
     else if (o.what == O_THANKS) reply_null(o.w->reply, seal_of(o.w), a), want_done(o.w);
     else if (o.epoch != t->epoch) {
         if (o.what == O_BEGIN && r) {

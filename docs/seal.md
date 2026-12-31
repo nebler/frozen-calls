@@ -125,7 +125,7 @@ This order and "Changing the secret" ran on Rivet's engine as they are written: 
 
 ## What it does not stop
 
-- **An older row of the same call,** put back with its own good seal. The call then does its last steps again. Nothing inside the database can notice that when all of it is set back.
+- **An older row of the same call,** put back with its own good seal. The call then does its last steps again. With `FROZEN_CRASHED` such rows lie in the same database, in `_frozen_crashed` ([saved-calls.md](saved-calls.md)): no server reads them as calls, but whoever can write to the database can put one back. Nothing inside the database can notice that when all of it is set back.
 - **Removing a row,** or stopping somebody from reading it.
 - **An actor's own data.** Only the system's rows are sealed. Whoever can write to the database can still change the tables of the actor.
 - **A server that has the secret** and does wrong.

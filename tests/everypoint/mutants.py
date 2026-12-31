@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R, M = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py"
+F, R, M, A = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py", "tests/everypoint/admin.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -313,7 +313,7 @@ MUTANTS = [
     ("a transaction that is over cannot be taken back", "tests/everypoint/rivet.c", "(bad || !commit) && !sqlite3_get_autocommit(db)", "bad || !commit", [F, "ends the transaction itself"]),
     ("a request that is not accepted is a failing storage", "runner/store.c", "s == RK_STATUS_INVALID_ARG ? EV_NEVER : s ?", "s ?", [F, "never accepts"]),
     ("a call that is let go loses its wake-up", "runner/dispatch.c", "        if (k->saved) // so the job stays", "        if (0) // so the job stays", [F, "never accepts"]),
-    ("a failure that cannot be recorded is asked for again", "runner/dispatch.c", "        if (k->failed)\n            keep_error", "        if (0)\n            keep_error", [F, "never accepts"]),
+    ("a failure that cannot be recorded is asked for again", "runner/dispatch.c", "        else if (k->failed)\n            keep_error", "        else if (0)\n            keep_error", [F, "never accepts"]),
     ("a dead transaction ends the call at once", "runner/step.c", "at <= AT_COMMIT && last)", "at <= AT_COMMIT)", [F, "never accepts"]),
     ("a refused answer is no answer", "runner/dispatch.c", "(rk_str){0}, 0) == RK_STATUS_INVALID_ARG)", "(rk_str){0}, 0) == 12345)", [F, "answer that rivet refuses"]),
     ("an error text is saved as it is", "runner/dispatch.c", "    utf8_txt(&b, m);", "    txt(&b, m.ptr, m.len);", [F, "is no text"]),
@@ -368,6 +368,60 @@ MUTANTS = [
     ("free does nothing", "runner/memory.h", "    if (p)\n        give(", "    if (0)\n        give(", [M, "long loop"]),
     ("free does nothing, over many servers", "runner/memory.h", "    if (p)\n        give(", "    if (0)\n        give(", [M, "many servers"]),
     ("a call goes on in the new image, with memory given back", "runner/store.c", "    k->c.image = r.image;\n", "", [M, "as it began"]),
+    ("the time of an older save counts", "runner/store.c", "        !memcmp(v[3].bytes.ptr + 16, v[2].bytes.ptr + v[2].bytes.len - 8, 8))", "        1)", [A, "the age"]),
+    ("the start of a call is forgotten with its first server", "runner/store.c", "        noted(v, &k->started, &saved);\n", "", [A, "keeps its start"]),
+    ("a time that nobody knows is 1970", "runner/admin.c", "    if (value > 0)\n        cbor_count(b, value);", "    if (value >= 0)\n        cbor_count(b, value);", [A, "the age"]),
+    ("anybody gets the list", "runner/admin.c", "!= GOOD_LETTER", "== BAD_LETTER", [A, "only the key"]),
+    ("the list goes on without a key", "runner/server.c", "if (set.admin && !letter_ready()) {", "if (0) {", [A, "only the key"]),
+    ("the column is added at each start", "runner/dispatch.c", "o->sql->row_count ? 2 : 1", "0 ? 2 : 1", [A, "added once"]),
+    ("the times are written with the setting off", "runner/store.c", "    if (set.admin) {\n        u at", "    if (1) {\n        u at", [A, "setting off"]),
+    ("the list tells the numbers of calls", "calls/calls.c", 'said_hex(b, "number", number, 32);', 'cbor_text(b, "number", 6), cbor_text(b, l.text[C_NUMBER].p, l.text[C_NUMBER].n);', [A, "hides their numbers"]),
+    ("only the first page is there", "runner/admin.c", "r->row_count > q->limit ? last : 0", "0", [A, "pages"]),
+    ("a call whose program is missing looks fine", "runner/admin.c", "    if (why)\n        return row_stays(why) ? why : \"damaged\";\n", "", [A, "why a call"]),
+    ("an ended call still counts as waiting for its program", "runner/dispatch.c", "                a->left[i--] = a->left[--a->waiting];", "                ;", [A, "same life"]),
+    ("a call is ended though it has gone on", "runner/admin.c", "if (strcmp(s, q->state) || ", "if (", [A, "was shown"]),
+    ("a call with another number is ended", "runner/admin.c", " || strcmp(n, q->number))", ")", [A, "call is ended too"]),
+    ("a call that nobody can judge is ended without a word", "runner/admin.c", " && strcmp(word, q->word))", " && 0)", [A, "needs its word"]),
+    ("another actor's call is ended", "runner/admin.c", "!strcmp(word, \"other_actor\") || ", "", [A, "needs its word"]),
+    ("an operator leaves no record", "runner/store.c", "    if (!k->failed)\n        return rk_sql", "    if (!k->failed || k->ender)\n        return rk_sql", [A, "all there"]),
+    ("a call is ended while the rows are read again", "runner/dispatch.c", "if (!a->up || a->was || ", "if (!a->up || ", [A, "never goes on"]),
+    ("a call that computes is ended", "runner/dispatch.c", "        if (k) // it computes, or", "        if (0) // it computes, or", [A, "moved on"]),
+    ("the calls that were looked at wait no more", "runner/dispatch.c", "        if (packed)\n            later(i);\n", "", [A, "waiting caller"]),
+    ("a numbered call is ended though it has moved on", "calls/calls.c", "(!e || e->row.n[C_STEP] != w->step)", "!e", [A, "moved on"]),
+    ("an operator is nobody in particular", "calls/calls.c", "if (e) e->by_operator = w->kind == ENDING;", "", [A, "call is ended too"]),
+    ("a planned call is ended while it starts", "calls/calls.c", "NEAR_NS = 60000000000", "NEAR_NS = 0", [A, "row of another kind"]),
+    # Crashed calls (FROZEN_CRASHED)
+    ("a crashed row is not kept", "runner/store.c", "int before = set.crashed && k->crashed && k->failures < 3 ? 3 : 1;", "int before = 1;", [A, "keeps its last row"]),
+    ("the copy comes after its row has gone", "runner/store.c", "    s[before] = (rk_sql_statement){GONE, &id, 1};", "    s[before] = (rk_sql_statement){GONE, &id, 1};\n    if (before == 3) { rk_sql_statement x = s[1]; s[1] = s[3]; s[3] = x; }", [A, "keeps its last row"]),
+    ("a call that used up its time is not kept", "runner/dispatch.c", 'crash(k, "user", "actor_crashed", "the call used up its computing time");', 'fail(k, S("user"), S("actor_crashed"), S("the call used up its computing time"));', [A, "keeps its last row"]),
+    ("every failure is kept", "runner/store.c", "set.crashed && k->crashed && k->failures < 3", "set.crashed && k->failures < 3", [A, "only crashes"]),
+    ("a damaged row is not kept", "runner/dispatch.c", "            k->saved = 1;\n            k->crashed = 1;\n", "            k->saved = 1;\n", [A, "only crashes"]),
+    ("the table of crashes is always there", "runner/server.c", "if (set.crashed || set.crashed_ns)", "if (1)", [A, "only crashes"]),
+    ("crashed rows pile up", "runner/store.c", "        {S(\"DELETE FROM _frozen_crashed WHERE id NOT IN", "        {S(\"DELETE FROM _frozen_crashed WHERE 0 AND id NOT IN", [A, "last crashes stay"]),
+    ("the first crashes stay", "runner/store.c", "ORDER BY at DESC, id DESC \"", "ORDER BY at, id \"", [A, "last crashes stay"]),
+    ("a refused copy keeps the call", "runner/store.c", "k->crashed && k->failures < 3 ?", "k->crashed ?", [A, "never keeps a call"]),
+    ("a refused copy loses the reason", "runner/dispatch.c", "if (set.crashed && k->crashed) // the copy", "if (0) // the copy", [A, "never keeps a call"]),
+    ("the caller hears why it crashed", "runner/dispatch.c", "        tell_error(k, g, c, m);\n    } else if (k->reply)", "        tell_error(k, g, c, k->why.n ? (rk_str){k->why.p, k->why.n} : m);\n    } else if (k->reply)", [A, "recorded and not told"]),
+    ("the reason can hold any letter", "runner/dispatch.c", "k->c.box[i] >= ' ' && k->c.box[i] <= '~' ?", "1 ?", [A, "recorded and not told"]),
+    ("whatever is in the box is the reason", "runner/dispatch.c", "k->c.len > 6 && !memcmp(k->c.box, \"trap: \", 6)", "k->c.len > 6", [A, "recorded and not told"]),
+    ("the reason can be longer", "runner/wall.c", "if (e == 3 && k <= WALL_REASON)", "if (e == 3 && k <= BOXCAP)", [A, "recorded and not told"]),
+    ("the reason is recorded unasked", "runner/dispatch.c", "                if (set.crashed)\n                    keep_reason(k);", "                keep_reason(k);", [A, "recorded and not told"]),
+    ("the kernel does not hand out the reason", "runner/kernel.c", "if (mail.trap && blood_last_trap_msg)", "if (0)", [A, "recorded and not told"]),
+    # Limits for old records
+    ("old records go without a limit", "calls/calls.c", "    if (set.failed_ns && now > set.failed_ns) v[n][0] = count_(now - set.failed_ns),", "    if (1) v[n][0] = count_(now - 1000000000ull * 86400 * 7),", [A, "old records go"]),
+    ("the newest records go", "calls/calls.c", "ORDER BY at DESC, id DESC LIMIT \" most", "ORDER BY at, id LIMIT \" most", [A, "old records go"]),
+    ("crashed calls stay for ever", "runner/settings.c", "set.crashed ? 7ull * 86400000 : 0", "0", [A, "old records go"]),
+    ("a lower number of crashed calls is not looked at", "calls/calls.c", "    if (set.crashed) v[n][0]", "    if (0) v[n][0]", [A, "old records go"]),
+    ("answers that stay for ever keep the records, too", "calls/calls.c", "if ((w <= keep_ns() && !limited()) ||", "if (w <= keep_ns() ||", [A, "old records go"]),
+    ("all old records go in one commit", "calls/calls.c", 'OLD("_frozen_failed", "500")', 'OLD("_frozen_failed", "50000")', [A, "few at a time"]),
+    ("only a start looks at old records", "runner/dispatch.c", "    count.done++;\n    calls_clean(k->a);\n", "    count.done++;\n", [A, "few at a time"]),
+    ("a beat does not look at old records", "runner/dispatch.c", "    calls_clean(a); // after that", "    // after that", [A, "few at a time"]),
+    ("every call looks at old records", "calls/calls.c", "(t->swept && w - t->swept < 60000000000ull)", "0", [A, "few at a time"]),
+    ("old records keep the job", "runner/dispatch.c", "        no_wake_up(a, 0, 1);\n    calls_clean(a);", "        if (!set.failed)\n            no_wake_up(a, 0, 1);\n    calls_clean(a);", [A, "nobody is woken"]),
+    ("a server that lost the actor deletes by age", "calls/calls.c", "WHERE at <= ? ORDER BY at LIMIT \" most \") AND (SELECT life FROM _life) = ?\"", "WHERE at <= ? ORDER BY at LIMIT \" most \") AND 0 < ?\"", [A, "lost the actor"]),
+    ("a server that lost the actor deletes by number", "calls/calls.c", "LIMIT \" most \" OFFSET ?) AND (SELECT life FROM _life) = ?\"", "LIMIT \" most \" OFFSET ?) AND 0 < ?\"", [A, "lost the actor"]),
+    ("a crash sends more with the setting off", "runner/store.c", "int before = set.crashed && k->crashed", "int before = k->crashed", [A, "setting off"]),
+    ("the sweep sends more with the setting off", "calls/calls.c", "    if (set.failed) v[n][0]", "    if (1) v[n][0]", [A, "setting off"]),
 ]
 
 
@@ -378,6 +432,8 @@ def one(m):
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap", *["looper.a"] * (how[0] == M)) if os.path.exists(f"{ROOT}/build/obj/{f}")]
+        os.makedirs(t + "/tools", exist_ok=True); shutil.copy(ROOT + "/tools/saved.py", t + "/tools/")
+        if os.path.exists(ROOT + "/build/bin/everypoint-older"): os.makedirs(t + "/build/bin", exist_ok=True); shutil.copy(ROOT + "/build/bin/everypoint-older", t + "/build/bin/") # tests/everypoint/older.sh
         build = [t + "/tests/everypoint/build.sh"]
         if how[0] == M and sys.platform != "darwin" or how[0] == M and not os.path.exists(ROOT + "/build/obj/looper.a"): print(f"--  {name}: skipped: no program looper.a (looper.sh, on a Mac)"); return None
         if sys.platform == "linux":
