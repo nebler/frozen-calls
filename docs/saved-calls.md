@@ -1,6 +1,6 @@
 # Saved calls that hang, old programs, large calls, and calls that crashed
 
-For whoever runs the server. Everything here is off by default. It was tested with the stand-in for Rivet, not on Rivet's engine.
+For whoever runs the server. Everything here is off by default. It was tested with the stand-in for Rivet, and on Rivet's engine 3.1.4 on one Mac (`tests/everypoint/operators.py`, 31 December 2026): the list, ending a call, a crash, the size limit, the count and removing a program, and a deploy from a server without all this and back. Not tried there: the limits for old records, calls with a number, and an engine with several machines.
 
 ## The list
 
@@ -61,7 +61,7 @@ Every server needs `FROZEN_ADMIN=1`, `FROZEN_KEY` and `FROZEN_IMAGES`. The tool 
 
 **What it costs.** An actor that sleeps is started: against the stand-in that is 20 requests to its database, and the question is 2 more. Like after any start, its repeating job starts it once more to remove itself, unless `FROZEN_SLEEP_REMOVES_JOB` is 1. The usual pause between two actors is 200 ms (`--pause`): 10,000 actors take 33 minutes and the time that they need to start.
 
-**How it finds the actors.** Rivet lists them by kind, also those that sleep, and starts none for that (`GET /actors?name=`). We read this in Rivet's source and did not try it on the engine:
+**How it finds the actors.** Rivet lists them by kind, also those that sleep, and starts none for that (`GET /actors?name=`). We read this in Rivet's source. On the engine a count of 1,029 actors, most of them not running, 30 made meanwhile, took 63 s with a pause of 20 ms, and none was missing:
 
 - `list_actors` in `engine/packages/api-public-shim/src/routes.rs`: a name is needed, 100 actors at most in one page.
 - `list_actors` in `engine/packages/pegboard/src/index.rs`: the parts of the list are read at different moments, so an actor can be missing in one list. The tool makes a new list until nobody new is in it.

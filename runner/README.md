@@ -212,7 +212,7 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 
 ## Tests
 
-`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time), `admin.py` (what an operator can do, crashed calls, the limits; some of it next to an older server, which `older.sh` builds), `programs.py` (which old programs are needed, and removing one), `large.py` (the size limit) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time), `admin.py` (what an operator can do, crashed calls, the limits; some of it next to an older server, which `older.sh` builds), `programs.py` (which old programs are needed, and removing one), `large.py` (the size limit) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `operators.py` (what an operator can do, a count against the truth, and a deploy that switches it on and back), `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
 
 `stuck.sh`, then `inside.py`: the reader of saved calls ([tools/inside](../tools/inside/README.md)) against what the program itself says, and `inside.py planted` with a mistake in the reader.
 
