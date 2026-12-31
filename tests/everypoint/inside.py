@@ -162,6 +162,7 @@ def values():
     ok("no value is wrong", not wrong, f"{len(wrong)} are")
     ok("with --opt 0 every kind is shown somewhere", all(sum_("0", "right", k) for k in ("whole number", "broken number", "true or false", "short text", "long text", "list", "optional", "in a struct")))
     ok("with --opt 3 whole numbers are shown", sum_("3", "right", "whole number") > 0)
+    if "lent" in ACTIONS: ok("a list that a waiting function was lent with `mut` is unknown in the one below it", {x[2] for x in all_ if x[3] == "lent words" and x[4].startswith("change ")} == {"unknown"})
     ok("nothing is shown that nobody checks, but how long a pause is", set(said) <= {"pause ms"}, str(said))
 
 
@@ -252,6 +253,8 @@ def cut():
             open(p, "wb").write(data); return cli(p, number, "--debug", DEBUG)
         sizes = [0, 50, 100, page, 2 * page, len(b) // 2, len(b) // 2 // page * page, len(b) - page, len(b) - 1]
         ok(f"a database that is cut off, at {len(sizes)} places", all(refusal(tried(b[:n])) for n in sizes), str([tried(b[:n]) for n in sizes if not refusal(tried(b[:n]))][:1]))
+        more = Actor(f + "/more", ""); os.mkdir(f + "/more"); shutil.copy(a.db, more.db); more.write(("CREATE TABLE after_it (x BLOB)",), ("INSERT INTO after_it VALUES (zeroblob(40000))",)); long = open(more.db, "rb").read()
+        ok("cut off behind the saved calls, where only another table lost its end", cli(more.db, number, "--debug", DEBUG)[0] == 0 and refusal(tried(long[:-5 * page]), "cut off: it says"))
         root = a.rows("SELECT rootpage FROM sqlite_master WHERE name = '_frozen'")[0][0]
         ok("the page of the saved calls is overwritten", refusal(tried(b[:(root - 1) * page] + b"\x55" * page + b[root * page:]), "damaged"))
         ok("a file that is no database, one that is not there, one without calls", refusal(tried(b"hello" * 100), "no SQLite") and refusal(cli(f + "/none"), "no database") and (sqlite3.connect(f + "/e").execute("CREATE TABLE t (x)") and True) and refusal(cli(f + "/e"), "no table of saved calls"))
@@ -335,11 +338,10 @@ def reads():
 PLANTED = [  # (part, file, what is there, the mistake, its name)
     ("values", "stack.py", "for r, o in saved.items(): up[r] = memory.word(base + off + o)", "for r, o in saved.items(): up[r] = memory.word(base + off + o) if r >= 29 else regs.get(r)", "the registers of the waiting function are taken for those of its callers"),
     ("reads", "stack.py", "        return None\n\n    def word", "        return bytes(n)\n\n    def word", "memory that is not saved is 0"),
-    ("values", "stack.py", "(away or still_needed(program, memory, frame, at, begin, begin + size))", "True", "a text is shown although its memory may be used again"),
+    ("values", "stack.py", "still_needed(program, memory, frame, at, begin, begin + size)", "True", "a text is shown although its memory may be used again"),
     ("values", "stack.py", "whole.said.get(\"frame_base\"), plain or lent_here); begin", "whole.said.get(\"frame_base\"), True); begin", "places in memory count in optimised code"),
     ("values", "stack.py", "out = not sure or named(t) & changed", "out = False", "what a function above may change is not looked at"),
     ("values", "stack.py", "reader.taken = how != \"read\"", "reader.taken = False", "a text that was moved away is an empty one"),
-    ("values", "stack.py", "if how == \"own\" and away and not", "if False and not", "a view of a value that changed since"),
     ("values", "stack.py", "if tag > 1:", "tag ^= 1\n        if tag > 1:", "Some and None are taken for each other"),
     ("values", "stack.py", "signed=\"_signed\" in kind", "signed=False", "numbers below 0"),
     ("values", "stack.py", "frames.append(Frame(pc - 4, regs))", "frames.append(Frame(pc, regs))", "the line after the call"),

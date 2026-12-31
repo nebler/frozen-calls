@@ -105,7 +105,7 @@ def places(frame, memory, expression, size, base, exact=True):
         elif name == "DW_OP_fbreg":
             r = re.fullmatch(r"DW_OP_reg(\d+) \w+", base or ""); b = frame.regs.get(int(r[1])) if r else None; stack.append(None if b is None else b + int(args[0]))
         elif name == "DW_OP_addr": stack.append(int(args[0], 16))
-        elif name == "DW_OP_deref" and stack: stack.append(memory.word(stack.pop()))
+        elif name == "DW_OP_deref" and stack: a = stack.pop(); stack.append(memory.word(a) if exact else None)
         elif m := re.fullmatch(r"DW_OP_lit(\d+)", name): stack.append(int(m[1]))
         elif name in ("DW_OP_constu", "DW_OP_consts"): stack.append(int(args[0], 0))
         elif name == "DW_OP_plus_uconst" and stack: a = stack.pop(); stack.append(None if a is None else a + int(args[0], 0))
@@ -246,12 +246,6 @@ def lent(program, inner):
     return out, sure
 
 
-def slot(frame, memory, e, whole):
-    """Where the address of a view is kept: the three words that still_needed looks at end with it."""
-    cells = places(frame, memory, e.split(", DW_OP_deref")[0], 8, whole.said.get("frame_base")); at = cells[0][1] if cells[0] else 0
-    return at - 16, at, at + 8
-
-
 def variables(program, memory, scopes, i, reader):
     """[(name, type, line, value)] of one scope at its place. scopes: all of the stack, the one that waits first."""
     scope = scopes[i]; out = []; frame, pc = scope.frame, scope.frame.pc; whole = program.function(pc); plain = program.about.get("opt") == "0"
@@ -273,11 +267,11 @@ def variables(program, memory, scopes, i, reader):
         if x.tag != "formal_parameter": how = "own"
         if not any(cells) and any(places(frame, memory, e, size, whole.said.get("frame_base"))): return Unknown("optimised code: its memory may hold an older value")
         away = lent_here or "DW_OP_deref" in e  # the variable holds an address only: it was lent to this function, or it is a view of something else
-        if how == "own" and away and not (plain and still_needed(program, memory, frame, *slot(frame, memory, e, whole))): return Unknown("a view that is over: what it showed may have changed")
+        if how == "own" and away: return Unknown("a view that is over: what it showed may have changed")
         reader.taken = how != "read"
         if how == "read" and away and (plain or lent_here): reader.owned = lambda at: True  # lent for as long as the function runs, and nobody may change it
         elif not plain or out or away and how != "own": reader.owned = lambda at: False
-        else: reader.owned = lambda at: begin is not None and (away or still_needed(program, memory, frame, at, begin, begin + size))
+        else: reader.owned = lambda at: begin is not None and still_needed(program, memory, frame, at, begin, begin + size)
         return reader.value(t, cells)
     def look(block):
         for x in block.below:
