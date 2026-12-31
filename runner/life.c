@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
+#include "admin.h"
 #include "ahead.h"
 #include "example.h"
 #include "life.h"
@@ -111,6 +112,8 @@ void drop(struct call *k) {
         example_drop(k);
         k = not_later(k);
     }
+    if (k->ender) // its end is not recorded, or nobody knows
+        admin_ended(k->ender, "unknown"), k->ender = 0;
     frozen(k, 0);
     rests(k, 0);
     if (k->in_wait)

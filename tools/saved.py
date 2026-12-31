@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Lists the saved calls of one actor.
+"""Lists the saved calls of one actor, and ends one of them.
 
   saved.py list NAME [KEY-PART]...
   saved.py list --id ACTOR-ID
+  saved.py end [--although WORD] CALL NAME [KEY-PART]...    CALL: the first line of a call in the list, all of it
 
 The server has to run with FROZEN_ADMIN=1. FROZEN_KEY, RIVET_ENDPOINT, RIVET_NAMESPACE and RIVET_TOKEN are read from the environment, as the
 server reads them. The key never leaves this program: it only seals the question and checks the answer (docs/seal.md).
+A call is ended only if it still is as the list showed it. What it wrote before stays. Its caller hears an error, and the actor's database keeps a
+record of it. --although other_build is needed for a call that this server cannot judge, with the word that the list shows in [ ]: another
+server may still be able to finish it. Nothing brings an ended call back.
 Asking starts the actor if it sleeps. It does not create one.
-Everything that comes back is checked before it is printed: the seal first, then every length. Exits with 1 if the actor did not answer."""
+Everything that comes back is checked before it is printed: the seal first, then every length. Exits with 1 if the actor did not answer, or if the call was not ended."""
 import argparse, datetime, os, re, sys, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,6 +25,10 @@ TABLES = ("call", "numbered")
 HERE = {"yes": "yes", "stopped": "yes, but this server has let it go: the actor's next start tries again", "damaged": "no: damaged; it ends when the actor starts",
         "other_build": "no: its program is not here", "other_key": "no: sealed with a key that is not here", "no_seal": "no: it has no seal", "format": "no: a newer server wrote it",
         "other_stage": "no: a newer server wrote it", "other_request": "no: a newer server wrote it", "other_namespace": "no: it belongs to another namespace", "other_actor": "no: it belongs to another actor"}
+
+SAID = {"ended": "ended", "not_there": "there is no such call any more", "changed": "not ended: it has gone on since the list was made. List it again",
+        "busy": "not ended: it is at work, about to start, or the actor is just starting. List it again", "unknown": "not known whether it ended: the database did not answer. List it again",
+        "not_ours": "not ended: it belongs to another actor, and nothing here waits for it"}
 
 
 class Wrong(Exception): pass
@@ -138,6 +146,13 @@ class Actor:
             if not isinstance(then, int) or then <= after: raise Wrong("the pages do not go on")
             after = then
 
+    def end(self, call, word=""):
+        """What became of it, in one word, and with `needs_word` why it cannot go on here."""
+        m = re.fullmatch(r"(call|numbered):([0-9]{1,19}):([0-9a-f]{32})(?::([0-9a-f]{64}))?", call)
+        if not m or (m[1] == "numbered") != bool(m[4]) or int(m[2]) >= 2**63: raise Wrong("CALL has to be the first line of a call in the list, all of it")
+        out = self.ask("_end_saved", [TABLES.index(m[1]), int(m[2]), m[3], m[4] or "", word])
+        return out.get("end"), out.get("here")
+
 
 # ---- for a person
 def when(ns):
@@ -163,12 +178,19 @@ def show(table, r):
 
 def main(argv, env=os.environ):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); s = p.add_subparsers(dest="what", required=True)
-    for what in ("list",):
-        c = s.add_parser(what); c.add_argument("--id", action="store_true", help="NAME is the ID of the actor")
+    for what in ("list", "end"):
+        c = s.add_parser(what)
+        if what == "end": c.add_argument("--although", default="", metavar="WORD"); c.add_argument("call")
+        c.add_argument("--id", action="store_true", help="NAME is the ID of the actor")
         c.add_argument("name"); c.add_argument("key", nargs="*")
     o = p.parse_args(argv)
     try:
         a = Actor(env, id=o.name) if o.id else Actor(env, o.name, o.key)
+        if o.what == "end":
+            end, here = a.end(o.call, o.although)
+            if end == "needs_word": print(f"not ended: this server cannot judge it ({HERE.get(here, plain(here))}). Another one may still finish it. To end it all the same: --although {plain(here, 40)}")
+            else: print(SAID.get(end) or plain(end))
+            return end != "ended"
         n = 0
         for table in (0, 1):
             for r in a.rows(table): print(show(table, r)); n += 1

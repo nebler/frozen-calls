@@ -5,6 +5,7 @@
 //                  pass:N       N ms go by, and the repeating job fires when its time comes
 //                  action:0xHEX the bytes of its arguments, exactly these. ~n~ between two digits: n spaces. In LOG its
 //                  name is "arg" and its place in CALLS
+//                  action:!COMMAND  the same, with what this command prints as 0xHEX when the action is sent
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, how many requests and commits there were, and the number of moments; LOG.n
@@ -829,6 +830,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             char *text = strchr(s, ':');
             *text++ = 0;
             size_t k = 0;
+            if (*text == '!') {
+                static char said[20000];
+                FILE *p = popen(text + 1, "r");
+                must(p && fgets(said, sizeof said, p) && !pclose(p), "a command in CALLS");
+                said[strcspn(said, "\n")] = 0, text = said;
+            }
             args[k++] = 0x81, args[k++] = 0xa2;
             int exact = !strncmp(text, "0x", 2);
             k = exact ? 0 : k;

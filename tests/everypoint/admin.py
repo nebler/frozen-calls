@@ -211,6 +211,236 @@ def the_list_of_numbered_calls_hides_their_numbers(a):
     return wrong
 
 
+# ---- ending one
+JOB = "SELECT name FROM _job"
+def end_of(a, r, word="", table=0, **how): return Direct(a, **{**ON, **how}).end(saved.handle(table, r), word)
+def failures(a): return a.rows("SELECT id, code, message FROM _frozen_failed ORDER BY id")
+OPERATOR = ("wall.ended_by_operator", "an operator ended this call; its earlier writes stay")
+
+
+@test
+def the_job_stops_when_the_last_stuck_call_is_ended(a):
+    # This is what it is for: a call whose program is missing wakes its actor for ever.
+    wrong = []; rows = of_probe(a); a.run("pass:100000", image="probe-b", **ON); beats = sum(l.startswith("beat") for l in a.log)
+    if beats < 5 or a.rows(JOB) != [("_frozen",)]: wrong.append(f"before: {beats} beats, {a.rows(JOB)}")
+    for n, r in enumerate(listed(a, image="probe-b"), 1):
+        d = Direct(a, image="probe-b", **ON); word = d.end(saved.handle(0, r), "other_build"); a.run("pass:100000", image="probe-b", WALL_S=1000 * n, **ON); beats = sum(l.startswith("beat") for l in a.log)
+        if word[0] != "ended" or len(table(a)) != 2 - n: wrong.append(f"call {n}: {word}, {len(table(a))} rows")
+        if bool(a.rows(JOB)) != (n == 1) or (beats < 5 if n == 1 else beats > 1): wrong.append(f"after call {n}: {beats} beats, jobs {a.rows(JOB)}")
+    if failures(a) != [(i, *OPERATOR) for i, _, _ in rows]: wrong.append(f"recorded: {failures(a)}")
+    if told(a) != ["before", "before"]: wrong.append(f"written: {told(a)}")
+    return wrong
+
+
+@test
+def the_job_stops_in_the_same_life(a):
+    wrong = []
+    for table_, env in ((0, {}), (1, dict(NUMBERED=1))):
+        if table_: stuck_numbers(a, "wait:600000", 1)
+        else: of_probe(a, calls="wait:600000", rows=1)
+        (r,) = listed(a, table_, image="probe-b", **env); d = Direct(a, image="probe-b", **ON, **env); run = a.run
+        a.run = lambda calls, **how: run(calls + ",pass:100000", **how)
+        try: word = d.end(saved.handle(table_, r), "other_build")
+        finally: a.run = run
+        beats = sum(l.startswith("beat") for l in a.log)
+        if word[0] != "ended" or beats > 1 or a.rows(JOB): wrong.append(f"table {table_}: {word}, {beats} beats, jobs {a.rows(JOB)}")
+    return wrong
+
+
+@test
+def an_end_is_all_there_or_not_at_all(a):
+    # The server stops at every moment of it. Then the row is there and nothing is recorded, or the other way round; asked again, it is ended once.
+    wrong = []; rows = of_probe(a); (one, other) = listed(a, image="probe-b"); db = open(a.folder + "/db", "rb").read(); seen = collections.Counter(); kill = 0
+    while True:
+        kill += 1; a.clean(); open(a.folder + "/db", "wb").write(db)
+        try: word = end_of(a, one, "other_build", image="probe-b", KILL=kill)[0]
+        except saved.Wrong: word = None
+        left = [r[0] for r in a.rows("SELECT id FROM _frozen")]; kept = [f[0] for f in failures(a)] if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen_failed'") else []; done = one["id"] not in left; seen[done, word] += 1
+        if kept != [one["id"]] * done or other["id"] not in left or word == "ended" and not done: wrong.append(f"stopped at {kill}: told {word}, left {left}, recorded {kept}")
+        over = a.rows(JOB) if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_job'") else []
+        if not over: wrong.append(f"stopped at {kill}: no job for the other call")
+        again = end_of(a, one, "other_build", image="probe-b")[0]
+        if again != ("not_there" if done else "ended") or failures(a) != [(one["id"], *OPERATOR)]: wrong.append(f"stopped at {kill}: asked again: {again}, {failures(a)}")
+        if word == "ended" and by_itself(a, db, one, kill): break
+        if kill > 150: wrong.append("it never came to an end"); break
+    if min(seen[False, None], seen[True, None], seen[True, "ended"]) < 1: wrong.append(f"moments: {seen}")
+    return wrong
+
+
+def by_itself(a, db, r, kill): # whether that life ended by itself before this moment
+    a.clean(); open(a.folder + "/db", "wb").write(db); d = Direct(a, image="probe-b", KILL=kill, **ON); d.end(saved.handle(0, r), "other_build"); return d.code == 0
+
+
+@test
+def an_end_in_doubt_is_recorded_once(a):
+    wrong = []; of_probe(a); (one, _) = listed(a, image="probe-b"); db = open(a.folder + "/db", "rb").read()
+    for how, times, want in (("before", 1, "ended"), ("after", 1, "ended"), ("before", 6, "ended"), ("after", 3, "ended"), ("before", 50, "unknown"), ("invalid", 1, "ended"), ("queue", 3, "ended")):
+        a.clean(); open(a.folder + "/db", "wb").write(db); word = end_of(a, one, "other_build", image="probe-b", FAIL=f"end:1:{how}:{times}")[0]; gone_ = one["id"] not in [r[0] for r in table(a)]
+        if word != want or len(failures(a)) != gone_ or gone_ != (want == "ended"): wrong.append(f"{how}, {times} times: {word}, {failures(a)}, gone: {gone_}")
+    return wrong
+
+
+# In one life of the server: calls come and rest, the list is asked, and one of them is ended while its caller waits.
+FIXED = b"r" * 16
+def in_one_life(a, before, due_ms, table=0, change=(), **env):
+    """What became of the call that is due then. This file runs once more in the middle, to read the list and to write the second question."""
+    d = Direct(a); ask = saved.letter(d.secrets, d.space, d.to, "_saved", saved.write([table, 0, 50]), FIXED)[0]; n = len(before.split(","))
+    code = a.run(f"{before},quiet:,_saved:{hexed(ask)},quiet:,_end_saved:!{sys.executable} {os.path.abspath(__file__)} --second {a.folder}/log.{n} {due_ms} {table} {'-'.join(change) or 'none'}", image="probe", **{**ON, **env})
+    reply = open(f"{a.folder}/log.{n + 1}", "rb").read(); return code, saved.opened(d.secrets, d.space, d.to, FIXED, saved.read(reply)).get("end")
+
+
+def second(path, due_ms, table, change):
+    with tempfile.TemporaryDirectory() as f:
+        d = Direct(Actor(f)); rows = saved.opened(d.secrets, d.space, d.to, FIXED, saved.read(open(path, "rb").read()))["rows"]; r = [r for r in rows if abs(r["due"] - T0 - int(due_ms) * 10**6) < 500000][0]
+        if change != "none": k, v = change.split("-"); r[k] = v * len(r[k])
+        sent = []; d.post = lambda action, args: sent.append(args) or b"\xa0"
+        d.ask = lambda action, body: sent.append(saved.letter(d.secrets, d.space, d.to, action, saved.write(body), FIXED)[0]) or {}
+        d.end(saved.handle(int(table), r)); print(hexed(sent[0]))
+
+
+@test
+def the_waiting_caller_hears_who_ended_it(a):
+    # The call rests in this server, also when its memory is packed as the difference to an example.
+    wrong = []; calls = ["wait:600000", "wait:700000", "wait:800000", "wait:700001"]
+    for env in ({}, dict(FROZEN_EXAMPLES=2), dict(FROZEN_JOIN_WAIT=1)):
+        for mine in (c[5:] for c in calls):
+            a.clean(); code, word = in_one_life(a, ",".join(calls), mine, **env); want = sorted([f"error {mine} wall.ended_by_operator"] + ["ok " + c[5:] for c in calls if c[5:] != mine])
+            if code or word != "ended" or sorted(l for l in a.heard if " arg" not in l and l != "ok x") != want or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"{env} {mine}: exit {code}, {word}, heard {a.heard}")
+            if [f[1:] for f in failures(a)] != [OPERATOR] or told(a).count("after") != 3: wrong.append(f"{env} {mine}: {failures(a)}, {told(a)}")
+        # All of them are due at the same time: the others are looked at, and wait on.
+        a.clean(); code, word = in_one_life(a, ",".join(["wait:700000"] * 5), 700000, **env); heard = sorted(l for l in a.heard if " arg" not in l and l != "ok x")
+        if code or word != "ended" or heard != ["error 700000 wall.ended_by_operator"] + ["ok 700000"] * 4: wrong.append(f"{env}, due together: exit {code}, {word}, {a.heard}")
+    return wrong
+
+
+@test
+def a_call_that_has_moved_on_is_not_ended(a):
+    # The row is read, and the call goes on before the answer comes: what the answer says is right, and too old.
+    wrong = []; rounds = ["round 1", "round 2", "round 3"]
+    a.clean(); code, word = in_one_life(a, "rounds:600000", 600000, FAIL="load:3:late", LATE_MS=650000)
+    if code or word != "busy" or told(a) != rounds or a.recorded(): wrong.append(f"exit {code}, {word}, {told(a)}, {a.recorded()}")
+    seen = collections.Counter()
+    for n in range(8, 40): # one of these requests is the question for the row
+        a.clean()
+        try: code, word = in_one_life(a, "rounds:20000", 20000, 1, NUMBERED=1, FAIL=f"any:{n}:late", LATE_MS=25000, may_miss=True)
+        except (saved.Wrong, OSError, AssertionError): seen["another one"] += 1; continue # its list came too late
+        seen[word] += 1; ended = ends_of(a)
+        if code or (word == "ended") != bool(ended) or (word == "ended" and told(a) != rounds[:1]) or word != "ended" and told(a) != rounds: wrong.append(f"{n}: exit {code}, {word}, {told(a)}, {ended}")
+    if not seen["changed"] or not seen["ended"]: wrong.append(f"seen: {seen}")
+    return wrong
+
+
+@test
+def only_the_call_that_was_shown_is_ended(a):
+    wrong = []; (i, due, good), = of_probe(a, calls="rounds:600000", rows=1); (r,) = listed(a, image="probe-b"); db = open(a.folder + "/db", "rb").read()
+    for name, change in (("another state", dict(state="0" * 32)), ("another call", dict(id=i - 1)), ("a later call", dict(id=i + 1))):
+        word = end_of(a, dict(r, **change), "other_build", image="probe-b")[0]
+        if word != ("changed" if "state" in change else "not_there") or [x[:3] for x in table(a)] != [(i, due, good)]: wrong.append(f"{name}: {word}")
+    # It goes on in the meantime: in the same life, right before the question, and it ends as if nobody had asked.
+    for pause in (600000, 600100, 1200050):
+        a.clean(); open(a.folder + "/db", "wb").write(db); word = end_of(a, r, before=f"pass:{pause}", image="probe")[0]
+        if word not in ("changed", "busy", "not_there") or a.recorded() or told(a) != ["round 1", "round 2", "round 3"]: wrong.append(f"after {pause} ms: {word}, {a.recorded()}, {told(a)}")
+    return wrong
+
+
+@test
+def a_row_that_cannot_be_judged_needs_its_word(a):
+    wrong = []; (i, due, good), = of_probe(a, rows=1, calls="wait:600000"); db = open(a.folder + "/db", "rb").read()
+    forms = {"other_build": good, "other_key": resealed(good, NEW), "no_seal": sealed(good[:4] + b"\5" + good[5:-40] + bytes(8)), "format": resealed(good[:4] + b"\7" + good[5:]), "other_stage": resealed(good[:64] + b"\5" + good[65:])}
+    for why, form in forms.items():
+        image = "probe-b" if why == "other_build" else "probe"
+        for word in ("", "yes", "ended", next(w for w in forms if w != why), why):
+            a.clean(); open(a.folder + "/db", "wb").write(db); a.rows("UPDATE _frozen SET computer = ?", form); (r,) = listed(a, image=image); got = end_of(a, r, word, image=image)
+            if got != (("ended", None) if word == why else ("needs_word", why)) or [x[2] for x in table(a)] != [form] * (word != why) or len(a.recorded()) != (word == why): wrong.append(f"{why} with {word!r}: {got}, {len(table(a))} rows, {a.recorded()}")
+    # What belongs to somebody else is never ended here.
+    for why, form in (("other_actor", resealed(good[:24] + hashlib.sha256(b"a2").digest()[:16] + good[40:])), ("other_namespace", resealed(good[:8] + seal.space("two") + good[24:]))):
+        a.clean(); open(a.folder + "/db", "wb").write(db); a.rows("UPDATE _frozen SET computer = ?", form); (r,) = listed(a, image="probe"); got = end_of(a, r, why, image="probe")
+        if got != ("not_ours", why) or [x[2] for x in table(a)] != [form] or a.recorded(): wrong.append(f"{why}: {got}")
+    return wrong
+
+
+@test
+def an_ended_call_never_goes_on(a):
+    # Its program arrives in the same moments: it is ended and nothing more is written, or it goes on and nobody has ended it.
+    wrong = []; seen = collections.Counter(); store = a.folder + "/images"
+    os.mkdir(store); env = dict(FROZEN_IMAGES=store); of_probe(a, calls="wait:600000", rows=1); db = open(a.folder + "/db", "rb").read(); os.mkdir(store); a.run(image="probe", KILL=1, **env); mine, = os.listdir(store); program = open(f"{store}/{mine}", "rb").read()
+    a.clean(); open(a.folder + "/db", "wb").write(db); (r,) = listed(a, image="probe-b"); db = open(a.folder + "/db", "rb").read()
+    for fail in ([None] + [f"{what}:{n}:{how}" for what in ("end", "load") for n in (1, 2, 3) for how in ("late", "before", "after")]):
+        for order in ("ask,arrive:x,_frozen:x", "arrive:x,_frozen:x,ask", "_frozen:x,arrive:x,ask,_frozen:x", "arrive:x,ask,_frozen:x"):
+            a.clean(); os.mkdir(store); open(a.folder + "/db", "wb").write(db); open(a.folder + "/aside", "wb").write(program)
+            d = Direct(a, image="probe-b", ARRIVE=a.folder + "/aside", ARRIVE_AS=f"{store}/{mine}", FAIL=fail, may_miss=True, **env, **ON); run = a.run
+            a.run = lambda calls, **how: run(order.replace("ask", calls), **how)
+            try: word = d.end(saved.handle(0, r), "other_build")[0]
+            except saved.Wrong as e: word = str(e)
+            finally: a.run = run
+            went = "after" in told(a); kept = a.recorded(); seen[word, went] += 1
+            if d.code or went == bool(kept) and not a.rows("SELECT 1 FROM _frozen") or word == "ended" and (went or kept != [OPERATOR[0]]) or len(told(a)) != 1 + went: wrong.append(f"{order} {fail}: exit {d.code}, {word}, {told(a)}, {kept}")
+    if len(seen) < 2 or not seen["ended", False]: wrong.append(f"seen: {seen}")
+    return wrong
+
+
+# ---- the same for calls with a number
+def stuck_numbers(a, calls, n): return stopped_with(a, calls, n, "SELECT 1 FROM _calls WHERE state = 0 AND due > 0", NUMBERED=1, **ON)
+COLUMNS = "number, input, owner, state, step, due, place, answer, fault_group, fault_code, fault_message, life, build, accepted, saved, ended"
+def seal_of(row, secret=OLD): # docs/seal.md, "In the table of calls"
+    text = b"".join(struct.pack("<q", v) if isinstance(v, int) else struct.pack("<Q", len(b := (v or b"") if not isinstance(v, str) else v.encode())) + b for v in row); return seal.make(secret, "call", row[2][:16], text)
+BY = ("call", "ended_by_operator", "an operator ended this call; its earlier writes stay")
+def ends_of(a): return a.rows("SELECT number, fault_group, fault_code, fault_message FROM _calls WHERE state = 2 ORDER BY number")
+
+
+@test
+def a_numbered_call_is_ended_too(a):
+    wrong = []; env = dict(NUMBERED=1); stuck_numbers(a, "wait:20000,wait:30000", 2); rows = listed(a, 1, image="probe-b", **env); db = open(a.folder + "/db", "rb").read(); got = [end_of(a, r, w, 1, image="probe-b", **env)[0] for r in rows[:1] for w in ("", "other_key", "other_build")]
+    if got != ["needs_word", "needs_word", "ended"] or ends_of(a) != [("20000", *BY)]: wrong.append(f"{got}, {ends_of(a)}")
+    row, = a.rows(f"SELECT {COLUMNS}, seal FROM _calls WHERE state = 2")
+    if seal_of(row[:-1]) != row[-1] or row[6] is not None: wrong.append("its row has no right seal, or still its place")
+    if end_of(a, rows[0], "other_build", 1, image="probe-b", **env)[0] != "not_there": wrong.append("ended twice")
+    a.run("wait:20000,wait:30000", image="probe", **env, **ON) # whoever asks again hears it, and the other call goes on
+    if a.heard != ["error 20000 call.ended_by_operator", "ok 30000"] or told(a).count("after") != 1: wrong.append(f"asked again: {a.heard}, {told(a)}")
+    # Its caller is waiting, and it rests here. Another state or another number: nothing happens.
+    for change, want in (((), "ended"), (("state", "1"), "changed"), (("number", "2"), "changed")):
+        a.clean(); code, word = in_one_life(a, "wait:20000,wait:30000", 20000, 1, change, **env); first = "error 20000 call.ended_by_operator" if want == "ended" else "ok 20000"
+        if code or word != want or not {first, "ok 30000"} <= set(a.heard) or len(ends_of(a)) != (want == "ended"): wrong.append(f"{change}: exit {code}, {word}, {a.heard}, {ends_of(a)}")
+    # The server stops at every moment of it.
+    seen = collections.Counter()
+    for kill in range(1, 100):
+        a.clean(); open(a.folder + "/db", "wb").write(db)
+        try: word = end_of(a, rows_of(db, a)[0], "other_build", 1, image="probe-b", KILL=kill, **env)[0]
+        except saved.Wrong: word = None
+        done = len(ends_of(a)); open_ = a.rows("SELECT count(*) FROM _calls WHERE state = 0")[0][0]; seen[done, word] += 1
+        if done + open_ != 2 or word == "ended" and not done: wrong.append(f"stopped at {kill}: {word}, {done} ended, {open_} open")
+        if len(listed(a, 1, image="probe-b", **env)) != open_: wrong.append(f"stopped at {kill}: the list")
+    if min(seen[0, None], seen[1, None], seen[1, "ended"]) < 1: wrong.append(f"moments: {seen}")
+    return wrong
+
+
+def rows_of(db, a, memo={}): # the list of this database, asked once
+    if db not in memo:
+        memo[db] = listed(a, 1, image="probe-b", NUMBERED=1); a.clean(); open(a.folder + "/db", "wb").write(db)
+    return memo[db]
+
+
+@test
+def a_numbered_row_of_another_kind(a):
+    # Under another key, without a seal, of a kind that nobody knows here, somebody else's, damaged; and planned for later.
+    wrong = []; env = dict(NUMBERED=1); stuck_numbers(a, "wait:600000", 1); db = open(a.folder + "/db", "rb").read(); row = a.rows(f"SELECT {COLUMNS} FROM _calls")[0]
+    def put(change, secret=OLD, mark=None):
+        new = [change.get(c, v) for c, v in zip(COLUMNS.split(", "), row)]; a.clean(); open(a.folder + "/db", "wb").write(db); a.rows(f"UPDATE _calls SET ({COLUMNS}, seal) = ({', '.join('?' * 17)})", *new, mark or seal_of(new, secret))
+    theirs = hashlib.sha256(b"one").digest()[:16] + hashlib.sha256(b"a2").digest()[:16]; planned = dict(state=4, step=0, due=T0 + 10**13, number="due:" + "a" * 64)
+    for name, how, why in (("another key", ({}, NEW), "other_key"), ("a plain sum", ({}, OLD, bytes(32)), "no_seal"), ("a state from the future", (dict(state=7),), "format"), ("a longer seal", ({}, OLD, bytes(48)), "format"),
+                           ("planned", (planned,), None), ("planned, another key", (planned, NEW), "other_key"), ("another actor's", (dict(owner=theirs),), "other_actor")):
+        put(*how); (r,) = listed(a, 1, image="probe", **env); first = end_of(a, r, "", 1, image="probe", **env); then = end_of(a, r, why or "", 1, image="probe", **env) if why else first
+        if r["here"] != (why or "yes") or r["planned"] != ("planned" in name): wrong.append(f"{name}: listed as {r}")
+        if why == "other_actor": good = first == then == ("not_ours", why) and not ends_of(a)
+        else: good = (first == ("needs_word", why) or not why) and then == ("ended", None) and [e[1:] for e in ends_of(a)] == [BY]
+        if not good: wrong.append(f"{name}: {first}, {then}, {ends_of(a)}")
+        a.run("pass:40000", image="probe", **env, **ON)
+        if told(a) != ["before"] or why != "other_actor" and a.rows(JOB): wrong.append(f"{name}: afterwards {told(a)}, {a.rows(JOB)}")
+    put(dict(planned, due=T0 + 30 * 10**9)); (r,) = listed(a, 1, image="probe-b", **env); word = end_of(a, r, "", 1, image="probe-b", **env)[0] # it is about to start
+    if word != "busy" or ends_of(a): wrong.append(f"planned for soon: {word}")
+    return wrong
+
+
 # ---- the tool as a person uses it, through a gateway like Rivet's
 @contextlib.contextmanager
 def gateway(a, reply=None, **run):
@@ -244,6 +474,13 @@ def the_tool_prints_the_list(a):
         if path != "/gateway/probe/action/_saved" or q != {"rvt-namespace": "one", "rvt-method": "get", "rvt-key": "a1"} or {k.lower(): v for k, v in h.items()}.get("x-rivet-token") != "a token": wrong.append(f"asked {seen[0]}")
         code, out, err = tool(dict(env, FROZEN_KEY=key(NEW)), "list", "probe", "a1")
         if code != 1 or "wall.not_allowed: ?[31mno" not in err or "\x1b" in err: wrong.append(f"another key: exit {code}, {err!r}")
+        first = f"call:{rows[0][0]}:"; call = next(l for l in tool(env, "list", "probe", "a1")[1].splitlines() if l.startswith(first))
+        code, out, err = tool(env, "end", call, "probe", "a1")
+        if code != 1 or "--although other_build" not in out or len(table(a)) != 2: wrong.append(f"without the word: exit {code}, {out}{err}")
+        code, out, err = tool(env, "end", "--although", "other_build", call, "probe", "a1")
+        if code or out != "ended\n" or len(table(a)) != 1: wrong.append(f"the end: exit {code}, {out}{err}")
+        code, out, err = tool(env, "end", call[:-1], "probe", "a1")
+        if code != 1 or "all of it" not in err: wrong.append(f"half a name: exit {code}, {out}{err}")
         if key(NEW) in out + err or "a token" in out + err: wrong.append("a secret was printed")
     return wrong
 
@@ -272,4 +509,4 @@ def the_tool_trusts_no_reply(a):
 
 for n, f in list(faults.TESTS.items()): # without the older server its tests are skipped, like those without their program
     if hasattr(f, "needs_program") and not os.path.exists(f"{ROOT}/build/bin/{OLDER}"): f.needs = OLDER
-if __name__ == "__main__": main()
+if __name__ == "__main__": second(*sys.argv[2:]) if sys.argv[1:2] == ["--second"] else main()

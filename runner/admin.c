@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "admin.h"
+#include "dispatch.h"
 #include "images.h"
 #include "life.h"
 #include "settings.h"
@@ -17,7 +18,9 @@ struct ask {
     struct letter letter; // the reply is sealed for it
     u reply, inv, cancel;
     int64_t table;
-    size_t limit;
+    size_t limit; // of a page. 0: it is to end a call, and the rest says which
+    int64_t id;
+    char state[2 * STATE_BYTES + 1], number[65], word[21]; // as they stood in the list. word: only if the operator has said it
 };
 void admin_tables(struct type *t) {
     t->looks = t->nmig;
@@ -38,10 +41,14 @@ void said_time(struct buf *b, const char *key, int64_t value) {
     else
         raw(b, "\xf6", 1);
 }
-void said_hex(struct buf *b, const char *key, const void *p, size_t n) {
-    char s[65] = "";
+static void hex(const void *p, size_t n, char out[65]) {
+    *out = 0;
     for (size_t i = 0; i < n && i < 32; i++)
-        snprintf(s + 2 * i, 3, "%02x", ((const uint8_t *)p)[i]);
+        snprintf(out + 2 * i, 3, "%02x", ((const uint8_t *)p)[i]);
+}
+void said_hex(struct buf *b, const char *key, const void *p, size_t n) {
+    char s[65];
+    hex(p, n, s);
     said_text(b, key, s);
 }
 static void let_go(const rk_completion *c) {
@@ -74,14 +81,29 @@ static void tell(struct ask *q, struct buf *b) {
     done(q);
 }
 static void tell_unknown(struct ask *q) {
+    if (!q->limit) { // it may have ended by now
+        admin_ended(q, "unknown");
+        return;
+    }
     rk_reply_error(rt, q->reply, S("wall"), S("unknown"), S("the actor's database did not answer; ask again"), (rk_str){0},
                    0);
     done(q);
 }
+static void tell_word(struct ask *q, const char *what, const char *here) {
+    struct buf b = {0};
+    raw(&b, here ? "\xa2" : "\xa1", 1);
+    said_text(&b, "end", what);
+    if (here)
+        said_text(&b, "here", here);
+    tell(q, &b);
+}
+void admin_ended(struct ask *q, const char *what) {
+    tell_word(q, what, 0);
+}
 // The hash that says whether a row is still the one that was shown.
 static void state_of(const rk_sql_value *v, uint8_t out[32]) {
     struct buf b = {0};
-    num(&b, (u)v[1].integer);
+    num(&b, v[1].kind == RK_SQL_INTEGER ? (u)v[1].integer : 0);
     if (v[2].kind == RK_SQL_BLOB || v[2].kind == RK_SQL_TEXT)
         raw(&b, v[2].bytes.ptr, v[2].bytes.len);
     sha256(b.p, b.n, out);
@@ -136,13 +158,46 @@ static void list(struct ask *q, const rk_sql_result *r) {
     said_time(&b, "after", r->row_count > q->limit ? last : 0); // where the next page begins
     tell(q, &b);
 }
+// The row as it is now. The call ends only if nothing has changed since the operator saw it, and if the operator has
+// said in so many words that a row which cannot be judged here is to go.
+static void end(struct ask *q, const rk_sql_result *r) {
+    const rk_sql_value *v = r->cells;
+    uint8_t state[32], number[32] = {0};
+    char s[65], n[65] = "";
+    const char *word;
+    if (!r->row_count || v[0].integer != q->id) {
+        tell_word(q, "not_there", 0);
+        return;
+    }
+    images_look_again();
+    if (q->table == CALLS_TABLE) {
+        word = calls_judge(q->a, v, state, number);
+        hex(number, 32, n);
+    } else {
+        state_of(v, state);
+        word = here(q->a, v);
+    }
+    hex(state, STATE_BYTES, s);
+    if (strcmp(s, q->state) || strcmp(n, q->number))
+        tell_word(q, "changed", 0);
+    else if (!strcmp(word, "other_actor") || !strcmp(word, "other_namespace"))
+        tell_word(q, "not_ours", word);
+    else if (strcmp(word, "yes") && strcmp(word, "stopped") && strcmp(word, "damaged") && strcmp(word, q->word))
+        tell_word(q, "needs_word", word);
+    else if (q->table == CALLS_TABLE)
+        calls_end(q->a, v, q);
+    else if ((word = end_saved(q->a, v[0].integer, v[1].kind == RK_SQL_INTEGER ? v[1].integer : 0, q)))
+        tell_word(q, word, 0);
+}
 void admin_done(const rk_completion *c) {
     struct ask *q = (struct ask *)(c->user_data & ~3ull);
     const rk_op_result *r = c->status ? 0 : c->payload;
     if (!r || q->a->ended)
         tell_unknown(q);
-    else
+    else if (q->limit)
         list(q, r->sql);
+    else
+        end(q, r->sql);
 }
 static rk_sql_value count_(int64_t n) {
     return (rk_sql_value){.kind = RK_SQL_INTEGER, .integer = n};
@@ -171,30 +226,57 @@ static int parts(rk_str body, rk_str *out, int most) {
 static int64_t number_at(rk_str s) {
     return cbor_number((const uint8_t *)s.ptr, s.len);
 }
-int admin_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
-    if (!cbor_is(v->name, "_saved"))
+// A text of exactly `n` letters into `out`, or with `n` 0 one that fits.
+static int text_in(rk_str s, char *out, size_t size, size_t n) {
+    rk_str t;
+    if (!cbor_text_at((const uint8_t *)s.ptr, s.len, &t) || t.len >= size || n && t.len != n || memchr(t.ptr, 0, t.len))
         return 0;
-    struct letter letter;
-    rk_str args = v->args.ptr ? (rk_str){(const char *)v->args.ptr, v->args.len} : (rk_str){0}, body, x[3];
-    if (letter_read(args, v->name, &a->owner, a->named, &letter, &body) != GOOD_LETTER) {
+    memcpy(out, t.ptr, t.len);
+    out[t.len] = 0;
+    return 1;
+}
+// Fills in what is asked, or returns 0. A list: [table, after which number, how many]. An end: [table, number, state,
+// hash of the call's number or "", word or ""], as they stood in the list.
+static int asked(struct ask *q, rk_str body, int ends) {
+    rk_str x[5];
+    int n = parts(body, x, 5);
+    if (n != (ends ? 5 : 3))
+        return 0;
+    q->table = number_at(x[0]);
+    if (q->table < 0 || q->table > CALLS_TABLE || (q->id = number_at(x[1])) < 0)
+        return 0;
+    if (ends)
+        return q->id > 0 && text_in(x[2], q->state, sizeof q->state, 2 * STATE_BYTES) &&
+               text_in(x[3], q->number, sizeof q->number, q->table == CALLS_TABLE ? 64 : 0) &&
+               text_in(x[4], q->word, sizeof q->word, 0);
+    int64_t limit = number_at(x[2]);
+    q->limit = limit < PAGE_MOST ? limit : PAGE_MOST;
+    return limit > 0;
+}
+int admin_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
+    int ends = cbor_is(v->name, "_end_saved");
+    if (!ends && !cbor_is(v->name, "_saved"))
+        return 0;
+    struct ask x = {a, .reply = c->reply, .inv = c->invocation, .cancel = c->cancel};
+    rk_str args = v->args.ptr ? (rk_str){(const char *)v->args.ptr, v->args.len} : (rk_str){0}, body;
+    if (letter_read(args, v->name, &a->owner, a->named, &x.letter, &body) != GOOD_LETTER) {
         refuse(c, "not_allowed", "only an operator with the key of this namespace may ask this");
         return 1;
     }
-    int n = parts(body, x, 3);
-    int64_t table = n ? number_at(x[0]) : -1, after = n == 3 ? number_at(x[1]) : -1, limit = n == 3 ? number_at(x[2]) : -1;
-    if (table < 0 || table > CALLS_TABLE || after < 0 || limit < 1) {
-        refuse(c, "bad_request", "this is no request for a list of saved calls");
+    if (!asked(&x, body, ends)) {
+        refuse(c, "bad_request", "this is no question about saved calls");
         return 1;
     }
     if (a->admin >= ASKS_MOST) {
         refuse(c, "too_many_calls", "an operator has asked this actor too much at once; ask again");
         return 1;
     }
-    struct ask *q = calloc(1, sizeof *q);
-    *q = (struct ask){a, letter, c->reply, c->invocation, c->cancel, table, limit < PAGE_MOST ? limit : PAGE_MOST};
+    struct ask *q = malloc(sizeof *q);
+    *q = x;
     a->admin++;
     a->calls++;
-    if (table == CALLS_TABLE ? calls_page(a, after, q->limit + 1, (u)q | 2) : page(a, after, q->limit + 1, (u)q | 2))
+    int64_t after = ends ? q->id - 1 : q->id, most = ends ? 1 : q->limit + 1;
+    if (q->table == CALLS_TABLE ? calls_page(a, after, most, (u)q | 2) : page(a, after, most, (u)q | 2))
         tell_unknown(q);
     return 1;
 }

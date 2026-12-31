@@ -39,6 +39,8 @@ static void tell_outcome(struct call *k) {
         tell_error(k, g, c, m);
     } else if (k->reply)
         rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0);
+    if (k->ender)
+        admin_ended(k->ender, "ended"), k->ender = 0;
     count.done++;
     drop(k);
 }
@@ -511,6 +513,43 @@ void go(struct call *k, const char *in, size_t n) {
         conclude(k);
         return;
     }
+}
+const char *end_saved(struct actor *a, u id, u due, struct ask *ender) {
+    if (!a->up || a->was || a->leaving || a->stopping || a->ended) // its rows are being read, or it goes
+        return "busy";
+    struct call *k = 0;
+    for (struct call *i = a->all, *n; i && !k; i = n) {
+        n = i->sister;
+        if (i->small && i->due != due)
+            continue;
+        int packed = i->small != 0; // then so is its number
+        if (packed)
+            i = not_later(i);
+        if (i->id == id)
+            k = i;
+        if (i->id == id && i->resting && i->due == due)
+            break;
+        if (packed)
+            later(i);
+        if (k) // it computes, or a request of it is on its way: it is not as it was shown any more
+            return "busy";
+    }
+    if (k && k->slot)
+        k = not_later(k);
+    if (k)
+        rests(k, 0);
+    else { // nobody has it here. It is gone from this list first, or it could be read again and go on
+        for (int i = 0; i < a->waiting; i++)
+            if (a->left[i].id == id)
+                a->left[i--] = a->left[--a->waiting];
+        k = newcall(a, 0);
+        k->id = id;
+        k->saved = 1;
+    }
+    k->ender = ender;
+    fprintf(stderr, "one: an operator ends saved call %llu\n", id);
+    fail(k, S("wall"), S("ended_by_operator"), S("an operator ended this call; its earlier writes stay"));
+    return 0;
 }
 static void migrate(struct call *k) {
     if (k->mig < k->a->t->nmig) {

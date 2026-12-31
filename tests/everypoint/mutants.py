@@ -350,6 +350,18 @@ MUTANTS = [
     ("the list tells the numbers of calls", "calls/calls.c", 'said_hex(b, "number", h, 32);', 'cbor_text(b, "number", 6), cbor_text(b, l.text[C_NUMBER].p, l.text[C_NUMBER].n);', [A, "hides their numbers"]),
     ("only the first page is there", "runner/admin.c", "r->row_count > q->limit ? last : 0", "0", [A, "pages"]),
     ("a call whose program is missing looks fine", "runner/admin.c", "    if (why)\n        return row_stays(why) ? why : \"damaged\";\n", "", [A, "why a call"]),
+    ("an ended call still counts as waiting for its program", "runner/dispatch.c", "                a->left[i--] = a->left[--a->waiting];", "                ;", [A, "same life"]),
+    ("a call is ended though it has gone on", "runner/admin.c", "if (strcmp(s, q->state) || ", "if (", [A, "was shown"]),
+    ("a call with another number is ended", "runner/admin.c", " || strcmp(n, q->number))", ")", [A, "call is ended too"]),
+    ("a call that nobody can judge is ended without a word", "runner/admin.c", " && strcmp(word, q->word))", " && 0)", [A, "needs its word"]),
+    ("another actor's call is ended", "runner/admin.c", "!strcmp(word, \"other_actor\") || ", "", [A, "needs its word"]),
+    ("an operator leaves no record", "runner/store.c", "    if (!k->failed)\n        return rk_sql", "    if (!k->failed || k->ender)\n        return rk_sql", [A, "all there"]),
+    ("a call is ended while the rows are read again", "runner/dispatch.c", "if (!a->up || a->was || ", "if (!a->up || ", [A, "never goes on"]),
+    ("a call that computes is ended", "runner/dispatch.c", "        if (k) // it computes, or", "        if (0) // it computes, or", [A, "moved on"]),
+    ("the calls that were looked at wait no more", "runner/dispatch.c", "        if (packed)\n            later(i);\n", "", [A, "waiting caller"]),
+    ("a numbered call is ended though it has moved on", "calls/calls.c", "(!e || e->row.n[C_STEP] != w->step)", "!e", [A, "moved on"]),
+    ("an operator is nobody in particular", "calls/calls.c", "if (e) e->by_operator = w->kind == ENDING;", "", [A, "call is ended too"]),
+    ("a planned call is ended while it starts", "calls/calls.c", "NEAR_NS = 60000000000", "NEAR_NS = 0", [A, "row of another kind"]),
 ]
 
 

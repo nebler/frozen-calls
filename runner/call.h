@@ -14,6 +14,7 @@ enum wake_up { REMOVED, THERE, LEAVING }; // the repeating job that wakes an act
 struct left { // a saved call that this server cannot continue, but another can, or this one once the image is there
     u id, image;
 };
+struct ask; // of an operator (admin.h)
 struct actor {
     u h;
     struct type *t;
@@ -88,6 +89,7 @@ struct call {
     u planned; // the actor's `planned` when the earliest call was asked for
     int job;   // no call: it only sees to the repeating job, for the table of calls
     size_t mig;
+    struct ask *ender; // the operator who ends it, until its row is gone
     u started; // when it came, on the wall clock. 0: not known (FROZEN_ADMIN)
     struct call *next;
     int asking;  // counted in its actor's `asking`
