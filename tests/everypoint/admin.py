@@ -541,6 +541,84 @@ def why_a_program_crashed_is_recorded_and_not_told(a):
     return wrong
 
 
+# ---- limits for these records (FROZEN_FAILED_KEEP_MS, FROZEN_FAILED_MOST, FROZEN_CRASHED_KEEP_MS)
+DAY = 86400; TABLES = "CREATE TABLE IF NOT EXISTS _frozen_crashed (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, computer BLOB NOT NULL)"
+def records(a, failed_=(), crashed_=()):
+    """An actor that has run, with records that are so many seconds old."""
+    a.clean(); a.run("wait:1", image="probe"); a.rows(TABLES)
+    for i, s in enumerate(failed_, 1): a.rows("INSERT INTO _frozen_failed VALUES (?, ?, 'x.y', 'z')", i, T0 - s * 10**9)
+    for i, s in enumerate(crashed_, 1): a.rows("INSERT INTO _frozen_crashed VALUES (?, ?, x'00')", i, T0 - s * 10**9)
+def left_failed(a): return a.rows("SELECT id FROM _frozen_failed")
+def left(a): return [i for i, in a.rows("SELECT id FROM _frozen_failed ORDER BY id")], [i for i, in a.rows("SELECT id FROM _frozen_crashed ORDER BY id")]
+
+
+@test
+def old_records_go_only_when_a_limit_says_so(a):
+    wrong = []; ages = (400 * DAY, 8 * DAY, 6 * DAY, 100, 50)
+    for env, want in (({}, ([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])), (dict(FROZEN_FAILED_KEEP_MS=7 * DAY * 1000), ([3, 4, 5], [1, 2, 3, 4, 5])), (dict(FROZEN_FAILED_KEEP_MS=70000), ([5], [1, 2, 3, 4, 5])), (dict(FROZEN_FAILED_MOST=2), ([4, 5], [1, 2, 3, 4, 5])),
+                      (dict(FROZEN_FAILED_MOST=4, FROZEN_FAILED_KEEP_MS=7 * DAY * 1000), ([3, 4, 5], [1, 2, 3, 4, 5])), (dict(FROZEN_CRASHED_KEEP_MS=70000), ([1, 2, 3, 4, 5], [5])), (dict(FROZEN_CRASHED=50), ([1, 2, 3, 4, 5], [3, 4, 5])),
+                      (dict(FROZEN_CRASHED=50, FROZEN_CRASHED_KEEP_MS=0), ([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])), (dict(FROZEN_CRASHED=1, FROZEN_CRASHED_KEEP_MS=0), ([1, 2, 3, 4, 5], [5])), (dict(FROZEN_FAILED_MOST=2, CALL_KEEP_MS=2**60 // 10**6 * 2), ([4, 5], [1, 2, 3, 4, 5]))):
+        records(a, ages, ages); code = a.run("wait:1", image="probe", **env)
+        if code or left(a) != want: wrong.append(f"{env}: exit {code}, {left(a)} left, not {want}")
+    return wrong
+
+
+@test
+def many_records_go_a_few_at_a_time(a):
+    # 500 in a commit, and the next ones a minute later at the earliest, when something happens in the actor anyway.
+    wrong = []; records(a, crashed_=[8 * DAY] * 25); a.rows("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200) INSERT INTO _frozen_failed SELECT i, ?, 'x.y', 'z' FROM n", T0 - 8 * DAY * 10**9)
+    env = dict(FROZEN_FAILED_KEEP_MS=DAY * 1000, FROZEN_CRASHED_KEEP_MS=DAY * 1000); a.run("wait:1", image="probe", **env); first = [len(x) for x in left(a)]
+    if first != [700, 15]: wrong.append(f"after one: {first}")
+    code = a.run("wait:1,pass:61000,wait:1,pass:30000,wait:1", image="probe", **env)
+    if code or left(a) != ([], []): wrong.append(f"after two minutes: exit {code}, {[len(x) for x in left(a)]}")
+    # A call that cannot go on here beats, and that is enough.
+    a.clean(); of_probe(a, calls="wait:600000", rows=1); a.rows("INSERT INTO _frozen_failed VALUES (1, ?, 'x.y', 'z')", T0 - 7 * 10**10); a.run("pass:200000", image="probe-b", FROZEN_FAILED_KEEP_MS=100000, **ON)
+    if left_failed(a): wrong.append("a beat does not look")
+    # So is the end of any call, at most once a minute.
+    records(a); a.run("trap:1,pass:61000,trap:1,pass:1000,trap:1", image="probe", FROZEN_FAILED_MOST=1); n = len(left(a)[0]); a.run("wait:1", image="probe", FROZEN_FAILED_MOST=1)
+    if (n, len(left(a)[0])) != (2, 1): wrong.append(f"after failures: {n}, then {len(left(a)[0])}")
+    return wrong
+
+
+@test
+def nobody_is_woken_for_old_records(a):
+    # The actor has nothing to do: no job is made for the limits, and the last job goes as soon as without them.
+    wrong = []; env = dict(FROZEN_FAILED_KEEP_MS=70000, FROZEN_FAILED_MOST=1, FROZEN_CRASHED=1); beats = {}
+    for name, how in (("without", {}), ("with", env)):
+        records(a, [1, 2], [1, 2]); code = a.run("wait:65000,trap:1,pass:3000000", image="probe", **how); beats[name] = sum(l.startswith("beat") for l in a.log)
+        if code or a.rows(JOB): wrong.append(f"{name}: exit {code}, jobs {a.rows(JOB)}")
+    if beats["with"] != beats["without"]: wrong.append(f"beats: {beats}")
+    return wrong
+
+
+@test
+def a_server_that_lost_the_actor_deletes_nothing(a):
+    # Another server has started it since: `_life` says so. What was due then stays for that one.
+    wrong = []; env = dict(FROZEN_FAILED_KEEP_MS=70000, FROZEN_FAILED_MOST=1, FROZEN_CRASHED=1)
+    for newer in (0, 1):
+        records(a); script = a.folder + "/newer.py"
+        open(script, "w").write(f"import sqlite3; d = sqlite3.connect({a.folder + '/db'!r}); d.execute('UPDATE _life SET life = life + {newer}, who = CASE {newer} WHEN 0 THEN who ELSE randomblob(16) END')\nfor i in 1, 2, 3: d.execute('INSERT INTO _frozen_failed VALUES (?, 5, ?, ?)', (i, 'x.y', 'z')); d.execute('INSERT INTO _frozen_crashed VALUES (?, 5, ?)', (i, b'x'))\nd.commit(); print('0x00'); open({script + '.ran'!r}, 'w')")
+        a.run(f"wait:200000,pass:1000,input:!{sys.executable} {script},pass:150000,wait:1", image="probe", **env); got = left(a)
+        if not os.path.exists(script + ".ran"): wrong.append("the other server never came")
+        if got != (([1, 2, 3], [1, 2, 3]) if newer else ([], [])): wrong.append(f"{'another' if newer else 'the same'} server has it: {got} left")
+    return wrong
+
+
+@test
+def cleaning_can_stop_anywhere(a):
+    wrong = []; env = dict(FROZEN_FAILED_KEEP_MS=70000, FROZEN_CRASHED=2); records(a, [100, 90, 10], [8 * DAY, 90, 80, 10]); db = open(a.folder + "/db", "rb").read(); seen = collections.Counter()
+    for kill in range(1, 100):
+        a.clean(); open(a.folder + "/db", "wb").write(db); code = a.run("wait:200", image="probe", KILL=kill, **env); now = left(a); seen[str(now)] += 1
+        if now not in (([1, 2, 3], [1, 2, 3, 4]), ([3], [3, 4])): wrong.append(f"stopped at {kill}: {now}")
+        if not code: break
+        again = a.run(image="probe", **env)
+        if again or left(a) != ([3], [3, 4]) or a.rows("SELECT 1 FROM _frozen"): wrong.append(f"stopped at {kill}, and on: exit {again}, {left(a)}")
+    for how, times in (("before", 1), ("after", 1), ("invalid", 1), ("before", 0), ("large", 0)): # it may fail: the calls go on
+        a.clean(); open(a.folder + "/db", "wb").write(db); code = a.run("wait:200", image="probe", FAIL=f"end:1:{how}:{times}", **env)
+        if code or "ok 200" not in a.heard: wrong.append(f"{how}, {times} times: exit {code}, {a.heard}")
+    return wrong + [f"moments: {seen}"] * (len(seen) != 2)
+
+
 @contextlib.contextmanager
 def gateway(a, reply=None, **run):
     seen = []

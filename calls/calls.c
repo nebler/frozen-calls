@@ -736,21 +736,40 @@ void calls_woken(struct actor *a) { // open calls must not wait for a visitor
     if (a->table->phase == CLOSED) opening(a, 1);
     else if (a->table->phase == READY && !a->table->pumping) images_back(a);
 }
+// Limits for the records of failed and crashed calls without a number, a few at a time, so that no commit gets large. Without a limit nothing is sent.
+static int limited(void) { return set.failed_ns || set.failed || set.crashed_ns || set.crashed; }
+enum { CLEANS = 4 };
+#define OLD(t, most) "DELETE FROM " t " WHERE id IN (SELECT id FROM " t " WHERE at <= ? ORDER BY at LIMIT " most ") AND (SELECT life FROM _life) = ?"
+#define MANY(t, most) "DELETE FROM " t " WHERE id IN (SELECT id FROM " t " ORDER BY at DESC, id DESC LIMIT " most " OFFSET ?) AND (SELECT life FROM _life) = ?"
+static int cleans(rk_sql_statement *s, rk_sql_value (*v)[2], u now, u life) {
+    int n = 0;
+    if (set.failed_ns && now > set.failed_ns) v[n][0] = count_(now - set.failed_ns), s[n++].sql = S(OLD("_frozen_failed", "500"));
+    if (set.failed) v[n][0] = count_(set.failed), s[n++].sql = S(MANY("_frozen_failed", "500"));
+    if (set.crashed_ns && now > set.crashed_ns) v[n][0] = count_(now - set.crashed_ns), s[n++].sql = S(OLD("_frozen_crashed", "10"));
+    if (set.crashed) v[n][0] = count_(set.crashed), s[n++].sql = S(MANY("_frozen_crashed", "10")); // the setting may have been higher
+    for (int i = 0; i < n; i++) v[i][1] = count_(life), s[i].params = v[i], s[i].param_count = 2;
+    return n;
+}
 static int sweep(struct actor *a) { // answers that were kept long enough go; their numbers stay. 0: not now. Those for other actors stay until these have said thanks: whoever has not is asked
     struct table *t = a->table;
     u w = wallclock();
-    if (w <= keep_ns() || (t->swept && w - t->swept < 60000000000ull)) return 0;
+    if ((w <= keep_ns() && !limited()) || (t->swept && w - t->swept < 60000000000ull)) return 0;
     t->swept = w;
     int64_t ms = w / 1000000;
     uint8_t ids[SEAL_KEYS * SEAL_ID];
-    rk_sql_value v[4] = {count_(w - keep_ns()), count_(t->life), count_(!row_keys.n || row_unsealed), key_ids(ids)}, x[4] = {count_(ms), count_(NEEDED_MOST_MS), count_(set.asks ? ms : 0), count_(t->life)}, life = count_(t->life);
-    u me = op_new(a, O_SWEEP, 0);
-    if (rk_sql_execute_batch(rt, a->h, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
+    rk_sql_value v[4] = {count_(w > keep_ns() ? w - keep_ns() : 0), count_(t->life), count_(!row_keys.n || row_unsealed), key_ids(ids)}, x[4] = {count_(ms), count_(NEEDED_MOST_MS), count_(set.asks ? ms : 0), count_(t->life)}, life = count_(t->life);
+    rk_sql_statement s[CLEANS + 3];
+    rk_sql_value old[CLEANS][2];
+    int n = cleans(s, old, w, t->life);
+    memcpy(s + n, (rk_sql_statement[]){{S("UPDATE _calls SET state = 3, step = step + 1, answer = NULL, fault_group = NULL, fault_code = NULL, fault_message = NULL, seal = NULL "
                                    "WHERE state IN (1, 2) AND ended <= ? AND number NOT GLOB '" ASKED "*' AND (SELECT life FROM _life) = ? AND " JUDGED), v, 4}, {S(OLD_KNOWN), &life, 1},
                                    {S("UPDATE _askers SET again = ? + pause, pause = min(2 * pause, ?) WHERE number IN (SELECT number FROM _askers JOIN _calls USING (number) "
-                                      "WHERE state IN (1, 2) AND again <= ? ORDER BY again LIMIT 20) AND (SELECT life FROM _life) = ? RETURNING number, whom, call"), x, 4}}, 3, me, 0)) op_refused(me);
+                                      "WHERE state IN (1, 2) AND again <= ? ORDER BY again LIMIT 20) AND (SELECT life FROM _life) = ? RETURNING number, whom, call"), x, 4}}, 3 * sizeof *s);
+    u me = op_new(a, O_SWEEP, 0);
+    if (rk_sql_execute_batch(rt, a->h, s, n + 3, me, 0)) op_refused(me); // what the last one returns is read
     return 1;
 }
+void calls_clean(struct actor *a) { if (limited() && a->table && a->table->phase == READY && !a->stopping && !a->ended && !a->leaving) sweep(a); }
 static void ask_needed(struct actor *a, const rk_sql_result *q) { // is an old answer still needed? [its number, the call that asked, who has it]
     for (size_t i = 0; q && i < q->row_count; i++) {
         const rk_sql_value *v = q->cells + 3 * i;

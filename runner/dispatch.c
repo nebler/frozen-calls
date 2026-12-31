@@ -42,6 +42,7 @@ static void tell_outcome(struct call *k) {
     if (k->ender)
         admin_ended(k->ender, "ended"), k->ender = 0;
     count.done++;
+    calls_clean(k->a);
     drop(k);
 }
 // Its end was committed together with its last write. The caller hears it when the waits after that are over.
@@ -1010,6 +1011,7 @@ static void woken(struct actor *a, const rk_completion *c) {
         read_again(a);
     else
         no_wake_up(a, 0, 1);
+    calls_clean(a); // after that: its request would keep the job for one more beat
     // Also when nothing is known of a plan: beside an open call it is the only look at the table.
     if ((a->plans || set.plans) && a->wake_up == THERE)
         beat(a, 0);

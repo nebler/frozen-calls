@@ -68,4 +68,6 @@ void settings_read(void) {
     set.admin = number("FROZEN_ADMIN", 0, 0, 1);
     set.crashed = number("FROZEN_CRASHED", 0, 0, 100);
     set.crashed_ns = number("FROZEN_CRASHED_KEEP_MS", set.crashed ? 7ull * 86400000 : 0, 0, MOST_KEEP_MS) * 1000000;
+    set.failed_ns = number("FROZEN_FAILED_KEEP_MS", 0, 0, MOST_KEEP_MS) * 1000000;
+    set.failed = number("FROZEN_FAILED_MOST", 0, 0, 1000000);
 }

@@ -379,6 +379,19 @@ MUTANTS = [
     ("the reason can be longer", "runner/wall.c", "if (e == 3 && k <= WALL_REASON)", "if (e == 3 && k <= BOXCAP)", [A, "recorded and not told"]),
     ("the reason is recorded unasked", "runner/dispatch.c", "                if (set.crashed)\n                    keep_reason(k);", "                keep_reason(k);", [A, "recorded and not told"]),
     ("the kernel does not hand out the reason", "runner/kernel.c", "if (mail.trap && blood_last_trap_msg)", "if (0)", [A, "recorded and not told"]),
+    # Limits for old records
+    ("old records go without a limit", "calls/calls.c", "    if (set.failed_ns && now > set.failed_ns) v[n][0] = count_(now - set.failed_ns),", "    if (1) v[n][0] = count_(now - 1000000000ull * 86400 * 7),", [A, "old records go"]),
+    ("the newest records go", "calls/calls.c", "ORDER BY at DESC, id DESC LIMIT \" most", "ORDER BY at, id LIMIT \" most", [A, "old records go"]),
+    ("crashed calls stay for ever", "runner/settings.c", "set.crashed ? 7ull * 86400000 : 0", "0", [A, "old records go"]),
+    ("a lower number of crashed calls is not looked at", "calls/calls.c", "    if (set.crashed) v[n][0]", "    if (0) v[n][0]", [A, "old records go"]),
+    ("answers that stay for ever keep the records, too", "calls/calls.c", "if ((w <= keep_ns() && !limited()) ||", "if (w <= keep_ns() ||", [A, "old records go"]),
+    ("all old records go in one commit", "calls/calls.c", 'OLD("_frozen_failed", "500")', 'OLD("_frozen_failed", "50000")', [A, "few at a time"]),
+    ("only a start looks at old records", "runner/dispatch.c", "    count.done++;\n    calls_clean(k->a);\n", "    count.done++;\n", [A, "few at a time"]),
+    ("a beat does not look at old records", "runner/dispatch.c", "    calls_clean(a); // after that", "    // after that", [A, "few at a time"]),
+    ("every call looks at old records", "calls/calls.c", "(t->swept && w - t->swept < 60000000000ull)", "0", [A, "few at a time"]),
+    ("old records keep the job", "runner/dispatch.c", "        no_wake_up(a, 0, 1);\n    calls_clean(a);", "        if (!set.failed)\n            no_wake_up(a, 0, 1);\n    calls_clean(a);", [A, "nobody is woken"]),
+    ("a server that lost the actor deletes by age", "calls/calls.c", "WHERE at <= ? ORDER BY at LIMIT \" most \") AND (SELECT life FROM _life) = ?\"", "WHERE at <= ? ORDER BY at LIMIT \" most \") AND 0 < ?\"", [A, "lost the actor"]),
+    ("a server that lost the actor deletes by number", "calls/calls.c", "LIMIT \" most \" OFFSET ?) AND (SELECT life FROM _life) = ?\"", "LIMIT \" most \" OFFSET ?) AND 0 < ?\"", [A, "lost the actor"]),
 ]
 
 
