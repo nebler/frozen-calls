@@ -295,6 +295,7 @@ def judge(call, old, new, hide):
     if old.fine() and not new.fine(): return Verdict(call, WORSE, f"with the new version {new.said(hide)}. Today {old.said(hide)}", found, more, both)
     if fails: return Verdict(call, WORSE, f"with the new version a statement fails that works today. {new.said(hide)[0].upper() + new.said(hide)[1:]}", found, more, both)
     if found: return Verdict(call, DIFFERENT, f"{new.said(hide)}, but not as today: {', '.join(dict.fromkeys(x[0] for x in found))}", found, more, both)
+    if new.how == "asks": return Verdict(call, UNTRIED, f"nothing changed up to here: {new.said(hide)}", (), more, both)  # the column it still needs may come after
     return Verdict(call, SAME, new.said(hide) + ("" if new.fine() else ", today as well as with the new version"), (), more, both)
 
 
@@ -393,7 +394,7 @@ def write(found, others, a, actor):
         if d["starts"] and d["starts"][0] != "fine": print(f"{'NOT TRIED ' if d['starts'][0] == 'untried' else 'WORSE     '} {name}: {d['starts'][1]}")
         if d.get("note"): print(f"note       {name}: {d['note']}")
         for v in sorted(d["calls"], key=lambda v: (WORSE, DIFFERENT, UNTRIED, SAME).index(v.kind)):
-            if v.kind == SAME and not (a.all or a.details or v.notes): continue
+            if v.kind == SAME and not (a.all or a.details or v.notes) and v.runs["new"].how != "rounds": continue
             print(f"{v.kind.upper() if v.kind != SAME else 'same':10} {name}  {plain(v.call.name)}: {v.said}")
             for x in v.notes: print(f"             note: {x}")
             if a.details: detail(v, a.hide_text)

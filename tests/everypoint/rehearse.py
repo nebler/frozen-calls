@@ -144,10 +144,10 @@ def kinds():
         check(one["table"] == "_calls" and one["new"]["answer"] == '"cash has 105"' and one["program"] == name_of(p), f"a call with a number: {one}")
         check(call(pay, "rename", code=1)["verdict"] == "worse", "a call with a number is not worse after a rename")
         check(call(pay, "cents", code=3)["verdict"] == "different", "a call with a number is not different after a conversion")
-        ask = numbered(p.file("ask"), p.images, "ask"); one = call(ask, "same", code=0); check("asks another actor (till.pay)" in one["sentence"] and one["new"]["how"] == "asks", f"a call that asks: {one}")
+        ask = numbered(p.file("ask"), p.images, "ask"); one = call(ask, "same"); check("asks another actor (till.pay)" in one["sentence"] and one["new"]["how"] == "asks" and one["verdict"] == "not tried", f"a call that asks is not known to be the same: {one}"); call(ask, "same", code=3)
         one = call(ask, "cents", code=3); check([x["what"] for x in one["differences"]] == ["what it asks"], f"a question with another value: {one}")
         one = call(ask, "same", FROZEN_ASKS="0"); check(any("FROZEN_ASKS" in n for n in one["notes"]), f"a setting that is missing is not named: {one}")
-        asking = numbered(p.file("asking"), p.images, "ask", 200, 20000); one = call(asking, "same", code=0); check(one["new"]["how"] == "asks", f"a call that has asked already: {one}")
+        asking = numbered(p.file("asking"), p.images, "ask", 200, 20000); one = call(asking, "same", code=3); check(one["new"]["how"] == "asks", f"a call that has asked already: {one}")
         # One that plans another, and the planned one itself: that starts in the new program
         plan = numbered(p.file("plan"), p.images, "later"); one = p.data(plan, "same", code=0, **key)["databases"][0]["calls"]; check(len(one) == 1 and one[0]["new"]["answer"] == '"planned"', f"a call that plans: {one}")
         text = p.text(plan, "same", "--details", **key); check("its answer" in text, text)
@@ -206,7 +206,7 @@ def quiet():
         with Place() as p:
             out = {"RIVET_ENDPOINT": f"http://127.0.0.1:{s.getsockname()[1]}", "FROZEN_KEY": KEY, "FROZEN_UNSEALED": "1"}
             ask = numbered(p.file("ask"), p.images, "ask"); shout = sleeping(p.file("shout"), p.images, ["shout", "later"])
-            check(p.data(ask, "same", code=0, **out)["databases"][0]["calls"][0]["new"]["how"] == "asks", "it does not come to the question"); time.sleep(0.5); check(not heard, "somebody was called")
+            check(p.data(ask, "same", code=3, **out)["databases"][0]["calls"][0]["new"]["how"] == "asks", "it does not come to the question"); time.sleep(0.5); check(not heard, "somebody was called")
             text = p.text(shout, "cents", "--details", **out); check("the events it would send" in text and "paid" in text, f"the event is not written down: {text}"); check(not heard, "somebody was called")
             esc = sleeping(p.file("esc"), p.images, ["escape"], p.file("reached")); before = sorted(os.listdir(p.path))
             one = p.data(esc, "same", code=0, **out)["databases"][0]["calls"][0]; check(one["new"]["answer"] == '"internal_error internal_error"', f"a file beside the database: {one}")
@@ -283,7 +283,7 @@ def runs(pid):
 def limits():
     with Place() as p:
         call = lambda db, *a, **e: p.data(db, "same", *a, **e)["databases"][0]["calls"][0]
-        ever = sleeping(p.file("ever"), p.images, ["forever"]); one = call(ever, "--waits", "7", code=0); check(one["new"]["how"] == "rounds" and "after 7 waits" in one["sentence"], f"a call that waits for ever: {one}")
+        ever = sleeping(p.file("ever"), p.images, ["forever"]); one = call(ever, "--waits", "7", code=0); check(one["new"]["how"] == "rounds" and "after 7 waits" in one["sentence"], f"a call that waits for ever: {one}"); check("after 7 waits" in p.text(ever, "same", "--waits", "7", code=0), "that a call was not followed to its end is not said")
         spin = sleeping(p.file("spin"), p.images, ["spin"]); one = call(spin, code=0); check("used up its computing time" in one["sentence"] and "today as well" in one["sentence"], f"a call that computes for ever: {one}")
         t = time.time(); one = call(spin, "--seconds", "1", code=3, FROZEN_CPU_MS="50000"); check(one["verdict"] == "not tried" and "too long" in one["sentence"] and time.time() - t < 20, f"a run that takes too long: {one}")
         late = sleeping(p.file("late"), p.images, ["pay"]); one = call(late, code=0); check(one["new"]["answer"] == '"cash has 105"', "a day is jumped over")
@@ -311,6 +311,8 @@ def output():
 # --- mistakes that are put into a copy of the tool ---
 
 PLANTED = [  # (which test, file, what is replaced, by what)
+    ("kinds", "rehearse.py", 'if new.how == "asks": return', 'if False: return'),
+    ("limits", "rehearse.py", 'and v.runs["new"].how != "rounds"', ''),
     ("versions", "rehearse.py", 'if fails: return Verdict(call, WORSE,', 'if False: return Verdict(call, WORSE,'),
     ("versions", "rehearse.py", 'self.run(self.new, db, MODE="twice", **images)', 'self.run(self.new, db, MODE="new", CALL="id:1", **images)'),
     ("versions", "standin.c", 'if (pass == 2) {', 'if (pass == 1) {\n        before = in_memory(db);'),
