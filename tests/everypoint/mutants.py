@@ -109,7 +109,7 @@ MUTANTS = [
     ("an end in doubt is taken for done", "runner/step.c", "        return after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "        return saved == ENDS ? go_to(DO_END, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", [F, "joined end and a failing"]),
     ("a plan in an end that was in doubt is forgotten", "runner/dispatch.c", " || k->at == AT_READ_BACK && x.act == DO_END)", ")", [F, "plan in the last write"]),
     ("the first save is joined as well", "runner/store.c", "set.join_end && k->saved;", "set.join_end;", [F, "joined end and a failing"]),
-    ("a call goes on with the end it did not have", "runner/store.c", "    k->ends = 0;\n", "", [F, "joined end and a failing"]),
+    ("a call goes on with the end it did not have", "runner/store.c", "n > set.save_most;\n    k->ends = 0;\n", "n > set.save_most;\n", [F, "joined end and a failing"]),
     # plain reads that are not saved (docs/skip-reads.md)
     ("reads are left out, unasked", "runner/settings.c", '"FROZEN_SKIP_READS", 0, 0, 1', '"FROZEN_SKIP_READS", 1, 0, 1', [F, "budget of a read"]),
     ("reads are left out although events have no number", "runner/settings.c", "set.skip_reads && !set.effects", "0", [F, "only left out"]),
@@ -134,9 +134,9 @@ MUTANTS = [
     # a wait in the commit of the write before it (docs/join-wait.md)
     ("a wait has a commit of its own", "runner/store.c", "look_ahead(k, ends, set.join_wait)", "look_ahead(k, ends, 0)", [F, "budget"]),
     ("waits are joined, unasked", "runner/settings.c", '"FROZEN_JOIN_WAIT", 0, 0, 1', '"FROZEN_JOIN_WAIT", 1, 0, 1', [F, "budget"]),
-    ("the row of a joined wait is the place before it", "runner/store.c", "s = save(k, &k->ahead, 0);", "s = save(k, &k->c, 0);", [F, "joined wait is stopped"]),
-    ("a joined wait is saved with an answer", "runner/store.c", "s = save(k, &k->ahead, 0);", "s = save(k, &k->ahead, 1);", [F, "joined wait is stopped"]),
-    ("a joined wait is saved outside the transaction of the write", "runner/store.c", "s = save(k, &k->ahead, 0);", "u tx = k->tx;\n            k->tx = 0, s = save(k, &k->ahead, 0), k->tx = tx;", [F, "joined wait is stopped"]),
+    ("the row of a joined wait is the place before it", "runner/store.c", "e = save(k, &k->ahead, 0);", "e = save(k, &k->c, 0);", [F, "joined wait is stopped"]),
+    ("a joined wait is saved with an answer", "runner/store.c", "e = save(k, &k->ahead, 0);", "e = save(k, &k->ahead, 1);", [F, "joined wait is stopped"]),
+    ("a joined wait is saved outside the transaction of the write", "runner/store.c", "e = save(k, &k->ahead, 0);", "u tx = k->tx;\n            k->tx = 0, e = save(k, &k->ahead, 0), k->tx = tx;", [F, "joined wait is stopped"]),
     ("a joined wait in doubt is taken for done", "runner/step.c", "        return after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "        return saved == RESTS ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", [F, "joined wait and a failing"]),
     ("after a first commit in doubt no row counts as a loss", "runner/dispatch.c", "rested && k->at != AT_COMMIT || !k->ends", "!k->ends", [F, "joined wait and a failing"]),
     ("a call whose row failed waits all the same", "runner/dispatch.c", "        k->ends = 0;\n        ahead_drop(k);\n", "", [F, "joined wait whose row"]),
