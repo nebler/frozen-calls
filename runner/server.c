@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 2 + CALLS_TABLES + ADMIN_TABLES, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 3 + CALLS_TABLES + ADMIN_TABLES, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "
@@ -94,6 +94,9 @@ int main(int argc, char **argv) {
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_failed (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, "
                               "code TEXT NOT NULL, message TEXT NOT NULL)");
         calls_tables(t);
+        if (set.crashed || set.crashed_ns) // tools read it: its name and columns stay as they are
+            t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_crashed (id INTEGER PRIMARY KEY, at INTEGER NOT "
+                                  "NULL, computer BLOB NOT NULL)");
         if (set.admin)
             admin_tables(t);
         for (u h = rn(&r); h--;)

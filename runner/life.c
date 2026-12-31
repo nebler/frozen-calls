@@ -132,7 +132,8 @@ void drop(struct call *k) {
     ahead_drop(k);
     free(k->pend.p);
     free(k->end.p);
-    k->pend = k->end = (struct buf){0};
+    free(k->why.p);
+    k->pend = k->end = k->why = (struct buf){0};
     if (k->sent || k->queued) { // still on its way somewhere; let go when it comes back
         k->dead = 1;
         return;

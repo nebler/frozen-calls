@@ -72,10 +72,28 @@ static rk_status record(struct call *k) {
                          {.kind = RK_SQL_INTEGER, .integer = (int64_t)wallclock()},
                          {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)code, n}},
                          {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)m.ptr, m.len}}};
-    rk_sql_statement s[2] = {
+    struct buf said = {0};
+    if (k->why.n) {
+        raw(&said, m.ptr, m.len);
+        raw(&said, ": ", 2);
+        raw(&said, k->why.p, k->why.n);
+        v[3].bytes = (rk_bytes){(const uint8_t *)said.p, said.n};
+    }
+    rk_sql_value most = {.kind = RK_SQL_INTEGER, .integer = (int64_t)set.crashed}, copy[2] = {v[1], id};
+    rk_sql_statement s[4] = {
         {S("INSERT INTO _frozen_failed (id, at, code, message) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"), v, 4},
-        {GONE, &id, 1}};
-    return rk_sql_execute_batch(rt, k->a->h, s, 2, (u)k, 0);
+        {S("INSERT INTO _frozen_crashed (id, at, computer) SELECT id, ?, computer FROM _frozen WHERE id = ? ON "
+           "CONFLICT (id) DO NOTHING"),
+         copy, 2},
+        {S("DELETE FROM _frozen_crashed WHERE id NOT IN (SELECT id FROM _frozen_crashed ORDER BY at DESC, id DESC "
+           "LIMIT ?)"),
+         &most, 1}};
+    // The copy is worth less than the end: if the storage does not take both, the call ends without it.
+    int before = set.crashed && k->crashed && k->failures < 3 ? 3 : 1;
+    s[before] = (rk_sql_statement){GONE, &id, 1};
+    rk_status bad = rk_sql_execute_batch(rt, k->a->h, s, before + 1, (u)k, 0);
+    free(said.p);
+    return bad;
 }
 #ifdef ALARM_STORED // Rivet's library with lab/patches/rivet-alarm-stored.patch
 rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *, uint64_t, uint64_t, rk_error **);

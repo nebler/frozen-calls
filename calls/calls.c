@@ -1422,6 +1422,7 @@ static void take_outcome(struct kept *e, int failed, const struct buf *b) { // a
     struct rd r = {b->p, 0, b->n};
     for (int i = 1; i < 4; i++) { rk_str s = rt_(&r); e->out[i].n = 0, utf8_raw(&e->out[i], s); } // here they leave the program: what is saved and what is told are the same
 }
+void calls_said(struct call *k, rk_str why) { fprintf(stderr, "one: call %s crashed: %.*s\n", in_log(k->kept->number), (int)why.len, why.ptr); }
 void calls_over(struct call *k) {
     struct kept *e = k->kept;
     struct actor *a = k->a;

@@ -17,6 +17,10 @@ extern char __stack_low[];
 int blood_cdylib_last_trap(void) {
     return threads[WORDS - 1];
 }
+static char said[2100]; // what Blood's runtime says of a trap, at most 1024 bytes of it
+const char *blood_last_trap_msg(void) {
+    return said;
+}
 static char *o; // where the next request or answer is written
 static u at;
 static void num(u v) {
@@ -361,6 +365,19 @@ u cell_call(const char *in, u n, char *out, u cap) {
     } else if (is(act, alen, "claim")) { // ends with a trap of its own choice: one of the wall's numbers, which are negative
         note("before", 0);
         threads[WORDS - 1] = -v;
+        v = 8;
+    } else if (is(act, alen, "says")) { // ends with a trap and this text. It waits before that if v > 9
+        static const char *const texts[] = {"", "trap: assertion_failed in probe.says at probe.c:1: secret-of-the-program",
+                                            "trap: a\x1b[2Jb\n\x7f\xc3\xa4\xff", "secret without the first word", "trap: "};
+        note("before", 0);
+        if (v > 9)
+            wait_(150000000), v -= 10;
+        memset(said, 'x', v == 5 ? 1024 : v == 6 ? 1025 : 0);
+        if (v < 5)
+            memcpy(said, texts[v], strlen(texts[v]));
+        else
+            memcpy(said, "trap: ", 6);
+        threads[WORDS - 1] = 7;
         v = 8;
     } else if (is(act, alen,
                   "thread")) { // keeps the thread's own words over a write and a wait, and traps if v is not 0

@@ -27,4 +27,5 @@ const char *calls_event(struct call *, rk_str name, rk_str args); // it sends an
 const char *calls_step(struct call *, u *step);              // its number, and which step it is making
 void calls_due(struct call *);                            // whose time has come: its wait is over, or it tries again after calls_broken
 void calls_broken(struct call *);                         // the machine under its computer failed: not its fault. Lets go of `call`
+void calls_said(struct call *, rk_str);                   // why its program crashed, for the log
 void calls_over(struct call *);                           // it has ended: `pend` and `failed`

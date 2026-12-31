@@ -12,7 +12,7 @@
 //   holds the answer to the n-th action FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more
 //   after it (0: all).
 //                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
-//                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
+//                  delete copy (an end that keeps the row of a crashed call) how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
 //                  queue: not even taken, because Rivet's queue is full
 //                  large: not done, because its transaction has got too large, so trying again is no use
@@ -243,7 +243,7 @@ static int is_kind(const struct op *o, const char *w) {
                     : o->what == BEGIN                               ? "begin"
                     : o->what == COMMIT                              ? "commit"
                     : o->what == ROLLBACK                            ? "rollback"
-                    : o->what == BATCH                               ? "end"
+                    : o->what == BATCH                               ? (strstr(o->sql, "copy") ? "copy" : "end")
                     : !strncmp(o->sql, "INSERT INTO _frozen ", 20)   ? (o->tx ? "save" : "wait")
                     : !strncmp(o->sql, "DELETE FROM _frozen", 19)    ? "delete"
                     : strstr(o->sql, "FROM _frozen WHERE id =")      ? "again"
@@ -1134,7 +1134,10 @@ rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement
     for (size_t i = 0; i < count; i++) // Rivet reads all of them before it takes any
         if (!good_texts(s[i].sql, s[i].params, s[i].param_count))
             return no_text();
-    rk_status st = push(BATCH, a, 0, (rk_str){"batch", 5}, 0, 0, u);
+    int copy = 0;
+    for (size_t i = 0; i < count; i++)
+        copy |= s[i].sql.len > 27 && !memcmp(s[i].sql.ptr, "INSERT INTO _frozen_crashed", 27);
+    rk_status st = push(BATCH, a, 0, copy ? (rk_str){"batch copy", 10} : (rk_str){"batch", 5}, 0, 0, u);
     if (st)
         return st;
     struct op *b = ops, **keep = &b->more;

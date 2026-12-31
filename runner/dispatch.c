@@ -78,6 +78,11 @@ static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     keep_error(k, g, c, m);
     conclude(k);
 }
+// The same for one that did not end by itself.
+static void crash(struct call *k, const char *g, const char *c, const char *m) {
+    k->crashed = 1;
+    fail(k, S(g), S(c), S(m));
+}
 static void step(struct call *k, enum event e, const rk_completion *c);
 // Why the engine does not want this server. An address can hold a password: `http://name:password@host`.
 static void print_reason(const rk_completion *c) {
@@ -432,6 +437,16 @@ static void broken(struct call *k) {
         tell_error(k, S("wall"), S("unknown"), S("the call's computer failed: some of it may have been written"));
     drop(k);
 }
+// What Blood says of a trap: its kind, the function and the line. The bytes come from the computer, so only letters that
+// harm no terminal are taken. It never goes to the caller: a program's text can hold data.
+static void keep_reason(struct call *k) {
+    k->why.n = 0;
+    if (k->c.len > 6 && !memcmp(k->c.box, "trap: ", 6))
+        for (uint32_t i = 6; i < k->c.len; i++)
+            raw(&k->why, k->c.box[i] >= ' ' && k->c.box[i] <= '~' ? k->c.box + i : "?", 1);
+    if (k->why.n && k->kept) // its record is what callers get, so there only the log has it
+        calls_said(k, (rk_str){k->why.p, k->why.n});
+}
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     k->c.frames = set.frames && (k->id || k->kept);
@@ -447,7 +462,7 @@ void go(struct call *k, const char *in, size_t n) {
         if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > set.cpu_ns) {
             wall_leave();
             count.crashed++;
-            fail(k, S("user"), S("actor_crashed"), S("the call used up its computing time"));
+            crash(k, "user", "actor_crashed", "the call used up its computing time");
             return;
         }
         if (k->c.state == W_PREEMPTED) {
@@ -490,11 +505,14 @@ void go(struct call *k, const char *in, size_t n) {
             }
             count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
-                fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
+                crash(k, "wall", "out_of_memory", "the actor needed more memory than its computer has");
             else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)
-                fail(k, S("wall"), S("damaged"), S("frame"));
-            else
-                fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
+                crash(k, "wall", "damaged", "frame");
+            else {
+                if (set.crashed)
+                    keep_reason(k);
+                crash(k, "user", "actor_crashed", "the actor crashed in its own computer");
+            }
             return;
         }
         if (k->c.state == W_TOO_LARGE || k->c.len < 8) { // every answer starts with a number
@@ -610,6 +628,7 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
         if (why) { // nobody can continue it: it ends as a failure, and what it wrote stays
             k->id = v[0].integer;
             k->saved = 1;
+            k->crashed = 1;
             keep_error(k, S("wall"), S("damaged"), S(why));
         }
         k->held = 1;
@@ -837,7 +856,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         drop(k);
         return;
     case DO_RECORD_PLAIN:
-        if (k->failed)
+        if (set.crashed && k->crashed) // the copy of its row may be what is too much
+            k->crashed = 0;
+        else if (k->failed)
             keep_error(k, S("wall"), S("bad_error"), S(BAD_ERROR));
         submit(k, AT_RECORD);
         return;

@@ -362,6 +362,23 @@ MUTANTS = [
     ("a numbered call is ended though it has moved on", "calls/calls.c", "(!e || e->row.n[C_STEP] != w->step)", "!e", [A, "moved on"]),
     ("an operator is nobody in particular", "calls/calls.c", "if (e) e->by_operator = w->kind == ENDING;", "", [A, "call is ended too"]),
     ("a planned call is ended while it starts", "calls/calls.c", "NEAR_NS = 60000000000", "NEAR_NS = 0", [A, "row of another kind"]),
+    # Crashed calls (FROZEN_CRASHED)
+    ("a crashed row is not kept", "runner/store.c", "int before = set.crashed && k->crashed && k->failures < 3 ? 3 : 1;", "int before = 1;", [A, "keeps its last row"]),
+    ("the copy comes after its row has gone", "runner/store.c", "    s[before] = (rk_sql_statement){GONE, &id, 1};", "    s[before] = (rk_sql_statement){GONE, &id, 1};\n    if (before == 3) { rk_sql_statement x = s[1]; s[1] = s[3]; s[3] = x; }", [A, "keeps its last row"]),
+    ("a call that used up its time is not kept", "runner/dispatch.c", 'crash(k, "user", "actor_crashed", "the call used up its computing time");', 'fail(k, S("user"), S("actor_crashed"), S("the call used up its computing time"));', [A, "keeps its last row"]),
+    ("every failure is kept", "runner/store.c", "set.crashed && k->crashed && k->failures < 3", "set.crashed && k->failures < 3", [A, "only crashes"]),
+    ("a damaged row is not kept", "runner/dispatch.c", "            k->saved = 1;\n            k->crashed = 1;\n", "            k->saved = 1;\n", [A, "only crashes"]),
+    ("the table of crashes is always there", "runner/server.c", "if (set.crashed || set.crashed_ns)", "if (1)", [A, "only crashes"]),
+    ("crashed rows pile up", "runner/store.c", "        {S(\"DELETE FROM _frozen_crashed WHERE id NOT IN", "        {S(\"DELETE FROM _frozen_crashed WHERE 0 AND id NOT IN", [A, "last crashes stay"]),
+    ("the first crashes stay", "runner/store.c", "ORDER BY at DESC, id DESC \"", "ORDER BY at, id \"", [A, "last crashes stay"]),
+    ("a refused copy keeps the call", "runner/store.c", "k->crashed && k->failures < 3 ?", "k->crashed ?", [A, "never keeps a call"]),
+    ("a refused copy loses the reason", "runner/dispatch.c", "if (set.crashed && k->crashed) // the copy", "if (0) // the copy", [A, "never keeps a call"]),
+    ("the caller hears why it crashed", "runner/dispatch.c", "        tell_error(k, g, c, m);\n    } else if (k->reply)", "        tell_error(k, g, c, k->why.n ? (rk_str){k->why.p, k->why.n} : m);\n    } else if (k->reply)", [A, "recorded and not told"]),
+    ("the reason can hold any letter", "runner/dispatch.c", "k->c.box[i] >= ' ' && k->c.box[i] <= '~' ?", "1 ?", [A, "recorded and not told"]),
+    ("whatever is in the box is the reason", "runner/dispatch.c", "k->c.len > 6 && !memcmp(k->c.box, \"trap: \", 6)", "k->c.len > 6", [A, "recorded and not told"]),
+    ("the reason can be longer", "runner/wall.c", "if (e == 3 && k <= WALL_REASON)", "if (e == 3 && k <= BOXCAP)", [A, "recorded and not told"]),
+    ("the reason is recorded unasked", "runner/dispatch.c", "                if (set.crashed)\n                    keep_reason(k);", "                keep_reason(k);", [A, "recorded and not told"]),
+    ("the kernel does not hand out the reason", "runner/kernel.c", "if (mail.trap && blood_last_trap_msg)", "if (0)", [A, "recorded and not told"]),
 ]
 
 

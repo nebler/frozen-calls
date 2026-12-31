@@ -173,7 +173,7 @@ def with_the_setting_off_an_older_server_sends_the_same(a):
     # Every request to the database: its text, and the kind and length of every value. And with it on: not one more after the start.
     wrong = []; sets = dict(FROZEN_JOIN_WAIT=1), dict(FROZEN_JOIN_END=0), dict(FROZEN_KEY=key(OLD)), dict(NUMBERED=1, FROZEN_KEY=key(OLD)), dict(FROZEN_PLANS=1, FROZEN_EFFECTS=1)
     for env in sets:
-        for image, calls in (("waiter", "order:a,tour:b,order:c"), ("probe", "rounds:200,wait:300,trap:1,fail:1,badsql:1,pass:40000,wait:301,sleep:idle")):
+        for image, calls in (("waiter", "order:a,tour:b,order:c"), ("probe", "rounds:200,wait:300,trap:1,says:1,fail:1,badsql:1,pass:40000,wait:301,sleep:idle")):
             sent = {}
             for name, program, more in (("older", OLDER, {}), ("off", "everypoint", {}), ("on", "everypoint", ON)):
                 a.clean(); code = a.run(calls, image=image, program=program, SEED=5, SQL=a.folder + "/sql", **{**env, **more}); sent[name] = open(a.folder + "/sql").read().splitlines()
@@ -442,6 +442,105 @@ def a_numbered_row_of_another_kind(a):
 
 
 # ---- the tool as a person uses it, through a gateway like Rivet's
+# ---- calls that crashed (FROZEN_CRASHED)
+def crashed(a): return a.rows("SELECT id, at, computer FROM _frozen_crashed ORDER BY at, id") if a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen_crashed'") else []
+KEEP = dict(FROZEN_CRASHED=3); PLAIN = "the actor crashed in its own computer"
+
+
+@test
+def a_crashed_call_keeps_its_last_row(a):
+    # The server stops at every moment. The row is in one table or in the other, never in both or in none, and the copy is the row, byte for byte.
+    wrong = []; seen = collections.Counter(); KEEP = dict(FROZEN_CRASHED=3, FROZEN_CPU_MS=50)
+    for call in ("trap:1", "says:11", "loop:1"):
+        for kill in range(1, 100, 1 if call == "trap:1" else 3):
+            a.clean(); code = a.run(call, image="probe", KILL=kill, **KEEP); known = a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen_crashed'")
+            live = a.rows("SELECT id, computer FROM _frozen") if known else []; dead = crashed(a); why = failures(a) if known else []; begun = a.rows("SELECT 1 FROM sqlite_master WHERE name = 'log'") and told(a); seen[bool(live), bool(dead)] += 1
+            if len(live) + len(dead) != bool(begun) or [w[0] for w in why] != [d[0] for d in dead]: wrong.append(f"{call} stopped at {kill}: {len(live)} live, {len(dead)} crashed, {why}, written {begun}")
+            if not code: break
+            again = a.run(image="probe", **KEEP); then = crashed(a)
+            if again or a.rows("SELECT 1 FROM _frozen") or len(then) != bool(begun) or dead and then != dead: wrong.append(f"{call} stopped at {kill}, and on: exit {again}, {len(then)} crashed")
+            # It traps, or its time is over, before it saves again; only the wait of `says` is one more save, at the same place.
+            if live and call != "says:11" and [(i, c) for i, _, c in then] != live: wrong.append(f"{call} stopped at {kill}: the copy is not its last row")
+            if then and not T0 <= then[0][1] <= T0 + 10**12: wrong.append(f"at {then[0][1]}")
+    columns = a.rows("SELECT name, type, \"notnull\", pk FROM pragma_table_info('_frozen_crashed')")
+    if columns != [("id", "INTEGER", 0, 1), ("at", "INTEGER", 1, 0), ("computer", "BLOB", 1, 0)]: wrong.append(f"the table: {columns}")
+    return wrong + [f"moments: {seen}"] * (len(seen) < 3)
+
+
+@test
+def only_crashes_are_kept(a):
+    # Not what a program says itself, nor what a person ends; and nothing at all without the setting.
+    wrong = []
+    for call, kept in (("trap:1", 1), ("claim:1000", 1), ("loop:1", 1), ("astray:5", 1), ("fail:1", 0), ("wait:3600001", 0), ("early:1", 0), ("wait:300", 0)):
+        for on in (1, 0):
+            a.clean(); a.run(call, image="probe", FROZEN_FRAMES=1, **(KEEP if on else {})); got = crashed(a)
+            if len(got) != (kept and on): wrong.append(f"{call}, {'on' if on else 'off'}: {len(got)} kept")
+            if not on and a.rows("SELECT 1 FROM sqlite_master WHERE name = '_frozen_crashed'"): wrong.append(f"{call}: a table without the setting")
+    a.clean(); rows = of_probe(a, calls="wait:600000", rows=1, **KEEP); (r,) = listed(a, image="probe-b", **KEEP); word = end_of(a, r, "other_build", image="probe-b", **KEEP)
+    if word[0] != "ended" or crashed(a): wrong.append(f"ended by a person: {word}, {len(crashed(a))} kept")
+    # A damaged row ends its call. It is kept as it was found.
+    a.clean(); rows = of_probe(a, calls="wait:600000", rows=1, FROZEN_KEY=None, FROZEN_ADMIN=None, **KEEP); bad = rows[0][2][:-100] + bytes(100); a.rows("UPDATE _frozen SET computer = ?", bad); a.run(image="probe", **KEEP)
+    if [c for _, _, c in crashed(a)] != [bad] or a.recorded() != ["wall.damaged"]: wrong.append(f"damaged: {len(crashed(a))} kept, {a.recorded()}")
+    return wrong
+
+
+@test
+def the_last_crashes_stay(a):
+    wrong = []
+    for most in (1, 3):
+        a.clean(); ids = []
+        for n in range(5):
+            a.run("trap:1,pass:1000", image="probe", FROZEN_CRASHED=most, WALL_S=100 * n); ids.append(failures(a)); new = {i for i, *_ in failures(a)}
+            got = crashed(a); last = [i for i, in a.rows("SELECT id FROM _frozen_failed ORDER BY at DESC, id DESC LIMIT ?", most)]
+            if sorted(i for i, *_ in got) != sorted(last): wrong.append(f"at most {most}, after {n + 1}: {len(got)} kept, not the last ones")
+    return wrong
+
+
+@test
+def a_crashed_call_is_never_continued(a):
+    # Whatever its row says, no server reads that table as calls: not this one, not one without the setting, not an older one.
+    wrong = []; calls = "wait:600000"; rows = of_probe(a, calls=calls, rows=1, **KEEP); i, due, c = rows[0]; a.run("trap:1", image="probe-b", **KEEP, **ON)
+    a.rows("DELETE FROM _frozen"); a.rows("DELETE FROM _frozen_crashed"); a.rows("INSERT INTO _frozen_crashed VALUES (?, ?, ?)", i, due, c) # a good row that would go on at once, if anybody took it for a call
+    before = told(a), crashed(a)
+    for program, env in (("everypoint", {**KEEP, **ON}), ("everypoint", dict(FROZEN_KEY=key(OLD))), (OLDER, dict(FROZEN_KEY=key(OLD)))):
+        if not os.path.exists(f"{ROOT}/build/bin/{program}"): continue
+        code = a.run("pass:700000", image="probe", program=program, **env)
+        if code or (told(a), crashed(a)) != before or a.rows("SELECT 1 FROM _frozen") or a.rows(JOB): wrong.append(f"{program} {sorted(env)}: exit {code}, {told(a)}, {len(crashed(a))} kept, jobs {a.rows(JOB)}")
+    if listed(a, image="probe", **KEEP): wrong.append("it is in the list of saved calls")
+    return wrong
+
+
+@test
+def a_copy_never_keeps_a_call_from_ending(a):
+    # When the storage refuses the copy, the call still ends, with its own reason, and once.
+    wrong = []
+    for how, times, kept in (("before", 1, 1), ("after", 1, 1), ("after", 2, 1), ("before", 2, 1), ("before", 0, 0), ("invalid", 1, 0), ("invalid", 0, 0), ("large", 0, 0), ("getpages", 0, 0)):
+        a.clean(); code = a.run("says:1,pass:100000", image="probe", FAIL=f"copy:1:{how}:{times}", **KEEP); why = [f[1:] for f in failures(a)]
+        if code or len(crashed(a)) != kept or a.rows("SELECT 1 FROM _frozen") or a.rows(JOB) or [h for h in a.heard if h != "ok x"] != ["error 1 user.actor_crashed"] or len(why) != 1 or why[0][0] != "user.actor_crashed" or "assertion_failed" not in why[0][1]: wrong.append(f"{how}, {times} times: exit {code}, {len(crashed(a))} kept, {a.heard}, {why}")
+    return wrong
+
+
+@test
+def why_a_program_crashed_is_recorded_and_not_told(a):
+    # The text comes from the computer: it is bounded, has no letters that move a terminal, and only the record has it.
+    wrong = []; x = "x" * (1024 - 6)
+    for n, want in ((1, ": assertion_failed in probe.says at probe.c:1: secret-of-the-program"), (0, ""), (2, ": a?[2Jb??????"), (3, ""), (4, ""), (5, ": " + x), (6, "")):
+        for on in (1, 0):
+            a.clean(); code = a.run(f"says:{n}", image="probe", **(KEEP if on else {})); why = failures(a); heard = open(a.folder + "/log").read()
+            want_ = PLAIN + want * on
+            if n == 2 and on: ok = len(why) == 1 and why[0][2].startswith(PLAIN + ": a?[2Jb?") and all(" " <= c <= "~" for c in why[0][2])
+            else: ok = len(why) == 1 and why[0][1:] == ("user.actor_crashed", want_)
+            if code or not ok: wrong.append(f"text {n}, {'on' if on else 'off'}: exit {code}, {str(why)[:200]}")
+            if "secret" in heard + a.err or "assertion" in heard + a.err: wrong.append(f"text {n}: it was told to the caller, or is in the log")
+    # With a number the record is what callers get, so only the log of the server has the text. Its row is not kept.
+    a.clean(); a.run("says:1", image="probe", NUMBERED=1, FROZEN_KEY=key(OLD), **KEEP); row = a.rows("SELECT fault_group, fault_code, fault_message FROM _calls"); heard = open(a.folder + "/log").read()
+    if row != [("user", "actor_crashed", PLAIN)] or "secret" in heard or crashed(a): wrong.append(f"numbered: {row}, {len(crashed(a))} kept")
+    if a.err.count("crashed: assertion_failed in probe.says") != 1: wrong.append(f"numbered: the log says {a.err[-300:]}")
+    a.clean(); a.run("says:1", image="probe", NUMBERED=1, FROZEN_KEY=key(OLD))
+    if "assertion" in a.err: wrong.append("numbered: the log has the text without the setting")
+    return wrong
+
+
 @contextlib.contextmanager
 def gateway(a, reply=None, **run):
     seen = []
