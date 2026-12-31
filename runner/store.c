@@ -135,6 +135,7 @@ rk_status rk_actor_ctx_wait_alarm_stored(rk_runtime *, uint64_t, uint64_t, rk_er
 #else
 #define rk_actor_ctx_wait_alarm_stored(...) RK_STATUS_ERROR
 #endif
+enum { TOO_LARGE = 5 }; // packages/inside/door.blood, beside Rivet's own kinds: a number that SQLite has no room for
 // The statement in the box, in the transaction of this step if there is one. An event other than EV_DONE means that it
 // was not sent, and `ans` says why.
 enum event send_statement(struct call *k) {
@@ -170,8 +171,16 @@ enum event send_statement(struct call *k) {
         } else if (v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB) {
             rk_str s = rt_(&r);
             v[i].bytes = (rk_bytes){(const uint8_t *)s.ptr, s.len};
-        } else
-            v[i].kind = RK_SQL_NULL;
+        } else if (v[i].kind != RK_SQL_NULL) { // it is never saved as something else: the program hears of it
+            char large[100];
+            snprintf(large, sizeof large, "%llu does not fit: SQLite integers end at 9223372036854775807", rn(&r));
+            if (v[i].kind == TOO_LARGE) // the words of Rivet's kit
+                deny(S("sql"), S("integer_too_large"), (rk_str){large, strlen(large)});
+            else
+                deny(S("wall"), S("bad_query"), S("a value of a kind that this server does not know"));
+            free(v);
+            return EV_WRONG;
+        }
     }
     rk_status s = k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, n, (u)k, &e)
                         : rk_sql_execute(rt, k->inv ? k->inv : k->a->h, q, v, n, (u)k, &e);
