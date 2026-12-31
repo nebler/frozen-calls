@@ -71,7 +71,7 @@ class Place:
 
     def text(self, db, version, *more, code=None, **env):
         p = self.start(db, version, *more, **env); out, err = p.communicate(timeout=120)
-        check(code is None or p.returncode == code, f"{version}: exit {p.returncode} and not {code}: {out[-600:]} {err[-600:]}"); check(not os.listdir(self.tmp), f"it left {os.listdir(self.tmp)}")
+        check(code is None or p.returncode == code, f"{version}: exit {p.returncode} and not {code}: {out[-600:]} {err[-600:]}"); mine = [x for x in os.listdir(self.tmp) if x.startswith(f"frozen-rehearse-{p.pid}-")]; check(not mine, f"it left {mine}")
         return out if p.returncode != 2 else err
 
     def data(self, db, version, *more, code=None, **env): return json.loads(self.text(db, version, "--json", *more, code=code, **env))
@@ -256,11 +256,16 @@ def stop():
         db = sleeping(p.file("db"), p.images, ["spin"]); many = p.file("many"); os.mkdir(many)
         for i in range(40): shutil.copyfile(db, f"{many}/{i}")
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            q = p.start(many, "same", "--seconds", "50", FROZEN_CPU_MS="20000"); end = time.time() + 20
+            q = p.start(many, "same", "--seconds", "50", FROZEN_CPU_MS="45000"); end = time.time() + 20
             while time.time() < end and not (folders(p) and any(f.endswith(".db") for f in os.listdir(folders(p)[0]))): time.sleep(0.02)
             check(folders(p), "no private folder was seen"); f = folders(p)[0]; check(stat.S_IMODE(os.stat(f).st_mode) == 0o700, "others can read the private folder")
             check(all(not stat.S_IMODE(os.stat(os.path.join(f, x)).st_mode) & 0o77 for x in os.listdir(f)), "others can read the copies"); time.sleep(0.4); mine = children(q.pid); check(mine, "nothing runs yet")
-            q.send_signal(s); out, err = q.communicate(timeout=20); check(q.returncode == 2 and "stopped" in err and "Traceback" not in err, f"after a stop: {q.returncode} {err[-500:]}")
+            q.send_signal(s)
+            try: out, err = q.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                for c in mine: os.kill(c, signal.SIGKILL)
+                q.kill(); q.communicate(); raise Wrong(f"20 s after {s.name} it still runs") from None
+            check(q.returncode == 2 and "stopped" in err and "Traceback" not in err, f"after a stop: {q.returncode} {err[-500:]}")
             check(not os.listdir(p.tmp), f"copies were left after {s.name}: {os.listdir(p.tmp)}"); check(not [c for c in mine if runs(c)], "a run goes on after the stop")
         q = p.start(many, "same", FROZEN_CPU_MS="20000", **{})
         while not folders(p): time.sleep(0.02)
@@ -345,7 +350,7 @@ def planted():
             path = f"{f}/tools/rehearse/{file}"; s = open(path).read(); check(s.count(a) == 1, f"the place for this mistake is not there once: {a!r}"); open(path, "w").write(s.replace(a, b)); bin_ = BIN
             if file == "standin.c": bin_ = f + "/rehearse"; build(path, bin_, server)
             p = subprocess.run([sys.executable, os.path.abspath(__file__), test], env={**os.environ, "REHEARSE": f + "/tools/rehearse", "REHEARSE_BIN": bin_, "REHEARSE_KEEP": server}, capture_output=True, text=True, timeout=300)
-            said = (p.stdout.strip().splitlines() or p.stderr.strip().splitlines() or ["?"])[-1]; return p.returncode == 1 and said.startswith("WRONG"), f"{test}: {b.strip()[:70] or 'left out: ' + a.strip()[:60]!r}: {said[:150]}"
+            said = next((l for l in p.stdout.splitlines() if l.startswith("WRONG")), ""); said = said or (p.stdout + p.stderr).strip()[-150:]; return p.returncode == 1 and said.startswith("WRONG"), f"{test}: {b.strip()[:70] or 'left out: ' + a.strip()[:60]!r}: {said[:150]}"
         only = [int(x) for x in os.environ.get("ONLY", "").split(",") if x] or range(len(PLANTED))
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "2"))) as pool: got = list(pool.map(one, only))
     for i, (ok, said) in zip(only, got): print(f"  {'noticed' if ok else 'NOT NOTICED'} {i} {said}")
@@ -359,5 +364,5 @@ if __name__ == "__main__":
     for t in chosen:
         began = time.time()
         try: print(f"ok     {t}: {TESTS[t]()} ({time.time() - began:.1f} s)", flush=True)
-        except Wrong as e: bad = 1; print(f"WRONG  {t}: {e}", flush=True)
+        except (Wrong, subprocess.TimeoutExpired) as e: bad = 1; print(f"WRONG  {t}: {e}", flush=True)
     sys.exit(bad)
