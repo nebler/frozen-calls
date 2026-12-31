@@ -6,6 +6,10 @@ void calls_tables(struct type *);
 void calls_opening(struct actor *, u reply); // the actor starts: a new life. Answers `reply` once its rows are read, then its open calls go on
 void calls_closing(struct actor *);     // the actor has ended: everything of it leaves memory, its rows stay
 int calls_open(struct actor *);         // something of the table still needs the repeating job
+// An actor whose actions take turns (runner/dispatch.c). Requests with a number wait in a line of their own, and so do planned calls whose time has come.
+int calls_busy(struct actor *);         // one of them is under way, or may be
+u calls_turn(struct actor *);           // when the first that waits came, or the largest number
+void calls_take_turn(struct actor *);   // that one starts
 void calls_leave(struct actor *);       // the actor has to leave this server. Called after each piece of work until it is gone
 void calls_woken(struct actor *);       // the repeating job has fired
 void calls_job(struct actor *, int ok); // the repeating job is set, or could not be

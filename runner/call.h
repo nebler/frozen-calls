@@ -8,6 +8,7 @@ struct type {
     u sleep_ms, action_ms;
     size_t nmig;
     rk_str *mig;
+    int turns;    // its actions take turns (one_at_a_time): one starts when the one before has ended (docs/turns.md)
     size_t looks; // not 0: this one only looks. If it finds something, the one after it is left out
 };
 enum wake_up { REMOVED, THERE, LEAVING }; // the repeating job that wakes an actor with saved calls
@@ -49,6 +50,9 @@ struct actor {
     struct table *table;                   // its calls with a number of their caller (calls/)
     struct call *all;                      // its calls, linked by `sister`
     struct call *ready_first, *ready_last; // those that are ready, linked by `next`
+    int inside;                          // with turns: how many of its calls have theirs. After a start perhaps several
+    struct call *turn_first, *turn_last; // with turns: those that wait for theirs, linked by `behind`
+    u came;                              // when the last request came, by the wall clock, but no two at once
     int asking; // how many of its calls wait for an answer of the database outside a transaction
     struct call *line_first, *line_last; // those that may not ask yet, linked by `behind`
     struct actor *after;                 // the actor whose turn is after this one
@@ -70,6 +74,8 @@ struct call {
     enum place at : 8;
     unsigned resting : 1, // counted in its actor's `resting`
         dead : 1,
+        has_turn : 1, // counted in its actor's `inside`
+        in_turn : 1,  // it stands in its actor's line for a turn: nothing of it has run, and `pend` holds its input
         held : 1,    // read from its row, continued when its actor has started
         in_line : 1; // its change of the job is sent after the one that is on its way
     struct comp c;
@@ -98,6 +104,7 @@ struct call {
     int asking;  // counted in its actor's `asking`
     int in_wait; // it stands in its actor's line until it may ask
     struct call *behind, *before;
+    u came; // its place in the line for a turn (docs/turns.md)
     int ends; // ENDS: the commit on its way, or the last one, holds its end too: `end` is what its caller hears
               // RESTS: the commit on its way holds the wait after it too: `ahead` is the call at that wait
     struct buf end;

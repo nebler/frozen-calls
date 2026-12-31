@@ -942,6 +942,10 @@ rk_status rk_actor_factory_release(rk_runtime *r, uint64_t f, rk_error **e) {
 rk_status rk_actor_ctx_release(rk_runtime *r, uint64_t a, rk_error **e) {
     return 0;
 }
+rk_status rk_cancel_token_is_cancelled(rk_runtime *r, uint64_t t, bool *o, rk_error **e) {
+    *o = false;
+    return 0;
+}
 rk_status rk_cancel_token_release(rk_runtime *r, uint64_t t, rk_error **e) {
     return 0;
 }

@@ -15,4 +15,6 @@ void end_large(struct call *, size_t size);
 void need_job(struct actor *);                    // answers with calls_job
 void started(struct actor *);                     // Rivet knows that the actor has started: its saved calls go on
 void settled(struct actor *);                     // after work on an actor outside event(), which counted it in `busy`
+int turn_free(struct actor *); // its actions take turns, and none of its calls is under way, here or in its rows
+u came_now(struct actor *);    // the time of a request that comes now: later than the one before
 void run_some(void);                              // calls whose time has come, and one that is ready

@@ -23,6 +23,8 @@ mac() { # NAME FLAGS... : a program with the right to start computers
 zig cc $FREE $([ "${GIVE_BACK:-0}" = 0 ] || echo -DGIVE_BACK) -c runner/kernel.c -o build/obj/kernel.o &
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o &
 for b in 1 2 3; do zig cc $FREE -DBUILD=$b -c tests/everypoint/guest.c -o build/obj/guest$b.o & done
+for b in 1 2; do zig cc $FREE -DBUILD=$b -DTURNS=1 -c tests/everypoint/guest.c -o build/obj/guest-turns$b.o & done
+zig cc $FREE -DTURNS=1 -DACTION_MS=4000 -c tests/everypoint/guest.c -o build/obj/guest-turns3.o &
 # The tests of frames need a function that a compiler has split at its wait, in two builds with another layout. It is not in
 # this repository (docs/frames.md).
 FRAME_PROGRAM=${FRAME_PROGRAM:-private/frames}
@@ -46,6 +48,9 @@ rm -f build/images/gives-back; [ "${GIVE_BACK:-0}" = 0 ] || touch build/images/g
 image probe 0x60000 build/obj/guest1.o   # build A of the test actor
 image probe-b 0x60000 build/obj/guest2.o # the same actor, two deploys later: other local variables, other replies
 image probe-c 0x80000 build/obj/guest3.o # and with more memory
+image probe-turns 0x60000 build/obj/guest-turns1.o   # A and B again, as actors whose actions take turns (turns.py)
+image probe-turns-b 0x60000 build/obj/guest-turns2.o
+image probe-turns-short 0x60000 build/obj/guest-turns3.o # and with 4 s for each action (turns_engine.py)
 if [ "$splits" ]; then
     image split 0x60000 build/obj/guest-split1.o build/obj/sum1.o
     image split-b 0x60000 build/obj/guest-split2.o build/obj/sum2.o

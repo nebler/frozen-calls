@@ -111,6 +111,8 @@ struct want { // somebody who waits for a reply
     struct ask *ender; int64_t step; // ENDING: the operator who ends a call, and the step at which it was shown. It gets no answer of the call
     struct actor *a; // counts as one of its calls
     u reply, inv, cancel;
+    u came;         // for the line of an actor whose actions take turns
+    int turn, looks_first; // turn: it has its turn, or needs none. looks_first: counted in `turn_looks`
     u until; // Rivet has told it by then that its time is over, so nobody is there any more. 0: never
     struct buf start; // what its call begins with. Nobody needs it once a call with this number is open here
     long counted;     // of its actor's `bytes`
@@ -142,6 +144,9 @@ struct table {
     struct names ends;          // who wants a call to end, until nothing of it is on its way
     struct names looks;         // who fetches from the database, and waits for its turn
     int looking, lining, cancels; // so many of them ask it now. lining: the line moves on already. cancels: so many are here
+    struct names turns;         // new calls that wait for their turn (one_at_a_time): nothing of them is written
+    int turn_looks;             // so many requests ask whether their number is new, before they wait there
+    bool all_ended;             // when the table was closed no call was open, and nothing was on its way
     struct call patience;       // when somebody who waits is let go. Like `timer` no call of the actor
     struct names late;          // told "unknown" when the actor leaves, but only when the storage owes it nothing: they hold it here
 };
@@ -238,8 +243,9 @@ static void kept_counts(struct table *t, struct kept *e) { // after each change 
 }
 static void trim(struct buf *b) { if (b->n < b->cap && b->n) b->p = realloc(b->p, b->cap = b->n); } // it stays like this for as long as the call waits
 static void start_done(struct want *w) { free(w->start.p), w->start = (struct buf){0}, want_counts(w); }
+static void turn_looked(struct want *w) { if (w->looks_first) w->looks_first = 0, w->a->table->turn_looks--; }
 static void want_done(struct want *w) {
-    counts(w->a, &w->counted, 0);
+    counts(w->a, &w->counted, 0), turn_looked(w);
     if (w->inv) rk_actor_ctx_release(rt, w->inv, 0);
     if (w->cancel) rk_cancel_token_release(rt, w->cancel, 0);
     if (w->kind == CANCEL && w->a->table) w->a->table->cancels--;
@@ -304,6 +310,12 @@ static void let_wait_no_longer(struct actor *a) {
         struct want *w = WANT(n);
         after = n->next;
         if (w->until && w->until <= now) { names_drop(&t->looks, n), unknown(w); continue; }
+        if (w->until && (!next || w->until < next)) next = w->until;
+    }
+    for (struct name *n = t->turns.first, *after; n; n = after) { // nothing of it is written, so it never runs
+        struct want *w = WANT(n);
+        after = n->next;
+        if (w->until && w->until <= now) { names_drop(&t->turns, n), unknown(w); continue; }
         if (w->until && (!next || w->until < next)) next = w->until;
     }
     // At most ten rounds in the time of an action, however many come one after the other.
@@ -542,6 +554,7 @@ struct asking { struct actor *a; struct letter letter; }; // 0: nobody waits for
 static void forget_asking(struct table *t) { if (t->asking) t->asking->a = 0; t->asking = 0; }
 static void shut(struct actor *a) { // forgets everything in memory; who waits hears "unknown"
     struct table *t = a->table;
+    if (t->d) t->all_ended = !(t->d->open || t->d->ticket || t->d->queue.n);
     forget_asking(t), t->seen = (struct watched){.ok = true};
     t->reading = 0, t->first = 0;
     if (t->timer.slot) not_later(&t->timer);
@@ -553,6 +566,7 @@ static void shut(struct actor *a) { // forgets everything in memory; who waits h
     for (struct want *w; (w = want_take(&t->early, 0, 0));) unknown(w);
     for (struct want *w; (w = want_take(&t->ends, 0, 0));) unknown(w);
     for (struct want *w; (w = want_take(&t->looks, 0, 0));) unknown(w);
+    for (struct want *w; (w = want_take(&t->turns, 0, 0));) unknown(w);
     if (t->d) decide_free(t->d);
     t->d = 0;
 }
@@ -617,6 +631,7 @@ static void planned_look(struct actor *a) {
     if (t->phase != READY || t->reading || !t->first || a->leaving) return;
     if (t->timer.slot) not_later(&t->timer);
     int64_t now = wallclock();
+    if (a->t->turns && t->first <= now && !turn_free(a)) return; // calls_turn shows it
     if (t->first > now) {
         static struct kept clock; // tells calls_due whose time it is
         t->timer.a = a, t->timer.kept = &clock, t->timer.wake = t->first, later(&t->timer);
@@ -640,6 +655,7 @@ static void planned_came(struct actor *a, const rk_sql_result *q) {
     for (size_t i = 0; i < q->row_count && epoch == t->epoch; i++) {
         const rk_sql_value *v = q->cells + i * C_ALL;
         if (v[C_DUE].kind == RK_SQL_INTEGER && v[C_DUE].integer > t->read) { if (!t->first || v[C_DUE].integer < t->first) t->first = v[C_DUE].integer; continue; }
+        if (a->t->turns && !turn_free(a)) { if (!t->first || v[C_DUE].integer < t->first) t->first = v[C_DUE].integer; break; } // the others are due later, and wait for their turn
         char *number = line_name(v), input[65];
         if (!kept_find(t, number)) { // or it has started already and has not saved anything yet
             struct kept *e = kept_new(t, number);
@@ -709,6 +725,7 @@ bool planned_cancel(struct call *k, rk_str number, u user_data) { // a row that 
 void calls_leave(struct actor *a) { // decide.c says when nothing computes and no commit is on its way: then A_EMPTY
     struct table *t = a->table;
     if (!t || t->pumping) return;
+    for (struct want *w; (w = want_take(&t->turns, 0, 0));) want_add(&t->late, w); // nothing of them is written: they ask the next server
     if (t->phase == READY && !t->d->draining) t->cut = 0, on_drain(t->d, set.finish_ns), pump(a);
     else if (t->phase == READY && !t->cut && now() - a->leaving >= set.finish_ns) t->cut = 1, on_cut(t->d), pump(a);
     if (t->phase != CLOSED) return; // also a start under way is finished first
@@ -1125,6 +1142,12 @@ static void end_unknown(struct actor *a, struct want *w) {
     if (insert(t, a, &e, w, me)) op_refused(me);
     line_free(n);
 }
+static void look(struct actor *a, struct want *w) {
+    if (!may_look(a, w)) return;
+    rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)w->number, strlen(w->number)}};
+    u me = op_new(a, O_LOOK, w);
+    if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE number = ?"), &v, 1, me, 0)) op_refused(me);
+}
 static void begin(struct actor *a, struct want *w) {
     struct table *t = a->table;
     if (w->kind == THANKS) { // the asker has saved this answer: it goes, the number stays
@@ -1144,6 +1167,13 @@ static void begin(struct actor *a, struct want *w) {
         else end_unknown(a, w);
         return;
     }
+    if (w->kind == SEND && a->t->turns && !w->turn && !r && (w->looks_first || calls_turn(a) != ~0ull || a->turn_first || !turn_free(a))) {
+        // It has to wait, but only if its number is new: who asks again for an answer gets it at once.
+        if (!w->looks_first) w->looks_first = 1, t->turn_looks++;
+        look(a, w);
+        return;
+    }
+    turn_looked(w);
     if (w->kind == SEND || (r && !over(r))) {
         if (w->kind == PEEK) { reply_word(w, "running", "this call has not ended yet"), want_done(w); return; }
         if (crowded(t, w->number)) { too_many(w); return; }
@@ -1154,10 +1184,27 @@ static void begin(struct actor *a, struct want *w) {
         pump(a);
         return;
     }
-    if (!may_look(a, w)) return;
-    rk_sql_value v = {.kind = RK_SQL_TEXT, .bytes = {(const uint8_t *)w->number, strlen(w->number)}};
-    u me = op_new(a, O_LOOK, w);
-    if (rk_sql_execute(rt, a->h, S("SELECT " COLS " FROM _calls WHERE number = ?"), &v, 1, me, 0)) op_refused(me);
+    look(a, w);
+}
+int calls_busy(struct actor *a) {
+    struct table *t = a->table;
+    if (!t || t->phase == CLOSED) return t && !t->all_ended;
+    struct decide *d = t->d;
+    return t->phase != READY || t->turn_looks || t->reading || t->flying || d->open || d->ticket || d->queue.n || d->held.n;
+}
+u calls_turn(struct actor *a) {
+    struct table *t = a->table;
+    if (!t || t->phase != READY) return ~0ull;
+    u first = t->turns.first ? WANT(t->turns.first)->came : ~0ull;
+    return t->first && !a->leaving && (u)t->first <= wallclock() && (u)t->first < first ? (u)t->first : first;
+}
+void calls_take_turn(struct actor *a) {
+    struct table *t = a->table;
+    struct want *w = t->turns.first ? WANT(t->turns.first) : 0;
+    if (!w || calls_turn(a) != w->came) { planned_look(a); return; }
+    struct names same = {0}; // who waits for the same call waits at it from here on
+    for (struct name *n; (n = names_find(&t->turns, w->number));) names_drop(&t->turns, n), want_add(&same, WANT(n));
+    for (struct want *s; (s = want_take(&same, 0, 0));) s->turn = 1, begin(a, s);
 }
 static void needed(struct actor *a, struct want *w, const rk_completion *c) { // does our call `number` still need the answer that `from` keeps?
     const rk_sql_result *q = c->status ? 0 : ((const rk_op_result *)c->payload)->sql;
@@ -1179,6 +1226,13 @@ static void looked(struct actor *a, struct want *w, const rk_completion *c) { //
     if (c->status || t->phase != READY) { unknown(w); return; }
     const rk_sql_result *q = ((const rk_op_result *)c->payload)->sql;
     struct entry *now = decide_find(t->d, w->number);
+    if (w->kind == SEND) { // it asked only whether its number is new
+        turn_looked(w);
+        if (now || q->row_count) w->turn = 1, begin(a, w);
+        else if (a->leaving) want_add(&t->late, w);
+        else want_add(&t->turns, w), be_patient(a, w);
+        return;
+    }
     if (now && (w->kind != CANCEL || !over(now))) { begin(a, w); return; } // it was accepted meanwhile
     if (!q->row_count && w->kind == CANCEL) { unknown(w); return; } // a newer start has this actor
     if (!q->row_count) { reply_word(w, "not_found", "no call with this number was accepted here"), want_done(w); return; }
@@ -1225,6 +1279,7 @@ static void enter(struct actor *a, struct want *w) {
     struct table *t = a->table;
     if (!t || a->stopping || a->ended || (a->leaving && t->phase == CLOSED)) { unknown(w); return; }
     snprintf(w->conn, sizeof w->conn, "%llu", (unsigned long long)++t->conns);
+    w->came = came_now(a);
     if (t->phase == READY) { begin(a, w); return; }
     want_add(&t->early, w);
     if (t->phase == CLOSED && !a->stopping) opening(a, 1);

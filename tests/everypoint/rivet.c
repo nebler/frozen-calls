@@ -52,6 +52,7 @@
 //   UPTIME=s WALL_S=s   how long this machine has been running, and how far its time of day is off
 //   NUMBERED=1     the actions of probe have a number of their caller: their text. NUMBERED=some: only those that begin
 //                  with #
+//   GAVE_UP=n      Rivet has told the caller of the n-th action already that its time is over
 //   ACTOR=name     which actor of the image gets the actions: waiter (default), risky, or probe (guest.c)
 //   PAD=n          the first answer to a statement of an actor has one more column, with n bytes in it
 //   COUNTED=1      at each event LOG says how many bytes the server counts for the calls that do not run
@@ -889,6 +890,7 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             ev_act = (rk_ev_action){.name = {s, strlen(s)}, .args = {args, k}};
             ev_act.has_scheduled_fire = !strcmp(s, "_frozen") && strcmp(text, "outside");
             c->payload = &ev_act;
+            c->cancel = getenv("GAVE_UP") && atoi(getenv("GAVE_UP")) == asked ? 2 : 0;
             point();
             return 0;
         }
@@ -1362,6 +1364,10 @@ rk_status rk_actor_ctx_broadcast(rk_runtime *r, uint64_t a, rk_str n, rk_bytes b
     return 0;
 }
 rk_status rk_cancel_token_release(rk_runtime *r, uint64_t t, rk_error **e) {
+    return 0;
+}
+rk_status rk_cancel_token_is_cancelled(rk_runtime *r, uint64_t t, bool *o, rk_error **e) {
+    *o = t == 2;
     return 0;
 }
 rk_status rk_conn_release(rk_runtime *r, uint64_t c, rk_error **e) {

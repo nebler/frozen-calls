@@ -171,6 +171,8 @@ Every part of Rivet's kit that an actor can call, and what it does in here. A re
 | `rivet.transaction() { ... }` | refused: `wall.no_transactions` |
 | `Events.broadcast` | works. With `FROZEN_EFFECTS=1` an event has a number, so that a client can drop a second one |
 | `Clock.sleep`, `Clock.now`, `Clock.wall` | work. A wait is saved |
+| `Config.one_at_a_time` | works: the actor's calls take turns, each from its first step to its end, waits and changes of server included ([docs/turns.md](../docs/turns.md)). Servers before 31 December 2026 ignored it silently |
+| a `u64` above 9,223,372,036,854,775,807 in a statement | refused as in the kit: `sql.integer_too_large`, because SQLite has no room for it. Servers before 31 December 2026 saved `NULL` instead, silently |
 | `at(key).action(...)`, asking another actor | works behind a setting: `FROZEN_ASKS=1` and a key, and only from a call with a number. Otherwise refused: `wall.not_offered`. So are `with_params` and `with_input` |
 | `after`, `at_time`: a call for later | works behind a setting: `FROZEN_PLANS=1`, from a saved call or one with a number. Otherwise refused: `wall.no_plans` |
 | `background`: a call that starts now, beside this one | the same as `after(0)`. Unlike in the kit it is saved |
@@ -212,7 +214,7 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 
 ## Tests
 
-`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time), `admin.py` (what an operator can do, crashed calls, the limits; some of it next to an older server, which `older.sh` builds), `programs.py` (which old programs are needed, and removing one), `large.py` (the size limit) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `operators.py` (what an operator can do, a count against the truth, and a deploy that switches it on and back), `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time), `admin.py` (what an operator can do, crashed calls, the limits; some of it next to an older server, which `older.sh` builds), `programs.py` (which old programs are needed, and removing one), `large.py` (the size limit), `turns.py` (actors whose calls take turns, and numbers that are too large) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `turns_engine.py` (calls that take turns), `operators.py` (what an operator can do, a count against the truth, and a deploy that switches it on and back), `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
 
 `stuck.sh`, then `inside.py`: the reader of saved calls ([tools/inside](../tools/inside/README.md)) against what the program itself says, and `inside.py planted` with a mistake in the reader.
 

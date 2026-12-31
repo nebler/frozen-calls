@@ -206,15 +206,77 @@ static int too_late(struct call *k) {
 static int soon(struct actor *a) {
     u left = now() - a->leaving, end = left < set.finish_ns ? wallclock() + set.finish_ns - left : 0;
     for (struct call *k = a->all; k; k = k->sister)
-        if (k->due < end)
+        if (k->due < end && !k->in_turn)
             return 1;
     return 0;
+}
+// ---- actors whose actions take turns (one_at_a_time)
+// A call has its turn from its first step to its end, also while it waits for a time or goes on after a start. All that
+// is open in the actor's database counts, so a saved call that cannot go on here holds the others back too: they would
+// see its half of the work.
+int turn_free(struct actor *a) {
+    return !a->inside && !a->waiting && !a->was && !calls_busy(a);
+}
+u came_now(struct actor *a) {
+    u t = wallclock();
+    return a->came = t > a->came ? t : a->came + 1;
+}
+static void has_turn(struct call *k) {
+    k->has_turn = k->a->t->turns;
+    k->a->inside += k->has_turn;
+}
+static void not_started(struct call *k) {
+    tell_error(k, S("wall"), S("not_started"), S("this server is stopping, and the call had not had its turn: nothing of it was run; call again"));
+    drop(k);
+}
+static int nobody_waits(struct call *k) { // Rivet has told its caller that its time is over
+    bool gone = false;
+    return k->cancel && !rk_cancel_token_is_cancelled(rt, k->cancel, &gone, 0) && gone;
+}
+static void next_turn(struct actor *a) {
+    while (!a->ended && !a->stopping && turn_free(a)) {
+        struct call *k = a->turn_first;
+        u theirs = calls_turn(a);
+        if (!k && theirs == ~0ull)
+            return;
+        if (!k || theirs < k->came) {
+            calls_take_turn(a);
+            continue;
+        }
+        turn_leave(k);
+        frozen(k, 0);
+        if (nobody_waits(k)) {
+            not_started(k);
+            continue;
+        }
+        has_turn(k);
+        if (set.durable && !can_wake(a))
+            ask_wake_up(k);
+        else
+            ready(k);
+    }
+}
+// The actor leaves. Those in the line stay for as long as those before them can still end here.
+static void turns_leave(struct actor *a) {
+    int all = a->inside, rest = a->resting;
+    if (now() - a->leaving < set.finish_ns && !calls_busy(a) && !a->waiting && (rest < all || !all || soon(a)))
+        return;
+    while (a->turn_first)
+        not_started(a->turn_first);
 }
 // After any work on an actor. When it has to leave and all its calls wait for longer than they may stay, it goes at
 // once.
 void settled(struct actor *a) {
-    if (a->leaving && !a->ended)
-        calls_leave(a), watching_leave(a);
+    int turns = a->t && a->t->turns, calls;
+    do { // the line may have been all that kept it here
+        calls = a->calls;
+        if (a->leaving && !a->ended)
+            calls_leave(a), watching_leave(a);
+        if (a->leaving && a->turn_first)
+            turns_leave(a);
+        if (turns)
+            next_turn(a);
+    } while (turns && a->leaving && a->calls < calls);
     if (a->leaving && a->resting == a->calls && !soon(a))
         for (struct call *k = a->all, *n; k; k = n) {
             n = k->sister;
@@ -638,6 +700,7 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
             keep_error(k, S("wall"), S("damaged"), S(why));
         }
         k->held = 1;
+        has_turn(k);
         frozen(k, 1);
     }
     return q->row_count < set.page;
@@ -1137,11 +1200,19 @@ static void handle(const rk_completion *c, struct actor *a) {
             fail(k, S("wall"), S("too_much_memory"), S("this actor's calls hold as much memory as this server allows"));
         else if (in.n > WALL_BOX)
             fail(k, S("wall"), S("too_large"), S("a call's input can have at most 65472 bytes with its names"));
-        else if (set.durable && !can_wake(a)) {
+        else if (a->t->turns && (a->turn_first || calls_turn(a) != ~0ull || !turn_free(a))) {
             raw(&k->pend, in.p, in.n);
-            ask_wake_up(k);
-        } else
-            go(k, in.p, in.n);
+            k->came = came_now(a);
+            turn_wait(k);
+            frozen(k, 1);
+        } else {
+            has_turn(k);
+            if (set.durable && !can_wake(a)) {
+                raw(&k->pend, in.p, in.n);
+                ask_wake_up(k);
+            } else
+                go(k, in.p, in.n);
+        }
         free(in.p);
         return;
     }

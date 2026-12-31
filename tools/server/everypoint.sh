@@ -10,6 +10,8 @@ tools/server/image.sh "$LIB" build/images/waiter.elf
 while read -r build heap name; do # three builds of one test actor
     $FREE -DBUILD=$build -c tests/everypoint/guest.c -o "$T/guest$build.o"; HEAP=$heap tools/server/image.sh "$T/guest$build.o" build/images/$name.elf
 done <<<$'1 0x60000 probe\n2 0x60000 probe-b\n3 0x80000 probe-c'
+for build in 1 2; do $FREE -DTURNS=1 -DBUILD=$build -c tests/everypoint/guest.c -o "$T/turns$build.o"; done # and two whose actions take turns (turns.py)
+HEAP=0x60000 tools/server/image.sh "$T/turns1.o" build/images/probe-turns.elf; HEAP=0x60000 tools/server/image.sh "$T/turns2.o" build/images/probe-turns-b.elf
 # Two programs whose waits a compiler has split. They are not in this repository (docs/frames.md).
 FRAME_PROGRAM=${FRAME_PROGRAM:-private/frames} ORDER_PROGRAM=${ORDER_PROGRAM:-private/order7}; rm -f build/images/{split,order}*.elf*
 if [ -e "$FRAME_PROGRAM/sum.ll" ]; then

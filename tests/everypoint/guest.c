@@ -157,6 +157,12 @@ static int is(const char *p, u n, const char *w) {
 #ifndef BUILD
 #define BUILD 1
 #endif
+#ifndef TURNS
+#define TURNS 0 // 1: its actions take turns (one_at_a_time)
+#endif
+#ifndef ACTION_MS
+#define ACTION_MS 300000 // so long may an action take, for its caller
+#endif
 static void note_number(const char *what, u v) {
     static char line[60];
     u n = strlen(what), k = 20;
@@ -330,7 +336,7 @@ u cell_call(const char *in, u n, char *out, u cap) {
         return ((u *)in)[1];
     if (kind != 4) {
         o = out, at = 0;
-        num(0), num(1), str("probe"), num(30000), num(300000), num(0), num(1);
+        num(0), num(1), str("probe"), num(30000), num(ACTION_MS), num(TURNS), num(1);
         str("CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, what TEXT NOT NULL)"), num(0);
         return at;
     }
@@ -583,6 +589,16 @@ u cell_call(const char *in, u n, char *out, u cap) {
             else
                 line[1] = '1' + i, memcpy(line + 3, got + 16, 68), note(line, 0);
         }
+        v = 8;
+    } else if (is(act, alen, "tales")) { // plans tale:8 for v ms from now and tale:9 for 1 ms later
+        for (int i = 0; i < 2; i++) {
+            o = ask, at = 0;
+            num(10), str("tale"), num(3), o[at++] = 0x81, o[at++] = 0x61, o[at++] = '8' + i, num(1), num(v + i);
+            door();
+            if (gotnum(0))
+                note_error();
+        }
+        note("planned", 0);
         v = 8;
     } else if (is(act, alen, "lastplan") || is(act, alen, "planwait")) {
         // the last thing it writes is a call planned for v ms from now. planwait: then it waits, and writes once more
@@ -846,6 +862,17 @@ u cell_call(const char *in, u n, char *out, u cap) {
             if (!sql("SELECT a FROM nowhere"))
                 note("read it", 0);
         note_error();
+        v = 8;
+    } else if (is(act, alen, "numbers")) { // the largest number that SQLite has, one that is too large, and a kind that nobody knows
+        static const u kinds[][2] = {{1, ~0ull >> 1}, {5, 1ull << 63}, {5, ~0ull}, {9, 7}};
+        for (int i = 0; i < 4; i++) {
+            o = ask, at = 0;
+            num(26), str("INSERT INTO log (what) VALUES (?)"), num(1), num(kinds[i][0]), num(kinds[i][1]);
+            door();
+            if (gotnum(0))
+                note_reason();
+        }
+        note("after", 0);
         v = 8;
     } else if (is(act, alen, "nap")) { // only waits
         wait_(v * 1000000);

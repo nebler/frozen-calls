@@ -58,7 +58,7 @@ usage: run.py [MODE]...        all modes without an argument; exit code 1 if any
            (FROZEN_IMAGES): it is there, or arrives late, or the second server is stopped too and the first build comes back. A saved
            place that names another program, or is damaged, ends its call, also when the image comes late
 SERVER=file is the program (build/bin/calls), KEEP=folder keeps the histories of the stories that go wrong, TODAY=1 lets a
-server without call numbers save its calls. SHARD=i/n does a part of every mode, JOBS=n stories at once (4), SHOW=n stories to print (2)."""
+server without call numbers save its calls. SHARD=i/n does a part of every mode, JOBS=n stories at once (4), SHOW=n stories to print (2). TURNS=1 also judges that no two calls are open at once (turns.sh)."""
 import collections, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -176,7 +176,7 @@ class Story:
         """Only the actor's own data and what the callers heard. This judge knows nothing of a table of calls."""
         db = sqlite3.connect(self.f + "/db"); q = lambda s, *a: db.execute(s, a).fetchall(); out = []
         has = {n for n, in q("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        ran = {l["call"] for l in self.heard() if not l.get("fault") or l["fault"] not in history.TURNED_AWAY + ("gone",)}
+        ran = {l["call"] for l in self.heard() if not l.get("fault") or l["fault"] not in history.TURNED_AWAY + ("gone",) and not l["fault"].startswith("wall.not_started")}  # not_started: its actor takes turns, and it had none
         ran_why = {l["call"]: l.get("fault") for l in self.heard()}
         for a in asks:
             t = a.input["text"]; n = None
@@ -244,6 +244,12 @@ class Story:
         h = short; rows = []
         for num, state, ans, g, c, m, build in q("SELECT number, state, answer, fault_group, fault_code, fault_message, build FROM _calls"):
             rows.append(dict(call=num, build=build, ended=state in (1, 2), retired=state == 3, value_hash=h(ans) if state == 1 else None, fault=word(f"{g}.{c}: {m}") if state == 2 else None))
+        if os.environ.get("TURNS"): # tests/calls/turns.sh: from the first save of a call to its end no other call saves anything
+            now = None; all_ = q("SELECT event, coalesce(parent_call, call) FROM _sim_journal WHERE event IN ('accepted', 'saved', 'waiting', 'outgoing', 'incoming', 'ended') ORDER BY pos"); ran = {c for e, c in all_ if e not in ("accepted", "ended")}
+            for ev, call in all_:
+                if call not in ran: continue # cancelled before it began, or it ended without a step
+                if now not in (None, call): out.append("two calls at once")
+                now = None if ev == "ended" else call
         data = [dict(call=c, step=s, value_hash=v) for c, s, v in q("SELECT call, step, value_hash FROM _sim_data")]
         final = dict(builds=sorted({r["build"] for r in rows}) or ["none"], actors=[dict(at, data=data, calls=rows)], keeps_numbers=dict(everybody=False))  # a client of our own does (client.mjs)
         und = dict(calls=plain or {})
@@ -718,7 +724,7 @@ def m_leaves():
         if "cut\n" in text: bad.append("the actor stayed until Rivet cut it off")
         if "early " in text: bad.append("the actor went while the storage still owed it an answer")
         if "left " in text:
-            if int(s.log["left"]) > (20 if what == "endless" else 2100): bad.append("the actor left too late")
+            if int(s.log["left"]) > (20 if what == "endless" else 2100): bad.append(f"the actor left too late: {s.log["left"]} ms")
             if [r for r in rows(s) if r[1] == 0]: s.moment_names = {"left with an open call"}
         open_ = {r[0] for r in rows(s) if r[1] == 0}; env = dict(DURABLE=1) if what == "mixed" else {}
         s.run([], SETTLE=1, **env)  # elsewhere, and nobody asks
@@ -1576,6 +1582,8 @@ def m_deploys():
         def places():  # the program that a row names is the one that its saved place is for
             for step, place, build in open_calls("step, place, build"):
                 if step and f"{int.from_bytes(place[40:48], 'little'):016x}" != build: bad.append("a call was saved for another program than its row says")
+        def arrives():  # a server that lived too short for ARRIVE, as with TURNS=1: the next one finds the image
+            if os.path.exists(aside): os.rename(aside, f"{store}/{file}")
         before = dict(open_calls("number, build"))
         if not before: return list(s.wrong)
         file, = os.listdir(store); s.image = other; more = [s.send(new)]
@@ -1599,14 +1607,14 @@ def m_deploys():
             if sum(l["event"] == "woke" for l in s.lines if l.get("server") == f"s{s.servers}") > 1:
                 s.moment_names = {"left reopened"}
                 if "loaded image" not in s.stderr: bad.append("a table that is read again does not look for a missing image")
-            mine = s.moment_names; s.run([], SETTLE=1, **env); bad += s.judge([a for a in ORDERS if a.number in before], plain=known); s.moment_names = set(s.moment_names) | mine; return bad
+            mine = s.moment_names; arrives(); s.run([], SETTLE=1, **env); bad += s.judge([a for a in ORDERS if a.number in before], plain=known); s.moment_names = set(s.moment_names) | mine; return bad
         if way == "late":
             os.rename(f"{store}/{file}", aside); s.run(more, SETTLE=1, ARRIVE=j, ARRIVE_FROM=aside, ARRIVE_AS=f"{store}/{file}", **env)
             named = sorted(c for c, w in s.refused if w.startswith("build"))  # none if the image came before the rows were read
             if named not in ([], sorted(before)): bad.append("a call without its image was not named")
             if not os.path.exists(aside) and open_calls("number"): bad.append("a call did not go on when its image had arrived")
         elif way == "back": s.run(more, j, **env); places(); s.image = IMAGE
-        s.run([], SETTLE=1, **env); places()  # nobody asks for the old calls
+        arrives(); s.run([], SETTLE=1, **env); places()  # nobody asks for the old calls
         if way == "there" and "loaded image" not in s.stderr: bad.append("the old image was not loaded")
         asks = [a for a in ORDERS if a.number in [r[0] for r in rows(s)]]; builds = dict(sqlite3.connect(s.f + "/db").execute("SELECT number, build FROM _calls"))
         if any(builds[c] != b for c, b in before.items()): bad.append("a call changed its build")

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R, M, A, L, G = (f"tests/everypoint/{x}.py" for x in ("faults", "run", "memory", "admin", "large", "programs"))
+F, R, M, A, L, G, T = (f"tests/everypoint/{x}.py" for x in ("faults", "run", "memory", "admin", "large", "programs", "turns"))
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -457,6 +457,20 @@ MUTANTS = [
     ("new actors are not looked for", "tools/programs.py", "    if rivet and rivet.space in by:", "    if 0:", [G, "somebody needs stays"]),
     ("a program is deleted at once", "tools/programs.py", "    if left > 0:", "    if 0:", [G, "deleting takes"]),
     ("the first count is enough to delete it", "tools/programs.py", "    if any(c.began < aside[1] for c in counts):", "    if 0:", [G, "deleting takes"]),
+    ("one_at_a_time is read and thrown away", "runner/server.c", "t->turns = rn(&r) != 0;", "rn(&r);", [T, "one after the other"]),
+    ("a saved call that goes on has no turn", "runner/dispatch.c", "        k->held = 1;\n        has_turn(k);\n", "        k->held = 1;\n", [T, "at every moment"]),
+    ("a saved call that stays holds nobody back", "runner/dispatch.c", "return !a->inside && !a->waiting && !a->was", "return !a->inside && !a->was", [T, "program is missing"]),
+    ("calls with a number hold nobody back", "calls/calls.c", "    if (!t || t->phase == CLOSED) return t && !t->all_ended;", "    return 0;", [T, "one after the other"]),
+    ("a call that is over keeps its turn", "runner/life.c", "    k->a->inside -= k->has_turn;\n", "", [T, "lets the next one go"]),
+    ("the last that came is the first", "runner/dispatch.c", "        struct call *k = a->turn_first;\n", "        struct call *k = a->turn_last;\n", [T, "one after the other"]),
+    ("a call runs whose caller has given up", "runner/dispatch.c", "        if (nobody_waits(k)) {", "        if (0) {", [T, "waits too long"]),
+    ("a caller with a number waits in the line for ever", "calls/calls.c", "names_drop(&t->turns, n), unknown(w); continue; }", "}", [T, "waits too long"]),
+    ("who asks again stands in the line", "calls/calls.c", "        if (now || q->row_count) w->turn = 1, begin(a, w);\n        else if", "        if", [T, "same number"]),
+    ("the inputs in the line are not counted", "runner/life.c", "    n += yes && k->in_turn ? (long)k->pend.n : 0; // its input\n", "", [T, "many wait"]),
+    ("the part of a waiting call that is gone is read", "runner/life.c", "yes && k->in_turn ? (long)k->pend.n", "yes && (k->in_turn || k->came == 1) ? (long)k->pend.n", [T, "one after the other"]),
+    ("the line keeps a server that leaves", "runner/dispatch.c", "        if (a->leaving && a->turn_first)\n            turns_leave(a);\n", "", [T, "leaves"]),
+    ("nobody looks again whether the line was all that kept it", "runner/dispatch.c", "} while (turns && a->leaving && a->calls < calls);", "} while (0);", [T, "leaves"]),
+    ("a number that is too large becomes nothing", "runner/store.c", "        } else if (v[i].kind != RK_SQL_NULL) {", "        } else if (v[i].kind > 5) {", [T, "cannot store"]),
 ]
 
 

@@ -11,4 +11,7 @@ struct call *due(u time);              // the earliest call whose time has come,
 void hold_back(struct call *);
 struct call *held_back(struct actor *); // the first of them, taken out, or 0
 void not_held_back(struct call *);
+// Each actor's line of calls that may not start yet, because its actions take turns. In order, and by the same links.
+void turn_wait(struct call *);
+void turn_leave(struct call *);
 u next_due(void); // its time, or the largest number

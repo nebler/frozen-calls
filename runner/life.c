@@ -44,6 +44,7 @@ void frozen(struct call *k, int yes) {
         wall_note(&k->c);
     long n = !yes ? 0 : k->small ? k->c.n * 12l : holds(&k->c) + holds(&k->ahead) + (long)sizeof *k;
     n += yes ? example_holds(k) : 0;
+    n += yes && k->in_turn ? (long)k->pend.n : 0; // its input
     count.frozen_bytes += n - k->counted;
     k->a->bytes += n - k->counted;
     k->counted = n;
@@ -118,6 +119,8 @@ void drop(struct call *k) {
     rests(k, 0);
     if (k->in_wait)
         not_held_back(k);
+    if (k->in_turn)
+        turn_leave(k);
     // All of this goes now, also if an answer is still to come: it may never come.
     if (k->tx && (!k->sent || k->a->ended)) // else the transaction is taken back after the answer
         rk_sql_tx_release(rt, k->tx, 0), k->tx = 0;
@@ -141,6 +144,7 @@ void drop(struct call *k) {
     *k->me = k->sister;
     if (k->sister)
         k->sister->me = k->me;
+    k->a->inside -= k->has_turn;
     k->a->calls--;
     actor_gone(k->a);
     free(k);

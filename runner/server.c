@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
         t->name = rt_(&r);
         t->sleep_ms = rn(&r);
         t->action_ms = rn(&r);
-        rn(&r);
+        t->turns = rn(&r) != 0;
         t->nmig = rn(&r);
         t->mig = calloc(t->nmig + 3 + CALLS_TABLES + ADMIN_TABLES, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
