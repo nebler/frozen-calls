@@ -392,6 +392,8 @@ MUTANTS = [
     ("old records keep the job", "runner/dispatch.c", "        no_wake_up(a, 0, 1);\n    calls_clean(a);", "        if (!set.failed)\n            no_wake_up(a, 0, 1);\n    calls_clean(a);", [A, "nobody is woken"]),
     ("a server that lost the actor deletes by age", "calls/calls.c", "WHERE at <= ? ORDER BY at LIMIT \" most \") AND (SELECT life FROM _life) = ?\"", "WHERE at <= ? ORDER BY at LIMIT \" most \") AND 0 < ?\"", [A, "lost the actor"]),
     ("a server that lost the actor deletes by number", "calls/calls.c", "LIMIT \" most \" OFFSET ?) AND (SELECT life FROM _life) = ?\"", "LIMIT \" most \" OFFSET ?) AND 0 < ?\"", [A, "lost the actor"]),
+    ("a crash sends more with the setting off", "runner/store.c", "int before = set.crashed && k->crashed", "int before = k->crashed", [A, "setting off"]),
+    ("the sweep sends more with the setting off", "calls/calls.c", "    if (set.failed) v[n][0]", "    if (1) v[n][0]", [A, "setting off"]),
 ]
 
 
