@@ -84,6 +84,11 @@ static void crash(struct call *k, const char *g, const char *c, const char *m) {
     k->crashed = 1;
     fail(k, S(g), S(c), S(m));
 }
+void end_large(struct call *k, size_t size) {
+    if (!k->kept) // calls.c says it with the number
+        fprintf(stderr, "one: call %llu ends: %s\n", k->id, large_said(size));
+    crash(k, "wall", LARGE, large_said(size));
+}
 static void step(struct call *k, enum event e, const rk_completion *c);
 // Why the engine does not want this server. An address can hold a password: `http://name:password@host`.
 static void print_reason(const rk_completion *c) {
@@ -862,6 +867,9 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         else if (k->failed)
             keep_error(k, S("wall"), S("bad_error"), S(BAD_ERROR));
         submit(k, AT_RECORD);
+        return;
+    case END_LARGE:
+        end_large(k, large_size);
         return;
     case LET_GO:
         fprintf(stderr, "one: Rivet does not accept a request of call %llu; it stops here, and what is saved stays\n",

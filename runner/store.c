@@ -11,10 +11,38 @@
 #include "row.h"
 #include "settings.h"
 #include "store.h"
+static enum event sent(rk_status s) {
+    return s == RK_STATUS_INVALID_ARG ? EV_NEVER : s ? EV_BROKEN : EV_DONE;
+}
 // The frozen computer as one row in its actor's own database.
 static struct buf blob;
+size_t large_size;
+int too_large(const struct call *k, size_t size) {
+    return set.save_most && size > set.save_most && !k->large;
+}
+const char *large_said(size_t size) {
+    static char s[200];
+    snprintf(s, sizeof s,
+             "the call has to keep %zu bytes to be saved, and this server allows %llu; this step was undone, its earlier "
+             "writes stay",
+             size, set.save_most);
+    return s;
+}
+void large_warn(size_t size) {
+    static u last, more;
+    if (!set.save_warn || size < set.save_warn)
+        return;
+    if (last && now() - last < 1000000000) {
+        more++;
+        return;
+    }
+    fprintf(stderr, "one: a call is saved with %zu bytes, and so were %llu large ones since the last such line\n", size,
+            more);
+    last = now();
+    more = 0;
+}
 // `c`: its computer, or the copy of it that is at the wait already.
-static rk_status save(struct call *k, const struct comp *c, int answered) {
+static enum event save(struct call *k, const struct comp *c, int answered) {
     struct row r = {k->a->owner,
                     k->id,
                     k->due,
@@ -30,10 +58,16 @@ static rk_status save(struct call *k, const struct comp *c, int answered) {
                     c->frame,
                     c->nframe,
                     .effects = k->effects};
+    size_t size = row_size(&r);
+    if (too_large(k, size)) {
+        large_size = size;
+        return EV_LARGE;
+    }
+    large_warn(size);
     blob.n = 0;
-    room(&blob, row_size(&r));
+    room(&blob, size);
     row_write(&r, blob.p);
-    blob.n = row_size(&r);
+    blob.n = size;
     uint8_t times[NOTED];
     rk_sql_value v[4] = {{.kind = RK_SQL_INTEGER, .integer = (int64_t)k->id},
                          {.kind = RK_SQL_INTEGER, .integer = (int64_t)k->due},
@@ -52,7 +86,8 @@ static rk_status save(struct call *k, const struct comp *c, int answered) {
     count.saves++;
     count.saved_bytes += blob.n;
     int n = set.admin ? 4 : 3;
-    return k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, n, (u)k, 0) : rk_sql_execute(rt, k->a->h, q, v, n, (u)k, 0);
+    return sent(k->tx ? rk_sql_tx_execute(rt, k->tx, q, v, n, (u)k, 0)
+                      : rk_sql_execute(rt, k->a->h, q, v, n, (u)k, 0));
 }
 #define GONE S("DELETE FROM _frozen WHERE id = ?")
 // The call is over. Its row goes, and in the same transaction the reason stays, if it failed.
@@ -166,11 +201,18 @@ enum event store_send(struct call *k, enum place p) {
             s = rk_sql_tx_execute(rt, k->tx, GONE, &id, 1, (u)k, 0);
         else if (k->ends == RESTS) { // docs/join-wait.md
             frozen(k, 1);
-            s = save(k, &k->ahead, 0);
+            e = save(k, &k->ahead, 0);
+            if (e == EV_LARGE) { // the write may still fit without the wait
+                k->ends = 0;
+                k->due = wallclock();
+                ahead_drop(k);
+                frozen(k, 1);
+                e = save(k, &k->c, 1);
+            }
         } else
-            s = save(k, &k->c, 1);
+            e = save(k, &k->c, 1);
     } else if (p == AT_SAVE_WAIT || p == AT_SAVE_SEND || p == AT_SAVE_REFUSED)
-        s = save(k, &k->c, p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1);
+        e = save(k, &k->c, p == AT_SAVE_WAIT ? 0 : p == AT_SAVE_SEND ? 2 : 1);
     else if (p == AT_COMMIT) {
         if (k->plan)
             k->a->planned++;
@@ -200,7 +242,7 @@ enum event store_send(struct call *k, enum place p) {
                                        : "SELECT id, due, computer FROM _frozen WHERE id > ? ORDER BY id LIMIT ?"),
                            page, 2, (u)k, 0);
     }
-    return s == RK_STATUS_INVALID_ARG ? EV_NEVER : s ? EV_BROKEN : e;
+    return s ? sent(s) : e;
 }
 #define IS(s, w) ((s).len == strlen(w) && !memcmp((s).ptr, w, (s).len))
 int not_tried(const rk_completion *c) {
@@ -315,6 +357,7 @@ const char *from_row(struct call *k, const rk_sql_value *v) {
     k->id = v[0].integer;
     k->due = v[1].integer;
     k->saved = 1;
+    k->large = set.save_most && n > set.save_most;
     k->ends = 0;
     k->c.cpu = r.cpu;
     k->c.image = r.image;

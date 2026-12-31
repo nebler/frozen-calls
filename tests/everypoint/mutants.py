@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R, M, A = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py", "tests/everypoint/admin.py"
+F, R, M, A, L = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py", "tests/everypoint/admin.py", "tests/everypoint/large.py"
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -422,6 +422,20 @@ MUTANTS = [
     ("a server that lost the actor deletes by number", "calls/calls.c", "LIMIT \" most \" OFFSET ?) AND (SELECT life FROM _life) = ?\"", "LIMIT \" most \" OFFSET ?) AND 0 < ?\"", [A, "lost the actor"]),
     ("a crash sends more with the setting off", "runner/store.c", "int before = set.crashed && k->crashed", "int before = k->crashed", [A, "setting off"]),
     ("the sweep sends more with the setting off", "calls/calls.c", "    if (set.failed) v[n][0]", "    if (1) v[n][0]", [A, "setting off"]),
+    # FROZEN_SAVE_BYTES
+    ("a save that is too large is sent", "runner/store.c", "    if (too_large(k, size)) {", "    if (0) {", [L, "its step is undone"]),
+    ("a save of exactly the limit is refused", "runner/store.c", "size > set.save_most && !k->large", "size >= set.save_most && !k->large", [L, "limit is exact"]),
+    ("a call saved under a higher limit ends", "runner/store.c", "    k->large = set.save_most && n > set.save_most;\n", "", [L, "higher limit goes on"]),
+    ("a call with a number saved under a higher limit ends", "calls/calls.c", "    k->large = set.save_most &&", "    k->large = 0 &&", [L, "higher limit goes on"]),
+    ("a write goes because its wait does not fit", "runner/store.c", "            if (e == EV_LARGE) { // the write", "            if (0) { // the write", [L, "whose wait is too large"]),
+    ("the same with a number", "calls/calls.c", "    if (how == RESTS && too_large(k, place_size_ahead(k))) ahead_drop(k), how = 0;", "    if (how == RESTS && too_large(k, place_size_ahead(k))) ahead_drop(k), how = 0, k->c.n = 1 << 20;", [L, "whose wait is too large"]),
+    ("the write stays although its save does not fit", "calls/calls.c", "        leave_tx(k, 1);\n        fprintf(stderr, \"one: call %s ends", "        rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0);\n        fprintf(stderr, \"one: call %s ends", [L, "its step is undone"]),
+    ("the same without a number", "runner/dispatch.c", "        if (!over)\n            rk_sql_tx_rollback(rt, k->tx, 0, 0);", "        if (x.act == END_LARGE)\n            rk_sql_tx_commit(rt, k->tx, 0, 0);\n        else if (!over)\n            rk_sql_tx_rollback(rt, k->tx, 0, 0);", [L, "its step is undone"]),
+    ("a write with a number has no limit", "calls/calls.c", "    if (too_large(k, size)) { // the write", "    if (0) { // the write", [L, "its step is undone"]),
+    ("a wait with a number has no limit", "calls/calls.c", "    if (ends_large(k, 0)) return;\n", "", [L, "whose wait is too large"]),
+    ("an event with a number has no limit", "calls/calls.c", "    if (ends_large(k, 16 + CHILD + e->request.n)) return 0;\n", "", [L, "is not sent"]),
+    ("the lower mark ends the call", "runner/store.c", "    return set.save_most && size > set.save_most && !k->large;", "    return size > (set.save_warn ? set.save_warn : set.save_most ? set.save_most : ~0ull) && !k->large;", [L, "only writes a line"]),
+    ("every large save is a line in the log", "runner/store.c", "    if (last && now() - last < 1000000000) {", "    if (0) {", [L, "only writes a line"]),
 ]
 
 

@@ -14,7 +14,7 @@ usage: between.py [stops] [odd] [late] [released] [deadline] [thanks] [forged] [
   forged    whoever may send actions but has no key gets nothing done with the numbers and messages between servers, or with their replies
   secret    neither the engine's address nor its token nor the key is in any database, letter, history, log or message
   off       without a key, the setting or a number for the call nobody is asked, and the program and the log say why
-  large     a request or an answer that does not fit is a failure that the asker hears
+  large     a request or an answer that does not fit is a failure that the asker hears, and so with FROZEN_SAVE_BYTES
   deploys   as stops, and from the stopped server on every server is of another build: a call that asks goes on on its own image from the
             store. With `late` the next server does not find that image, and the one after it does
   alone     what one server has to do without being started again: send a lost request once more, send the next one, take up a call that asks when its image
@@ -526,13 +526,24 @@ def m_off():
 
 def m_large():
     def play(t, how):
-        t.first("a1", [wish("n-a", "buy", "a", "w1")]); t.run("a1", t.asks["a1"]); child, _, _, _ = t.letters[0]
+        t.first("a1", [wish("n-a", "buy", "a", "w1")]); t.run("a1", t.asks["a1"]); child, _, _, _ = t.letters[0]; more = {}
         if how == "answer": t.answers[child] = (b"\xa2" + cbor("frozen_call") + cbor("answered") + cbor("value") + cbor(dict(text="x" * 66000, asked=1))).hex(); want = ["a: wall.too_large"]
         if how == "error": t.answers[child] = (b"\xa4" + b"".join(cbor(k) + cbor(v) for k, v in dict(frozen_call="failed", group="user", code="no", message="x" * 70000).items())).hex(); want = ["a: wall.too_large"]
         if how == "refused": t.answers[child] = (b"\xa4" + b"".join(cbor(k) + cbor(v) for k, v in dict(frozen_call="too_large", group="call", code="too_large", message="no").items())).hex(); want = ["a: call.too_large"]
-        t.run("a1", SETTLE=1); got = t.data()["a1"].get("finished")
-        return t.bad + ([] if got == want else [f"the asker does not hear it: {got}"])
-    return [(h,) for h in ("answer", "error", "refused")], play, []
+        if how.startswith("limit"):  # FROZEN_SAVE_BYTES: the answer would make the saved asker too large; and one that was larger before goes on
+            text = 30000 if how == "limit" else 1000
+            t.answers[child] = (b"\xa2" + cbor("frozen_call") + cbor("answered") + cbor("value") + cbor(dict(text="x" * text, asked=1))).hex(); want = ["a: wall.save_too_large"]
+            size = max(n for n, in t.q("a1", "SELECT length(place) FROM _calls")); more = dict(FROZEN_SAVE_BYTES=size + 20000 if how == "limit" else size - 1)
+            if how != "limit": want = ["a: " + "x" * text]
+        t.run("a1", SETTLE=1, **more); got = t.data()["a1"].get("finished"); got = [g[:len(want[0])] for g in got] if how == "limit before" else got
+        return t.bad + ([] if got == want else [f"the asker does not hear it: {str(got)[:200]}"])
+    def asks(t, how):  # the write before the request fits, and the request does not: nobody is asked, and that is the end of the call
+        t.first("a1", [wish("n-a", "buy", "a", "w1")]); low, high = 1000, 1 << 18; seen = set(); t.s["a1"].loose = {"n-a"}
+        while high - low > 1:
+            half_ = (low + high) // 2; x = Town(tempfile.mkdtemp(dir=t.f), KINDS); x.first("a1", t.asks["a1"]); x.run("a1", x.asks["a1"], FROZEN_SAVE_BYTES=half_); row = x.q("a1", "SELECT state, fault_code FROM _calls"); asked = len([l for l in x.letters if l[1] == "w1"])
+            seen.add((asked, *row)); low, high = (low, half_) if asked else (half_, high)
+        want = {(0, (2, "save_too_large")), (1, (0, None))}; return [] if seen == want else [f"what came of it: {seen}"]
+    return [(h,) for h in ("answer", "error", "refused", "limit", "limit before", "asks")], lambda t, how: asks(t, how) if how == "asks" else play(t, how), []
 
 
 MODES = dict(stops=m_stops, odd=m_odd, late=m_late, released=m_released, deadline=m_deadline, thanks=m_thanks, forged=m_forged, secret=m_secret, off=m_off, large=m_large, deploys=m_deploys, alone=m_alone, recreated=m_recreated, cancel=m_cancel, frames=m_frames)

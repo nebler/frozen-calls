@@ -34,6 +34,8 @@ struct settings {
     u crashed_ns; // FROZEN_CRASHED_KEEP_MS: and for how long; 0: no limit
     u failed_ns;  // FROZEN_FAILED_KEEP_MS: how long _frozen_failed keeps a line; 0: for ever
     u failed;     // FROZEN_FAILED_MOST: how many lines it keeps in each actor; 0: all
+    u save_most;  // FROZEN_SAVE_BYTES: the most bytes that a saved call may have; 0: no limit
+    u save_warn;  // FROZEN_SAVE_WARN_BYTES: from so many on the log says so; 0: never
 };
 enum { SHORT_WAIT = 100000000 };                 // ns: a wait up to this is not saved
 enum { MOST_READS = 64, READS_NS = 1000000000 }; // so many reads, for so long, may stand behind the last save of a call

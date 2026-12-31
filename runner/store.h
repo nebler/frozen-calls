@@ -23,5 +23,13 @@ enum { NOTED = 24 };
 void noted(const rk_sql_value *row, u *started, u *saved); // 0: not known
 // Whether a row can go on here: 0, or why not. It loads the program if that is in the store, and changes nothing else.
 const char *row_judge(const struct actor *, const rk_sql_value *row, struct row *);
+// Whether a save of `size` bytes is over FROZEN_SAVE_BYTES. A call that was saved with more before, under another limit,
+// may go on. `large_said` is the message for the caller and the record.
+int too_large(const struct call *, size_t size);
+const char *large_said(size_t size);
+// Says in the log, at most once a second, that a call is saved with FROZEN_SAVE_WARN_BYTES or more.
+void large_warn(size_t size);
+#define LARGE "save_too_large"
+extern size_t large_size; // of the save that store_send refused last
 // Fills a call from its row. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *, const rk_sql_value *);
