@@ -13,7 +13,8 @@ int main(void) {
                 for (int saved = 0; saved <= RESTS; saved++) {
                     if (saved == RESTS && p != AT_COMMIT || p == AT_SLEEP ||
                         e >= EV_NO_ROW && p != AT_READ_BACK &&
-                            !(p == AT_EARLIEST && e == EV_NO_ROW)) // nothing is on its way there
+                            !(p == AT_EARLIEST && e == EV_NO_ROW) ||
+                        e == EV_LARGE && p != AT_SAVE && (p < AT_SAVE_REFUSED || p > AT_SAVE_SEND || p == AT_READ)) // nothing is on its way there
                         continue;
                     struct next n = next_step(p, e, f, saved);
                     int send = n.act == DO_SEND;
@@ -29,6 +30,7 @@ int main(void) {
                                                                                        : GIVE_UP) &&
                                              (!send || n.place == AT_READ_BACK),
                          "a read without an answer is not read again from the row");
+                    MUST((n.act == END_LARGE) == (e == EV_LARGE), "a save that is too large does not end the call");
                     MUST(n.act != DO_ANSWER || p == AT_READ && e == EV_WRONG ||
                              e == EV_DONE && (p == AT_COMMIT || p == AT_SAVE_REFUSED || p == AT_UNDO || p == AT_READ ||
                                               p == AT_WAKE_UP_AGAIN || p == AT_ALARM_STORED),
@@ -36,7 +38,7 @@ int main(void) {
                     MUST((send && n.place == AT_SAVE_REFUSED) ==
                              (p == AT_COMMIT && e == EV_WRONG ||
                               (p == AT_STATEMENT || p == AT_SAVE) && e == EV_EXPIRED ||
-                              p == AT_SAVE_REFUSED && e != EV_DONE && n.act != GIVE_UP && n.act != LET_GO),
+                              p == AT_SAVE_REFUSED && e != EV_DONE && e != EV_LARGE && n.act != GIVE_UP && n.act != LET_GO),
                          "a refused commit is not saved");
                     MUST(p != AT_COMMIT || e != EV_WRONG || !n.failures,
                          "a refused commit counts as a failure of the storage");

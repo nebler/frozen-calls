@@ -26,6 +26,7 @@ extern struct seal_keys row_keys; // with a key every row is sealed (docs/seal.m
 extern int row_unsealed;          // with a key: rows without a seal are read all the same
 size_t row_size(const struct row *);
 void row_write(const struct row *, char *out); // `row_size` bytes
+enum { ROW_HEAD = 104 };                      // the bytes before the memory or the frame
 u row_image(const void *, size_t);             // the number of the image that a row names, 0 if it has none
 u row_sum(const void *, size_t);               // the last 8 bytes of a row: the sum of all before
 // Checks everything: the sum, that it is this call of this owner (`owner`, `id` and `due` of `r` say what is expected),

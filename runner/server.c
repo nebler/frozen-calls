@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "admin.h"
 #include "clock.h"
 #include "dispatch.h"
 #include "images.h"
@@ -44,6 +45,10 @@ int main(int argc, char **argv) {
             set.watcher = set.asks = 0;
         }
     }
+    if (set.admin && !letter_ready()) {
+        fprintf(stderr, "one: the list of saved calls stays off: FROZEN_KEY is not set\n");
+        set.admin = 0;
+    }
     wall_slice_ns = set.turn_ns;
     wall_lock_pages = set.lock_pages;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
@@ -81,7 +86,7 @@ int main(int argc, char **argv) {
         t->action_ms = rn(&r);
         rn(&r);
         t->nmig = rn(&r);
-        t->mig = calloc(t->nmig + 2 + CALLS_TABLES, sizeof *t->mig);
+        t->mig = calloc(t->nmig + 3 + CALLS_TABLES + ADMIN_TABLES, sizeof *t->mig);
         for (size_t i = 0; i < t->nmig; i++)
             t->mig[i] = rt_(&r);
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen (id INTEGER PRIMARY KEY, due INTEGER NOT NULL, "
@@ -89,9 +94,21 @@ int main(int argc, char **argv) {
         t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_failed (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, "
                               "code TEXT NOT NULL, message TEXT NOT NULL)");
         calls_tables(t);
+        if (set.crashed || set.crashed_ns) // tools read it: its name and columns stay as they are
+            t->mig[t->nmig++] = S("CREATE TABLE IF NOT EXISTS _frozen_crashed (id INTEGER PRIMARY KEY, at INTEGER NOT "
+                                  "NULL, computer BLOB NOT NULL)");
+        if (set.admin)
+            admin_tables(t);
         for (u h = rn(&r); h--;)
             rt_(&r);
     }
+    static struct buf names;
+    for (int i = 0; i < ntypes; i++) {
+        raw(&names, types[i].name.ptr, types[i].name.len);
+        raw(&names, "\n", 1);
+    }
+    if (set.admin && set.images && images_note(argc > 1 ? argv[1] : "build/images/waiter.elf", &names))
+        return 1;
     if (set.watcher)
         types[ntypes++] = watching_type();
     for (struct type *t = types; t < types + ntypes; t++) {

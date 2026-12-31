@@ -5,13 +5,14 @@
 //                  pass:N       N ms go by, and the repeating job fires when its time comes
 //                  action:0xHEX the bytes of its arguments, exactly these. ~n~ between two digits: n spaces. In LOG its
 //                  name is "arg" and its place in CALLS
+//                  action:!COMMAND  the same, with what this command prints as 0xHEX when the action is sent
 //                  sleep:idle   Rivet puts the actor to sleep once no call is open; sleep:now does it at once
 //                  arrive:x     the file ARRIVE is renamed to ARRIVE_AS, as if somebody else had brought it
 //   LOG=file       what callers were told, how many requests and commits there were, and the number of moments; LOG.n
 //   holds the answer to the n-th action FAIL=what:n:how[:times]   the n-th request of a kind fails, and `times`-1 more
 //   after it (0: all).
 //                  what: job unjob stored plan earliest any begin statement save wait commit rollback load again end
-//                  delete how: refuse (at once, not done), before (later, not done), after (done, but reported as
+//                  delete copy (an end that keeps the row of a crashed call) how: refuse (at once, not done), before (later, not done), after (done, but reported as
 //                  failed)
 //                  queue: not even taken, because Rivet's queue is full
 //                  large: not done, because its transaction has got too large, so trying again is no use
@@ -26,6 +27,7 @@
 //                  comes LATE_MS (300000) later, also after the end of the actor. held: carried out only HELD_MS
 //                  (300000) later, and what was sent after it goes first; never, if the actor ends before that
 //   A begin that is late or never answered holds up the others until Rivet ends it after 60 s; they hear "expired"
+//   SQL=file       every request to the database: what it is, its text, and the kind and length of its values
 //   NOEND=n        the server does not hear of the first n ends of the actor, which starts again as always
 //   STOP=n         at the n-th moment only this actor is told to stop. It ends as soon as nothing of it is open. If that
 //                  takes longer than GRACE ms, the next life starts beside the old one, and its end is never told
@@ -241,7 +243,7 @@ static int is_kind(const struct op *o, const char *w) {
                     : o->what == BEGIN                               ? "begin"
                     : o->what == COMMIT                              ? "commit"
                     : o->what == ROLLBACK                            ? "rollback"
-                    : o->what == BATCH                               ? "end"
+                    : o->what == BATCH                               ? (strstr(o->sql, "copy") ? "copy" : "end")
                     : !strncmp(o->sql, "INSERT INTO _frozen ", 20)   ? (o->tx ? "save" : "wait")
                     : !strncmp(o->sql, "DELETE FROM _frozen", 19)    ? "delete"
                     : strstr(o->sql, "FROM _frozen WHERE id =")      ? "again"
@@ -367,6 +369,14 @@ static rk_status no_text(void) {
 static rk_status push(int what, uint64_t ctx, uint64_t tx, rk_str q, const rk_sql_value *v, size_t n, uint64_t user) {
     if (!good_texts(q, v, n))
         return no_text();
+    if (getenv("SQL")) {
+        FILE *f = fopen(getenv("SQL"), "a");
+        fprintf(f, "%d%s %.*s |", what, tx ? " tx" : "", (int)q.len, q.ptr);
+        for (size_t i = 0; i < n; i++)
+            fprintf(f, " %d:%zu", (int)v[i].kind,
+                    v[i].kind == RK_SQL_TEXT || v[i].kind == RK_SQL_BLOB ? (size_t)v[i].bytes.len : 0);
+        fprintf(f, "\n"), fclose(f);
+    }
     struct op *o = calloc(1, sizeof *o), **e = &ops;
     must(tx || ctx > LIFE && ctx <= LIFE + life && holds[ctx - LIFE].handle, "a handle is used that is given back");
     o->life = tx ? tx >> 32 : ctx - LIFE;
@@ -820,6 +830,12 @@ rk_status rk_cq_wait(rk_runtime *r, uint64_t q, rk_completion *c, size_t cap, ui
             char *text = strchr(s, ':');
             *text++ = 0;
             size_t k = 0;
+            if (*text == '!') {
+                static char said[20000];
+                FILE *p = popen(text + 1, "r");
+                must(p && fgets(said, sizeof said, p) && !pclose(p), "a command in CALLS");
+                said[strcspn(said, "\n")] = 0, text = said;
+            }
             args[k++] = 0x81, args[k++] = 0xa2;
             int exact = !strncmp(text, "0x", 2);
             k = exact ? 0 : k;
@@ -1118,7 +1134,10 @@ rk_status rk_sql_execute_batch(rk_runtime *r, uint64_t a, const rk_sql_statement
     for (size_t i = 0; i < count; i++) // Rivet reads all of them before it takes any
         if (!good_texts(s[i].sql, s[i].params, s[i].param_count))
             return no_text();
-    rk_status st = push(BATCH, a, 0, (rk_str){"batch", 5}, 0, 0, u);
+    int copy = 0;
+    for (size_t i = 0; i < count; i++)
+        copy |= s[i].sql.len > 27 && !memcmp(s[i].sql.ptr, "INSERT INTO _frozen_crashed", 27);
+    rk_status st = push(BATCH, a, 0, copy ? (rk_str){"batch copy", 10} : (rk_str){"batch", 5}, 0, 0, u);
     if (st)
         return st;
     struct op *b = ops, **keep = &b->more;

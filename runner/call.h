@@ -8,11 +8,13 @@ struct type {
     u sleep_ms, action_ms;
     size_t nmig;
     rk_str *mig;
+    size_t looks; // not 0: this one only looks. If it finds something, the one after it is left out
 };
 enum wake_up { REMOVED, THERE, LEAVING }; // the repeating job that wakes an actor with saved calls
 struct left { // a saved call that this server cannot continue, but another can, or this one once the image is there
     u id, image;
 };
+struct ask; // of an operator (admin.h)
 struct actor {
     u h;
     struct type *t;
@@ -27,6 +29,7 @@ struct actor {
     u leaving;   // Rivet wants it off this server since then, by the clock that nobody sets
     enum wake_up wake_up;
     int plans;     // a call that waits for its time has been seen here
+    int admin;     // requests of an operator that are not answered yet (admin.h)
     int beats;     // 1 while it is asked when the job has to fire next, or the job is moved: that counts in `calls`
     int beat_more; // something changed since: once more
     struct call *setting; // the change of the job that is on its way. Rivet gives two at a time no order
@@ -86,6 +89,11 @@ struct call {
     u planned; // the actor's `planned` when the earliest call was asked for
     int job;   // no call: it only sees to the repeating job, for the table of calls
     size_t mig;
+    int large;         // its row had more than FROZEN_SAVE_BYTES when it was read: the limit is not for this call here
+    int crashed;       // it did not end by itself: its last row is kept (FROZEN_CRASHED)
+    struct buf why;    // and what its program said of that, for the record only: it may hold data
+    struct ask *ender; // the operator who ends it, until its row is gone
+    u started; // when it came, on the wall clock. 0: not known (FROZEN_ADMIN)
     struct call *next;
     int asking;  // counted in its actor's `asking`
     int in_wait; // it stands in its actor's line until it may ask

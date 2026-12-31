@@ -1,0 +1,77 @@
+/// A long loop as an agent has it: ask, work a little on the answer, wait, ask again. It keeps a summary of 200 bytes and no more.
+namespace looper
+
+@derive(std.Json)
+pub struct Plan { pub rounds: u64, pub bytes: u64, pub wait_ms: i64 }
+
+@derive(std.Json)
+pub struct Done { pub rounds: u64, pub summary: str }
+
+@derive(rivet.Actor)
+pub shareable service Looper {
+    /// Builds its text in one buffer that grows.
+    fn talk(input: Plan) -> Done fails { rivet.Error };
+    /// The same with `"$text $word"`: a new text for each word.
+    fn join(input: Plan) -> Done fails { rivet.Error };
+}
+
+@derive(std.Json)
+priv struct Page { n: u64, text: str }
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS page (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, text TEXT NOT NULL)", rivet.sql"CREATE TABLE IF NOT EXISTS ended (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, summary TEXT NOT NULL)"]
+    }
+}
+
+fn next(word: u64) -> u64 { (word * 31 + 7) % 1000003 }
+
+/// About `bytes` bytes that differ from round to round.
+fn built(round: u64, bytes: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("round $round:")
+    let word: u64 = round
+    while out.len() < bytes {
+        word = next(word)
+        out.push_str(" ")
+        out.push_u64(word)
+    }
+    out.to_str() ?? ""
+}
+
+/// The same text.
+fn joined(round: u64, bytes: u64) -> str {
+    let text = "round $round:"
+    let word: u64 = round
+    while text.len() < bytes {
+        word = next(word)
+        text = "$text $word"
+    }
+    text
+}
+
+fn loop_with(input: Plan, join: bool) -> Done needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    let summary = ""
+    let n: u64 = 0
+    while n < input.rounds {
+        let text = if join { joined(n, input.bytes) } else { built(n, input.bytes) }
+        // One row, overwritten: the database stays small, and its number says how often this was done.
+        let got: Page = rivet.sql"INSERT INTO page (id, n, text) VALUES (1, 1, ${text}) ON CONFLICT (id) DO UPDATE SET n = page.n + 1, text = excluded.text RETURNING n, text".one()?
+        // The text was in memory while the call was saved.
+        if got.text != text { fail rivet.Error.new("looper", "changed", "round $n: the text has changed") }
+        let end = got.text.len()
+        let last = got.text[end - 8..end].clone()
+        let longer = "${got.n}/$end/$last $summary"
+        summary = if longer.len() > 200 { longer[0..200].clone() } else { longer }
+        n += 1
+        if input.wait_ms > 0 { std.sys.Clock.sleep(std.time.millis(input.wait_ms)) }
+    }
+    rivet.sql"INSERT INTO ended (n, summary) VALUES (${n}, ${summary})".exec()?
+    Done { rounds: n, summary }
+}
+
+pub layer LooperLive: Looper needs { rivet.Sql, std.sys.Clock } {
+    fn talk(input: Plan) -> Done fails { rivet.Error } { loop_with(input, false)? }
+    fn join(input: Plan) -> Done fails { rivet.Error } { loop_with(input, true)? }
+}

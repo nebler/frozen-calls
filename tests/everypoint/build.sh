@@ -8,7 +8,7 @@ KIT=${KIT:-build/rivet/rivetkit-blood/rivet/native}
 [ -e "$KIT/rivetkit.h" ] || { echo "no rivetkit.h in $KIT"; exit 1; }
 NM=$(command -v llvm-nm || ls /opt/homebrew/opt/llvm*/bin/llvm-nm | head -1)
 mkdir -p build/bin build/obj build/images
-rm -f build/obj/{boot,kernel,guest*,sum*,bridge}.o build/bin/{everypoint,everypoint-checked,rowtest,steptest,queuetest,querytest,exampletest}
+rm -f build/obj/{boot,kernel,guest*,sum*,bridge}.o build/bin/{everypoint,everypoint-checked,rowtest,steptest,queuetest,querytest,exampletest,memorytest}
 FREE="-target aarch64-freestanding-none -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w"
 image() { # NAME HEAP OBJECT...
     local name=$1 heap=$2; shift 2
@@ -20,7 +20,7 @@ mac() { # NAME FLAGS... : a program with the right to start computers
     clang -w "$@" -Irunner -I"$KIT" -lsqlite3 -framework Hypervisor -o "build/bin/$name"
     codesign -s - --entitlements runner/ent.plist -f "build/bin/$name" 2>/dev/null
 }
-zig cc $FREE -c runner/kernel.c -o build/obj/kernel.o &
+zig cc $FREE $([ "${GIVE_BACK:-0}" = 0 ] || echo -DGIVE_BACK) -c runner/kernel.c -o build/obj/kernel.o &
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o &
 for b in 1 2 3; do zig cc $FREE -DBUILD=$b -c tests/everypoint/guest.c -o build/obj/guest$b.o & done
 # The tests of frames need a function that a compiler has split at its wait, in two builds with another layout. It is not in
@@ -42,6 +42,7 @@ if [ -e "$ORDER_PROGRAM/waiter.a" ]; then
     zig cc $FREE -c "$ORDER_PROGRAM/bridge.c" -o build/obj/bridge.o &
 else echo "no Blood actor with frames: its tests will be skipped"; fi
 wait
+rm -f build/images/gives-back; [ "${GIVE_BACK:-0}" = 0 ] || touch build/images/gives-back # for faults.py: what the waiters below are
 image probe 0x60000 build/obj/guest1.o   # build A of the test actor
 image probe-b 0x60000 build/obj/guest2.o # the same actor, two deploys later: other local variables, other replies
 image probe-c 0x80000 build/obj/guest3.o # and with more memory
@@ -52,15 +53,18 @@ fi
 [ ! "$order" ] || image order 0x20000 build/obj/bridge.o "$ORDER_PROGRAM/waiter.a"
 # The actors are only linked again here. Compiling them is the work of build.sh in the root.
 for n in waiter waiter-small nosy nosy-planted; do [ ! -e build/obj/$n.a ] || image $n "$(cat build/obj/$n.heap 2>/dev/null || echo 0x20000)" build/obj/$n.a; done # nosy: tests/everypoint/nosy.sh
+[ ! -e build/obj/looper.a ] || tests/everypoint/looper.sh link # tests/everypoint/memory.py
 for o in boot kernel guest1 guest2 guest3 $splits $order; do [ -e build/obj/$o.o ]; done
 # The real server, all of it; only its clock and Rivet are stand-ins. wall.c keeps the real clock, for its turns.
 PLANNED='-DPLANNED="../tests/everypoint/planned.h"'
-mac everypoint -O2 -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
-mac everypoint-checked -O1 -g -fsanitize=address -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
+NOTE=-DNOTE_MS=100 # a server says every 60 s that its program runs, and no life lasts that long here
+mac everypoint -O2 $NOTE -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
+mac everypoint-checked -O1 -g -fsanitize=address $NOTE -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
 clang -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/steptest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/queuetest.c runner/queue.c -o build/bin/queuetest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/querytest.c runner/query.c -lsqlite3 -o build/bin/querytest &
+clang -w -O2 -g -fsanitize=address,undefined tests/everypoint/memorytest.c -o build/bin/memorytest &
 mac exampletest -O1 -g -fsanitize=address,undefined tests/everypoint/exampletest.c runner/queue.c runner/wall.c runner/codec.c &
 mac rowtest -O1 -g -fsanitize=address,undefined tests/everypoint/rowtest.c runner/wall.c runner/row.c runner/seal.c runner/walls/sha256.c &
 wait
-[ -e build/bin/everypoint ] && [ -e build/bin/everypoint-checked ] && [ -e build/bin/rowtest ] && [ -e build/bin/exampletest ] && [ -e build/bin/querytest ]
+[ -e build/bin/everypoint ] && [ -e build/bin/everypoint-checked ] && [ -e build/bin/rowtest ] && [ -e build/bin/exampletest ] && [ -e build/bin/querytest ] && [ -e build/bin/memorytest ]

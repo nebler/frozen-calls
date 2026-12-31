@@ -6,6 +6,7 @@ enum { W_DOOR = 1, W_DONE = 2, W_CRASHED = 3, W_PREEMPTED = 4, W_TOO_LARGE = 5, 
 // W_BROKEN: the machine under the computer failed. The call did nothing wrong, but what it had in memory is gone.
 enum { WHY_NO_MEMORY = -1000 }; // `why` of a crash: the program asked for more memory than its computer has. A trap has a positive number, and 1 is one of them
 enum { WHY_BAD_FRAME = -1001, WHY_OTHER_FRAME = -1002 }; // it was started with a frame that is damaged, or another program's
+enum { WALL_REASON = 1024 }; // the most bytes that a crashed program can say about that: then they are in `box`
 enum { WALL_BOX = 65536 - 64 }; // the most bytes that cross at once, in either direction
 struct chg {
     uint32_t i, v0, v1;

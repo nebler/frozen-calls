@@ -48,10 +48,15 @@ const char *place_check(struct actor *a, const struct buf *build, const struct b
 int place_unknown(const struct buf *place) {
     return place->n >= 48 && !memcmp(place->p, "FRZN", 4) && !row_image(place->p, place->n);
 }
+static struct row row_of(const struct call *k, const struct comp *c, int64_t step, int64_t due, int answered) {
+    return (struct row){k->a->owner, step, due, c->cpu, k->clock, k->clock_at, answered, (char *)c->c, c->n, k->pend.p, answered ? k->pend.n : 0, c->image, c->frame, c->nframe};
+}
 static void save(struct call *k, const struct comp *c, int64_t step, int64_t due, int answered, struct buf *out) {
-    struct row r = {k->a->owner, step, due, c->cpu, k->clock, k->clock_at, answered, (char *)c->c, c->n, k->pend.p, answered ? k->pend.n : 0, c->image, c->frame, c->nframe};
+    struct row r = row_of(k, c, step, due, answered);
     out->n = 0, room(out, row_size(&r)), row_write(&r, out->p), out->n = row_size(&r);
 }
+size_t place_size(const struct call *k, int answered) { struct row r = row_of(k, &k->c, 0, 0, answered); return row_size(&r); }
+size_t place_size_ahead(const struct call *k) { struct row r = row_of(k, &k->ahead, 0, 0, 0); return row_size(&r); }
 void place_save(struct call *k, int64_t step, int64_t due, int answered, struct buf *out) { save(k, &k->c, step, due, answered, out); }
 void place_save_ahead(struct call *k, int64_t step, struct buf *out) { save(k, &k->ahead, step, k->due, 0, out); }
 void place_resume(struct call *k, const struct buf *place, int64_t step, int64_t due, struct buf *in) {

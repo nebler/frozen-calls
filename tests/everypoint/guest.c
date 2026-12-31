@@ -17,6 +17,10 @@ extern char __stack_low[];
 int blood_cdylib_last_trap(void) {
     return threads[WORDS - 1];
 }
+static char said[2100]; // what Blood's runtime says of a trap, at most 1024 bytes of it
+const char *blood_last_trap_msg(void) {
+    return said;
+}
 static char *o; // where the next request or answer is written
 static u at;
 static void num(u v) {
@@ -362,6 +366,19 @@ u cell_call(const char *in, u n, char *out, u cap) {
         note("before", 0);
         threads[WORDS - 1] = -v;
         v = 8;
+    } else if (is(act, alen, "says")) { // ends with a trap and this text. It waits before that if v > 9
+        static const char *const texts[] = {"", "trap: assertion_failed in probe.says at probe.c:1: secret-of-the-program",
+                                            "trap: a\x1b[2Jb\n\x7f\xc3\xa4\xff", "secret without the first word", "trap: "};
+        note("before", 0);
+        if (v > 9)
+            wait_(150000000), v -= 10;
+        memset(said, 'x', v == 5 ? 1024 : v == 6 ? 1025 : 0);
+        if (v < 5)
+            memcpy(said, texts[v], strlen(texts[v]));
+        else
+            memcpy(said, "trap: ", 6);
+        threads[WORDS - 1] = 7;
+        v = 8;
     } else if (is(act, alen,
                   "thread")) { // keeps the thread's own words over a write and a wait, and traps if v is not 0
         for (u i = 0; i < WORDS - 1; i++)
@@ -589,6 +606,23 @@ u cell_call(const char *in, u n, char *out, u cap) {
     } else if (is(act, alen, "rounds")) { // three times a write and a wait of v ms
         for (int i = 0; i < 3; i++)
             note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(v * 1000000);
+        v = 8;
+    } else if (is(act, alen, "grows") || is(act, alen, "swells")) {
+        // Four times a write and a wait of 400 ms, with 1, 2, 3 and 4 times v KB of memory in use; swells: 3, 3, 1 and 3
+        // times. A saved call takes 12 bytes for 8 of them
+        char *mine = malloc(4 * v * 1024);
+        for (int i = 0; i < 4; i++) {
+            u full = (*act == 'g' ? i + 1 : i == 2 ? 1 : 3) * v * 1024;
+            memset(mine, 'm', full), memset(mine + full, 0, 4 * v * 1024 - full);
+            note(i == 0 ? "round 1" : i == 1 ? "round 2" : i == 2 ? "round 3" : "round 4", 0), wait_(400000000);
+        }
+        v = 8;
+    } else if (is(act, alen, "fattens")) { // v KB of memory come into use between a write and the wait after it
+        char *mine = malloc(v * 1024);
+        note("round 1", 0);
+        memset(mine, 'm', v * 1024);
+        wait_(400000000);
+        note("round 2", 0);
         v = 8;
     } else if (is(act, alen, "naps")) { // three times a write, a wait of 40 ms and one of v ms
         for (int i = 0; i < 3; i++)

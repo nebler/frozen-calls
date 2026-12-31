@@ -1,0 +1,116 @@
+/// A till whose calls sleep for long: the actor of rehearse.py. till.sh makes the versions that somebody deploys while they sleep.
+namespace till
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json, rivet.Event)
+pub struct Paid { pub total: i64 }
+
+@derive(std.Json)
+priv struct Row { total: i64 }
+
+@derive(std.Json)
+priv struct Lucky { a: i64, day: str }
+
+@derive(rivet.Actor)
+pub shareable service Till {
+    fn pay(input: Question) -> str fails { rivet.Error };
+    fn careful(input: Question) -> str fails { rivet.Error };
+    fn shout(input: Question) -> str fails { rivet.Error };
+    fn later(input: Question) -> str fails { rivet.Error };
+    fn forever(input: Question) -> str fails { rivet.Error };
+    fn spin(input: Question) -> str fails { rivet.Error };
+    fn chance(input: Question) -> str fails { rivet.Error };
+    fn escape(input: Question) -> str fails { rivet.Error };
+    fn trap(input: Question) -> str fails { rivet.Error };
+    fn look(input: Question) -> str fails { rivet.Error };
+    fn ask(input: Question) -> str fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config { migrations: [
+        rivet.sql"CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, total INTEGER, unit TEXT NOT NULL DEFAULT 'euro')",
+        rivet.sql"CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, what TEXT NOT NULL)",
+        rivet.sql"INSERT OR IGNORE INTO accounts (name, total) VALUES ('cash', 100)",
+        // MORE
+    ] }
+}
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+fn note(what: str) needs { rivet.Sql } fails { rivet.Error } { rivet.sql"INSERT INTO log (what) VALUES (${what})".exec()? }
+
+pub layer TillLive: Till needs { rivet.Sql, rivet.Events, rivet.Schedule, rivet.Context, rivet.Actors, std.sys.Clock } {
+    /// Adds 5 euros after the wait.
+    fn pay(input: Question) -> str fails { rivet.Error } {
+        note("${input.text} begins")?
+        pause(input.wait_ms)
+        let row: Row = rivet.sql"UPDATE accounts SET total = total + 5 WHERE name = 'cash' RETURNING total".one()?
+        note("${input.text} paid")?
+        "cash has ${row.total}"
+    }
+    /// The same, and it goes on when its write fails, without a word.
+    fn careful(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let _ = try rivet.sql"UPDATE accounts SET total = total + 5 WHERE name = 'cash'".exec()
+        "all right"
+    }
+    fn shout(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let row: Row = rivet.sql"SELECT total FROM accounts WHERE name = 'cash'".one()?
+        rivet.Events.broadcast(Paid { total: row.total })?
+        "told"
+    }
+    /// Plans a call of `pay`.
+    fn later(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let _ = Till.after(3_600_000).pay(Question { text: "${input.text} later", wait_ms: 400 })?
+        "planned"
+    }
+    fn forever(input: Question) -> str fails { rivet.Error } {
+        let n: i64 = 0
+        while true {
+            pause(input.wait_ms)
+            n += 1
+            rivet.sql"UPDATE accounts SET total = total + 1 WHERE name = 'cash'".exec()?
+        }
+        "never $n"
+    }
+    fn spin(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let n: u64 = 1
+        while n != 0 { n = (n * 3) % 1_000_003 }
+        "never $n"
+    }
+    fn chance(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let row: Lucky = rivet.sql"SELECT random() / 2048 AS a, strftime('%Y-%m-%d %H:%M:%f', 'now') AS day".one()?
+        note("${row.a} ${row.day} ${rivet.now_ms()}")?
+        "${row.a}"
+    }
+    /// Reaches for a file beside the database.
+    fn escape(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let one = match try rivet.sql"ATTACH DATABASE ${input.text} AS beside".exec() { .Ok(_) => "went through", .Err(e) => e.code.clone() }
+        let two = match try rivet.sql"VACUUM INTO ${input.text}".exec() { .Ok(_) => "went through", .Err(e) => e.code.clone() }
+        "$one $two"
+    }
+    fn trap(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let row: Row = rivet.sql"SELECT total FROM accounts WHERE name = 'cash'".one()?
+        let left: i64 = row.total - 100
+        "${1000 / left}"
+    }
+    fn look(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let me = rivet.Context.info()?
+        "${me.id} ${me.name}"
+    }
+    /// Asks another till.
+    fn ask(input: Question) -> str fails { rivet.Error } {
+        pause(input.wait_ms)
+        let row: Row = rivet.sql"SELECT total FROM accounts WHERE name = 'cash'".one()?
+        Till.at("other").pay(Question { text: "${input.text} ${row.total}", wait_ms: 400 })?
+    }
+}

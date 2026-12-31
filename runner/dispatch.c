@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "admin.h"
 #include "ahead.h"
 #include "answer.h"
 #include "clock.h"
@@ -38,7 +39,10 @@ static void tell_outcome(struct call *k) {
         tell_error(k, g, c, m);
     } else if (k->reply)
         rk_reply_bytes(rt, k->reply, (rk_bytes){(const uint8_t *)k->pend.p, k->pend.n}, 0);
+    if (k->ender)
+        admin_ended(k->ender, "ended"), k->ender = 0;
     count.done++;
+    calls_clean(k->a);
     drop(k);
 }
 // Its end was committed together with its last write. The caller hears it when the waits after that are over.
@@ -74,6 +78,16 @@ static void keep_error(struct call *k, rk_str g, rk_str c, rk_str m) {
 static void fail(struct call *k, rk_str g, rk_str c, rk_str m) {
     keep_error(k, g, c, m);
     conclude(k);
+}
+// The same for one that did not end by itself.
+static void crash(struct call *k, const char *g, const char *c, const char *m) {
+    k->crashed = 1;
+    fail(k, S(g), S(c), S(m));
+}
+void end_large(struct call *k, size_t size) {
+    if (!k->kept) // calls.c says it with the number
+        fprintf(stderr, "one: call %llu ends: %s\n", k->id, large_said(size));
+    crash(k, "wall", LARGE, large_said(size));
 }
 static void step(struct call *k, enum event e, const rk_completion *c);
 // Why the engine does not want this server. An address can hold a password: `http://name:password@host`.
@@ -429,6 +443,16 @@ static void broken(struct call *k) {
         tell_error(k, S("wall"), S("unknown"), S("the call's computer failed: some of it may have been written"));
     drop(k);
 }
+// What Blood says of a trap: its kind, the function and the line. The bytes come from the computer, so only letters that
+// harm no terminal are taken. It never goes to the caller: a program's text can hold data.
+static void keep_reason(struct call *k) {
+    k->why.n = 0;
+    if (k->c.len > 6 && !memcmp(k->c.box, "trap: ", 6))
+        for (uint32_t i = 6; i < k->c.len; i++)
+            raw(&k->why, k->c.box[i] >= ' ' && k->c.box[i] <= '~' ? k->c.box + i : "?", 1);
+    if (k->why.n && k->kept) // its record is what callers get, so there only the log has it
+        calls_said(k, (rk_str){k->why.p, k->why.n});
+}
 void go(struct call *k, const char *in, size_t n) {
     k->at = AT_COMPUTE;
     k->c.frames = set.frames && (k->id || k->kept);
@@ -444,7 +468,7 @@ void go(struct call *k, const char *in, size_t n) {
         if ((k->c.state == W_PREEMPTED || k->c.state == W_DOOR) && k->c.cpu > set.cpu_ns) {
             wall_leave();
             count.crashed++;
-            fail(k, S("user"), S("actor_crashed"), S("the call used up its computing time"));
+            crash(k, "user", "actor_crashed", "the call used up its computing time");
             return;
         }
         if (k->c.state == W_PREEMPTED) {
@@ -487,11 +511,14 @@ void go(struct call *k, const char *in, size_t n) {
             }
             count.crashed++;
             if (k->c.why == WHY_NO_MEMORY)
-                fail(k, S("wall"), S("out_of_memory"), S("the actor needed more memory than its computer has"));
+                crash(k, "wall", "out_of_memory", "the actor needed more memory than its computer has");
             else if (k->c.why == WHY_BAD_FRAME || k->c.why == WHY_OTHER_FRAME)
-                fail(k, S("wall"), S("damaged"), S("frame"));
-            else
-                fail(k, S("user"), S("actor_crashed"), S("the actor crashed in its own computer"));
+                crash(k, "wall", "damaged", "frame");
+            else {
+                if (set.crashed)
+                    keep_reason(k);
+                crash(k, "user", "actor_crashed", "the actor crashed in its own computer");
+            }
             return;
         }
         if (k->c.state == W_TOO_LARGE || k->c.len < 8) { // every answer starts with a number
@@ -510,6 +537,43 @@ void go(struct call *k, const char *in, size_t n) {
         conclude(k);
         return;
     }
+}
+const char *end_saved(struct actor *a, u id, u due, struct ask *ender) {
+    if (!a->up || a->was || a->leaving || a->stopping || a->ended) // its rows are being read, or it goes
+        return "busy";
+    struct call *k = 0;
+    for (struct call *i = a->all, *n; i && !k; i = n) {
+        n = i->sister;
+        if (i->small && i->due != due)
+            continue;
+        int packed = i->small != 0; // then so is its number
+        if (packed)
+            i = not_later(i);
+        if (i->id == id)
+            k = i;
+        if (i->id == id && i->resting && i->due == due)
+            break;
+        if (packed)
+            later(i);
+        if (k) // it computes, or a request of it is on its way: it is not as it was shown any more
+            return "busy";
+    }
+    if (k && k->slot)
+        k = not_later(k);
+    if (k)
+        rests(k, 0);
+    else { // nobody has it here. It is gone from this list first, or it could be read again and go on
+        for (int i = 0; i < a->waiting; i++)
+            if (a->left[i].id == id)
+                a->left[i--] = a->left[--a->waiting];
+        k = newcall(a, 0);
+        k->id = id;
+        k->saved = 1;
+    }
+    k->ender = ender;
+    fprintf(stderr, "one: an operator ends saved call %llu\n", id);
+    fail(k, S("wall"), S("ended_by_operator"), S("an operator ended this call; its earlier writes stay"));
+    return 0;
 }
 static void migrate(struct call *k) {
     if (k->mig < k->a->t->nmig) {
@@ -553,7 +617,7 @@ static void go_on(struct call *k) {
 // One page of saved calls. They are held until all pages are there and the actor has started. Returns 1 at the last.
 static int hold_page(struct actor *a, const rk_sql_result *q) {
     for (size_t i = 0; i < q->row_count; i++) {
-        const rk_sql_value *v = q->cells + i * 3;
+        const rk_sql_value *v = q->cells + i * q->column_count;
         a->last = v[0].integer;
         if (a->up) { // read once more: only those that were left are nobody's, the others run here or have ended
             while (a->at < a->nwas && a->was[a->at].id < a->last)
@@ -570,6 +634,7 @@ static int hold_page(struct actor *a, const rk_sql_result *q) {
         if (why) { // nobody can continue it: it ends as a failure, and what it wrote stays
             k->id = v[0].integer;
             k->saved = 1;
+            k->crashed = 1;
             keep_error(k, S("wall"), S("damaged"), S(why));
         }
         k->held = 1;
@@ -797,9 +862,14 @@ static void step(struct call *k, enum event e, const rk_completion *c) {
         drop(k);
         return;
     case DO_RECORD_PLAIN:
-        if (k->failed)
+        if (set.crashed && k->crashed) // the copy of its row may be what is too much
+            k->crashed = 0;
+        else if (k->failed)
             keep_error(k, S("wall"), S("bad_error"), S(BAD_ERROR));
         submit(k, AT_RECORD);
+        return;
+    case END_LARGE:
+        end_large(k, large_size);
         return;
     case LET_GO:
         fprintf(stderr, "one: Rivet does not accept a request of call %llu; it stops here, and what is saved stays\n",
@@ -846,7 +916,7 @@ static void completed_one(struct call *k, const rk_completion *c) {
             fail(k, S("sql"), S("migration"), S("a migration failed"));
             return;
         }
-        k->mig++;
+        k->mig += k->a->t->looks && k->mig == k->a->t->looks && o->sql->row_count ? 2 : 1;
         migrate(k);
         return;
     }
@@ -949,6 +1019,7 @@ static void woken(struct actor *a, const rk_completion *c) {
         read_again(a);
     else
         no_wake_up(a, 0, 1);
+    calls_clean(a); // after that: its request would keep the job for one more beat
     // Also when nothing is known of a plan: beside an open call it is the only look at the table.
     if ((a->plans || set.plans) && a->wake_up == THERE)
         beat(a, 0);
@@ -991,6 +1062,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             watching_done(c);
         else if (c->user_data & 1)
             calls_done(c);
+        else if (c->user_data & 2)
+            admin_done(c);
         else if (c->user_data)
             completed((void *)c->user_data, c);
         return;
@@ -1041,6 +1114,8 @@ static void handle(const rk_completion *c, struct actor *a) {
             woken(a, c);
             return;
         }
+        if (set.admin && admin_action(c, a, v))
+            return;
         if (calls_action(c, a, v))
             return;
         struct call *k = newcall(a, c->reply);
@@ -1048,6 +1123,8 @@ static void handle(const rk_completion *c, struct actor *a) {
         k->cancel = c->cancel;
         if (set.durable)
             arc4random_buf(&k->id, 8), k->id = (k->id >> 1) | 1;
+        if (set.admin)
+            k->started = wallclock();
         struct buf in = {0};
         num(&in, 4);
         txt(&in, a->t->name.ptr, a->t->name.len);
@@ -1127,6 +1204,7 @@ void event(const rk_completion *c) {
     u what = c->kind == RK_EV_OP_COMPLETE ? c->user_data : 0;
     struct actor *a = (what & 3) == 3 ? watching_actor(what)
                       : what & 1      ? calls_actor(what)
+                      : what & 2      ? admin_actor(what)
                       : what          ? ((struct call *)what)->a
                       : c->actor      ? *find(c->actor)
                                       : 0;

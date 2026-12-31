@@ -29,10 +29,18 @@ struct settings {
     u examples;   // FROZEN_EXAMPLES: so many of an actor's waiting calls are kept as examples for the others; 0: none
     u lock_pages; // FROZEN_LOCK_PAGES: 1: pages that no call wrote to are not looked at (wall.h)
     u page;       // FROZEN_PAGE: saved calls that are read at once when an actor starts
+    u admin;      // FROZEN_ADMIN: 1: whoever has the key can list saved calls and end them (admin.h)
+    u crashed;    // FROZEN_CRASHED: so many calls that crashed keep their last saved row, in each actor; 0: none
+    u crashed_ns; // FROZEN_CRASHED_KEEP_MS: and for how long; 0: no limit
+    u failed_ns;  // FROZEN_FAILED_KEEP_MS: how long _frozen_failed keeps a line; 0: for ever
+    u failed;     // FROZEN_FAILED_MOST: how many lines it keeps in each actor; 0: all
+    u save_most;  // FROZEN_SAVE_BYTES: the most bytes that a saved call may have; 0: no limit
+    u save_warn;  // FROZEN_SAVE_WARN_BYTES: from so many on the log says so; 0: never
 };
 enum { SHORT_WAIT = 100000000 };                 // ns: a wait up to this is not saved
 enum { MOST_READS = 64, READS_NS = 1000000000 }; // so many reads, for so long, may stand behind the last save of a call
 enum { MOST_CPU_S = 3600, MOST_PROCESSES = 64 };
+#define MOST_KEEP_MS (10ull * 365 * 86400000)
 #define MOST_CPU_NS (MOST_CPU_S * 1000000000ull) // no saved call can have used more
 extern struct settings set;
 void settings_read(void); // ends the program when a setting makes no sense

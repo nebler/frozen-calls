@@ -10,6 +10,12 @@ void calls_leave(struct actor *);       // the actor has to leave this server. C
 void calls_woken(struct actor *);       // the repeating job has fired
 void calls_job(struct actor *, int ok); // the repeating job is set, or could not be
 void calls_done(const rk_completion *); // an answer whose user_data has its lowest bit set
+// For an operator (runner/admin.h): rowid and all columns of the calls that have not ended, one of these rows in words, and its end.
+// calls_judge: in one word whether it can go on here, with the hashes of its row and of its number.
+rk_status calls_page(struct actor *, int64_t after, int64_t most, u user_data);
+void calls_say(struct actor *, struct buf *, const rk_sql_value *row);
+const char *calls_judge(struct actor *, const rk_sql_value *row, uint8_t state[32], uint8_t number[32]);
+void calls_end(struct actor *, const rk_sql_value *row, struct ask *ender); // answers with admin_ended
 struct actor *calls_actor(u user_data);  // whose answer that is
 int calls_action(const rk_completion *, struct actor *, const rk_ev_action *); // 1 if the request was for the table
 // A call of the table, `kept`, goes through dispatch.c like any other, except here:
@@ -21,4 +27,6 @@ const char *calls_event(struct call *, rk_str name, rk_str args); // it sends an
 const char *calls_step(struct call *, u *step);              // its number, and which step it is making
 void calls_due(struct call *);                            // whose time has come: its wait is over, or it tries again after calls_broken
 void calls_broken(struct call *);                         // the machine under its computer failed: not its fault. Lets go of `call`
+void calls_clean(struct actor *);                         // old records of failed calls go, if there is a limit
+void calls_said(struct call *, rk_str);                   // why its program crashed, for the log
 void calls_over(struct call *);                           // it has ended: `pend` and `failed`

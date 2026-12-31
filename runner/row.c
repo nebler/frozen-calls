@@ -14,7 +14,7 @@
 struct seal_keys row_keys;
 int row_unsealed;
 enum { BROADCAST = 25, SPARE = 256 }; // SPARE: what a request can grow by when it gets its number
-enum { HEAD = 104, CHANGE = sizeof(struct chg) };
+enum { HEAD = ROW_HEAD, CHANGE = sizeof(struct chg) };
 static u get(const char *p) {
     u v;
     memcpy(&v, p, 8);

@@ -9,6 +9,7 @@
 | `dispatch.c` | Rivet's events, the computers' requests, and carrying out what `step.c` decides |
 | `step.c` | what a call does next after each answer or failure of the storage. No clock, input or output |
 | `store.c` | the SQL: saving a call, reading it back, recording how it ended |
+| `admin.c` | the list of an actor's saved calls, and ending one of them (`docs/saved-calls.md`), and which programs they need |
 | `effect.c` | the number of a request that leaves the actor, and sending it (`docs/effects.md`) |
 | `plan.c` | a call that is planned for later, and when the repeating job has to fire for it |
 | `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
@@ -21,6 +22,7 @@
 | `clock.c`, `settings.c` | the two clocks; the limits |
 | `../calls/` | calls with a number of their caller: one recorded answer for as many requests as you like |
 | `wall.c`, `kernel.c`, `boot.S`, `link.ld` | the computers |
+| `memory.h` | memory that a call gives back is used again, for `GIVE_BACK=1` (`docs/memory.md`) |
 
 ## Settings
 
@@ -56,6 +58,13 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_EXAMPLES` | 0 | so many waiting calls of an actor, 64 at most, are kept as examples: another call that waits for more than 100 ms is held in memory only as what makes it different from one of them, usually much less when it waits at the same place of the program. The server's own record of such a call becomes small too, unless the call has a number of its caller. Nothing changes in what is saved. Examples and differences count for `FROZEN_ACTOR_BYTES`. 0: every call keeps its whole memory and record |
 | `FROZEN_LOCK_PAGES` | 0 | 1: the processor lets a call only read a page of its memory until it first writes there, and the server does not look at pages without a write. A call gets cheaper ([docs/computer.md](../docs/computer.md)). Off, because a Mac that ran our tests with it reset itself once and the cause is not known |
 | `FROZEN_PAGE` | 500 | saved calls that are read at once when an actor starts |
+| `FROZEN_ADMIN` | 0 | 1: whoever has `FROZEN_KEY` can list an actor's saved calls and end one of them, with `tools/saved.py` ([docs/saved-calls.md](../docs/saved-calls.md)). Needs the key; without it the list stays off and the server says so. Saved calls then also say when they came and when they were saved, in one more column. No more commits. With `FROZEN_IMAGES` the server also says in that folder every minute that its program runs, so that `tools/programs.py` can tell which old programs nobody needs. Set it on all servers |
+| `FROZEN_CRASHED` | 0 | so many calls that crashed, 100 at most, keep their last saved row in each actor, in `_frozen_crashed`, and the record of a crash says what Blood says of it. **That row is a copy of the program's memory and can hold secrets**: who can read it and how long it stays is in [docs/saved-calls.md](../docs/saved-calls.md). Not for calls with a number |
+| `FROZEN_CRASHED_KEEP_MS` | 7 days with `FROZEN_CRASHED`, else 0 | they go after this time, when the actor is awake anyway. 0: no limit |
+| `FROZEN_FAILED_KEEP_MS` | 0 | the same for the lines of `_frozen_failed`. 0: they stay for ever |
+| `FROZEN_FAILED_MOST` | 0 | so many of these lines stay in each actor, the newest. 0: all |
+| `FROZEN_SAVE_BYTES` | 0 | the most bytes that a saved call may have, with or without a number. One that would need more ends with `wall.save_too_large`, and the write of that step is undone. One that was larger already when this server read it goes on ([docs/saved-calls.md](../docs/saved-calls.md)). 0: no limit |
+| `FROZEN_SAVE_WARN_BYTES` | 0 | from so many bytes on the log says how large a saved call is, at most once a second. 0: never |
 
 The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
 
@@ -75,13 +84,39 @@ The program then computes a little slower. What a call holds while it waits stay
 
 **`HEAPS="waiter=0x8000" ./build.sh`** gives a program another heap, in bytes, here 32 KiB in place of 128. The computer's own memory goes from 272 to 176 KiB. The server looks through all of it when a call is written down or ends, so that gets a little faster too. It is a choice for **bounded calls** only:
 
-- **Nothing is ever given back.** `free` does nothing inside, and a buffer that grows is copied and leaves its old place behind. So what has to fit is everything that a call allocates from its start to its end, over all its waits, not what it holds at one time.
+- **Large pieces are never given back.** Blood uses pieces of up to about 4 KB again by itself. For larger ones `free` does nothing inside, and a buffer that grows is copied and leaves its old place behind, unless the program is built with `GIVE_BACK=1` (next section). So what has to fit is everything that a call allocates from its start to its end, over all its waits, not what it holds at one time.
 - A call is bounded when its input, the answers of the database, and the number of rounds of its loops all have a limit that you know. A loop over rows or messages without a limit is not bounded.
 - As a measure: `order` of `packages/waiter`, two writes and a wait, takes 7 KB with a short text, 9 KB with 100 letters, 23 KB with 1,000 and 37 KB with 2,000, most of it copies of the text. One request may have 64 KB, which a heap of 32 KiB can never take.
 
 A call that needs more ends as it does today: its caller hears `wall.out_of_memory`, what it has written before stays, and other calls go on.
 
 Either choice makes another program of it, as any new build does. Calls that are saved go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`).
+
+## Long loops
+
+A call that waits, works a little and waits again keeps the same 128 KB until it ends. Measured with an actor that sends and reads a text in each round and keeps 200 bytes ([docs/memory.md](../docs/memory.md)):
+
+| Text in a round | As it is | Row at a wait after 100 rounds | `GIVE_BACK=1` | Row at a wait after 100 rounds |
+|---|---|---|---|---|
+| 100 bytes | 10,000 rounds and no end | 10.5 KB | 10,000 rounds and no end | 5.9 KB |
+| 1,000 | the same | 23.2 KB | the same | 5.9 KB |
+| 3,000 | the same | 52.3 KB | the same | 5.9 KB |
+| 4,000 | `wall.out_of_memory` after 6 rounds | | the same | 5.9 KB |
+| 10,000 | after 1 round | | the same | 5.9 KB |
+
+**`GIVE_BACK=1 ./build.sh`** builds programs that use memory again which the call has given back, and fill it with zeros: it costs nothing in the row then, and old text does not lie in the actor's database. It is off unless you set it. It costs about 2 µs of computing in a short call, whose row does not get smaller.
+
+**As an author:** Blood gives a value back at its last use. Without the switch keep each text in a long loop below 4,000 bytes. With it, what is in use at one time has to fit: a round can send and read back about 16,000 bytes. Either way everything that is still needed after a wait is saved each time, so keep a summary and not the conversation, and build a long text in one buffer (`std.bytes.Bytes`), not with `"$text $word"`.
+
+**When you deploy it:** it is another program, as any new build. Saved calls go on in their old image and in the old way, so set `FROZEN_IMAGES` first. The server and the form of a row do not change.
+
+## Looking into a call that waits
+
+**`GUEST_SYMBOLS=1 ./build.sh`**, off unless you set it, keeps what [tools/inside](../tools/inside/README.md) needs to show where a saved call waits and with which values: for each program a folder `build/debug/<image number>/` with the whole program, its memory at the start and a list with the SHA-256 of each file. The program that the servers get is the same one without the names. `build.sh` works out both numbers and stops if they differ.
+
+- **A program that is built with this has another image number than one that is built without.** Blood writes slightly different code then. For calls that sleep already this is a deploy like any other: they go on in the image that they began in, so keep the old one (`FROZEN_IMAGES`). There are no debug files for those calls. Building again with this switch does not make them, because that gives another number.
+- So decide it before calls begin, and keep the folder of each build for as long as a call of it can wait. It holds your program and its names: keep it where your source is, not where the images are.
+- With `GUEST_OPT=0` as well the reader can show many more values, and the program is slower and its saved calls are larger.
 
 ## What a caller can hear from the runner
 
@@ -92,6 +127,7 @@ Either choice makes another program of it, as any new build does. Calls that are
 | `wall.unknown` | the storage or the computers keep failing, or this server is stopping. The call may still finish, here or elsewhere |
 | `wall.lost` | what was saved about the call is gone or damaged |
 | `wall.too_large` | input, answer or database answer over 65,472 bytes |
+| `wall.save_too_large` | saving the call would take more than `FROZEN_SAVE_BYTES`. The write of this step was undone, its earlier writes stay |
 | `wall.use_returning`, `wall.no_transactions`, `wall.no_such_setting` | the program did not handle this error of its own statement: a saved call cannot use it ("The connection", below) |
 
 **Who hears the text of an error.** The program hears the code and the whole text, with what to do instead. If the program does not handle the error, the call ends with it. The caller of a call without a number then gets the code, but Rivet replaces the text by "An internal error occurred". With a number the caller gets both, also when it asks again (run on the engine, [RESULTS](../tests/real/RESULTS.md), section 31). So look for the advice in the program, not at the caller.
@@ -158,13 +194,15 @@ A saved call names the image of its program, by the number that `wall.c` compute
 
 A file in the store is `<number>.image`: the letters, where the program lies, the ELF file, and a SHA-256 of all before. It is checked before anything in it runs, and its number is computed anew after loading. A file that is missing or damaged leaves the call where it is, with a line in the log. The repeating job looks again, so the call goes on once the right file is there. Whoever can write to the folder decides which programs run, inside the wall.
 
-Not there yet: nothing deletes an image, neither from the folder nor from memory, a new call always starts on the server's own image, and nothing checks that the tables still fit an old program.
+`tools/programs.py` counts which programs are still needed, and moves one out of the folder that nobody needs ([docs/saved-calls.md](../docs/saved-calls.md)). No server does that by itself. For it, a server with `FROZEN_ADMIN=1` also writes `<number>.<namespace>.names` into the folder, with the names of its actors, touches it every minute, and puts its own image back if that is gone.
+
+Not there yet: a server keeps every image that it has loaded in memory until it ends, 0.8 to 1.4 MB each. A new call always starts on the server's own image. The server does not check that the tables still fit an old program either: try that before a deploy, on copies ([docs/deploy.md](../docs/deploy.md)).
 
 **Before the first server seals rows or plans calls** (`FROZEN_KEY`, `FROZEN_PLANS`), every server has to run at least the build with the rule that a row it cannot judge stays as it is. After that, do not go back below that build: an older server ends the sealed calls and the planned calls that it meets as damaged, and that is for good. Going back to a build that has the rule is safe: such calls wait there until a newer server has the actor again.
 
 ## In the actor's database
 
-`_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`other_namespace`, `other_actor`, `other_build`, `other_layout`, `other_key`, `no_seal`), or whose form this build does not know (`format`, `other_stage`, `other_request`), stays as it is: it is not run, not changed and not ended, and it keeps the actor's job. A damaged one, of a form that is known here but whose check fails, ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. The last 8 bytes are a sum over the rest, against mistakes and failing disks. With `FROZEN_KEY` there are 40 bytes of a seal instead, also against somebody who can write to the database. Everything else is checked too. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it yet.
+`_frozen` holds the saved calls. Each names its namespace, actor, number and time, so that a copy of the database, or a row in another's place, is not continued. A refused row gets one line in the log. One that somebody else can continue (`other_namespace`, `other_actor`, `other_build`, `other_layout`, `other_key`, `no_seal`), or whose form this build does not know (`format`, `other_stage`, `other_request`), stays as it is: it is not run, not changed and not ended, and it keeps the actor's job. A damaged one, of a form that is known here but whose check fails, ends as the recorded failure `wall.damaged`, with what is wrong as the message; its earlier writes stay. The last 8 bytes are a sum over the rest, against mistakes and failing disks. With `FROZEN_KEY` there are 40 bytes of a seal instead, also against somebody who can write to the database. Everything else is checked too. `_frozen_failed` (`id`, `at`, `code`, `message`) holds the calls that failed after they had written or saved something. Nothing deletes from it unless `FROZEN_FAILED_KEEP_MS` or `FROZEN_FAILED_MOST` says so. `_frozen_crashed` (`id`, `at`, `computer`) is there only with `FROZEN_CRASHED`: the last rows of crashed calls, for whoever wants to know why. No server reads it as calls. With `FROZEN_ADMIN=1` `_frozen` has one more column, `noted`; older servers leave it alone. With `FROZEN_SAVE_BYTES` a call that would be saved with more bytes ends, and the write of that step is undone.
 
 Rivet starts the actors of a dead server only when something wakes them. So there is a repeating job `_frozen`, made before an actor reads its saved calls, or before the first call with a number is accepted. When the job fires and nothing is saved, it is removed, and the next call puts it back before it starts. The action name `_frozen` belongs to the runner, and only the job can call it: a request from outside with that name goes to the program, which does not have it. A row of another build, format, frame layout or key keeps the job; a row of another actor does not. So an actor that was used is started once more, to remove its job, unless `FROZEN_SLEEP_REMOVES_JOB` is 1. A job that cannot be removed, for example because the actor is already closing, fires once more and is removed then.
 
@@ -174,4 +212,8 @@ SIGTERM asks, a second one ends it at once. Rivet then tells every actor to leav
 
 ## Tests
 
-`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time) and `mutants.py` (puts every mistake back; each must be noticed). On a real engine: `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
+`tests/everypoint/build.sh`, then `run.py` (a stop at every moment), `faults.py` (one fault at a time), `admin.py` (what an operator can do, crashed calls, the limits; some of it next to an older server, which `older.sh` builds), `programs.py` (which old programs are needed, and removing one), `large.py` (the size limit) and `mutants.py` (puts every mistake back; each must be noticed). `looper.sh` and then `memory.py`: long loops and the memory in them. On a real engine: `operators.py` (what an operator can do, a count against the truth, and a deploy that switches it on and back), `unvisited.py` (the server is killed), `leaving.py` (it is told to stop) `resting.py` (nothing starts an actor whose calls have ended) and `deploy.py` (two deploys while calls wait).
+
+`stuck.sh`, then `inside.py`: the reader of saved calls ([tools/inside](../tools/inside/README.md)) against what the program itself says, and `inside.py planted` with a mistake in the reader.
+
+`till.sh`, then `rehearse.py`: the rehearsal of a deploy ([tools/rehearse](../tools/rehearse/README.md)) against ten new versions of an actor, and `rehearse.py planted` with a mistake in the tool.

@@ -222,7 +222,7 @@ This is no failure of the call: its row is right, so nothing is recorded. A new 
 
 ## After a deploy
 
-A call belongs to the build that accepted it: its row names it, and only that program runs it, from its start to its end. With `FROZEN_IMAGES` ([runner/images.h](../runner/images.h)) a server of another build takes the image from the store and goes on with the call, also with one that asks another actor. A call that is new starts on the server's own image. Without the setting, open calls wait for a server of their own build.
+A call belongs to the build that accepted it: its row names it, and only that program runs it, from its start to its end. With `FROZEN_IMAGES` ([runner/images.h](../runner/images.h)) a server of another build takes the image from the store and goes on with the call, also with one that asks another actor. A call that is new starts on the server's own image. Without the setting, open calls wait for a server of their own build. Which old programs are still needed: [docs/saved-calls.md](../docs/saved-calls.md).
 
 - **The row and its place name the same program.** If they do not, the row was written by hand. The call ends as `call.damaged`, whichever images are loaded.
 - **An image that is missing** is looked for at each start of the actor and each time its job fires. So after the image has arrived a call waits for at most one interval (`FROZEN_WAKE_MS`, 15 s).
@@ -282,7 +282,7 @@ A copy of a copy holds planned rows of two other actors. It knows the one whose 
 
 - Answers are kept for 7 days (`CALL_KEEP_MS`) and at least that long: they go at the next start or request after it. The numbers stay for ever, so the table grows by one small row per call.
 - One numbered call of an actor computes at a time, and the actor has one commit on its way at a time.
-- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. Only `_cancel` ends such a call. It is damage inside a place that only shows when the image is there: such a call ends then.
+- A call whose program image is missing stays, is named in the log at every start and keeps the job, so its actor is woken again and again. `_cancel` ends such a call; so does `tools/saved.py`, which needs no number but the key ([docs/saved-calls.md](../docs/saved-calls.md)). It is damage inside a place that only shows when the image is there: such a call ends then.
 - The removal of the job does not carry a life number. That an old server cannot remove the job of a newer one rests on Rivet's fencing. The Real engine team ran exactly that on Rivet's engine (`stale-remove` in [tests/real/RESULTS.md](../tests/real/RESULTS.md)) with its own test server, not with this one.
 - An older server ignores the number and runs the call each time.
 

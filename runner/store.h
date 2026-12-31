@@ -16,5 +16,20 @@ enum event store_event(const rk_completion *, enum place);
 // If this answer to a COMMIT says for certain that it did not happen and never will (docs/refused-commit.md): what to
 // tell the program. Otherwise 0: whatever else fails a commit is a doubt.
 const char *commit_refused(const rk_completion *);
-// Fills a call from its row: id, due, computer. Returns 0, or why it cannot be continued.
+// A row is id, due and computer, and with FROZEN_ADMIN=1 also `noted`: when the call started, when this was saved, and the
+// last 8 bytes of `computer`. It is a column of the same row, so it costs no statement. A server that does not know it
+// writes the row without it: then the 8 bytes are others, and nobody takes the old time for the new one.
+enum { NOTED = 24 };
+void noted(const rk_sql_value *row, u *started, u *saved); // 0: not known
+// Whether a row can go on here: 0, or why not. It loads the program if that is in the store, and changes nothing else.
+const char *row_judge(const struct actor *, const rk_sql_value *row, struct row *);
+// Whether a save of `size` bytes is over FROZEN_SAVE_BYTES. A call that was saved with more before, under another limit,
+// may go on. `large_said` is the message for the caller and the record.
+int too_large(const struct call *, size_t size);
+const char *large_said(size_t size);
+// Says in the log, at most once a second, that a call is saved with FROZEN_SAVE_WARN_BYTES or more.
+void large_warn(size_t size);
+#define LARGE "save_too_large"
+extern size_t large_size; // of the save that store_send refused last
+// Fills a call from its row. Returns 0, or why it cannot be continued.
 const char *from_row(struct call *, const rk_sql_value *);

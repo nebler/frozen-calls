@@ -1,0 +1,444 @@
+/// An actor that waits in many places with many kinds of values, and says after each wait what they were (inside.py).
+namespace stuck
+
+@derive(std.Json)
+pub struct Question { pub text: str, pub wait_ms: i64 }
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+pub struct Box2 { wide: u32, high: i16, open: bool }
+pub struct Pack { label: str, size: Box2, weight: f64, left: Option<u64> }
+pub enum Order { Nothing, Count(u32), Named { text: str, many: i64 } }
+
+@derive(rivet.Actor)
+pub shareable service Stuck {
+    fn helper(input: Question) -> u64 fails { rivet.Error };
+    fn rounds(input: Question) -> u64 fails { rivet.Error };
+    fn choice(input: Question) -> u64 fails { rivet.Error };
+    fn goods(input: Question) -> u64 fails { rivet.Error };
+    fn given(input: Question) -> u64 fails { rivet.Error };
+    fn down(input: Question) -> u64 fails { rivet.Error };
+    fn lent(input: Question) -> u64 fails { rivet.Error };
+    fn others(input: Question) -> u64 fails { rivet.Error };
+    fn hidden(input: Question) -> u64 fails { rivet.Error };
+}
+
+pub struct Tally { rounds: u32, sum: u64, last: str, ups: Vec<u32> }
+
+pub fn config() -> rivet.Config {
+    rivet.Config { migrations: [rivet.sql"CREATE TABLE IF NOT EXISTS said (id INTEGER PRIMARY KEY, call TEXT NOT NULL, place TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL)"] }
+}
+
+/// What the program itself says about one of its values.
+fn say(call: str, place: str, name: str, value: str) needs { rivet.Sql } fails { rivet.Error } {
+    rivet.sql"INSERT INTO said (call, place, name, value) VALUES (${call}, ${place}, ${name}, ${value})".exec()?
+}
+
+/// A number made of a text, so that every call has values of its own.
+@overflow(wrap)
+fn mixed(text: str, salt: u64) -> u64 {
+    let h: u64 = 14695981039346656037
+    h = (h ^ salt) * 1099511628211
+    for b in std.bytes.of_str(text) { h = (h ^ b.to_u64()) * 1099511628211 }
+    h ^ (h >> 29)
+}
+
+fn pause(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+// --- 1: a wait inside a helper, with numbers of every width ---
+
+fn widths(call: str, seed: u64) -> u64 needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    let tiny: u8 = seed.to_u8()
+    let below: i8 = (seed >> 8).to_i8()
+    let small: u16 = (seed >> 16).to_u16()
+    let cold: i16 = (seed >> 24).to_i16()
+    let middle: u32 = (seed >> 13).to_u32()
+    let debt: i32 = (seed >> 7).to_i32()
+    let large: u64 = seed * 1
+    let loss: i64 = (seed ^ 77).to_i64()
+    let odd = seed % 2 == 1
+    let half: f64 = (seed % 100000).to_f64() / 8.0
+    let part: f32 = (seed % 1000).to_f32() / 4.0
+    pause(400)
+    say(call, "widths", "call", call)?
+    say(call, "widths", "seed", "$seed")?
+    say(call, "widths", "tiny", "$tiny")?
+    say(call, "widths", "below", "$below")?
+    say(call, "widths", "small", "$small")?
+    say(call, "widths", "cold", "$cold")?
+    say(call, "widths", "middle", "$middle")?
+    say(call, "widths", "debt", "$debt")?
+    say(call, "widths", "large", "$large")?
+    say(call, "widths", "loss", "$loss")?
+    say(call, "widths", "odd", "$odd")?
+    say(call, "widths", "half", "$half")?
+    say(call, "widths", "part", "$part")?
+    tiny.to_u64() + small.to_u64()
+}
+
+// --- 5: a function that calls itself ---
+
+fn deeper(call: str, level: u64, sum: u64) -> u64 needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    let mine = sum + level * 3
+    if level == 0 {
+        pause(500)
+        say(call, "deeper 0", "mine", "$mine")?
+        say(call, "deeper 0", "sum", "$sum")?
+        return mine
+    }
+    let got = deeper(call, level - 1, mine)?
+    say(call, "deeper $level", "mine", "$mine")?
+    say(call, "deeper $level", "sum", "$sum")?
+    say(call, "deeper $level", "got", "$got")?
+    got + mine
+}
+
+pub layer StuckLive: Stuck needs { rivet.Sql, std.sys.Clock } {
+    fn helper(input: Question) -> u64 fails { rivet.Error } {
+        let seed = mixed(input.text, 1)
+        let back = widths(input.text, seed)?
+        say(input.text, "helper", "back", "$back")?
+        say(input.text, "helper", "seed", "$seed")?
+        back
+    }
+
+    // --- 2: a wait inside a loop, with a list and a text that grow ---
+    fn rounds(input: Question) -> u64 fails { rivet.Error } {
+        let total: u64 = 0
+        let seen: Vec<u64> = []
+        let story = "so far"
+        for i in 0..4 {
+            let step = mixed(input.text, i) % 1000
+            total += step
+            seen.push(total)
+            story = "$story, $step"
+            pause(200 + i)
+            let place = "rounds $i"
+            say(input.text, place, "i", "$i")?
+            say(input.text, place, "step", "$step")?
+            say(input.text, place, "total", "$total")?
+            say(input.text, place, "story", story)?
+            let listed = ""
+            for t in seen { listed = "$listed $t" }
+            say(input.text, place, "seen", listed)?
+            say(input.text, place, "listed", listed)?
+            say(input.text, place, "place", place)?
+        }
+        total
+    }
+
+    // --- 3: a wait inside a match, with what it matched ---
+    fn choice(input: Question) -> u64 fails { rivet.Error } {
+        let seed = mixed(input.text, 3)
+        let order = if seed % 3 == 0 { Order.Nothing } else if seed % 3 == 1 { Order.Count((seed >> 9).to_u32()) } else { Order.Named { text: "for ${input.text}", many: (seed >> 5).to_i64() } }
+        let out: u64 = match order {
+            .Nothing => { pause(300); say(input.text, "nothing", "seed", "$seed")?; 1 },
+            .Count(count) => { pause(301); say(input.text, "count", "count", "$count")?; say(input.text, "count", "seed", "$seed")?; count.to_u64() },
+            .Named { text, many } => {
+                pause(302)
+                say(input.text, "named", "text", text)?
+                say(input.text, "named", "many", "$many")?
+                say(input.text, "named", "seed", "$seed")?
+                text.len()
+            },
+        }
+        say(input.text, "chosen", "out", "$out")?
+        out
+    }
+
+    // --- 4: structs in structs, an optional that is there and one that is not, lists of texts ---
+    fn goods(input: Question) -> u64 fails { rivet.Error } {
+        let seed = mixed(input.text, 4)
+        let some: Option<u64> = if seed % 2 == 0 { .Some(seed >> 3) } else { .None }
+        let word: Option<str> = if seed % 5 < 3 { .Some("word ${seed % 77}") } else { .None }
+        let pack = Pack { label: "label of ${input.text}", size: Box2 { wide: seed.to_u32(), high: (seed >> 20).to_i16(), open: seed % 7 < 4 }, weight: (seed % 4096).to_f64() / 16.0, left: some }
+        let names: Vec<str> = [input.text.clone(), "second", "a third one that is longer than a short text"]
+        let flags: Vec<bool> = [true, seed % 2 == 0]
+        let boxes: Vec<Box2> = [Box2 { wide: 7, high: -8, open: true }, Box2 { wide: (seed >> 11).to_u32(), high: 9, open: false }]
+        let none: Vec<u32> = []
+        pause(600)
+        say(input.text, "goods", "seed", "$seed")?
+        say(input.text, "goods", "some", match some { .Some(s) => "Some $s", .None => "None" })?
+        say(input.text, "goods", "word", match word { .Some(w) => "Some $w", .None => "None" })?
+        say(input.text, "goods", "pack.label", pack.label)?
+        say(input.text, "goods", "pack.size.wide", "${pack.size.wide}")?
+        say(input.text, "goods", "pack.size.high", "${pack.size.high}")?
+        say(input.text, "goods", "pack.size.open", "${pack.size.open}")?
+        say(input.text, "goods", "pack.weight", "${pack.weight}")?
+        say(input.text, "goods", "pack.left", match pack.left { .Some(s) => "Some $s", .None => "None" })?
+        say(input.text, "goods", "names", "${names[0]}|${names[1]}|${names[2]}")?
+        say(input.text, "goods", "flags", "${flags[0]}|${flags[1]}")?
+        say(input.text, "goods", "boxes", "${boxes[0].wide} ${boxes[0].high} ${boxes[0].open}|${boxes[1].wide} ${boxes[1].high} ${boxes[1].open}")?
+        say(input.text, "goods", "none", "${none.len()}")?
+        boxes.len()
+    }
+
+    // --- 6: values that are over before the wait: given away, used for the last time, changed, or not there yet ---
+    fn given(input: Question) -> u64 fails { rivet.Error } {
+        let seed = mixed(input.text, 6)
+        let first = "the first text of ${input.text}, which is long"
+        say(input.text, "given", "first", first)?
+        let kept = keep(move first)
+        let used = "used once before ${seed % 9} by ${input.text}"
+        say(input.text, "given", "used", used)?
+        let size = used.len()
+        let fresh = "taken after that ${seed % 9} by ${input.text}"
+        let short = "gone ${seed % 1000}"
+        say(input.text, "given", "short", short)?
+        let maybe = "perhaps given away, perhaps not, ${seed % 888}"
+        say(input.text, "given", "maybe", maybe)?
+        let part = if seed % 2 == 0 { keep(move maybe).len() } else { 3 }
+        let same = "a text of the same size ${100 + seed % 888}"
+        let count: u64 = seed % 50
+        let count2 = count
+        count = count * 2 + 1
+        let next = "old $count"
+        say(input.text, "given", "next", next)?
+        pause(700)
+        say(input.text, "given", "kept", kept)?
+        say(input.text, "given", "seed", "$seed")?
+        say(input.text, "given", "size", "$size")?
+        say(input.text, "given", "fresh", fresh)?
+        say(input.text, "given", "same", same)?
+        say(input.text, "given", "part", "$part")?
+        say(input.text, "given", "count", "$count")?
+        say(input.text, "given", "count2", "$count2")?
+        let later = count + 5
+        next = "new $later"
+        pause(701)
+        say(input.text, "given later", "next", next)?
+        say(input.text, "given later", "later", "$later")?
+        later
+    }
+
+    // --- 7: values that another function changes while it waits ---
+    fn lent(input: Question) -> u64 fails { rivet.Error } {
+        let tally = Tally { rounds: 0, sum: mixed(input.text, 8) % 100, last: "", ups: [] }
+        let words: Vec<str> = []
+        let sum: u64 = 5
+        for n in 0..3 { change(input.text, mut tally, mut words, mut sum, n)? }
+        pause(803)
+        say(input.text, "lent", "tally.rounds", "${tally.rounds}")?
+        say(input.text, "lent", "tally.sum", "${tally.sum}")?
+        say(input.text, "lent", "tally.last", tally.last)?
+        say(input.text, "lent", "sum", "$sum")?
+        say(input.text, "lent", "tally.ups", "${tally.ups.len()}")?
+        say(input.text, "lent", "words", "${words.len()}")?
+        let own = Tally { rounds: 1, sum: 1, last: "own", ups: [4] }
+        for turn in 0..3 {
+            own.rounds += 2
+            own.sum += tally.sum * turn
+            own.last = "own ${own.sum} of ${input.text}"
+            pause(810 + turn)
+            let at = "own $turn"
+            say(input.text, at, "own.rounds", "${own.rounds}")?
+            say(input.text, at, "own.sum", "${own.sum}")?
+            say(input.text, at, "own.last", own.last)?
+            say(input.text, at, "turn", "$turn")?
+            say(input.text, at, "at", at)?
+            say(input.text, at, "sum", "$sum")?
+            say(input.text, at, "tally.rounds", "${tally.rounds}")?
+            say(input.text, at, "tally.sum", "${tally.sum}")?
+            say(input.text, at, "tally.last", tally.last)?
+            say(input.text, at, "tally.ups", "${tally.ups.len()}")?
+            say(input.text, at, "words", "${words.len()}")?
+        }
+        own.sum + sum + words.len()
+    }
+
+    // --- 8: kinds that the reader may not know. It has to say so, or be right ---
+    fn others(input: Question) -> u64 fails { rivet.Error } {
+        let seed = mixed(input.text, 9)
+        let pair: (u32, str) = (seed.to_u32(), "pair ${input.text}")
+        let four: [u16; 4] = [1, seed.to_u16(), 3, 65535]
+        let map: Map<str, u64> = Map.new<str, u64>()
+        map.insert("one", seed)
+        let boxed: Option<Box2> = if seed % 2 == 0 { .Some(Box2 { wide: 3, high: 4, open: true }) } else { .None }
+        let truth: Option<bool> = if seed % 3 == 0 { .None } else { .Some(seed % 3 == 1) }
+        let byte: Option<u8> = if seed % 5 == 0 { .None } else { .Some(seed.to_u8()) }
+        let list: Option<Vec<u64>> = if seed % 4 == 0 { .None } else { .Some([seed, 2]) }
+        let order = if seed % 3 == 0 { Order.Nothing } else { Order.Count((seed >> 9).to_u32()) }
+        let slice: view str = input.text[0..1]
+        let empty = ""
+        pause(900)
+        say(input.text, "others", "seed", "$seed")?
+        say(input.text, "others", "pair.0", "${pair.0}")?
+        say(input.text, "others", "pair.1", pair.1)?
+        say(input.text, "others", "four", "${four[0]}|${four[1]}|${four[2]}|${four[3]}")?
+        say(input.text, "others", "map", "${map.lookup("one") ?? 0}")?
+        say(input.text, "others", "boxed", match boxed { .Some(b) => "Some ${b.wide} ${b.high} ${b.open}", .None => "None" })?
+        say(input.text, "others", "truth", match truth { .Some(b) => "Some $b", .None => "None" })?
+        say(input.text, "others", "byte", match byte { .Some(b) => "Some $b", .None => "None" })?
+        say(input.text, "others", "list", match list { .Some(b) => "Some ${b[0]}|${b[1]}", .None => "None" })?
+        say(input.text, "others", "order", match order { .Nothing => "Nothing", .Count(n) => "Count $n", .Named { text, many } => "Named $text $many" })?
+        say(input.text, "others", "slice", slice)?
+        say(input.text, "others", "empty", empty)?
+        seed % 10
+    }
+
+    // --- 9: places that are empty for a while, views of a value that changed since, and a block that the wait lies in ---
+    fn hidden(input: Question) -> u64 fails { rivet.Error } {
+        let seed = mixed(input.text, 10)
+        let pack = Pack { label: "a label for ${input.text} that is long", size: Box2 { wide: 1, high: 2, open: true }, weight: 0.5, left: .None }
+        let got = swallow(input.text, move pack)?
+        let tally = Tally { rounds: 7, sum: seed % 1000, last: "the last text of ${input.text} for now", ups: [1, 2] }
+        empty(input.text, mut tally)?
+        say(input.text, "hidden", "got", "$got")?
+        say(input.text, "hidden", "seed", "$seed")?
+        say(input.text, "hidden", "tally.last", tally.last)?
+        let names: Vec<str> = ["the first name of ${input.text}", "two"]
+        let boxes: Vec<Box2> = [Box2 { wide: 5, high: 6, open: true }]
+        let one = names[0]
+        let box = boxes[0]
+        say(input.text, "viewed", "one", one)?
+        say(input.text, "viewed", "names", "${names[0]}|${names[1]}")?
+        say(input.text, "viewed", "boxes", "${boxes[0].wide} ${boxes[0].high} ${boxes[0].open}")?
+        say(input.text, "viewed", "tally.last", tally.last)?
+        say(input.text, "viewed", "box.wide", "${box.wide}")?
+        say(input.text, "viewed", "box.high", "${box.high}")?
+        say(input.text, "viewed", "box.open", "${box.open}")?
+        names[0] = "another name, not of ${input.text}"
+        boxes[0].wide = 77
+        pause(1000)
+        let two = names[1]
+        pause(1001)
+        say(input.text, "views", "two", two)?
+        say(input.text, "views", "tally.last", tally.last)?
+        say(input.text, "views", "names", "${names[0]}|${names[1]}")?
+        say(input.text, "views", "boxes", "${boxes[0].wide} ${boxes[0].high} ${boxes[0].open}")?
+        let half = Tally { rounds: 9, sum: 9, last: "taken from ${input.text}, and this is long", ups: [] }
+        let brief = Tally { rounds: 9, sum: 9, last: "brief", ups: [] }
+        say(input.text, "taken", "half.last", half.last)?
+        say(input.text, "taken", "brief.last", brief.last)?
+        say(input.text, "taken", "half.rounds", "${half.rounds}")?
+        say(input.text, "taken", "half.sum", "${half.sum}")?
+        say(input.text, "taken", "brief.rounds", "${brief.rounds}")?
+        say(input.text, "taken", "brief.sum", "${brief.sum}")?
+        let gone = move half.last
+        let brief2 = move brief.last
+        pause(1005)
+        say(input.text, "taken", "gone", gone)?
+        say(input.text, "taken", "tally.last", tally.last)?
+        say(input.text, "taken", "brief2", brief2)?
+        let count: u64 = 1
+        twice<rivet.Error>() {
+            count += seed % 10
+            pause(1002)
+            say(input.text, "block", "count", "$count")?
+            say(input.text, "block", "tally.last", tally.last)?
+        }?
+        say(input.text, "after", "count", "$count")?
+        let order = Order.Named { text: "bound to ${input.text} for a moment", many: 5 }
+        match order {
+            .Named { text, many } => {
+                say(input.text, "bound", "text", text)?
+                say(input.text, "bound", "many", "$many")?
+                say(input.text, "bound", "count", "$count")?
+                say(input.text, "bound", "tally.last", tally.last)?
+                order = Order.Named { text: "this is not what was bound before", many: 6 }
+                pause(1006)
+                say(input.text, "bound", "seed", "$seed")?
+            },
+            _ => {},
+        }
+        let several: Vec<str> = ["one of them, longer than others", "two", "three of them, longer than others"]
+        several.retain { x =>
+            pause(1007)
+            x.len() > 5
+        }
+        say(input.text, "sifting", "several", "nobody can say while it waits")?
+        say(input.text, "sifting", "count", "$count")?
+        say(input.text, "sifting", "tally.last", tally.last)?
+        say(input.text, "sifted", "several", "${several[0]}|${several[1]}")?
+        let others: Vec<str> = ["the first of the others", "the second one, longer than others", "the third one, as long as others"]
+        sift(mut others)
+        say(input.text, "lent sifting", "others", "nobody can say while it waits")?
+        say(input.text, "lent sifting", "count", "$count")?
+        say(input.text, "lent sifting", "tally.last", tally.last)?
+        say(input.text, "sifted", "others", "${others[0]}")?
+        say(input.text, "sifted", "count", "$count")?
+        say(input.text, "sifted", "tally.last", tally.last)?
+        say(input.text, "after", "tally.last", tally.last)?
+        count
+    }
+
+    fn down(input: Question) -> u64 fails { rivet.Error } {
+        let levels = 2 + mixed(input.text, 5) % 3
+        let sum = deeper(input.text, levels, mixed(input.text, 7) % 1000)?
+        say(input.text, "down", "levels", "$levels")?
+        say(input.text, "down", "sum", "$sum")?
+        sum
+    }
+}
+
+fn change(call: str, mut tally: Tally, mut words: Vec<str>, mut sum: u64, n: u64) needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    let before = sum
+    tally.rounds += 1
+    sum = sum * 3 + n
+    for up in 0..2 {
+        tally.sum += up + 1
+        tally.ups.push(up.to_u32() + 10)
+        words.push("word $n $up of $call")
+        sum += 1
+        pause(800 + up)
+        let at = "change $n $up"
+        say(call, at, "tally.rounds", "${tally.rounds}")?
+        say(call, at, "tally.sum", "${tally.sum}")?
+        say(call, at, "tally.ups", "${tally.ups.len()}")?
+        say(call, at, "sum", "$sum")?
+        say(call, at, "words", "${words.len()}")?
+        say(call, at, "tally.last", tally.last)?
+        say(call, at, "before", "$before")?
+        say(call, at, "at", at)?
+        say(call, at, "n", "$n")?
+        say(call, at, "up", "$up")?
+    }
+    tally.last = "round $n with a long text for the block"
+}
+
+fn keep(move text: str) -> str { "$text and more" }
+
+fn swallow(call: str, move pack: Pack) -> u64 needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    say(call, "swallow", "pack.label", pack.label)?
+    say(call, "swallow", "pack.size.wide", "${pack.size.wide}")?
+    say(call, "swallow", "pack.size.high", "${pack.size.high}")?
+    say(call, "swallow", "pack.size.open", "${pack.size.open}")?
+    say(call, "swallow", "pack.weight", "${pack.weight}")?
+    say(call, "swallow", "pack.left", match pack.left { .Some(s) => "Some $s", .None => "None" })?
+    let size = pack.label.len()
+    let same = "b label for $call that is long"
+    pause(1003)
+    say(call, "swallow", "same", same)?
+    say(call, "swallow", "size", "$size")?
+    size
+}
+
+fn empty(call: str, mut tally: Tally) needs { rivet.Sql, std.sys.Clock } fails { rivet.Error } {
+    say(call, "empty", "tally.last", tally.last)?
+    say(call, "empty", "tally.rounds", "${tally.rounds}")?
+    say(call, "empty", "tally.sum", "${tally.sum}")?
+    let last = move tally.last
+    let size = last.len()
+    drop(move last)
+    let same = "THE LAST TEXT OF $call FOR NOW"
+    pause(1004)
+    tally.last = "full again"
+    say(call, "full", "same", same)?
+    say(call, "full", "tally.last", tally.last)?
+    say(call, "full", "size", "$size")?
+}
+
+fn sift(mut all: Vec<str>) needs { std.sys.Clock } {
+    all.retain { x =>
+        pause(1008)
+        x.len() < 24
+    }
+}
+
+fn drop(move text: str) { }
+
+fn twice<E>(work: () -> () fails E) fails { E } {
+    work()?
+    work()?
+}

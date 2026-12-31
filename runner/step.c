@@ -9,6 +9,8 @@ static struct next after_failure(enum place p, int failures) {
     return (struct next){DO_SEND, p, failures + 1, 25 << failures};
 }
 struct next next_step(enum place at, enum event e, int failures, int saved) {
+    if (e == EV_LARGE)
+        return go_to(END_LARGE, AT_COMPUTE, failures);
     if (e == EV_NEVER) {
         int last = failures + 1 >= MAX_FAILURES;
         if (at == AT_RECORD && !last)
