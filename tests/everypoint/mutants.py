@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 KIT = os.path.abspath(os.environ.get("KIT", ROOT + "/build/rivet/rivetkit-blood/rivet/native"))
-F, R, M, A = "tests/everypoint/faults.py", "tests/everypoint/run.py", "tests/everypoint/memory.py", "tests/everypoint/admin.py"
+F, R, M, A, L, G = (f"tests/everypoint/{x}.py" for x in ("faults", "run", "memory", "admin", "large", "programs"))
 # name, file, text, what replaces it, the test that must fail
 MUTANTS = [
     ("frames are never taken", "runner/wall.c", "if (c->frames && m->len <= WALL_FRAME) {", "if (0) {", [F, "split call is saved"]),
@@ -109,7 +109,7 @@ MUTANTS = [
     ("an end in doubt is taken for done", "runner/step.c", "        return after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "        return saved == ENDS ? go_to(DO_END, AT_COMPUTE, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", [F, "joined end and a failing"]),
     ("a plan in an end that was in doubt is forgotten", "runner/dispatch.c", " || k->at == AT_READ_BACK && x.act == DO_END)", ")", [F, "plan in the last write"]),
     ("the first save is joined as well", "runner/store.c", "set.join_end && k->saved;", "set.join_end;", [F, "joined end and a failing"]),
-    ("a call goes on with the end it did not have", "runner/store.c", "    k->ends = 0;\n", "", [F, "joined end and a failing"]),
+    ("a call goes on with the end it did not have", "runner/store.c", "n > set.save_most;\n    k->ends = 0;\n", "n > set.save_most;\n", [F, "joined end and a failing"]),
     # plain reads that are not saved (docs/skip-reads.md)
     ("reads are left out, unasked", "runner/settings.c", '"FROZEN_SKIP_READS", 0, 0, 1', '"FROZEN_SKIP_READS", 1, 0, 1', [F, "budget of a read"]),
     ("reads are left out although events have no number", "runner/settings.c", "set.skip_reads && !set.effects", "0", [F, "only left out"]),
@@ -134,9 +134,9 @@ MUTANTS = [
     # a wait in the commit of the write before it (docs/join-wait.md)
     ("a wait has a commit of its own", "runner/store.c", "look_ahead(k, ends, set.join_wait)", "look_ahead(k, ends, 0)", [F, "budget"]),
     ("waits are joined, unasked", "runner/settings.c", '"FROZEN_JOIN_WAIT", 0, 0, 1', '"FROZEN_JOIN_WAIT", 1, 0, 1', [F, "budget"]),
-    ("the row of a joined wait is the place before it", "runner/store.c", "s = save(k, &k->ahead, 0);", "s = save(k, &k->c, 0);", [F, "joined wait is stopped"]),
-    ("a joined wait is saved with an answer", "runner/store.c", "s = save(k, &k->ahead, 0);", "s = save(k, &k->ahead, 1);", [F, "joined wait is stopped"]),
-    ("a joined wait is saved outside the transaction of the write", "runner/store.c", "s = save(k, &k->ahead, 0);", "u tx = k->tx;\n            k->tx = 0, s = save(k, &k->ahead, 0), k->tx = tx;", [F, "joined wait is stopped"]),
+    ("the row of a joined wait is the place before it", "runner/store.c", "e = save(k, &k->ahead, 0);", "e = save(k, &k->c, 0);", [F, "joined wait is stopped"]),
+    ("a joined wait is saved with an answer", "runner/store.c", "e = save(k, &k->ahead, 0);", "e = save(k, &k->ahead, 1);", [F, "joined wait is stopped"]),
+    ("a joined wait is saved outside the transaction of the write", "runner/store.c", "e = save(k, &k->ahead, 0);", "u tx = k->tx;\n            k->tx = 0, e = save(k, &k->ahead, 0), k->tx = tx;", [F, "joined wait is stopped"]),
     ("a joined wait in doubt is taken for done", "runner/step.c", "        return after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", "        return saved == RESTS ? go_to(DO_SLEEP, AT_SLEEP, 0) : after_failure(AT_READ_BACK, failures);\n    case AT_SAVE_WAIT", [F, "joined wait and a failing"]),
     ("after a first commit in doubt no row counts as a loss", "runner/dispatch.c", "rested && k->at != AT_COMMIT || !k->ends", "!k->ends", [F, "joined wait and a failing"]),
     ("a call whose row failed waits all the same", "runner/dispatch.c", "        k->ends = 0;\n        ahead_drop(k);\n", "", [F, "joined wait whose row"]),
@@ -422,6 +422,41 @@ MUTANTS = [
     ("a server that lost the actor deletes by number", "calls/calls.c", "LIMIT \" most \" OFFSET ?) AND (SELECT life FROM _life) = ?\"", "LIMIT \" most \" OFFSET ?) AND 0 < ?\"", [A, "lost the actor"]),
     ("a crash sends more with the setting off", "runner/store.c", "int before = set.crashed && k->crashed", "int before = k->crashed", [A, "setting off"]),
     ("the sweep sends more with the setting off", "calls/calls.c", "    if (set.failed) v[n][0]", "    if (1) v[n][0]", [A, "setting off"]),
+    # FROZEN_SAVE_BYTES
+    ("a save that is too large is sent", "runner/store.c", "    if (too_large(k, size)) {", "    if (0) {", [L, "its step is undone"]),
+    ("a save of exactly the limit is refused", "runner/store.c", "size > set.save_most && !k->large", "size >= set.save_most && !k->large", [L, "limit is exact"]),
+    ("a call saved under a higher limit ends", "runner/store.c", "    k->large = set.save_most && n > set.save_most;\n", "", [L, "higher limit goes on"]),
+    ("a call with a number saved under a higher limit ends", "calls/calls.c", "    k->large = set.save_most &&", "    k->large = 0 &&", [L, "higher limit goes on"]),
+    ("a write goes because its wait does not fit", "runner/store.c", "            if (e == EV_LARGE) { // the write", "            if (0) { // the write", [L, "whose wait is too large"]),
+    ("the same with a number", "calls/calls.c", "    if (how == RESTS && too_large(k, place_size_ahead(k))) ahead_drop(k), how = 0;", "    if (how == RESTS && too_large(k, place_size_ahead(k))) ahead_drop(k), how = 0, k->c.n = 1 << 20;", [L, "whose wait is too large"]),
+    ("the write stays although its save does not fit", "calls/calls.c", "        leave_tx(k, 1);\n        fprintf(stderr, \"one: call %s ends", "        rk_sql_tx_commit(rt, k->tx, 0, 0), leave_tx(k, 0);\n        fprintf(stderr, \"one: call %s ends", [L, "its step is undone"]),
+    ("the same without a number", "runner/dispatch.c", "        if (!over)\n            rk_sql_tx_rollback(rt, k->tx, 0, 0);", "        if (x.act == END_LARGE)\n            rk_sql_tx_commit(rt, k->tx, 0, 0);\n        else if (!over)\n            rk_sql_tx_rollback(rt, k->tx, 0, 0);", [L, "its step is undone"]),
+    ("a write with a number has no limit", "calls/calls.c", "    if (too_large(k, size)) { // the write", "    if (0) { // the write", [L, "its step is undone"]),
+    ("a wait with a number has no limit", "calls/calls.c", "    if (ends_large(k, 0)) return;\n", "", [L, "whose wait is too large"]),
+    ("an event with a number has no limit", "calls/calls.c", "    if (ends_large(k, 16 + CHILD + e->request.n)) return 0;\n", "", [L, "is not sent"]),
+    ("the lower mark ends the call", "runner/store.c", "    return set.save_most && size > set.save_most && !k->large;", "    return size > (set.save_warn ? set.save_warn : set.save_most ? set.save_most : ~0ull) && !k->large;", [L, "only writes a line"]),
+    ("every large save is a line in the log", "runner/store.c", "    if (last && now() - last < 1000000000) {", "    if (0) {", [L, "only writes a line"]),
+    # Which program is needed, and moving one aside
+    ("a copied row counts as a call of this actor", "runner/admin.c", "v[8].integer == 1 && *id ?", "0 ?", [G, "what its calls need"]),
+    ("a row of an unknown form is somebody else's", "runner/admin.c", "v[8].integer == 1 && *id ?", "v[8].integer == 1 ?", [G, "what its calls need"]),
+    ("a row of a newer state is not counted", "runner/admin.c", "FROM _calls WHERE state NOT IN (1, 2, 3, 4)", "FROM _calls WHERE state = 0", [G, "with a number"]),
+    ("kept rows are not counted", "runner/admin.c", "crashed ? S(NEEDS NEEDS_CRASHED) : S(NEEDS)", "S(NEEDS)", [G, "kept rows of crashed"]),
+    ("a server does not see that its image is gone", "runner/images.c", "        if (access(note.image, F_OK) && errno == ENOENT) {", "        if (0) {", [G, "leaves a note"]),
+    ("a server says only once that it runs", "runner/images.c", "        int bad = utimensat(AT_FDCWD, note.path, 0, 0) && note_write();", "        int bad = 0;", [G, "leaves a note"]),
+    ("a server leaves a note unasked", "runner/server.c", "    if (set.admin && set.images && images_note(", "    if (set.images && images_note(", [G, "leaves a note"]),
+    ("silence is zero", "tools/programs.py", '"    no saved call needs it" if full else', '"    no saved call needs it" if True else', [G, "is not zero"]),
+    ("who is missing in a list is gone", "tools/programs.py", "if i not in listed and rivet.gone(i)]", "if i not in listed]", [G, "is not zero"]),
+    ("one list is enough", "tools/programs.py", "        if not todo: break\n", "        if not todo or turn: break\n", [G, "come during the count"]),
+    ("the count runs after every new actor", "tools/programs.py", "(turn < 3 or listed", "(True or listed", [G, "come during the count"]),
+    ("two counts write one file", "tools/programs.py", "fcntl.LOCK_EX | fcntl.LOCK_NB", "fcntl.LOCK_SH | fcntl.LOCK_NB", [G, "only one count"]),
+    ("a program goes although it ran a moment ago", "tools/programs.py", "QUIET = 600 * S", "QUIET = 0 * S", [G, "somebody needs stays"]),
+    ("a program goes although kept rows need it", "tools/programs.py", "        if x and x[\"crashed\"]:", "        if 0:", [G, "somebody needs stays"]),
+    ("a program goes although a row may need any", "tools/programs.py", "        if \"\" in needs: out.append(", "        if 0: out.append(", [G, "somebody needs stays"]),
+    ("a program goes although another namespace has it", "tools/programs.py", "        if space not in by: out.append((f\"it has run", "        if space not in by: continue; out.append((f\"it has run", [G, "somebody needs stays"]),
+    ("nobody looks again whether a server has come", "tools/programs.py", "    if why: os.rename(to, image); return refused(program, why)\n", "", [G, "starts while its program"]),
+    ("new actors are not looked for", "tools/programs.py", "    if rivet and rivet.space in by:", "    if 0:", [G, "somebody needs stays"]),
+    ("a program is deleted at once", "tools/programs.py", "    if left > 0:", "    if 0:", [G, "deleting takes"]),
+    ("the first count is enough to delete it", "tools/programs.py", "    if any(c.began < aside[1] for c in counts):", "    if 0:", [G, "deleting takes"]),
 ]
 
 
@@ -432,7 +467,7 @@ def one(m):
         for d in ("frames", "order7"):
             if os.path.exists(f"{ROOT}/private/{d}"): shutil.copytree(f"{ROOT}/private/{d}", f"{t}/private/{d}") # without it the tests of frames are skipped
         os.makedirs(t + "/build/obj"); [shutil.copy(f"{ROOT}/build/obj/{f}", t + "/build/obj/") for f in ("waiter.a", "waiter-small.a", "waiter-small.heap", *["looper.a"] * (how[0] == M)) if os.path.exists(f"{ROOT}/build/obj/{f}")]
-        os.makedirs(t + "/tools", exist_ok=True); shutil.copy(ROOT + "/tools/saved.py", t + "/tools/")
+        os.makedirs(t + "/tools", exist_ok=True); [shutil.copy(f"{ROOT}/tools/{x}.py", t + "/tools/") for x in ("saved", "programs")]
         if os.path.exists(ROOT + "/build/bin/everypoint-older"): os.makedirs(t + "/build/bin", exist_ok=True); shutil.copy(ROOT + "/build/bin/everypoint-older", t + "/build/bin/") # tests/everypoint/older.sh
         build = [t + "/tests/everypoint/build.sh"]
         if how[0] == M and sys.platform != "darwin" or how[0] == M and not os.path.exists(ROOT + "/build/obj/looper.a"): print(f"--  {name}: skipped: no program looper.a (looper.sh, on a Mac)"); return None

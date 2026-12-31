@@ -18,4 +18,6 @@ void place_resume(struct call *, const struct buf *place, int64_t step, int64_t 
 // ENDS, FAILS: that is its end, and `end` holds the answer, or the three texts. RESTS, only with FROZEN_JOIN_WAIT=1: it comes to a wait that
 // has to be saved, until `due`. The copy is kept: place_save_ahead is its place there. 0: anything else.
 int place_ahead(struct call *);
+size_t place_size(const struct call *, int answered); // the bytes that place_save would write
+size_t place_size_ahead(const struct call *);
 void place_save_ahead(struct call *, int64_t step, struct buf *out);

@@ -348,6 +348,7 @@ static struct call *computer(struct actor *a, struct kept *e) { // from its save
     k->kept = e, e->k = k, e->in.n = 0;
     place_program(k, &e->row.text[C_BUILD]); // also of a call that has not saved anything yet: it starts on the image that accepted it
     rk_actor_ctx_keep_awake_begin(rt, a->h, &k->awake, 0);
+    k->large = set.save_most && e->row.n[C_STEP] && e->row.text[C_PLACE].n > set.save_most;
     if (!e->row.n[C_STEP]) raw(&e->in, e->row.text[C_PLACE].p, e->row.text[C_PLACE].n);
     else { struct buf p = place_of(&e->row); place_resume(k, &p, e->row.n[C_STEP], e->row.n[C_DUE], &e->in); }
     return k;
@@ -504,6 +505,7 @@ static void finish_line(struct kept *);
 // Rivet refuses the texts of a failure at once: it would each time, and the call could never end. So it ends without them, and the actor's
 // other calls do not notice. What it wrote before stays. utf8_raw leaves no reason that is known (docs/rivet-errors.md, story 1).
 static rk_status update(struct table *t, struct actor *a, struct kept *e, u tx, u me) {
+    if (e->next.n[C_STATE] == ROW_OPEN) large_warn(e->next.text[C_PLACE].n);
     rk_status bad = update_once(t, a, e, tx, me, 0);
     if (bad != RK_STATUS_INVALID_ARG || e->next.n[C_STATE] != ROW_FAILED || a->ended) return bad;
     put(&e->out[1], "wall", 4), put(&e->out[2], "bad_error", 9), put(&e->out[3], "the call failed, and Rivet does not accept the text of its error", 64); // as in runner/dispatch.c
@@ -946,6 +948,8 @@ static void commit(struct actor *a, struct todo *x) {
         k->pend.n = 0;
         if (c->fault && !strcmp(c->fault, DEADLINE_FAULT)) failure(&k->pend, "call", "deadline", "the other actor has not answered in time; it may still do what it was asked");
         else raw(&k->pend, e->said.p, e->said.n);
+        if (too_large(k, place_size(k, 1))) // the other actor has done it already, so the program hears why it gets no answer
+            failure(&k->pend, "wall", LARGE, "the other actor has answered, but this call would then be larger than this server saves");
         struct line *n = after(t, e, 1);
         place_save(k, n->n[C_STEP], 0, 1, &n->text[C_PLACE]);
         finish_line(e);
@@ -1396,7 +1400,18 @@ int calls_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
 
 // ---- a call computes
 void calls_write(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){SAVED, .payload = "p"}), pump(k->a); }
-void calls_wait(struct call *k) { on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){WAIT, .payload = "p"}), pump(k->a); }
+// Whether the place that the call is about to save, with `more` bytes beside it, is over the limit. Then the call has ended.
+static int ends_large(struct call *k, size_t more) {
+    size_t size = place_size(k, 0) + more;
+    if (!too_large(k, size)) return 0;
+    fprintf(stderr, "one: call %s ends: %s\n", in_log(k->kept->number), large_said(size));
+    end_large(k, size);
+    return 1;
+}
+void calls_wait(struct call *k) {
+    if (ends_large(k, 0)) return;
+    on_effect(k->a->table->d, k->kept->number, k->kept->run, (struct change){WAIT, .payload = "p"}), pump(k->a);
+}
 // It asks another actor: `bytes` as door 28 has them. Returns what is wrong with that; then nothing was asked.
 const char *calls_ask(struct call *k, rk_str bytes) {
     struct kept *e = k->kept;
@@ -1404,6 +1419,7 @@ const char *calls_ask(struct call *k, rk_str bytes) {
     struct request q;
     const char *bad = request_read(bytes, &q);
     if (bad) return bad;
+    if (ends_large(k, 24 + CHILD + bytes.len)) return 0;
     char child[CHILD + 1];
     struct buf to = {0};
     child_number(&k->a->owner, e->number, e->row.n[C_STEP] + 1, child), to_text(&to, q.whom);
@@ -1473,6 +1489,14 @@ static void save(struct call *k) { // the statement was answered, in `ans`: the 
     struct table *t = k->a->table;
     k->pend.n = 0, raw(&k->pend, ans.p, ans.n);
     int how = k->tx ? goes_to(k, e) : 0;
+    if (how == RESTS && too_large(k, place_size_ahead(k))) ahead_drop(k), how = 0; // the write may still fit without the wait
+    size_t size = how ? 0 : place_size(k, 1);
+    if (too_large(k, size)) { // the write is undone, and the row alone says how the call ended
+        leave_tx(k, 1);
+        fprintf(stderr, "one: call %s ends: %s\n", in_log(e->number), large_said(size));
+        k->end.n = 0, txt(&k->end, "wall", 4), txt(&k->end, LARGE, strlen(LARGE)), txt(&k->end, large_said(size), strlen(large_said(size)));
+        take_outcome(e, 1, &k->end), how = FAILS;
+    }
     e->rests = how == RESTS, e->early = how && how != RESTS;
     struct line *n = after(t, e, how ? 2 : 1); // decide.c hears of both steps, one after the other
     if (e->early) end_line(e);
@@ -1487,6 +1511,7 @@ const char *calls_event(struct call *k, rk_str name, rk_str args) { // like a wr
     char number[CHILD + 1];
     child_number(&k->a->owner, e->number, e->row.n[C_STEP] + 1, number);
     if (!event_make(&e->request, name, args, number)) return "the arguments of an event have to be a CBOR array of a known length";
+    if (ends_large(k, 16 + CHILD + e->request.n)) return 0;
     e->event = 1;
     calls_write(k);
     return 0;

@@ -56,8 +56,9 @@ for n in waiter waiter-small nosy nosy-planted; do [ ! -e build/obj/$n.a ] || im
 for o in boot kernel guest1 guest2 guest3 $splits $order; do [ -e build/obj/$o.o ]; done
 # The real server, all of it; only its clock and Rivet are stand-ins. wall.c keeps the real clock, for its turns.
 PLANNED='-DPLANNED="../tests/everypoint/planned.h"'
-mac everypoint -O2 -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
-mac everypoint-checked -O1 -g -fsanitize=address -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
+NOTE=-DNOTE_MS=100 # a server says every 60 s that its program runs, and no life lasts that long here
+mac everypoint -O2 $NOTE -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
+mac everypoint-checked -O1 -g -fsanitize=address $NOTE -DALARM_STORED "$PLANNED" -Dserver_time=sim_clock tests/everypoint/rivet.c tests/everypoint/planned.c $(cat runner/server.files) &
 clang -w -Irunner tests/everypoint/steptest.c runner/step.c -o build/bin/steptest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/queuetest.c runner/queue.c -o build/bin/queuetest &
 clang -w -g -fsanitize=address,undefined -Irunner -I"$KIT" tests/everypoint/querytest.c runner/query.c -lsqlite3 -o build/bin/querytest &

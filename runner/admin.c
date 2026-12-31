@@ -19,6 +19,7 @@ struct ask {
     u reply, inv, cancel;
     int64_t table;
     size_t limit; // of a page. 0: it is to end a call, and the rest says which
+    int programs; // it asks which programs are needed. 1: whether there is a table of crashes, 2: the rest
     int64_t id;
     char state[2 * STATE_BYTES + 1], number[65], word[21]; // as they stood in the list. word: only if the operator has said it
 };
@@ -189,11 +190,94 @@ static void end(struct ask *q, const rk_sql_result *r) {
     else if ((word = end_saved(q->a, v[0].integer, v[1].kind == RK_SQL_INTEGER ? v[1].integer : 0, q)))
         tell_word(q, word, 0);
 }
+// Which programs the saved calls of this actor need, all of it in one statement, so that it is true of one moment. The
+// program stands in the row at byte 41 (row.c), and `started` in `noted` with its lowest byte first. A planned call has
+// only its input: it starts in the program of the server that finds it due, so it needs none.
+#define FORM "substr(computer, 1, 8), substr(computer, 41, 8), typeof(computer) <> 'blob' OR length(computer) < 104, count(*), "
+#define BYTE(i) "hex(substr(noted, " #i ", 1))"
+#define STARTED                                                                                                        \
+    "CASE WHEN typeof(noted) = 'blob' AND length(noted) = 24 THEN " BYTE(8) "||" BYTE(7) "||" BYTE(6) "||" BYTE(       \
+        5) "||" BYTE(4) "||" BYTE(3) "||" BYTE(2) "||" BYTE(1) " END"
+#define NEEDS                                                                                                          \
+    "SELECT 0, " FORM "min(" STARTED "), sum(due > 0), max(due), length(computer) >= 104 AND substr(computer, 9, 32) " \
+    "<> ?1 FROM _frozen GROUP BY 2, 3, 4, 9 UNION ALL "                                                                \
+    "SELECT 1, NULL, build, state <> 0, count(*), min(CASE WHEN accepted > 0 THEN printf('%016llX', accepted) END), "  \
+    "sum(due > 0), max(due), length(owner) = 32 AND owner <> ?1 FROM _calls WHERE state NOT IN (1, 2, 3, 4) GROUP BY " \
+    "3, 4, 9 UNION ALL "                                                                                               \
+    "SELECT 2, NULL, NULL, 0, count(*), NULL, sum(due > 0), max(due), 0 FROM _calls WHERE state = 4 GROUP BY 1"
+#define NEEDS_CRASHED " UNION ALL SELECT 3, " FORM "min(printf('%016llX', at)), count(*), max(at), 0 FROM _frozen_crashed GROUP BY 2, 3, 4"
+enum { NEEDS_MOST = 200 }; // lines of the answer. More of them is nothing that a server of ours has written
+static void ask_programs(struct ask *q, int crashed) {
+    rk_sql_value v = {.kind = RK_SQL_BLOB, .bytes = {(const uint8_t *)&q->a->owner, sizeof q->a->owner}};
+    q->programs++;
+    if (q->programs == 1 ? rk_sql_execute(rt, q->a->h, S("SELECT 1 FROM sqlite_master WHERE name = '_frozen_crashed'"),
+                                          0, 0, (u)q | 2, 0)
+                         : rk_sql_execute(rt, q->a->h, crashed ? S(NEEDS NEEDS_CRASHED) : S(NEEDS), &v, 1, (u)q | 2, 0))
+        tell_unknown(q);
+}
+// The program in 16 letters, or "" if this server cannot read it out of the row: then it may be any.
+static void program_of(const rk_sql_value *v, char out[17]) {
+    char row[ROW_HEAD] = {0};
+    u id = 0;
+    *out = 0;
+    if (v[3].integer)
+        return;
+    if (v[0].integer == 1) {
+        size_t n = v[2].kind == RK_SQL_TEXT ? v[2].bytes.len : 0;
+        if (n == 16 && strspn(memcpy(row, v[2].bytes.ptr, n), "0123456789abcdef") == 16)
+            memcpy(out, row, 17);
+        return;
+    }
+    if (v[1].kind == RK_SQL_BLOB && v[1].bytes.len == 8 && v[2].kind == RK_SQL_BLOB && v[2].bytes.len == 8) {
+        memcpy(row, v[1].bytes.ptr, 8);
+        memcpy(row + 40, v[2].bytes.ptr, 8);
+        id = row_image(row, sizeof row);
+    }
+    if (id)
+        snprintf(out, 17, "%016llx", id);
+}
+static void programs(struct ask *q, const rk_sql_result *r) {
+    if (q->programs == 1) {
+        ask_programs(q, r->row_count != 0);
+        return;
+    }
+    static const char *kinds[] = {"call", "numbered", "planned", "crashed"};
+    struct buf b = {0};
+    if (r->row_count > NEEDS_MOST) {
+        tell_unknown(q);
+        return;
+    }
+    char id[17];
+    snprintf(id, sizeof id, "%016llx", wall_image);
+    raw(&b, "\xa2", 1);
+    said_text(&b, "own", id); // what this server runs itself: calls that it starts will need it
+    cbor_text(&b, "needs", 5);
+    raw(&b, (char[]){0x98, r->row_count}, 2);
+    for (size_t i = 0; i < r->row_count; i++) {
+        const rk_sql_value *v = r->cells + i * r->column_count;
+        char start[17] = "";
+        if (v[5].kind == RK_SQL_TEXT && v[5].bytes.len == 16)
+            memcpy(start, v[5].bytes.ptr, 16);
+        program_of(v, id);
+        raw(&b, "\xa7", 1);
+        said_text(&b, "kind", kinds[v[0].integer]);
+        said_text(&b, "program", id);
+        said_time(&b, "calls", v[4].integer);
+        said_time(&b, "oldest", (int64_t)strtoull(start, 0, 16));
+        said_time(&b, "dated", v[6].integer); // so many of them wait for a time, and `due` is the last one
+        said_time(&b, "due", v[7].kind == RK_SQL_INTEGER ? v[7].integer : 0);
+        cbor_text(&b, "copied", 6); // from another actor: it never goes on here. Of an unknown form nobody can say that
+        raw(&b, v[8].integer == 1 && *id ? "\xf5" : "\xf4", 1);
+    }
+    tell(q, &b);
+}
 void admin_done(const rk_completion *c) {
     struct ask *q = (struct ask *)(c->user_data & ~3ull);
     const rk_op_result *r = c->status ? 0 : c->payload;
     if (!r || q->a->ended)
         tell_unknown(q);
+    else if (q->programs)
+        programs(q, r->sql);
     else if (q->limit)
         list(q, r->sql);
     else
@@ -254,8 +338,8 @@ static int asked(struct ask *q, rk_str body, int ends) {
     return limit > 0;
 }
 int admin_action(const rk_completion *c, struct actor *a, const rk_ev_action *v) {
-    int ends = cbor_is(v->name, "_end_saved");
-    if (!ends && !cbor_is(v->name, "_saved"))
+    int ends = cbor_is(v->name, "_end_saved"), needs = cbor_is(v->name, "_programs");
+    if (!ends && !needs && !cbor_is(v->name, "_saved"))
         return 0;
     struct ask x = {a, .reply = c->reply, .inv = c->invocation, .cancel = c->cancel};
     rk_str args = v->args.ptr ? (rk_str){(const char *)v->args.ptr, v->args.len} : (rk_str){0}, body;
@@ -263,7 +347,7 @@ int admin_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
         refuse(c, "not_allowed", "only an operator with the key of this namespace may ask this");
         return 1;
     }
-    if (!asked(&x, body, ends)) {
+    if (needs ? !cbor_is(body, "\x81\x01") : !asked(&x, body, ends)) { // [1]: the form of the answer
         refuse(c, "bad_request", "this is no question about saved calls");
         return 1;
     }
@@ -275,6 +359,11 @@ int admin_action(const rk_completion *c, struct actor *a, const rk_ev_action *v)
     *q = x;
     a->admin++;
     a->calls++;
+    if (needs) {
+        q->limit = 1;
+        ask_programs(q, 0);
+        return 1;
+    }
     int64_t after = ends ? q->id - 1 : q->id, most = ends ? 1 : q->limit + 1;
     if (q->table == CALLS_TABLE ? calls_page(a, after, most, (u)q | 2) : page(a, after, most, (u)q | 2))
         tell_unknown(q);

@@ -89,6 +89,7 @@ struct call {
     u planned; // the actor's `planned` when the earliest call was asked for
     int job;   // no call: it only sees to the repeating job, for the table of calls
     size_t mig;
+    int large;         // its row had more than FROZEN_SAVE_BYTES when it was read: the limit is not for this call here
     int crashed;       // it did not end by itself: its last row is kept (FROZEN_CRASHED)
     struct buf why;    // and what its program said of that, for the record only: it may hold data
     struct ask *ender; // the operator who ends it, until its row is gone

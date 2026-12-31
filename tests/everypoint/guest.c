@@ -607,6 +607,23 @@ u cell_call(const char *in, u n, char *out, u cap) {
         for (int i = 0; i < 3; i++)
             note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(v * 1000000);
         v = 8;
+    } else if (is(act, alen, "grows") || is(act, alen, "swells")) {
+        // Four times a write and a wait of 400 ms, with 1, 2, 3 and 4 times v KB of memory in use; swells: 3, 3, 1 and 3
+        // times. A saved call takes 12 bytes for 8 of them
+        char *mine = malloc(4 * v * 1024);
+        for (int i = 0; i < 4; i++) {
+            u full = (*act == 'g' ? i + 1 : i == 2 ? 1 : 3) * v * 1024;
+            memset(mine, 'm', full), memset(mine + full, 0, 4 * v * 1024 - full);
+            note(i == 0 ? "round 1" : i == 1 ? "round 2" : i == 2 ? "round 3" : "round 4", 0), wait_(400000000);
+        }
+        v = 8;
+    } else if (is(act, alen, "fattens")) { // v KB of memory come into use between a write and the wait after it
+        char *mine = malloc(v * 1024);
+        note("round 1", 0);
+        memset(mine, 'm', v * 1024);
+        wait_(400000000);
+        note("round 2", 0);
+        v = 8;
     } else if (is(act, alen, "naps")) { // three times a write, a wait of 40 ms and one of v ms
         for (int i = 0; i < 3; i++)
             note(i == 0 ? "round 1" : i == 1 ? "round 2" : "round 3", 0), wait_(40000000), wait_(v * 1000000);

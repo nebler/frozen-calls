@@ -36,6 +36,7 @@ FAULTS = {
     "silence is a failure": ("odd", [(C, AGAIN, "on_answer(a->table->d, e->number, e->row.text[C_PLACE].n ? e->child : \"\", 0, \"f\"), pump(a);")]),
     "the outcome of a request is not saved": ("stops", [(C, "else raw(&k->pend, e->said.p, e->said.n);", "else raw(&k->pend, e->said.p, e->said.n - 1);")]),
     "an answer that does not fit goes to the computer": ("large", [(O, "if (value.len + 16 > WALL_BOX)", "if (0)")]),
+    "an answer that makes the call too large is taken": ("large", [(C, "if (too_large(k, place_size(k, 1)))", "if (0)")]),
     "an error that does not fit goes to the computer": ("large", [(O, "if (out->n > WALL_BOX)", "if (0)")]),
     "a request that is over is still sent": ("alone", [(C, "!memcmp(q.child.ptr, x->child, CHILD)) stop_sending(e);", "!memcmp(q.child.ptr, x->child, CHILD)) (void)0;")]),
     # kept until the asker confirms
