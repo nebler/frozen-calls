@@ -8,6 +8,7 @@
 #include "clock.h"
 #include "dispatch.h"
 #include "effect.h"
+#include "http.h"
 #include "images.h"
 #include "life.h"
 #include "plan.h"
@@ -195,9 +196,10 @@ static void hand_on(struct call *k) {
     tell_error(k, S("wall"), S("unknown"), S("this server is stopping: the call goes on on another one"));
     drop(k);
 }
+static void send_out(struct call *k);
 // Calls that are not done in time are handed on between two steps, when the storage owes them no answer.
 static int too_late(struct call *k) {
-    if (!k->a->leaving || now() - k->a->leaving < set.finish_ns || !k->saved || k->sent || k->tx)
+    if (!k->a->leaving || now() - k->a->leaving < set.finish_ns || !k->saved || k->sent || k->tx || k->http)
         return 0;
     hand_on(k);
     return 1;
@@ -441,6 +443,25 @@ static enum served serve(struct call *k) {
         deny(S("wall"), S("not_offered"), S(bad));
         return ANSWERED;
     }
+    case HTTP_OP: { // outbound HTTP (http.h)
+        if (!set.http) {
+            deny(S("wall"), S("not_offered"), S("outbound HTTP requests are not offered here (FROZEN_HTTP=1)"));
+            return ANSWERED;
+        }
+        const char *code = "bad_http";
+        const char *bad = http_make(k, (rk_str){r.p + r.at, r.n - r.at}, &code);
+        if (bad) {
+            deny(S("wall"), (rk_str){code, strlen(code)}, (rk_str){bad, strlen(bad)});
+            return ANSWERED;
+        }
+        if (k->id && !k->kept)
+            submit(k, AT_SAVE_SEND);
+        else {
+            frozen(k, 1);
+            send_out(k);
+        }
+        return WAITING;
+    }
     case PLAN:
         if (set.plans && k->kept) { // an open call of the table has its job
             frozen(k, 1);
@@ -658,11 +679,50 @@ static void answer(struct call *k) {
     go(k, b.p, b.n);
     free(b.p);
 }
+static void http_done(struct call *k, int ok, long status, const char *body, size_t body_n, const char *hdrs,
+                      size_t hdrs_n, const char *err) {
+    struct actor *a = k->a;
+    a->busy++;
+    k->sending = 0;
+    k->pend.n = 0;
+    if (k->dead || a->ended) {
+        settled(a);
+        return;
+    }
+    ans.n = 0;
+    if (!ok) {
+        if (err && !strcmp(err, "too_large"))
+            deny(S("wall"), S("too_large"), S("the HTTP response has more than 65472 bytes"));
+        else {
+            const char *m = err ? err : "HTTP request failed";
+            deny(S("wall"), S("http_failed"), (rk_str){m, strlen(m)});
+        }
+    } else {
+        num(&ans, 0);
+        num(&ans, (u)status);
+        txt(&ans, body, body_n);
+        if (ans.n + hdrs_n <= WALL_BOX)
+            raw(&ans, hdrs, hdrs_n);
+        else if (ans.n + 8 <= WALL_BOX)
+            num(&ans, 0); // drop response headers if body alone fits in WALL_BOX
+        else {
+            ans.n = 0;
+            deny(S("wall"), S("too_large"), S("the HTTP response has more than 65472 bytes"));
+        }
+    }
+    if (!too_late(k))
+        go(k, ans.p, ans.n);
+    settled(a);
+}
 // The request is saved, so it may leave. If this server dies before the next save, the call sends it again.
 static void send_out(struct call *k) {
     k->sending = 1;
     if (too_late(k)) // not sent yet: that is up to the next server
         return;
+    if (k->pend.n >= 8 && *(u *)k->pend.p == HTTP_OP) {
+        http_send(k, http_done);
+        return;
+    }
     effect_send(k);
     k->sending = 0;
     k->pend.n = 0;

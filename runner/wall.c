@@ -54,10 +54,10 @@ struct mail {
     u len, trap, used, no_memory;
     // the lowest address of the stack, and where the program notes how far down it is in use. 0: not said
     u low, parked;
-    u pad[2];
+    u ram_end, pad;
     char box[BOXCAP];
 };
-enum { PC = 31, CPSR = 34, BLOCK = 128, PAGE = 16384, PW = PAGE / 8, MOST_PAGES = (4 << 20) / PAGE };
+enum { PC = 31, CPSR = 34, BLOCK = 128, PAGE = 16384, PW = PAGE / 8, MOST_PAGES = (16 << 20) / PAGE };
 struct image {
     u id, at[3], ro, rw, words; // at: where it lies, where its data starts, where its memory ends
     char *ram; // code and data, behind a page of ours (`forget`). The data is as at the start while no computer runs
@@ -72,12 +72,14 @@ struct image {
 static struct comp *stays;              // the computer whose memory is still in place although it does not run
 static int noted;                       // its changes are written down already
 static u dead[2];                       // the words below its stack in use, which nobody will read again
-static char differs[(1 << 19) / BLOCK]; // while `noted`: which blocks behind the box are not as at the start
+static char *differs;                   // while `noted`: which blocks behind the box are not as at the start
 static struct image **all, *here;       // all[0]: the one of wall_boot. here: the one the machine sees
 static int nall;
 static u regs[RW], power_on[RW], *regs0, *W, *base, words; // the last four belong to `here`
-static struct chg tmp[1 << 19];
+static struct chg *tmp;
+static u scratch_words;
 int wall_lock_pages;
+u wall_call_memory;
 u wall_image, wall_slice_ns = 5000000, wall_boot_ns, wall_heap_used;
 u wall_private_bytes(void) {
     return all[0]->rw;
@@ -213,8 +215,7 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     const u *at = im->at;
     Elf64_Ehdr h;
     if (at[0] % 16384 || at[1] % 16384 || at[2] % 16384 || at[0] < PAGE || at[0] >= at[1] || at[1] >= at[2] ||
-        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || at[2] - at[1] > MOST_PAGES * PAGE ||
-        (at[2] - at[1]) / 8 + RW > sizeof tmp / sizeof *tmp)
+        at[2] - at[1] < 2 * BOXALL || at[2] - at[0] > 64 << 20 || at[2] - at[1] > MOST_PAGES * PAGE)
         return "its layout is not supported";
     if (n < sizeof h)
         return "it is not a program";
@@ -225,6 +226,17 @@ static const char *place(struct image *im, const char *elf, size_t n) {
     im->ro = at[1] - at[0];
     im->rw = at[2] - at[1];
     im->words = im->rw / 8;
+    if (im->words > scratch_words) {
+        char *nd = realloc(differs, im->words / BLOCK + 1);
+        struct chg *nt = realloc(tmp, (im->words + RW) * sizeof *tmp);
+        if (nd)
+            differs = nd;
+        if (nt)
+            tmp = nt;
+        if (!nd || !nt)
+            return "there is no memory for it";
+        scratch_words = im->words;
+    }
     im->base = malloc(im->rw);
     im->empty = malloc(im->words / BLOCK);
     im->ram = mmap(0, PAGE + im->ro + im->rw, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
@@ -261,6 +273,7 @@ static const char *warm(struct image *im) {
     set_sys(regs, HV_SYS_REG_SCTLR_EL1, NO_TRANSLATION);
     if (!forget())
         return "the processor does not forget the programs before it";
+    ((struct mail *)W)->ram_end = im->at[2];
     wr(regs);
     u t = now();
     int e;
@@ -273,6 +286,7 @@ static const char *warm(struct image *im) {
                  (u)ex->exception.physical_address);
         return text;
     }
+    ((struct mail *)W)->ram_end = 0;
     memcpy(base, W, im->rw);
     for (u i = 0; i < words; i += BLOCK)
         im->empty[i / BLOCK] = none(base + i);
@@ -354,6 +368,15 @@ void wall_boot(const char *f) {
         exit(2);
     }
     fclose(o);
+    if (wall_call_memory) {
+        u want = (wall_call_memory + PAGE - 1) & ~(u)(PAGE - 1);
+        if (want > MOST_PAGES * PAGE) {
+            fprintf(stderr, "FROZEN_CALL_MEMORY_KB exceeds maximum (%u KB)\n", (unsigned)(MOST_PAGES * PAGE / 1024));
+            exit(2);
+        }
+        if (at[1] + want > at[2])
+            at[2] = at[1] + want;
+    }
     const char *why;
     struct image *im = wall_image_load(elf, n, at, &why);
     free(elf);

@@ -23,9 +23,13 @@ static struct hole *hole(char *from, char *to, struct hole *next) { // or none, 
 }
 // The first place where `n` bytes fit, so that `head` bytes behind its start is a multiple of `al`. All sizes here are
 // multiples of 16, and `al` is a power of two and at least 16.
+#ifndef RAM_END
+#define RAM_END __ram_end
+#endif
 static char *take(u n, u al, u head) {
     struct hole **at = &holes, *h;
-    u room = __ram_end - __heap;
+    char *limit = RAM_END;
+    u room = limit - __heap;
     char *s;
     if (!top)
         top = __heap;
@@ -44,7 +48,7 @@ static char *take(u n, u al, u head) {
         }
     }
     s = (char *)round_up((u)top + head, al) - head;
-    if (s > __ram_end || n > (u)(__ram_end - s)) {
+    if (s > limit || n > (u)(limit - s)) {
         no_memory();
         return 0;
     }
@@ -91,7 +95,7 @@ static u mark(const void *p) {
     return (u)p * 0x9e3779b97f4a7c15 >> 32 << 32;
 }
 static void *block(u k, u al) {
-    if (k > (u)(__ram_end - __heap)) {
+    if (k > (u)(RAM_END - __heap)) {
         no_memory();
         return 0;
     }
@@ -138,11 +142,11 @@ int posix_memalign(void **o, size_t al, size_t k) {
     return *o ? 0 : 12;
 }
 void *mmap(void *a, size_t k, int p, int f, int d, long o) {
-    char *s = k > (u)(__ram_end - __heap) ? (no_memory(), (char *)0) : take(round_up(k, 4096), 65536, 0);
+    char *s = k > (u)(RAM_END - __heap) ? (no_memory(), (char *)0) : take(round_up(k, 4096), 65536, 0);
     return s ? s : (void *)-1;
 }
 int munmap(void *a, size_t k) { // also a part of what mmap gave
-    if (k > (u)(__ram_end - __heap))
+    if (k > (u)(RAM_END - __heap))
         not_in_use();
     give(a, round_up(k, 4096));
     return 0;

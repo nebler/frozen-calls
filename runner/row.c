@@ -13,7 +13,7 @@
 #define EFFECTS (1ull << 49)
 struct seal_keys row_keys;
 int row_unsealed;
-enum { BROADCAST = 25, SPARE = 256 }; // SPARE: what a request can grow by when it gets its number
+enum { BROADCAST = 25, HTTP_REQ = 29, SPARE = 256 }; // SPARE: what a request can grow by when it gets its number
 enum { HEAD = ROW_HEAD, CHANGE = sizeof(struct chg) };
 static u get(const char *p) {
     u v;
@@ -141,7 +141,7 @@ const char *row_read(const void *bytes, size_t size, u cpu_limit, struct row *r)
     u len = get(p + at);
     if (len != size - at - 8)
         return "length";
-    if (answered == 2 && len >= 8 && get(p + at + 8) != BROADCAST)
+    if (answered == 2 && len >= 8 && get(p + at + 8) != BROADCAST && get(p + at + 8) != HTTP_REQ)
         return "other_request";
     // An answer starts with 0 or 1 and fits in the box. A call that waits for its time has none.
     if (answered == 2 ? len < 8 || len > WALL_BOX + SPARE

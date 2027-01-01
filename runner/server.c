@@ -8,6 +8,7 @@
 #include "admin.h"
 #include "clock.h"
 #include "dispatch.h"
+#include "http.h"
 #include "images.h"
 #include "processes.h"
 #include "queue.h"
@@ -37,6 +38,12 @@ int main(int argc, char **argv) {
     setenv("RUST_LIB_BACKTRACE", "0", 1);
     settings_read();
     processes_run(argv);
+    if (set.profile && !strcmp(set.profile, "durable"))
+        fprintf(stderr,
+                "one: profile durable: DURABLE=%d FROZEN_EFFECTS=%llu FROZEN_PLANS=%llu FROZEN_JOIN_END=%llu "
+                "FROZEN_JOIN_WAIT=%llu FROZEN_SKIP_READS=%llu FROZEN_FRAMES=%llu FROZEN_EXAMPLES=%llu\n",
+                set.durable, set.effects, set.plans, set.join_end, set.join_wait, set.skip_reads, set.frames,
+                set.examples);
     letter_keys(); // before any computer starts
     if (set.watcher || set.asks) {
         const char *why = letter_ready() ? post_ready() : "FROZEN_KEY is not set";
@@ -45,12 +52,20 @@ int main(int argc, char **argv) {
             set.watcher = set.asks = 0;
         }
     }
+    if (set.http) {
+        const char *why = http_ready();
+        if (why) {
+            fprintf(stderr, "one: outbound HTTP stays off: %s\n", why);
+            set.http = 0;
+        }
+    }
     if (set.admin && !letter_ready()) {
         fprintf(stderr, "one: the list of saved calls stays off: FROZEN_KEY is not set\n");
         set.admin = 0;
     }
     wall_slice_ns = set.turn_ns;
     wall_lock_pages = set.lock_pages;
+    wall_call_memory = set.call_memory;
     wall_boot(argc > 1 ? argv[1] : "build/images/waiter.elf");
     fprintf(stderr, "one: %llu KB code, %llu KB private memory per computer, image %llx\n", wall_code_bytes() / 1024,
             wall_private_bytes() / 1024, wall_image);
@@ -167,6 +182,8 @@ int main(int argc, char **argv) {
             wait = w;
         if ((w = post_wait()) < wait)
             wait = w;
+        if ((w = http_wait()) < wait)
+            wait = w;
         if (rk_cq_wait(rt, cq, b, 256, wait, &n, &id, 0)) {
             fprintf(stderr, "queue failed\n");
             return 1;
@@ -177,6 +194,7 @@ int main(int argc, char **argv) {
             rk_cq_release(rt, cq, id, 0);
         post_run();
         watching_run();
+        http_run(n == 0 && !any_ready());
         // Looking costs up to 1 ms when nothing has happened, so ready calls run for about one turn before the next
         // look.
         t = now();

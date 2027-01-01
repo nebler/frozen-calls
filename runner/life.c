@@ -3,6 +3,7 @@
 #include "admin.h"
 #include "ahead.h"
 #include "example.h"
+#include "http.h"
 #include "life.h"
 #include "queue.h"
 #include "../calls/calls.h"
@@ -117,6 +118,8 @@ void drop(struct call *k) {
         admin_ended(k->ender, "unknown"), k->ender = 0;
     frozen(k, 0);
     rests(k, 0);
+    if (k->http)
+        http_drop(k);
     if (k->in_wait)
         not_held_back(k);
     if (k->in_turn)

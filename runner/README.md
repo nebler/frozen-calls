@@ -11,6 +11,7 @@
 | `store.c` | the SQL: saving a call, reading it back, recording how it ended |
 | `admin.c` | the list of an actor's saved calls, and ending one of them (`docs/saved-calls.md`), and which programs they need |
 | `effect.c` | the number of a request that leaves the actor, and sending it (`docs/effects.md`) |
+| `http.c` | outbound HTTP requests from inside a call (`FROZEN_HTTP=1`), with deterministic `Idempotency-Key` headers |
 | `plan.c` | a call that is planned for later, and when the repeating job has to fire for it |
 | `row.c` | a saved call as bytes, its sum or its seal (`seal.c`), and the checks when it is read |
 | `owner.c` | which actor in which namespace this is, as Rivet says |
@@ -30,6 +31,7 @@ A value that is not a number in the allowed range stops the server at its start.
 
 | Name | Usual | What a call over it gets |
 |---|---|---|
+| `FROZEN_PROFILE` | none (`default`) | `durable`: enables the recommended durability settings together (`DURABLE=1`, `FROZEN_EFFECTS=1`, `FROZEN_PLANS=1`, `FROZEN_JOIN_END=1`, `FROZEN_JOIN_WAIT=1`, `FROZEN_SKIP_READS=1`, `FROZEN_FRAMES=1`, `FROZEN_EXAMPLES=16`) and logs the active values at startup. Individual env flags still override the preset. In `build.sh`, `FROZEN_PROFILE=durable` also defaults `GIVE_BACK=1` |
 | `DURABLE` | 0 | 1: every call is saved with each of its writes and before each wait, and goes on after its server has died. 0: only calls with a number of their caller are |
 | `FROZEN_CPU_MS` | 1000 | `user.actor_crashed`. Counts over all servers the call runs on |
 | `FROZEN_TURN_US` | 5000 | others get their turn first |
@@ -42,6 +44,10 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_WATCHER` | 0 | 1: an actor accepts a call with a number only when the watcher of its pool knows it, so that no saved call is left lying ([calls/README.md](../calls/README.md)). Needs `FROZEN_KEY` and libcurl; otherwise it stays off and the server says why |
 | `FROZEN_ASKS` | 0 | 1: a call with a number can ask other actors. Needs the same |
 | `FROZEN_ASK_MS` | 3600000 | how long a call waits for another actor when its program names no deadline. Then it gets `call.deadline` |
+| `FROZEN_HTTP` | 0 | 1: a call can make outbound HTTP requests through `inside.Http` (door 29). Needs libcurl; otherwise it stays off and the server says why. Every request automatically gets a deterministic `Idempotency-Key` header saved in `_frozen` before the request is sent, and the call stays frozen while waiting for the response. Without it, requests fail cleanly with `wall.not_offered` |
+| `FROZEN_HTTP_ALLOW` | none | optional comma-separated list of allowed hosts for `FROZEN_HTTP=1` (e.g. `127.0.0.1,localhost,*.example.com` or `*`). Disallowed hosts fail with `wall.http_denied`. Unset allows any `http://` or `https://` host |
+| `FROZEN_HTTP_TIMEOUT_MS` | 30000 | default and maximum timeout (100 to 300000 ms) for an outbound HTTP request |
+| `FROZEN_CALL_MEMORY_KB` | 0 | minimum per-call private working memory in KiB (0: use the image's built-in ceiling; up to 16384 KiB). When larger than the image's built-in memory, extends the heap ceiling at boot without rebuilding |
 | `FROZEN_FINISH_MS` | 6000 | when an actor has to leave this server, calls that are busy, or whose wait ends in that time, may go on for so long. A longer time gives more callers their answer, a shorter one empties the server sooner. Then each is handed on after its next save, and its caller hears `wall.unknown` |
 | `FROZEN_LEAVE_MS` | 60000 | when Rivet does not end a server that was told to stop, it ends itself after this time |
 | `FROZEN_PROCESSES` | 1 | server processes side by side. They share nothing; Rivet gives every actor to one of them. All limits here count per process or per actor |
@@ -66,11 +72,11 @@ A value that is not a number in the allowed range stops the server at its start.
 | `FROZEN_SAVE_BYTES` | 0 | the most bytes that a saved call may have, with or without a number. One that would need more ends with `wall.save_too_large`, and the write of that step is undone. One that was larger already when this server read it goes on ([docs/saved-calls.md](../docs/saved-calls.md)). 0: no limit |
 | `FROZEN_SAVE_WARN_BYTES` | 0 | from so many bytes on the log says how large a saved call is, at most once a second. 0: never |
 
-The memory of one computer is part of the image (`HEAP` in `build.sh`): `wall.out_of_memory`.
+The memory of one computer is part of the image (`HEAP` / `STACK` in `build.sh` and `link.ld`) and can also be raised at runtime with `FROZEN_CALL_MEMORY_KB`: `wall.out_of_memory`.
 
-## Smaller computers
+## Smaller and larger computers
 
-Two choices of `build.sh`. Both are off unless you set them.
+Two build choices of `build.sh` shrink computers, and `GUEST_HEAP` / `GUEST_STACK` / `HEAPS` / `FROZEN_CALL_MEMORY_KB` grow them beyond the default 128 KiB heap (up to 16 MiB per call). All are off unless you set them.
 
 **`GUEST_OPT=z ./build.sh`** builds the programs for size. Memory that all calls of a program share, on Blood 0.0.23:
 

@@ -225,4 +225,4 @@ pub layer ClockDoor: std.sys.Clock needs { Door } {
 }
 
 /// Everything an actor may ask for, and nothing else.
-pub bundle Doors = { Door, SqlDoor, EventsDoor, ConnectionsDoor, ScheduleDoor, ActorsDoor, ContextDoor, ClockDoor }
+pub bundle Doors = { Door, SqlDoor, EventsDoor, ConnectionsDoor, ScheduleDoor, ActorsDoor, ContextDoor, ClockDoor, HttpDoor }

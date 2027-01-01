@@ -2,7 +2,8 @@
 #pragma once
 #include "wall.h"
 struct settings {
-    int durable;    // DURABLE: calls are saved
+    const char *profile; // FROZEN_PROFILE: "default" (unset) or "durable"
+    int durable;         // DURABLE: calls are saved
     u cpu_ns;       // FROZEN_CPU_MS: computing time of one call, over all servers it runs on
     u turn_ns;      // FROZEN_TURN_US: computing time before others get their turn
     u max_wait_ns;  // FROZEN_MAX_WAIT_MS: the longest single wait
@@ -20,6 +21,10 @@ struct settings {
                          // (calls/watch.h)
     u asks;              // FROZEN_ASKS: 1 if a call may ask other actors (calls/other.h)
     u ask_ms;            // FROZEN_ASK_MS: how long a call waits for another actor when its program names no deadline
+    u http;              // FROZEN_HTTP: 1 if a call may make outbound HTTP requests (http.h)
+    u http_timeout_ms;   // FROZEN_HTTP_TIMEOUT_MS: default/max timeout for an outbound HTTP request
+    const char *http_allow; // FROZEN_HTTP_ALLOW: optional comma-separated host allowlist for outbound HTTP
+    u call_memory;       // FROZEN_CALL_MEMORY_KB: minimum per-call private memory in bytes (0: image default)
     u effects;           // FROZEN_EFFECTS: 1: an event of a saved call has a number and is saved before it is sent
     const char *images;  // FROZEN_IMAGES: the folder with the program images of all builds; 0 when there is none
     u join_end;          // FROZEN_JOIN_END: 1: a call that ends right after a write ends in the same commit

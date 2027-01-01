@@ -204,4 +204,4 @@ pub layer ActorsRaw: rivet.Actors needs { Door } {
     fn open_socket(actor: rivet.ActorRef, path: str) -> rivet.ActorRef fails { rivet.Error } { fail not_offered("a WebSocket to another actor", "call its actions") }
 }
 
-pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleRaw, ActorsRaw, ContextDoor, ClockDoor }
+pub bundle RawDoors = { Door, SqlRaw, EventsRaw, ConnectionsDoor, ScheduleRaw, ActorsRaw, ContextDoor, ClockDoor, HttpDoor }

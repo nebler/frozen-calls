@@ -1,0 +1,71 @@
+/// Outbound HTTP requests from inside a frozen call (door 29, FROZEN_HTTP=1).
+/// The host assigns and saves a deterministic `Idempotency-Key` before sending, freezes this
+/// computer while waiting for the response, and resumes it when the response arrives.
+namespace inside
+
+@derive(std.Json)
+pub struct HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(std.Json)
+pub struct HttpResponse {
+    pub status: u64,
+    pub body: str,
+    pub headers: Vec<HttpHeader>,
+}
+
+pub shareable service Http {
+    fn request(method: str, url: str, body: str, headers: Vec<HttpHeader>, timeout_ms: u64) -> HttpResponse fails { rivet.Error };
+    fn get(url: str) -> HttpResponse fails { rivet.Error };
+    fn get_with(url: str, headers: Vec<HttpHeader>) -> HttpResponse fails { rivet.Error };
+    fn post(url: str, body: str) -> HttpResponse fails { rivet.Error };
+    fn post_json(url: str, json_body: str) -> HttpResponse fails { rivet.Error };
+    fn post_with(url: str, body: str, headers: Vec<HttpHeader>) -> HttpResponse fails { rivet.Error };
+}
+
+fn send_http(method: str, url: str, body: str, headers: Vec<HttpHeader>, timeout_ms: u64) -> HttpResponse needs { Door } fails { rivet.Error } {
+    let out = none()
+    text(mut out, method)
+    text(mut out, url)
+    text(mut out, body)
+    num(mut out, headers.len())
+    for h in headers {
+        text(mut out, h.name)
+        text(mut out, h.value)
+    }
+    num(mut out, timeout_ms)
+    let r = ask(29, out)?
+    let status = r.num()
+    let resp_body = r.text()
+    let nheaders = r.num()
+    let resp_headers: Vec<HttpHeader> = []
+    for _ in 0..nheaders {
+        let name = r.text()
+        let value = r.text()
+        resp_headers.push(HttpHeader { name, value })
+    }
+    HttpResponse { status, body: resp_body, headers: resp_headers }
+}
+
+pub layer HttpDoor: Http needs { Door } {
+    fn request(method: str, url: str, body: str, headers: Vec<HttpHeader>, timeout_ms: u64) -> HttpResponse fails { rivet.Error } {
+        send_http(method, url, body, headers, timeout_ms)?
+    }
+    fn get(url: str) -> HttpResponse fails { rivet.Error } {
+        send_http("GET", url, "", [], 0)?
+    }
+    fn get_with(url: str, headers: Vec<HttpHeader>) -> HttpResponse fails { rivet.Error } {
+        send_http("GET", url, "", headers, 0)?
+    }
+    fn post(url: str, body: str) -> HttpResponse fails { rivet.Error } {
+        send_http("POST", url, body, [], 0)?
+    }
+    fn post_json(url: str, json_body: str) -> HttpResponse fails { rivet.Error } {
+        send_http("POST", url, json_body, [HttpHeader { name: "Content-Type", value: "application/json" }], 0)?
+    }
+    fn post_with(url: str, body: str, headers: Vec<HttpHeader>) -> HttpResponse fails { rivet.Error } {
+        send_http("POST", url, body, headers, 0)?
+    }
+}

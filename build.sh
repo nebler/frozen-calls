@@ -25,10 +25,23 @@ sign() { codesign -s - --entitlements runner/ent.plist -f "$1" 2>/dev/null; }
 
 # usage: image PACKAGE NAME HEAP [OPT] : builds one computer
 # GUEST_OPT=z builds the programs for size, and 1, 2, 3 or s as blood's --opt says (default: as --release does).
-# HEAPS="waiter=0x8000 counter=0x8000" gives those programs another heap than the one below (runner/README.md, "Smaller computers").
+# GUEST_HEAP=512K (or 0x80000 / 524288 / 1M) sets a larger default heap; GUEST_STACK=128K sets the guest stack size (default 64K).
+# HEAPS="waiter=0x8000 counter=512K" gives those programs another heap than the one below (runner/README.md, "Smaller computers").
+# FROZEN_PROFILE=durable enables GIVE_BACK=1 by default unless GIVE_BACK is explicitly set.
 # Every image that is built otherwise is another program: keep the old one for its saved calls, as for any deploy.
-GUEST_OPT=${GUEST_OPT:-} HEAPS=${HEAPS:-}
-for h in $HEAPS; do [[ $h =~ ^(counter|waiter|all)=(0x[0-9a-fA-F]+|[0-9]+)$ ]] || { echo "HEAPS: not a program and its bytes: $h"; exit 1; }; done
+parse_bytes() {
+    case "$1" in
+        0x[0-9a-fA-F]*) echo "$1" ;;
+        *[Kk]) echo $(( ${1%[Kk]} * 1024 )) ;;
+        *[Mm]) echo $(( ${1%[Mm]} * 1048576 )) ;;
+        *[0-9]) echo "$1" ;;
+        *) echo "not a byte size: $1" >&2; exit 1 ;;
+    esac
+}
+GUEST_OPT=${GUEST_OPT:-} HEAPS=${HEAPS:-} GUEST_HEAP=${GUEST_HEAP:-} GUEST_STACK=${GUEST_STACK:-0x10000}
+GUEST_STACK=$(parse_bytes "$GUEST_STACK")
+for h in $HEAPS; do [[ $h =~ ^[a-zA-Z0-9_-]+=(0x[0-9a-fA-F]+|[0-9]+[KkMm]?)$ ]] || { echo "HEAPS: not a program and its bytes: $h"; exit 1; }; done
+if [ "${FROZEN_PROFILE:-}" = durable ] && [ -z "${GIVE_BACK+x}" ]; then GIVE_BACK=1; fi
 # GUEST_SYMBOLS=1 keeps what tools/inside/inside.py needs to show a waiting call, in build/debug/<image number>/ (tools/inside/README.md).
 GUEST_SYMBOLS=${GUEST_SYMBOLS:-0} DEBUG=$ROOT/build/debug
 case "$GUEST_SYMBOLS" in
@@ -46,7 +59,7 @@ GIVE=; [ "${GIVE_BACK:-0}" = 0 ] || GIVE=-DGIVE_BACK
 zig cc $FREE -O2 -ffreestanding -fno-stack-protector -fno-sanitize=all -w $GIVE -c runner/kernel.c -o build/obj/kernel.o
 zig cc $FREE -c runner/boot.S -o build/obj/boot.o
 link() { # NAME HEAP [FLAG]
-    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$1.a" ${3:-} -o "$IMG/$1.elf"
+    ld.lld -T runner/link.ld --defsym=BASE=0x40200000 --defsym=STACK=$GUEST_STACK --defsym=HEAP=$2 --gc-sections build/obj/boot.o build/obj/kernel.o "build/obj/$1.a" ${3:-} -o "$IMG/$1.elf"
     "$NM" "$IMG/$1.elf" | awk '$3=="__rw"{b=$1}$3=="__ram_end"{c=$1}END{print "40200000",b,c}' > "$IMG/$1.elf.map"
 }
 # Keeps the program as it is, and then takes the names and lines out of the library too, because tests/everypoint/build.sh links it again.
@@ -62,7 +75,8 @@ keep_symbols() { # NAME HEAP OPT
 image() {
     local heap=$3 opt=${4:-$GUEST_OPT} h symbols=
     [ "$GUEST_SYMBOLS" = 0 ] || symbols=--symbols
-    for h in $HEAPS; do [ "${h%%=*}" != "$2" ] || heap=${h#*=}; done
+    [ -z "$GUEST_HEAP" ] || heap=$(parse_bytes "$GUEST_HEAP")
+    for h in $HEAPS; do [ "${h%%=*}" != "$2" ] || heap=$(parse_bytes "${h#*=}"); done
     (cd "$INSIDE" && quiet "$2" blood build "$1" --release $symbols ${opt:+--opt "$opt"} --emit staticlib --target aarch64-unknown-linux-musl -o "$ROOT/build/obj/$2.a")
     link "$2" "$heap"
     [ "$GUEST_SYMBOLS" = 0 ] || keep_symbols "$2" "$heap" "${opt:-release}"

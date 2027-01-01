@@ -89,6 +89,8 @@ struct call {
     u read_since;                // the first of them was then, by the clock that nobody sets
     u read_step;                 // with a number: the step that they follow
     int sending;                 // its row says that the last of them is to be sent: `pend` holds it
+    int http;                    // 1 while an async outbound HTTP request is in flight (http.h)
+    u http_seed;                 // per-call nonce for non-durable outbound HTTP idempotency keys
     struct kept *kept;           // a call of the table of calls (calls/)
     int planning;                // it waits for the repeating job, and then plans a call
     int beat;  // no call: it only moves the repeating job to the earliest call that waits for its time

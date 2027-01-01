@@ -96,7 +96,12 @@ size_t strlen(const char *p) {
         k++;
     return k;
 }
+static char *heap_limit;
+static char *ram_end(void) {
+    return heap_limit ? heap_limit : __ram_end;
+}
 #ifdef GIVE_BACK
+#define RAM_END (ram_end())
 #include "memory.h"
 #else
 static char *top;
@@ -106,7 +111,8 @@ static void *grab(size_t k, size_t al) {
     if (!top)
         top = __heap;
     char *r = (char *)(((u)top + al - 1) & ~(al - 1));
-    if (r > __ram_end || k > (u)(__ram_end - r)) {
+    char *end = ram_end();
+    if (r > end || k > (u)(end - r)) {
         no_memory();
         return 0;
     }
@@ -317,7 +323,8 @@ const char *blood_last_trap_msg(void) __attribute__((weak)); // up to 1 KiB, or 
 enum { BOX = 65536 - 64 };
 struct mail {
     u len, trap, used, no_memory; // no_memory: an allocation failed since the last request
-    u low, parked, pad[2];        // where the stack may reach down to, and where it says how far it does
+    u low, parked;                // where the stack may reach down to, and where it says how far it does
+    u ram_end, pad;               // ram_end: runtime-extended heap ceiling set by host before warm-up, if > __ram_end
     char box[BOX];
 };
 __attribute__((section(".mail"), used)) volatile struct mail mail;
@@ -442,6 +449,9 @@ void wall_take(char *out, size_t n) {
 void kmain(void) {
     u tl = __tdata_end - __tdata_start;
     memcpy(__tls_base + 64, __tdata_start, tl);
+    if (mail.ram_end > (u)__ram_end)
+        heap_limit = (char *)mail.ram_end;
+    mail.ram_end = 0;
     for (void (**f)(void) = __init_start; f < __init_end; f++)
         (*f)();
     // Warm up once, so what the runtime sets up on its first call is part of the shared starting point.
