@@ -1,0 +1,193 @@
+/// Test actor for outbound HTTP (inside.Http), >128 KB memory freeze/resume, and concurrency.
+namespace fetcher
+
+@derive(std.Json)
+pub struct FetchInput {
+    pub url: str,
+    pub header_name: str,
+    pub header_value: str,
+    pub want_header: str,
+}
+
+@derive(std.Json)
+pub struct PostInput {
+    pub url: str,
+    pub body: str,
+    pub header_name: str,
+    pub header_value: str,
+    pub spoof_key: str,
+    pub want_header: str,
+}
+
+@derive(std.Json)
+pub struct FetchOutput {
+    pub status: u64,
+    pub body: str,
+    pub header_value: str,
+}
+
+@derive(std.Json)
+pub struct ChargeInput {
+    pub label: str,
+    pub url: str,
+    pub body: str,
+}
+
+@derive(std.Json)
+pub struct ChargeOutput {
+    pub started_id: u64,
+    pub receipt_id: u64,
+    pub status: u64,
+    pub body: str,
+}
+
+@derive(std.Json)
+pub struct TwoPostsInput {
+    pub url1: str,
+    pub body1: str,
+    pub url2: str,
+    pub body2: str,
+}
+
+@derive(std.Json)
+pub struct TwoPostsOutput {
+    pub status1: u64,
+    pub body1: str,
+    pub status2: u64,
+    pub body2: str,
+}
+
+@derive(std.Json)
+pub struct PingInput {
+    pub label: str,
+}
+
+@derive(std.Json)
+pub struct PingOutput {
+    pub id: u64,
+    pub label: str,
+}
+
+@derive(std.Json)
+pub struct BigInput {
+    pub label: str,
+    pub bytes: u64,
+    pub seed: u64,
+    pub wait_ms: i64,
+}
+
+@derive(std.Json)
+pub struct BigOutput {
+    pub bytes: u64,
+    pub checksum: u64,
+}
+
+@derive(std.Json)
+priv struct Row { n: u64 }
+
+@derive(rivet.Actor)
+pub shareable service Fetcher {
+    fn get_url(input: FetchInput) -> FetchOutput fails { rivet.Error };
+    fn post_json(input: PostInput) -> FetchOutput fails { rivet.Error };
+    fn charge(input: ChargeInput) -> ChargeOutput fails { rivet.Error };
+    fn two_posts(input: TwoPostsInput) -> TwoPostsOutput fails { rivet.Error };
+    fn ping(input: PingInput) -> PingOutput fails { rivet.Error };
+    fn big_alloc(input: BigInput) -> BigOutput fails { rivet.Error };
+}
+
+pub fn config() -> rivet.Config {
+    rivet.Config {
+        action_timeout_ms: 300_000
+        migrations: [
+            rivet.sql"CREATE TABLE IF NOT EXISTS started (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS receipts (id INTEGER PRIMARY KEY, label TEXT NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL)",
+            rivet.sql"CREATE TABLE IF NOT EXISTS big_done (id INTEGER PRIMARY KEY, label TEXT NOT NULL, bytes INTEGER NOT NULL, checksum INTEGER NOT NULL)",
+        ]
+    }
+}
+
+fn find_header(headers: Vec<inside.HttpHeader>, want: str) -> str {
+    if want.len() == 0 { return "" }
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.name, want) {
+            return h.value.clone()
+        }
+    }
+    ""
+}
+
+pub layer FetcherLive: Fetcher needs { rivet.Sql, std.sys.Clock, inside.Http } {
+    fn get_url(input: FetchInput) -> FetchOutput fails { rivet.Error } {
+        let resp = if input.header_name.len() > 0 {
+            inside.Http.get_with(input.url, [inside.HttpHeader { name: input.header_name.clone(), value: input.header_value.clone() }])?
+        } else {
+            inside.Http.get(input.url)?
+        }
+        let hv = find_header(resp.headers, input.want_header)
+        FetchOutput { status: resp.status, body: resp.body, header_value: hv }
+    }
+
+    fn post_json(input: PostInput) -> FetchOutput fails { rivet.Error } {
+        let headers: Vec<inside.HttpHeader> = [inside.HttpHeader { name: "Content-Type", value: "application/json" }]
+        if input.header_name.len() > 0 {
+            headers.push(inside.HttpHeader { name: input.header_name.clone(), value: input.header_value.clone() })
+        }
+        if input.spoof_key.len() > 0 {
+            headers.push(inside.HttpHeader { name: "Idempotency-Key", value: input.spoof_key.clone() })
+        }
+        let resp = inside.Http.post_with(input.url, input.body, headers)?
+        let hv = find_header(resp.headers, input.want_header)
+        FetchOutput { status: resp.status, body: resp.body, header_value: hv }
+    }
+
+    fn charge(input: ChargeInput) -> ChargeOutput fails { rivet.Error } {
+        let begun: Row = rivet.sql"INSERT INTO started (label) VALUES (${input.label}) RETURNING id AS n".one()?
+        let resp = inside.Http.post_json(input.url, input.body)?
+        let done: Row = rivet.sql"INSERT INTO receipts (label, status, body) VALUES (${input.label}, ${resp.status}, ${resp.body}) RETURNING id AS n".one()?
+        ChargeOutput { started_id: begun.n, receipt_id: done.n, status: resp.status, body: resp.body }
+    }
+
+    fn two_posts(input: TwoPostsInput) -> TwoPostsOutput fails { rivet.Error } {
+        let r1 = inside.Http.post_json(input.url1, input.body1)?
+        let r2 = inside.Http.post_json(input.url2, input.body2)?
+        TwoPostsOutput { status1: r1.status, body1: r1.body, status2: r2.status, body2: r2.body }
+    }
+
+    fn ping(input: PingInput) -> PingOutput fails { rivet.Error } {
+        let row: Row = rivet.sql"INSERT INTO started (label) VALUES (${input.label}) RETURNING id AS n".one()?
+        PingOutput { id: row.n, label: input.label.clone() }
+    }
+
+    fn big_alloc(input: BigInput) -> BigOutput fails { rivet.Error } {
+        let buf: Vec<u8> = []
+        buf.resize_u8(input.bytes, 0)
+        let sum_before: u64 = 0
+        let i: u64 = 0
+        while i < input.bytes {
+            let v: u64 = ((i * 131 + input.seed) % 251) + 1
+            buf[i] = v.to_u8()
+            sum_before = (sum_before * 33 + v) % 1_000_000_007
+            i += 1
+        }
+        rivet.sql"INSERT INTO started (label) VALUES (${input.label})".exec()?
+        if input.wait_ms > 0 {
+            std.sys.Clock.sleep(std.time.millis(input.wait_ms))
+        }
+        let sum_after: u64 = 0
+        i = 0
+        while i < input.bytes {
+            let expected: u64 = ((i * 131 + input.seed) % 251) + 1
+            let got: u64 = buf[i].to_u64()
+            if got != expected {
+                fail rivet.Error.new("fetcher", "corrupt", "byte $i changed across freeze: got $got expected $expected")
+            }
+            sum_after = (sum_after * 33 + got) % 1_000_000_007
+            i += 1
+        }
+        if sum_after != sum_before {
+            fail rivet.Error.new("fetcher", "corrupt", "checksum mismatch across freeze")
+        }
+        rivet.sql"INSERT INTO big_done (label, bytes, checksum) VALUES (${input.label}, ${input.bytes}, ${sum_after})".exec()?
+        BigOutput { bytes: input.bytes, checksum: sum_after }
+    }
+}
