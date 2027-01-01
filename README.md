@@ -10,7 +10,7 @@ An experiment in running every call of a [Rivet](https://github.com/rivet-dev/ri
 | **One VM per server process**, reset in software between calls (0.95 ms once at process start). Each call gets fresh memory and registers, and a divide-by-zero, OOM, or infinite loop ends only that call. | **Not one VM created per call.** Creating a VM per call would cost ~0.95 ms per call; software reset of one VM per process is what keeps per-call overhead in microseconds. |
 | **Microsecond wall numbers** (`11.4 µs` counter call, `15.8 µs` written down) measured on the VM wall alone with a stand-in in-memory database and no Rivet engine. | **Not end-to-end Rivet engine speed.** Through Rivet's engine, calls take milliseconds (disk syncs and network dominate). There is **no fresh speed comparison against stock RivetKit** on current versions. |
 | **Exactly-once for the actor's own SQLite database.** With `DURABLE=1` (or a caller-chosen call number), each SQL write and the frozen call state commit in one SQLite transaction. | **Not exactly-once for the outside world.** Events and requests to external services (payments, email, webhooks) can still repeat and need idempotency keys. |
-| **Transparently built with coding agents.** The C runner, Blood bindings, tests, and commit messages were written by Claude coding agents (Opus 5.6 and Fable 5.2) under the owner's direction, matching the git history. | **Not an official Rivet or Blood project** and not a production actor runtime (HTTP, WebSockets, connections, and user-written transactions are missing). |
+| **Transparently built with coding agents.** The C runner, Blood bindings, tests, and commit messages were written by coding agents under the owner's direction, matching the git history. | **Not an official Rivet or Blood project** and not a production actor runtime (inbound HTTP handlers, WebSockets, connections, and user-written transactions are missing). |
 
 ---
 
@@ -48,16 +48,19 @@ For the full line-by-line C/assembly trace with an ASCII diagram, see [docs/ARCH
 ### Minimum settings to turn durability on
 
 ```sh
-# 1. Basic durability for all calls (unnumbered calls saved to _frozen; numbered calls always use _calls)
+# 1. Recommended preset for durable runs (turns on DURABLE, EFFECTS, PLANS, JOIN_END, JOIN_WAIT, SKIP_READS, FRAMES, EXAMPLES=16)
+FROZEN_PROFILE=durable
+
+# 2. Or turn on minimal durability explicitly (unnumbered calls saved to _frozen; numbered calls always use _calls)
 DURABLE=1
 
-# 2. Recommended minimum for durable deploys + tamper detection on saved rows
-DURABLE=1 \
+# 3. Recommended minimum for durable deploys + tamper detection on saved rows
+FROZEN_PROFILE=durable \
 FROZEN_KEY="$(openssl rand -hex 32)" \
 FROZEN_IMAGES=/shared/path/to/images \
 FROZEN_ADMIN=1
 
-# 3. Also close Rivet's first-save alarm race (requires building Rivet's library with lab/patches/rivet-alarm-stored.patch)
+# 4. Also close Rivet's first-save alarm race (requires building Rivet's library with lab/patches/rivet-alarm-stored.patch)
 FROZEN_ALARM_STORED=1
 ```
 
@@ -65,7 +68,10 @@ FROZEN_ALARM_STORED=1
 
 | Setting | Default | Status | What it does |
 |---|---:|---|---|
+| `FROZEN_PROFILE` | `default` | Core | `durable`: preset enabling `DURABLE`, `FROZEN_EFFECTS`, `FROZEN_PLANS`, `FROZEN_JOIN_END`, `FROZEN_JOIN_WAIT`, `FROZEN_SKIP_READS`, `FROZEN_FRAMES`, and `FROZEN_EXAMPLES=16` (individual flags override; keeps `FROZEN_HTTP=0` and `FROZEN_LOCK_PAGES=0`). In `build.sh`, defaults `GIVE_BACK=1`. |
 | `DURABLE` | `0` | Core | `1`: save every unnumbered call with each SQL write and before waits > 100 ms (`_frozen`). `0`: only caller-numbered calls (`_calls`) are saved. |
+| `FROZEN_HTTP` | `0` | Opt-in | `1`: enables outbound HTTP (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`, via `inside.Http` + `libcurl`) with an automatic deterministic `Idempotency-Key` saved before sending and no VM held while waiting. Restrict hosts with `FROZEN_HTTP_ALLOW`; tune timeout with `FROZEN_HTTP_TIMEOUT_MS` (default 30,000 ms). Stand-in tested; response capped at ~64 KiB. |
+| `FROZEN_CALL_MEMORY_KB` | `0` | Opt-in | Override guest working memory per call up to `16384` KiB (16 MiB); `0` uses the image default (`128 KiB`, or build-time `GUEST_HEAP` / `GUEST_STACK`). |
 | `FROZEN_KEY` | unset | Core | 64-hex-digit namespace secret (up to 4 comma-separated for rotation). Adds a 40-byte keyed HMAC seal to saved rows and server messages instead of a plain checksum ([docs/seal.md](docs/seal.md)). |
 | `FROZEN_IMAGES` | unset | Core | Shared folder of `<image-id>.image` files so new builds continue saved calls from older builds ([docs/deploy.md](docs/deploy.md)). |
 | `FROZEN_ADMIN` | `0` | Core | `1` (needs `FROZEN_KEY`): enables `tools/saved.py` (list/end stuck calls) and `tools/programs.py` (find/retire unused old images) ([docs/saved-calls.md](docs/saved-calls.md)). |
@@ -170,7 +176,7 @@ Frozen Calls is **not a competing actor platform**. It is an alternative runner 
 
 | System | Execution & durability model | How Frozen Calls relates |
 |---|---|---|
-| **Rivet Blood kit** ([rivet#6112](https://github.com/rivet-dev/rivet/pull/6112)) | OS thread per running/waiting call; full kit surface (HTTP, WebSockets, connections, user transactions, blobs); does not resume calls after a crash. | Frozen Calls links the same C library and runs ordinary Blood actors, trading away HTTP/WS/connections/user transactions to get single-thread waiting calls, fault containment, and crash-resumable functions. |
+| **Rivet Blood kit** ([rivet#6112](https://github.com/rivet-dev/rivet/pull/6112)) | OS thread per running/waiting call; full kit surface (HTTP, WebSockets, connections, user transactions, blobs); does not resume calls after a crash. | Frozen Calls links the same C library and runs ordinary Blood actors, trading away inbound HTTP/WS/connections/user transactions to get single-thread waiting calls, fault containment, and crash-resumable functions. |
 | **Rivet Workflows** ([docs](https://rivet.dev/docs/actors/workflows)) | Replayable TypeScript `run` function with named `ctx.step` boundaries and version gates; steps must be idempotent because failed attempts are not rolled back. | Workflows is Rivet's production answer for multi-step durable work. Frozen Calls explores avoiding named steps and replay by saving raw call state in the same SQLite transaction as each write ([docs/SIDE-BY-SIDE.md](docs/SIDE-BY-SIDE.md)). |
 | **Rivet agentOS & Dynamic Apps** ([agentOS](https://rivet.dev/agentos/docs), [Dynamic Apps](https://rivet.dev/dynamic-apps/docs)) | V8/WebAssembly VMs (~5 ms cold start, ~22 MB active) isolating whole untrusted agents or AI-generated apps with full filesystems and processes. | Much broader and actually built for untrusted workloads. Frozen Calls is narrower and smaller (272 KiB private RAM, native Blood only, Apple Silicon only) and is **not** a security boundary. |
 | **DBOS** | Commits step checkpoints in the same Postgres transaction as application writes; requires annotated workflows/steps and replay. | Shares the key idea of committing execution state with application data; Frozen Calls applies it to unannotated functions on per-actor SQLite without replay. |
@@ -184,12 +190,12 @@ Frozen Calls is **not a competing actor platform**. It is an alternative runner 
 Read this before trusting any behaviour of the prototype.
 
 ### Actor & SQLite limits
-- **Missing Rivet kit features:** HTTP, WebSockets, client connections, blobs, streaming responses, repeating schedules (`every`/`cron`), and user-written transactions (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `rivet.transaction()`) are refused (`wall.no_transactions` or `wall.not_offered`). Two kit methods that cannot fail in Blood's kit are silent no-ops: `Context.cancelled()` is always `false`, and `Context.allow_sleep()` does nothing. Full table: [runner/README.md](runner/README.md#what-a-program-can-reach).
+- **Missing Rivet kit features:** Inbound HTTP handlers, WebSockets, client connections, blobs, streaming responses, repeating schedules (`every`/`cron`), and user-written transactions (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `rivet.transaction()`) are refused (`wall.no_transactions` or `wall.not_offered`). Opt-in outbound HTTP (`FROZEN_HTTP=1`, `packages/inside/http.blood`) exists for non-streaming requests up to ~64 KiB (`WALL_BOX`) and attaches a deterministic `Idempotency-Key` saved before sending (tested on stand-ins, not yet on a live Rivet engine). Two kit methods that cannot fail in Blood's kit are silent no-ops: `Context.cancelled()` is always `false`, and `Context.allow_sleep()` does nothing. Full table: [runner/README.md](runner/README.md#what-a-program-can-reach).
 - **Connection-scoped SQLite functions:** In saved calls, `last_insert_rowid()`, `changes()`, and `total_changes()` are refused with `wall.use_returning` (use `RETURNING`), because the runner writes `_frozen`/`_calls` on the same connection between statements. Most connection-scoped `PRAGMA`s are also refused (`wall.no_such_setting`); foreign keys remain enforced. Note that the SQL text scanner cannot see those three functions inside views or column defaults, and temporary tables/triggers vanish silently across server restarts.
 - **What is now fixed (as of commit `22b02cb`):**
   - `Config.one_at_a_time: true` now works end-to-end across waits and restarts ([docs/turns.md](docs/turns.md)); a call that sleeps for an hour holds out other calls to that actor for an hour.
   - `u64` SQLite bind parameters above `9,223,372,036,854,775,807` are now refused with `sql.integer_too_large` (matching Rivet's kit) instead of being silently stored as `NULL`.
-- **Memory and waits:** Each call has `128 KiB` working heap (`64 KiB` max request/answer) and `1 hour` max single wait (`FROZEN_MAX_WAIT_MS`, else `wall.wait_too_long`). Without `GIVE_BACK=1`, allocations over ~4 KB are not freed until the call ends ([docs/memory.md](docs/memory.md)). Use `std.sys.Clock.sleep`, not `std.tasks.sleep`.
+- **Memory and waits:** Each call defaults to `128 KiB` working heap (configurable at runtime via `FROZEN_CALL_MEMORY_KB` up to 16 MiB, or at build time via `GUEST_HEAP`/`GUEST_STACK`), `64 KiB` max request/answer (`WALL_BOX`), and `1 hour` max single wait (`FROZEN_MAX_WAIT_MS`, else `wall.wait_too_long`). Without `GIVE_BACK=1`, allocations over ~4 KB are not freed until the call ends ([docs/memory.md](docs/memory.md)). Use `std.sys.Clock.sleep`, not `std.tasks.sleep`.
 - **A frozen call keeps its actor awake.** Actors with sleeping calls do not hibernate in Rivet today.
 - **Caller disconnect on crash:** After `SIGKILL` or shutdown, callers get an error even though the call continues. Only caller-numbered calls (`[input, {"frozen_call": "..."}]`) can be retried idempotently or fetched via `_attach`/`_peek` ([calls/README.md](calls/README.md)). Unnumbered retries re-run (`84/111` cases in `run.py retry`).
 

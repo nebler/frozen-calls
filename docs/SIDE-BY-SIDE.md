@@ -79,7 +79,7 @@ async function fulfillOrder(ctx, orderId: string, amountCents: number) {
 
 Ordinary Blood actor code (matching `packages/waiter/waiter.blood`). No `ctx.step` wrappers and no replay: each SQLite write and the function's changed memory (including local variables `begun.n`, `amount_cents`, and the stack frame) commit in **one SQLite transaction**.
 
-*(Note: Frozen Calls does not implement outbound HTTP today, so the payment step below represents an actor-to-actor ask with `FROZEN_ASKS=1` or a future external call — either way, any external side effect still requires an idempotency key.)*
+*(Note: With `FROZEN_HTTP=1`, the payment step can use `inside.Http.post_json` — which automatically saves and attaches a deterministic `Idempotency-Key` header — or `FROZEN_ASKS=1` for an actor-to-actor call. Either way, any external payment service still requires respecting that idempotency key.)*
 
 ```blood
 // Frozen Calls (Blood actor, ordinary function — no steps, no replay)
@@ -131,6 +131,6 @@ fn fulfill_order(input: OrderInput) -> OrderResult fails { rivet.Error } {
 | Dimension | Normal Rivet action | Rivet Workflow | Frozen Calls |
 |---|---|---|---|
 | **Where local variables live** | Process RAM only (lost on crash/sleep). | Recomputed by replay from top; only `ctx.step` return values are persisted. | Serialized directly in the actor's SQLite (`_frozen` or `_calls`) as changed VM memory words (~5–7 KB per call). |
-| **Code changes required** | None. | Split into named `ctx.step` calls, keep replay deterministic, write idempotent step bodies, add version gates on deploy. | None for normal control flow, **but** no `BEGIN`/`COMMIT`, no `last_insert_rowid()`/`changes()`, no HTTP/WS/connections, `128 KiB` heap, and old build images must stay in `FROZEN_IMAGES` while calls sleep. |
+| **Code changes required** | None. | Split into named `ctx.step` calls, keep replay deterministic, write idempotent step bodies, add version gates on deploy. | None for normal control flow, **but** no `BEGIN`/`COMMIT`, no `last_insert_rowid()`/`changes()`, no inbound HTTP/WS/connections, `64 KiB` request/answer mailbox (`128 KiB` default heap, expandable via `FROZEN_CALL_MEMORY_KB`), and old build images must stay in `FROZEN_IMAGES` while calls sleep. |
 | **External APIs (Stripe, email, webhooks)** | Needs idempotency keys. | Needs idempotency keys. | **Still needs idempotency keys.** |
 | **Best fit today** | Short, stateless, or easily retried actions. | **Production durable multi-step workflows** (especially TypeScript, external APIs, sleeping actors, long-lived versioned workflows). | Systems experiment exploring crash-safe stateful Blood actions with multi-write SQLite state and no replay boilerplate. |

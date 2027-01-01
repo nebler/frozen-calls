@@ -4,7 +4,7 @@ Frozen Calls is a **finished systems prototype** and public technical record, no
 
 ---
 
-## Status at a glance (as of commit `22b02cb`)
+## Status at a glance
 
 ### 1. What works today
 
@@ -18,6 +18,7 @@ Frozen Calls is a **finished systems prototype** and public technical record, no
 | **Turns (`Config.one_at_a_time`)** | Actors with `one_at_a_time: true` serialize calls end-to-end across waits and restarts (fixed in `22b02cb`). | [docs/turns.md](docs/turns.md) |
 | **SQLite integer bounds** | `u64` bind values above `INT64_MAX` are refused with `sql.integer_too_large` matching Rivet's kit (fixed in `af2f57d`). | [runner/README.md](runner/README.md#what-a-program-can-reach) |
 | **Operator, memory, deploy & inspection tools** | `tools/saved.py` (list/end calls), `tools/programs.py` (count/retire old images), `FROZEN_SAVE_BYTES`, `FROZEN_CRASHED`, `GIVE_BACK=1` reusing/zeroing allocator, `tools/rehearse` (offline deploy check), `tools/inside` (inspect paused call). `saved.py`, `programs.py`, size cap, and crash capture ran on engine 3.1.4 (Mac). | [docs/saved-calls.md](docs/saved-calls.md), [docs/memory.md](docs/memory.md), [docs/deploy.md](docs/deploy.md) |
+| **Outbound HTTP, >128 KiB memory & durable preset** | Opt-in outbound HTTP (`FROZEN_HTTP=1`, `packages/inside/http.blood`) with deterministic `Idempotency-Key` persisted pre-send and host allowlist (`FROZEN_HTTP_ALLOW`); configurable per-call memory ceiling up to 16 MiB (`FROZEN_CALL_MEMORY_KB`, `GUEST_HEAP`/`GUEST_STACK`); one-flag durable preset (`FROZEN_PROFILE=durable`). Verified on stand-ins (`runtime_features.py`, ASan, every-moment `SIGKILL`); not yet run on a live Rivet engine. | [runner/README.md](runner/README.md#settings), [tests/everypoint/runtime_features.py](tests/everypoint/runtime_features.py) |
 
 ### 2. Experimental / off by default
 
@@ -25,7 +26,8 @@ Every setting below defaults to `0`. None are enabled in a stock start:
 
 | Feature / Flag | Why it is off by default |
 |---|---|
-| `DURABLE=1` | Opt-in so benchmarks and non-durable runs pay zero save overhead by default. |
+| `DURABLE=1` / `FROZEN_PROFILE=durable` | Opt-in so benchmarks and non-durable runs pay zero save overhead by default. |
+| `FROZEN_HTTP=1` | Explicit opt-in for outbound network access (use `FROZEN_HTTP_ALLOW` to restrict hosts; responses capped at ~64 KiB `WALL_BOX`). |
 | `FROZEN_ALARM_STORED=1` | Requires building Rivet's library with `lab/patches/rivet-alarm-stored.patch` until upstream Rivet merges `rivet#6130` ([docs/upstream-alarm-note.md](docs/upstream-alarm-note.md)). |
 | `FROZEN_FRAMES=1` | Compact ~200–300 byte frame saves require a patched Blood compiler ([patches/blood/](patches/blood/)) and hand-written adapters; unusable with released Blood ([docs/frames.md](docs/frames.md)). |
 | `FROZEN_JOIN_END=1`, `FROZEN_JOIN_WAIT=1`, `FROZEN_SKIP_READS=1` | Speculative commit-folding optimizations with subtle semantics (e.g., `FROZEN_JOIN_END` relies on Rivet fencing old-owner reads; `FROZEN_JOIN_WAIT` can shorten a wait slightly after a crash). |
@@ -43,10 +45,10 @@ Before anyone could run Frozen Calls in production (especially for real users or
 2. **Linux KVM hypervisor wall:**
    - `runner/walls/process.c` is a test-only seccomp/ptrace process wall on ARM64 Linux, not a hypervisor boundary ([docs/process-wall.md](docs/process-wall.md)). Production Linux deployment needs KVM (and x86_64 support if running outside ARM64).
 3. **Full Rivet actor surface:**
-   - HTTP handlers, WebSockets, client connections, blobs, streaming responses, repeating schedules (`every`/`cron`), and a boundary with Rivet's Blood kit so ordinary actors don't lose half the SDK.
-4. **Actor sleep while calls are frozen & memory ergonomics:**
+   - Inbound HTTP handlers, WebSockets, client connections, blobs, streaming HTTP responses (>64 KiB), repeating schedules (`every`/`cron`), and a boundary with Rivet's Blood kit so ordinary actors don't lose half the SDK.
+4. **Actor sleep while calls are frozen & mailbox size:**
    - Today a frozen call keeps its Rivet actor awake (`rk_actor_ctx_keep_awake_begin`). Allowing actors to sleep while calls wait (step 4 of the historical [docs/plan.md](docs/plan.md)) is not implemented.
-   - Working memory is fixed at 128 KiB per call (and 64 KiB per request/answer).
+   - Per-request/answer mailbox size is still capped at 64 KiB (`WALL_BOX`), even when per-call working memory is raised above 128 KiB with `FROZEN_CALL_MEMORY_KB`.
 5. **Upstream Rivet contracts & current benchmarks:**
    - Replace the 32 inferred engine assumptions ([docs/rivet-assumptions.md](docs/rivet-assumptions.md)) — especially exact error-string matching, internal protocol-14 keeper notices, and the local alarm patch — with documented Rivet guarantees.
    - Run and commit raw logs for a fresh end-to-end comparison against current stock RivetKit on a current Rivet engine, plus power-loss and multi-node engine testing.
